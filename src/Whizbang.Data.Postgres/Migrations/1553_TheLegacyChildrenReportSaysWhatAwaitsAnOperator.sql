@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1551_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.sql
+-- Migration: 1553_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.sql
 -- Date: 2026-12-20
 -- Description: The identification of a store's legacy composite children names the ones escalated to an operator, says
 --              when a waiting one is asked again, and counts only what integrity counts (#3244).
@@ -33,27 +33,27 @@
 --              to null; the columns it reads keep their names and order, and the new column comes last. An earlier
 --              release reads a state it does not know as nothing (#3184), so it leaves awaiting_operator out.
 --
---              Number 1551: reserved for #3242 and #3244 (1550 to 1559).
+--              Number 1553: in the range reserved for #3242 and #3244 (1550 to 1559), after 1552.
 --
--- Reversal: reversible (1551_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.down.sql restores 1400's definition)
--- Dependencies: 1400 (wh_legacy_composite_children), 1210 (escalated_at, _wh_unknown_backoff), 1550
+-- Reversal: reversible (1553_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.down.sql restores 1400's definition)
+-- Dependencies: 1400 (wh_legacy_composite_children), 1210 (escalated_at, _wh_unknown_backoff), 1552
 --               (_wh_origin_copy_held)
 -- Objects: wh_legacy_composite_children
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- ── wh_legacy_composite_children: last word 1400, copied whole; 1551 adds awaiting_operator, next_ask_at and the counted read ──
+-- ── wh_legacy_composite_children: last word 1400, copied whole; 1553 adds awaiting_operator, next_ask_at and the counted read ──
 -- A store's legacy composite children by state (#3184): per origin, tenant, type and state (placed, excluded,
 -- eligible_duplicate, awaiting_operator, waiting), how many and the first p_sample ids. Read-only and bounded: each of its
 -- three sources is read through its own index, at most p_max_rows rows (and one more, to know it stopped there):
 --   placed    wh_placed_child_origin_ids by idx_placed_child_origin_ids_position (an excluded one counts as excluded);
 --   excluded  wh_integrity_exclusions by idx_integrity_exclusions_origin, legacy ids only;
---   held      the origin's events held without a position that the epoch fold counts (1551, #3244), by
+--   held      the origin's events held without a position that the epoch fold counts (1553, #3244), by
 --             idx_event_store_unsequenced_received, legacy ids only, not excluded and received: eligible_duplicate when
---             _wh_origin_copy_held, awaiting_operator when escalated to an operator (1551), waiting otherwise.
+--             _wh_origin_copy_held, awaiting_operator when escalated to an operator (1553), waiting otherwise.
 -- truncated on every row says a read stopped at its bound, so the counts are floors; when a read stopped there and nothing
 -- was classified, one row with no origin, tenant, type or state says so alone, so an empty answer is complete.
--- next_ask_at (1551) on a waiting group: the earliest next ask of its children the origin answered unknown, by the ask's own
+-- next_ask_at (1553) on a waiting group: the earliest next ask of its children the origin answered unknown, by the ask's own
 -- backoff (p_unknown_recheck, p_unknown_bound, p_backoff_factor, as wh_origin_position_ask takes them); null otherwise.
 -- The held read's filters are expressions the planner cannot estimate, and with them it would read every held row and
 -- sort; sequential and bitmap scans are off for the function, so each read walks its own index in order and stops at its
@@ -105,7 +105,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_legacy_composite_children(
           FROM __SCHEMA__.wh_event_store es
           WHERE es.origin_service_id IS NOT NULL AND es.origin_commit_sequence IS NULL
             AND (p_origin IS NULL OR es.origin_service_id = p_origin)
-            -- 1551 (#3244): only what the epoch fold counts, so the bound counts only events integrity compares.
+            -- 1553 (#3244): only what the epoch fold counts, so the bound counts only events integrity compares.
             AND __DIGEST_ELIGIBLE_V2__(es)
           ORDER BY es.origin_service_id, es.created_at
           LIMIT GREATEST(p_max_rows, 1) + 1) r
@@ -128,7 +128,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_legacy_composite_children(
     UNION ALL
     SELECT h.origin_service_id, h.tenant_scope, h.event_type,
            CASE WHEN __SCHEMA__._wh_origin_copy_held(h.event_id, h.origin_service_id) THEN 'eligible_duplicate'
-                -- 1551 (#3244): escalated to an operator, so no answer from the origin will change it.
+                -- 1553 (#3244): escalated to an operator, so no answer from the origin will change it.
                 WHEN u.escalated_at IS NOT NULL THEN 'awaiting_operator'
                 ELSE 'waiting' END,
            h.event_id,
@@ -158,4 +158,4 @@ SET enable_seqscan = off
 SET enable_bitmapscan = off;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_legacy_composite_children(UUID, INTEGER, INTEGER, INTERVAL, INTEGER, DOUBLE PRECISION) IS
-'1400 (#3184): a store''s legacy composite children by state, per origin, tenant and type: placed (by correspondence, corrected by design, never re-keyed), excluded (settled), eligible_duplicate (its stream holds the origin''s copy, so the cleanup may exclude it now) and waiting (on the origin''s answer), each with its count and the first p_sample ids. Read-only; each of three sources is read through its own index, at most p_max_rows rows; truncated says a read stopped at its bound. 1551 (#3244): awaiting_operator (escalated to an operator and unsettled), next_ask_at on a waiting group, and the held read keeps only the events the epoch fold counts.';
+'1400 (#3184): a store''s legacy composite children by state, per origin, tenant and type: placed (by correspondence, corrected by design, never re-keyed), excluded (settled), eligible_duplicate (its stream holds the origin''s copy, so the cleanup may exclude it now) and waiting (on the origin''s answer), each with its count and the first p_sample ids. Read-only; each of three sources is read through its own index, at most p_max_rows rows; truncated says a read stopped at its bound. 1553 (#3244): awaiting_operator (escalated to an operator and unsettled), next_ask_at on a waiting group, and the held read keeps only the events the epoch fold counts.';

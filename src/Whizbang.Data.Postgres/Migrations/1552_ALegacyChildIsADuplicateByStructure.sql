@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1550_ALegacyChildIsADuplicateByStructure.sql
+-- Migration: 1552_ALegacyChildIsADuplicateByStructure.sql
 -- Date: 2026-12-20
 -- Description: A legacy composite child held beside the origin's copy of the same child is a duplicate whatever its body,
 --              and the composite's other children are asked again at once when its settlement changes (#3242).
@@ -53,7 +53,7 @@
 --              aside in its correspondence, so a duplicate beside unplaced siblings waits for the origin's upgrade, as
 --              today; one beside no unplaced sibling is excluded at once.
 --
---              Number 1550: reserved for this change (1550 to 1559).
+--              Number 1552: in the range reserved for this change (1550 to 1559), after 1550, which another change took first.
 --
 -- Reversal: reversible (the down file restores 1400's _wh_origin_copy_held, drops the triggers and the new functions, and
 --           removes the marker; exclusions made by rule stay, reversible through the exclusion path)
@@ -78,7 +78,7 @@ RETURNS TEXT AS $$
 $$ LANGUAGE sql IMMUTABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_composite_child_key(UUID) IS
-'1550 (#3242): an id''s composite prefix and ordinal field, its first 23 hex digits: the key two copies of one composite child share.';
+'1552 (#3242): an id''s composite prefix and ordinal field, its first 23 hex digits: the key two copies of one composite child share.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- Whether p_event_id's stream holds a positioned event of p_origin, other than it, that is the same composite child by
@@ -103,7 +103,7 @@ RETURNS BOOLEAN AS $$
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_origin_child_twin_held(UUID, UUID) IS
-'1550 (#3242): whether the event''s stream holds a positioned event of p_origin, other than it, that is the same composite child by structure: the same composite prefix and ordinal field (_wh_composite_child_key) and the same type.';
+'1552 (#3242): whether the event''s stream holds a positioned event of p_origin, other than it, that is the same composite child by structure: the same composite prefix and ordinal field (_wh_composite_child_key) and the same type.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- Whether the rest of p_event_id's composite is settled: no other legacy child under its prefix is held from p_origin
@@ -131,12 +131,12 @@ RETURNS BOOLEAN AS $$
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_composite_children_settled(UUID, UUID) IS
-'1550 (#3242): whether no other legacy child of the event''s composite is held from p_origin without a position and unexcluded, unless it is itself a structural duplicate: the guard under which a structural duplicate is a duplicate.';
+'1552 (#3242): whether no other legacy child of the event''s composite is held from p_origin without a position and unexcluded, unless it is itself a structural duplicate: the guard under which a structural duplicate is a duplicate.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- ── _wh_origin_copy_held: last word 1400, copied whole; 1550 adds the structural proof ──
+-- ── _wh_origin_copy_held: last word 1400, copied whole; 1552 adds the structural proof ──
 -- Whether p_event_id's stream holds the origin's copy of it: a positioned event of p_origin, other than it, of the same
--- type and with the same body (#2818); or (1550, #3242) p_event_id is a legacy composite child, its stream holds the
+-- type and with the same body (#2818); or (1552, #3242) p_event_id is a legacy composite child, its stream holds the
 -- origin's positioned copy of the same child by structure, and the rest of its composite is settled. Written once; the
 -- rule, the cleanup's selection, the identification and the 1531 escalation correction call it (OriginCopyPredicateGuardTests).
 -- One read of the event and its stream, as before: the bodies and the structure are compared over the same rows.
@@ -160,14 +160,14 @@ RETURNS BOOLEAN AS $$
       AND cp.origin_commit_sequence IS NOT NULL
       AND cp.event_type = es.event_type
       AND (cb.event_data = eb.event_data
-           -- 1550 (#3242): the same child by structure, its body as the receiver rendered it, its composite otherwise settled.
+           -- 1552 (#3242): the same child by structure, its body as the receiver rendered it, its composite otherwise settled.
            OR (__SCHEMA__._wh_composite_child_key(cp.event_id) = __SCHEMA__._wh_composite_child_key(es.event_id)
                AND __SCHEMA__._wh_legacy_child_id(es.event_id)
                AND __SCHEMA__._wh_composite_children_settled(es.event_id, p_origin))));
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_origin_copy_held(UUID, UUID) IS
-'1400 (#3184): whether the event''s stream holds the origin''s copy of it: a positioned event of p_origin, other than it, of the same type and body. The #2818 predicate, written once: the rule (wh_origin_position_resolve_unknown), the cleanup''s selection (wh_integrity_exclusion_select bit 8) and the identification (wh_legacy_composite_children) call it. 1550 (#3242): or the event is a legacy composite child whose stream holds the origin''s positioned copy of the same child by structure (_wh_origin_child_twin_held), with the rest of its composite settled (_wh_composite_children_settled), whatever its body.';
+'1400 (#3184): whether the event''s stream holds the origin''s copy of it: a positioned event of p_origin, other than it, of the same type and body. The #2818 predicate, written once: the rule (wh_origin_position_resolve_unknown), the cleanup''s selection (wh_integrity_exclusion_select bit 8) and the identification (wh_legacy_composite_children) call it. 1552 (#3242): or the event is a legacy composite child whose stream holds the origin''s positioned copy of the same child by structure (_wh_origin_child_twin_held), with the rest of its composite settled (_wh_composite_children_settled), whatever its body.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- A statement trigger on the rows an exclusion or a placement records: the other children of each composite touched that
@@ -214,7 +214,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_composite_children_due() IS
-'Internal (1550, #3242): after an exclusion or a placement under a composite, its other children held without a position and waiting on an unknown answer are due at once, and their origins'' walks wake.';
+'Internal (1552, #3242): after an exclusion or a placement under a composite, its other children held without a position and waiting on an unknown answer are due at once, and their origins'' walks wake.';
 
 DROP TRIGGER IF EXISTS trg_integrity_exclusions_composite_children_due ON __SCHEMA__.wh_integrity_exclusions;
 CREATE TRIGGER trg_integrity_exclusions_composite_children_due
@@ -271,8 +271,8 @@ BEGIN
 
   INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
   VALUES ('legacy_duplicates_by_structure_asked_again', v_due::text, 'integer',
-          '1550 (#3242): how many unknown-answered legacy composite children beside the origin''s copy of the same child, with their composites'' waiting children, were made due at once, once.',
-          NOW(), 'migration 1550')
+          '1552 (#3242): how many unknown-answered legacy composite children beside the origin''s copy of the same child, with their composites'' waiting children, were made due at once, once.',
+          NOW(), 'migration 1552')
   ON CONFLICT (setting_key) DO NOTHING;
 END;
 $$;

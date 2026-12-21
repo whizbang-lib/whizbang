@@ -19,9 +19,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// composite makes its other children waiting on unknown answers due at once, and the upgrade asks every such child again
 /// at once, once.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1550_ALegacyChildIsADuplicateByStructure.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1552_ALegacyChildIsADuplicateByStructure.sql</code-under-test>
 public partial class LegacyCompositeChildSqlTests {
-  private const string UPGRADE_1550 = "1550_ALegacyChildIsADuplicateByStructure";
+  private const string UPGRADE_1552 = "1552_ALegacyChildIsADuplicateByStructure";
 
   // Where the fill places the sibling: the origin's position of its copy.
   private static readonly long[] _siblingPlacedAt = [4_100];
@@ -174,13 +174,13 @@ public partial class LegacyCompositeChildSqlTests {
       """, origin, _now);
     await _executeAsync(conn, "DELETE FROM wh_settings WHERE setting_key = 'legacy_duplicates_by_structure_asked_again'");
 
-    await _applyMigrationAsync(conn, UPGRADE_1550);
+    await _applyMigrationAsync(conn, UPGRADE_1552);
     var due = await _listAsync(conn, "SELECT event_id FROM wh_origin_position_unknown WHERE recorded_at = '-infinity'");
     var woke = await _listAsync(conn,
       "SELECT origin_service_id FROM wh_origin_position_walk WHERE next_lap_at IS NULL AND parked_count IS NULL");
     var marker = await _listTextAsync(conn, "SELECT setting_value FROM wh_settings WHERE setting_key = 'legacy_duplicates_by_structure_asked_again'");
     await _executeAsync(conn, "UPDATE wh_origin_position_unknown SET recorded_at = $1", _now);
-    await _applyMigrationAsync(conn, UPGRADE_1550);
+    await _applyMigrationAsync(conn, UPGRADE_1552);
     var dueAgain = await _listAsync(conn, "SELECT event_id FROM wh_origin_position_unknown WHERE recorded_at = '-infinity'");
 
     await Assert.That(due).IsEquivalentTo([duplicate, sibling])

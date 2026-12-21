@@ -179,7 +179,7 @@ internal static class LegacyCompositeChildIds {
   /// #3242: whether two events are the same child of one composite by structure: the same composite prefix (the id's first
   /// 80 bits), the same ordinal field and the same version-free type. A receiver's legacy copy and the origin's copy of one
   /// child are the same child however their bodies differ. The receiver's rule reads the same structure in SQL
-  /// (<c>_wh_origin_child_twin_held</c>, migration 1550), within one stream.
+  /// (<c>_wh_origin_child_twin_held</c>, migration 1552), within one stream.
   /// </summary>
   /// <param name="eventId">One event's id.</param>
   /// <param name="eventType">Its stored type name.</param>

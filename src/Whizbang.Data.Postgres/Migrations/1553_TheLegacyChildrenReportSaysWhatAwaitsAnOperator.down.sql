@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 1551_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.sql (#3244): restores 1400's
+-- Down migration for 1553_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.sql (#3244): restores 1400's
 -- wh_legacy_composite_children verbatim (four states, every held legacy-time event read, no next_ask_at).
 -- Objects: wh_legacy_composite_children
 

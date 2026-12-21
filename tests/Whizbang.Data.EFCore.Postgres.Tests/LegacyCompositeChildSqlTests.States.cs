@@ -16,7 +16,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// change them), says when a waiting group is asked again, and counts only what the epoch fold counts, so neither an audit
 /// event nor any other event integrity never compares is reported, or fills the read's bound.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1551_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1553_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.sql</code-under-test>
 public partial class LegacyCompositeChildSqlTests {
   private const string AUDIT_TYPE = "Whizbang.Core.SystemEvents.EventAudited, Whizbang.Core";
 

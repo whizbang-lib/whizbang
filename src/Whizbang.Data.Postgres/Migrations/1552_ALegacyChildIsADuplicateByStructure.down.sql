@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 1550_ALegacyChildIsADuplicateByStructure.sql (#3242): restores 1400's _wh_origin_copy_held verbatim,
+-- Down migration for 1552_ALegacyChildIsADuplicateByStructure.sql (#3242): restores 1400's _wh_origin_copy_held verbatim,
 -- drops the two triggers, _wh_composite_children_due, _wh_composite_children_settled and _wh_origin_child_twin_held, and
 -- removes the backfill's marker. Exclusions the rule made by structure stay, reversible through the exclusion path; the rows
 -- the backfill made due are asked as they come due.
