@@ -1030,7 +1030,8 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       bool withoutRegistry = false,
       bool withoutEventStore = false,
       IConsumerRegistry? consumerRegistry = null,
-      IPerspectiveFanOutRegistry? fanOutRegistry = null) {
+      IPerspectiveFanOutRegistry? fanOutRegistry = null,
+      PerspectiveRewindOptions? rewindOptions = null) {
     var instanceProvider = new FakeInstanceProvider();
     var harness = new PerspectiveWorkerTestHarness();
 
@@ -1095,7 +1096,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
       workChannelWriter: new WorkChannelWriter(),
-      rewindOptions: Options.Create(new PerspectiveRewindOptions()),
+      rewindOptions: Options.Create(rewindOptions ?? new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
       failureChannel: failureChannelOverride ?? harness.FailureCapture,
@@ -1447,6 +1448,33 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public Task<PerspectiveCursorCompletion> RewindAndRunAsync(Guid streamId, string perspectiveName, Guid triggeringEventId, long? triggeringCommitSequence, CancellationToken cancellationToken = default) {
       RewindCalls.Enqueue((triggeringEventId, triggeringCommitSequence));
       ObservedFences.Enqueue(PerspectiveCursorFences.Current);
+      _rewindsStarted.GetOrAdd(triggeringEventId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+      if (BlockRewindsOf.Contains(triggeringEventId) && RewindGate is { } gate) {
+        return _afterGateAsync(gate, streamId, perspectiveName, triggeringEventId);
+      }
+      return _rewindResult(streamId, perspectiveName, triggeringEventId);
+    }
+
+    /// <summary>#3256: the rewinds of these triggers wait for <see cref="RewindGate"/>, as a long replay does.</summary>
+    public HashSet<Guid> BlockRewindsOf { get; init; } = [];
+
+    /// <summary>#3256: what a blocked rewind waits for; set it to release every blocked rewind.</summary>
+    public Task? RewindGate { get; init; }
+
+    private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _rewindsStarted = new();
+
+    /// <summary>#3256: completes once a rewind from <paramref name="trigger"/> has started.</summary>
+    public Task RewindStartedFor(Guid trigger) {
+      var started = _rewindsStarted.GetOrAdd(trigger, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+      return started.Task;
+    }
+
+    private async Task<PerspectiveCursorCompletion> _afterGateAsync(Task gate, Guid streamId, string perspectiveName, Guid trigger) {
+      await gate;
+      return await _rewindResult(streamId, perspectiveName, trigger);
+    }
+
+    private Task<PerspectiveCursorCompletion> _rewindResult(Guid streamId, string perspectiveName, Guid triggeringEventId) {
       if (RewindCursorMoves) {
         return Task.FromException<PerspectiveCursorCompletion>(new PerspectiveCursorMovedException(streamId, perspectiveName));
       }
