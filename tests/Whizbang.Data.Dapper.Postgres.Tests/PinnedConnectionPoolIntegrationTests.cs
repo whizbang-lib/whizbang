@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Data;
+using System.Diagnostics.Metrics;
 using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -65,28 +66,74 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
   [Test]
   [Timeout(15_000)]
   public async Task RealPool_Size1_SecondBorrowBlocksUntilFirstDisposesAsync(CancellationToken ct) {
+    // Observed through Npgsql's own count of requests waiting on this pool, not a timer: the second borrow is seen
+    // waiting for a connection while the first holds the only one, and is then served that same connection.
+    var marker = "pinned-" + Guid.NewGuid().ToString("N");
     var opts = _options(size: 1);
-    opts.BorrowTimeoutMilliseconds = 8_000;
+    opts.ConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = marker }.ConnectionString;
+    opts.BorrowTimeoutMilliseconds = 0;
     await using var pool = new PinnedConnectionPool(opts, _registry(typeof(PinnedWorker)));
 
     var first = await pool.TryPinForAsync(typeof(PinnedWorker), ct);
+    var firstProcess = ((NpgsqlConnection)first.Connection!).ProcessID;
+    using var pending = new PendingRequests(marker);
+    var second = pool.TryPinForAsync(typeof(PinnedWorker), ct).AsTask();
 
-    var secondTask = pool.TryPinForAsync(typeof(PinnedWorker), ct).AsTask();
+    while (!pending.Waiting.IsCompleted && !second.IsCompleted) {
+      // A pool that reports its waiters only when asked is asked again; the loop ends on a state, never on time.
+      pending.Poll();
+      await Task.WhenAny(pending.Waiting, second, Task.Delay(10, ct));
+    }
+    await Assert.That(second.IsCompleted).IsFalse()
+      .Because("Size=1 means the second borrow MUST wait while the first is held, proving serialization.");
+    await Assert.That(pending.Waiting.IsCompleted).IsTrue();
 
-    // Second borrow is in flight, waiting on the first to release.
-    var raced = await Task.WhenAny(secondTask, Task.Delay(500, ct));
-    await Assert.That(ReferenceEquals(raced, secondTask)).IsFalse()
-      .Because("Size=1 means the second borrow MUST block while the first is held — proving serialization.");
-
-    // Release the first borrow.
     await first.DisposeAsync();
 
-    var second = await secondTask;
-    try {
-      await Assert.That(second.Connection).IsNotNull()
-        .Because("After the first borrow releases, the second MUST acquire a healthy conn.");
-    } finally {
-      await second.DisposeAsync();
+    await using var borrowed = await second;
+    await Assert.That(((NpgsqlConnection)borrowed.Connection!).ProcessID).IsEqualTo(firstProcess)
+      .Because("After the first borrow releases, the waiting borrow MUST be served the connection it returned.");
+  }
+
+  /// <summary>Npgsql's own count of requests waiting for a connection of the pool whose name carries a marker.</summary>
+  private sealed class PendingRequests : IDisposable {
+    private const string INSTRUMENT = "db.client.connection.npgsql.pending_requests";
+    private const string POOL_NAME = "db.client.connection.pool.name";
+    private readonly MeterListener _listener = new();
+    private readonly TaskCompletionSource _waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly string _marker;
+    private long _pending;
+
+    public PendingRequests(string marker) {
+      _marker = marker;
+      _listener.InstrumentPublished = (instrument, listener) => {
+        if (instrument.Meter.Name == "Npgsql" && instrument.Name == INSTRUMENT) {
+          listener.EnableMeasurementEvents(instrument);
+        }
+      };
+      _listener.SetMeasurementEventCallback<int>((instrument, value, tags, _) => _record(instrument, value, tags));
+      _listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) => _record(instrument, value, tags));
+      _listener.Start();
+    }
+
+    /// <summary>Completes once a request is waiting on the pool.</summary>
+    public Task Waiting => _waiting.Task;
+
+    /// <summary>Asks an observable instrument for its current value; a counter Npgsql updates itself needs no asking.</summary>
+    public void Poll() => _listener.RecordObservableInstruments();
+
+    public void Dispose() => _listener.Dispose();
+
+    private void _record(Instrument instrument, long value, ReadOnlySpan<KeyValuePair<string, object?>> tags) {
+      foreach (var tag in tags) {
+        if (tag.Key == POOL_NAME && tag.Value is string name && name.Contains(_marker, StringComparison.Ordinal)) {
+          // An observable instrument reports the count itself, a counter its changes.
+          var pending = instrument.IsObservable ? value : Interlocked.Add(ref _pending, value);
+          if (pending > 0) {
+            _waiting.TrySetResult();
+          }
+        }
+      }
     }
   }
 
