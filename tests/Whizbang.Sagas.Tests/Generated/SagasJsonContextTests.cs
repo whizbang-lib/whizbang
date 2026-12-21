@@ -327,6 +327,24 @@ public class SagasJsonContextTests {
   }
 
   /// <summary>
+  /// <c>Initialize()</c>, the name earlier releases exposed, still puts the registration in place and, like
+  /// <c>Register()</c>, adds nothing when called again (#3248).
+  /// </summary>
+  [Test]
+  public async Task Initialize_TheEarlierName_LeavesTheRegistrationInPlace_AndAddsNothingWhenRepeatedAsync() {
+    Whizbang.Sagas.Generated.SagasJsonContextInitializer.Initialize();
+    var registered = JsonContextRegistry.RegisteredCount;
+
+    Whizbang.Sagas.Generated.SagasJsonContextInitializer.Initialize();
+
+    await Assert.That(JsonContextRegistry.RegisteredCount).IsEqualTo(registered)
+      .Because("a repeated call registers nothing twice");
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    await Assert.That(options.GetTypeInfo(typeof(SagaClosedEvent))).IsNotNull()
+      .Because("after Initialize() the Sagas messages resolve through the combined options");
+  }
+
+  /// <summary>
   /// Every message the Sagas assembly declares resolves on receive, found by scanning the assembly rather than by reading
   /// a list (#3248): a message added to Sagas is registered by the build, so this fails only if the build stops
   /// registering one.

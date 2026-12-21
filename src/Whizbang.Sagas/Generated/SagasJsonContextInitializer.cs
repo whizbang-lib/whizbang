@@ -27,6 +27,7 @@ namespace Whizbang.Sagas.Generated;
 /// </remarks>
 /// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>
 /// <tests>tests/Whizbang.Sagas.Tests/Generated/SagasJsonContextTests.cs:SagasAssembly_DeclaresTurnkeyRegistrar_AndRegisterIsIdempotentAsync</tests>
+/// <tests>tests/Whizbang.Sagas.Tests/Generated/SagasJsonContextTests.cs:Initialize_TheEarlierName_LeavesTheRegistrationInPlace_AndAddsNothingWhenRepeatedAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/Generated/SagasMessageTypeCatalogTests.cs</tests>
 public static class SagasJsonContextInitializer {
   /// <summary>
