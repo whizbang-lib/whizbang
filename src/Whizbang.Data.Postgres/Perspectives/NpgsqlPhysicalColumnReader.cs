@@ -26,8 +26,16 @@ namespace Whizbang.Data.Postgres.Perspectives;
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSplitPhysicalFieldReloadTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/BlueGreenRebuildIntegrationTests.cs</tests>
 public sealed class NpgsqlPhysicalColumnReader(
-    NpgsqlDataReader reader, IReadOnlyList<SplitPhysicalColumn> columns, JsonSerializerOptions jsonOptions, int firstOrdinal = 1)
+    NpgsqlDataReader reader, IReadOnlyList<SplitPhysicalColumn> columns, JsonSerializerOptions jsonOptions, int firstOrdinal)
     : IPhysicalColumnReader {
+
+  /// <summary>Reads the promoted columns from column 1, after the row's document in column 0, as the stores read them.</summary>
+  /// <param name="reader">The reader positioned on the row.</param>
+  /// <param name="columns">The promoted columns, in the order they were selected.</param>
+  /// <param name="jsonOptions">The options a <c>jsonb</c> column was written with.</param>
+  public NpgsqlPhysicalColumnReader(
+      NpgsqlDataReader reader, IReadOnlyList<SplitPhysicalColumn> columns, JsonSerializerOptions jsonOptions)
+      : this(reader, columns, jsonOptions, firstOrdinal: 1) { }
 
   /// <inheritdoc/>
   public T Read<T>(string column) {
