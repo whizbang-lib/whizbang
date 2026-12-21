@@ -75,6 +75,8 @@ public class FrameworkPackageGeneratorsTests {
     new framework_package::Whizbang.Generators.WhizbangIdGenerator(),
   ];
 
+  private static readonly string[] _expectedAnalyzers = ["PinnedTypeRenameAnalyzer"];
+
   /// <summary>The framework-package build carries the message generators and nothing that composes a host.</summary>
   [Test]
   public async Task TheFrameworkPackageBuild_CarriesOnlyTheMessageGeneratorsAsync() {
@@ -87,6 +89,13 @@ public class FrameworkPackageGeneratorsTests {
     await Assert.That(generators).IsEquivalentTo(_expectedGenerators)
       .Because("a framework package is not a service: a dispatcher, receptor, service or service-assembly registration " +
                "from it would change how every host that loads it is composed");
+    var analyzers = typeof(framework_package::Whizbang.Generators.MessageJsonContextGenerator).Assembly.GetTypes()
+      .Where(t => t.GetCustomAttribute<Microsoft.CodeAnalysis.Diagnostics.DiagnosticAnalyzerAttribute>() is not null)
+      .Select(t => t.Name)
+      .OrderBy(n => n, StringComparer.Ordinal)
+      .ToList();
+    await Assert.That(analyzers).IsEquivalentTo(_expectedAnalyzers)
+      .Because("the rename governance the consumer build applies to pinned types applies to a package's too");
     await Assert.That(typeof(framework_package::Whizbang.Generators.MessageJsonContextGenerator).Assembly)
       .IsNotEqualTo(typeof(MessageJsonContextGenerator).Assembly)
       .Because("the control: the alias reaches the framework-package build, not the consumer one");
@@ -179,5 +188,35 @@ public class FrameworkPackageGeneratorsTests {
     await Assert.That(GeneratorTestHelper.GetRequiredGeneratedSource(result, "MessageTypeCatalog.g.cs"))
       .Contains("typeof(global::Acme.Framework.FrameworkEventBase)")
       .Because("the host's catalog still knows the base");
+  }
+
+  /// <summary>
+  /// A pinned type of the package renamed without recording its former name in the package's ledger is refused by the
+  /// framework-package build (WHIZ120), as a consumer's is: unrecorded, messages and rows stored under the old name would
+  /// stop resolving.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task APinnedTypeRenamedWithoutItsFormerName_IsRefusedByTheFrameworkPackageBuildAsync() {
+    // The ledger records the pinned type under the name it had before; the source now names it RunStalledEvent.
+    const string staleLedger = """
+      { "version": 1, "types": [
+        { "pinnedId": "aaaaaaaa-1111-4222-8333-444444444444",
+          "clrTypeName": "Acme.Framework.RunAbandonedEvent",
+          "kind": "event",
+          "assembly": "Acme.Framework",
+          "formerNames": [] }
+      ] }
+      """;
+
+    var renamed = await AnalyzerTestHelper.GetDiagnosticsAsync<framework_package::Whizbang.Generators.Analyzers.PinnedTypeRenameAnalyzer>(
+      PACKAGE_SOURCE, [(LEDGER_PATH, staleLedger)]);
+    var recorded = await AnalyzerTestHelper.GetDiagnosticsAsync<framework_package::Whizbang.Generators.Analyzers.PinnedTypeRenameAnalyzer>(
+      PACKAGE_SOURCE, [(LEDGER_PATH, LEDGER)]);
+
+    await Assert.That(renamed.Where(d => d.Id == "WHIZ120" && d.Severity == DiagnosticSeverity.Error)).Count().IsEqualTo(1)
+      .Because("the rename is not recorded, so the build fails until the former name is");
+    await Assert.That(recorded.Where(d => d.Id == "WHIZ120")).IsEmpty()
+      .Because("the control: the package's ledger, which records the rename, passes");
   }
 }
