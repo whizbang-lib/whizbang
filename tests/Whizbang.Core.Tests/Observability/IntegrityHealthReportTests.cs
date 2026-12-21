@@ -167,6 +167,9 @@ public class IntegrityHealthReportTests {
 
     await Assert.That((pair.UnplacedHeldEvents, pair.AwaitingOperator)).IsEqualTo(((long?)null, (long?)null))
       .Because("a reading that was not taken read nothing");
+
+    integrity.UpdateIntegrityHealth(null);
+    await Assert.That(integrity.HealthReport().Reported).IsFalse().Because("a withdrawn reading reports nothing and publishes nothing");
   }
 
   [Test]
