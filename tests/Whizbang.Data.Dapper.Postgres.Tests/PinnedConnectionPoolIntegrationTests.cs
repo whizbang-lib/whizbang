@@ -82,7 +82,7 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
     while (!pending.Waiting.IsCompleted && !second.IsCompleted) {
       // A pool that reports its waiters only when asked is asked again; the loop ends on a state, never on time.
       pending.Poll();
-      await Task.WhenAny(pending.Waiting, second, Task.Delay(10, ct));
+      await Task.WhenAny(pending.Waiting, second, Task.Delay(10, ct)); // review-checks:allow paces reads of an observable instrument (it answers only when asked); the loop ends on the pool's state, never on time
     }
     await Assert.That(second.IsCompleted).IsFalse()
       .Because("Size=1 means the second borrow MUST wait while the first is held, proving serialization.");

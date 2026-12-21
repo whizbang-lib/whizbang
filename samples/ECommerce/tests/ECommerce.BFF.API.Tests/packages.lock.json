@@ -1702,6 +1702,7 @@
           "SoftwareExtravaganza.Whizbang.Hosting.Azure.ServiceBus": "[0.100.0-local.111, )",
           "SoftwareExtravaganza.Whizbang.Hosting.RabbitMQ": "[0.100.0-local.111, )",
           "SoftwareExtravaganza.Whizbang.Transports.AzureServiceBus": "[0.100.0-local.111, )",
+          "SoftwareExtravaganza.Whizbang.Transports.HotChocolate": "[0.100.0-local.111, )",
           "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )"
         }
       },
@@ -1807,6 +1808,21 @@
         "dependencies": {
           "Azure.Messaging.ServiceBus": "[7.21.0, )",
           "Microsoft.Extensions.Diagnostics.HealthChecks": "[11.0.0, )",
+          "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )"
+        }
+      },
+      "SoftwareExtravaganza.Whizbang.Transports.HotChocolate": {
+        "type": "Project",
+        "dependencies": {
+          "HotChocolate": "[16.8.2, )",
+          "HotChocolate.Data": "[16.8.2, )",
+          "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )",
+          "SoftwareExtravaganza.Whizbang.Transports.Mutations": "[0.100.0-local.111, )"
+        }
+      },
+      "SoftwareExtravaganza.Whizbang.Transports.Mutations": {
+        "type": "Project",
+        "dependencies": {
           "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )"
         }
       },
