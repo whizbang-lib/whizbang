@@ -29,6 +29,9 @@ public class PerspectiveQueryMemberGeneratorTests {
 
     public enum Kind { Alpha, Beta }
 
+    [Flags]
+    public enum Access { None = 0, Read = 1 }
+
     [JsonConverter(typeof(JsonStringEnumConverter<Mood>))]
     public enum Mood { Calm, Loud }
 
@@ -135,6 +138,14 @@ public class PerspectiveQueryMemberGeneratorTests {
 
       [JsonConverter(typeof(KindConverter))]
       public Kind ConvertedKind { get; init; }
+
+      // Attributes other than a converter, on the member and on the enumeration: stored as its number.
+      [JsonPropertyName("acc")]
+      public Access Access { get; init; }
+
+      // A converter attribute naming no converter type (an array): stored as its number.
+      [JsonConverter(typeof(int[]))]
+      public Kind OddKind { get; init; }
 
       public byte[] Blob { get; init; } = [];
       public dynamic? Anything { get; init; }
@@ -334,6 +345,14 @@ public class PerspectiveQueryMemberGeneratorTests {
     var generated = _generate(EXPOSED);
 
     await Assert.That(generated).Contains(MEMBER + "\"ConvertedKind\", \"ConvertedKind\", typeof(global::TestApp.Kind), " + SHAPE + "Scalar),");
+  }
+
+  [Test]
+  public async Task AnEnumWithoutAStringConverter_IsStoredAsItsNumber_WhateverOtherAttributesItCarriesAsync() {
+    var generated = _generate(EXPOSED);
+
+    await Assert.That(generated).Contains(MEMBER + "\"Access\", \"acc\", typeof(global::TestApp.Access), " + SHAPE + "Scalar),");
+    await Assert.That(generated).Contains(MEMBER + "\"OddKind\", \"OddKind\", typeof(global::TestApp.Kind), " + SHAPE + "Scalar),");
   }
 
   [Test]

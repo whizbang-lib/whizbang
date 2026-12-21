@@ -290,4 +290,16 @@ public class GraphQLLensCustomQueryGeneratorTests {
 
     await Assert.That(diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error && d.Id.StartsWith("WHIZ", StringComparison.Ordinal))).IsEmpty();
   }
+
+  [Test]
+  public async Task TheParser_NeverBuildsAPropertyWithNeitherABodyNorAccessorsAsync() {
+    // The invariant the lens implementation discovery's getter lookup is excluded from coverage on: a property's
+    // accessor list is null only when it has an expression body.
+    var parsed = await Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("class C { public int Query } class D { public int Query { } }").GetRootAsync();
+
+    await Assert.That(parsed.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>()).IsNotEmpty();
+    await Assert.That(parsed.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>()
+      .All(p => p.AccessorList is not null || p.ExpressionBody is not null)).IsTrue()
+      .Because("a declaration with neither is read as a field, so the generator never meets one");
+  }
 }

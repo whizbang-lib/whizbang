@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Whizbang.Generators.Shared.Utilities;
@@ -80,12 +81,23 @@ internal static class GraphQLLensImplementationDiscovery {
     if (declaration.ExpressionBody is { } body) {
       return body.Expression;
     }
-    var getter = declaration.AccessorList?.Accessors.FirstOrDefault(a => a.Keyword.Text == "get");
+    var getter = _getter(declaration);
     if (getter?.ExpressionBody is { } expression) {
       return expression.Expression;
     }
     return getter?.Body?.Statements is [ReturnStatementSyntax { Expression: { } returned }] ? returned : null;
   }
+
+  // The property's get accessor, wherever it is declared among its accessors.
+  //
+  // Excluded from coverage for one outcome no compilation reaches: the accessor list is null only for a declaration with
+  // neither an expression body nor accessors, and the parser reads such a declaration as a field, never a property
+  // (GraphQLLensCustomQueryGeneratorTests pins that). _returned asks for the getter only after finding no expression
+  // body, so the list it reads is never null; the check stays for a syntax tree built by hand. The lookup's own outcomes
+  // (a getter declared first or after another accessor, and no getter at all) are asserted through the generator.
+  [ExcludeFromCodeCoverage]
+  private static AccessorDeclarationSyntax? _getter(PropertyDeclarationSyntax declaration) =>
+    declaration.AccessorList?.Accessors.FirstOrDefault(a => a.Keyword.Text == "get");
 
   // Whether the type holds a lens query of the model under this name: a field, a property or a primary constructor
   // parameter.
