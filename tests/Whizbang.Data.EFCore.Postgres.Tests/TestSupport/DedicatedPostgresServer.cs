@@ -1,0 +1,147 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using Npgsql;
+using Whizbang.Testing.Containers;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
+
+/// <summary>
+/// A PostgreSQL server in a container of its own, for a test that must not share a server with the rest of the suite:
+/// one that restarts the server, or one whose result depends on what every other session on the server is doing.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The container listens on a fixed host port, so a restart keeps its address. Readiness is read from the server's own
+/// log ("ready to accept connections"), streamed as it is written, so neither starting nor restarting waits on a guess.
+/// </para>
+/// <para>
+/// The shared container (<see cref="SharedPostgresContainer"/>) is one server for every test process on a machine,
+/// and some of its state is the whole server's: a restart takes it from everyone, and the cleanup horizon is held by
+/// the oldest transaction in any of its databases (#3257, see <see cref="CleanupHorizonServer"/>). A test that touches
+/// such state gets a server here instead.
+/// </para>
+/// </remarks>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Chaos/RoleAssignmentDatabaseRestartChaosTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TestIsolation/CleanupHorizonServerTests.cs</tests>
+internal sealed class DedicatedPostgresServer : IAsyncDisposable {
+  private static readonly string _image = CiImages.Resolve(CiImages.PGVECTOR);
+  private const string USER = "whizbang_user";
+  private const string DATABASE = "whizbang_dedicated";
+  private const string READY = "database system is ready to accept connections";
+  private readonly string _name = $"whizbang-dedicated-{Guid.NewGuid():N}";
+  private readonly string _password = Guid.NewGuid().ToString("N");
+  private int _port;
+
+  /// <summary>The connection string to the server's own database, as its superuser.</summary>
+  public string ConnectionString => new NpgsqlConnectionStringBuilder {
+    Host = "127.0.0.1",
+    Port = _port,
+    Username = USER,
+    Password = _password,
+    Database = DATABASE,
+    Timezone = "UTC",
+    IncludeErrorDetail = true,
+  }.ConnectionString;
+
+  /// <summary>Starts a server and returns once it accepts connections.</summary>
+  /// <param name="ct">Cancellation token.</param>
+  /// <param name="settings">
+  /// Server settings as <c>name=value</c>, each passed to the server as <c>-c name=value</c> when it starts.
+  /// </param>
+  /// <returns>The running server, which the caller disposes.</returns>
+  public static async Task<DedicatedPostgresServer> StartAsync(CancellationToken ct, params string[] settings) {
+    var server = new DedicatedPostgresServer();
+    using (var probe = new TcpListener(IPAddress.Loopback, 0)) {
+      probe.Start();
+      server._port = ((IPEndPoint)probe.LocalEndpoint).Port;
+    }
+    string[] run = ["run", "--detach", "--name", server._name,
+      "-e", $"POSTGRES_USER={USER}", "-e", $"POSTGRES_PASSWORD={server._password}", "-e", $"POSTGRES_DB={DATABASE}",
+      "--publish", $"127.0.0.1:{server._port}:5432", _image];
+    _ = await _dockerAsync(ct, [.. run, .. settings.SelectMany(static s => new[] { "-c", s })]);
+    try {
+      // The image's first start initializes the data directory on a temporary, socket-only server and then starts
+      // the real one: ready is the first "ready" line after the init completes.
+      await server._waitForLogAsync(null, "PostgreSQL init process complete", ct);
+    } catch {
+      // A server that never came up is still a container; it goes with the failure.
+      await server.DisposeAsync();
+      throw;
+    }
+    return server;
+  }
+
+  /// <summary>Restarts the server and returns once it accepts connections again, on the same address.</summary>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>A task that completes when the server is back.</returns>
+  public async Task RestartAsync(CancellationToken ct) {
+    _ = await _dockerAsync(ct, "restart", "--time", "5", _name);
+    var started = (await _dockerAsync(ct, "inspect", "--format", "{{.State.StartedAt}}", _name)).Trim();
+    await _waitForLogAsync(started, null, ct);
+  }
+
+  private async Task _waitForLogAsync(string? since, string? after, CancellationToken ct) {
+    var args = since is null ? new[] { "logs", "--follow", _name } : ["logs", "--follow", "--since", since, _name];
+    using var logs = Process.Start(_startInfo(args)) ?? throw new InvalidOperationException("docker logs did not start");
+    var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var seenAfter = after is null;
+    void read(string? line) {
+      if (line is null) {
+        return;
+      }
+      lock (ready) {
+        if (!seenAfter && line.Contains(after!, StringComparison.Ordinal)) {
+          seenAfter = true;
+        } else if (seenAfter && line.Contains(READY, StringComparison.Ordinal)) {
+          ready.TrySetResult();
+        }
+      }
+    }
+    logs.OutputDataReceived += (_, e) => read(e.Data);
+    logs.ErrorDataReceived += (_, e) => read(e.Data);
+    logs.BeginOutputReadLine();
+    logs.BeginErrorReadLine();
+    try {
+      await ready.Task.WaitAsync(ct);
+    } finally {
+      logs.Kill();
+    }
+  }
+
+  private static ProcessStartInfo _startInfo(IEnumerable<string> args) {
+    var info = new ProcessStartInfo {
+      FileName = DockerExecutable.PathOrThrow,
+      RedirectStandardOutput = true,
+      RedirectStandardError = true,
+      UseShellExecute = false,
+      CreateNoWindow = true,
+    };
+    foreach (var arg in args) {
+      info.ArgumentList.Add(arg);
+    }
+    return info;
+  }
+
+  private static async Task<string> _dockerAsync(CancellationToken ct, params string[] args) {
+    using var process = Process.Start(_startInfo(args)) ?? throw new InvalidOperationException("docker did not start");
+    var output = await process.StandardOutput.ReadToEndAsync(ct);
+    var error = await process.StandardError.ReadToEndAsync(ct);
+    await process.WaitForExitAsync(ct);
+    return process.ExitCode == 0 ? output : throw new InvalidOperationException($"docker {string.Join(' ', args)} failed: {error}");
+  }
+
+  /// <summary>Removes the container, whatever state it is in.</summary>
+  /// <returns>A task that completes when the container is gone.</returns>
+  public async ValueTask DisposeAsync() {
+    NpgsqlConnection.ClearAllPools();
+    try {
+      _ = await _dockerAsync(CancellationToken.None, "rm", "--force", _name);
+    } catch (InvalidOperationException) {
+      // already gone
+    }
+  }
+}

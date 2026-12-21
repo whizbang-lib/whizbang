@@ -49,6 +49,12 @@ public abstract class EFCoreTestBase {
   private string? _testDatabaseName;
   private NpgsqlDataSource? _dataSource;
 
+  /// <summary>
+  /// Whether this class's tests get their database on the server whose cleanup horizon only such tests move, rather
+  /// than on the shared container (#3257).
+  /// </summary>
+  protected internal virtual bool UsesTheCleanupHorizonServer => false;
+
   protected string ConnectionString { get; private set; } = null!;
   protected DbContextOptions<WorkCoordinationDbContext> DbContextOptions { get; private set; } = null!;
 

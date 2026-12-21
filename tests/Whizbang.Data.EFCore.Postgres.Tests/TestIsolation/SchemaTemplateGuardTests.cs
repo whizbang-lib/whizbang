@@ -40,7 +40,8 @@ public partial class SchemaTemplateGuardTests {
     "Migrations/ManagedObjectsDeclaredTests.cs",
   ];
 
-  [GeneratedRegex(@"\bPerTestDatabaseFactory\.CreateAsync\(")]
+  // Either server: the shared container's, or a server of the fixture's own (#3257).
+  [GeneratedRegex(@"\bPerTestDatabaseFactory\.(CreateAsync|CreateOnServerAsync)\(")]
   private static partial Regex _createsAnEmptyDatabase();
 
   [GeneratedRegex(@"\bnew WorkCoordinationDbContext\(")]
