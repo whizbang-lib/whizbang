@@ -36,9 +36,10 @@ public class StorageChangeWorkerTests {
     public NamedLocks Locks() => new(Store, new LockOptions(), Time, () => Guid.CreateVersion7(), () => null, new NullSink(),
       NullLogger<NamedLocks>.Instance);
 
-    public StorageChangeWorker Worker(IStorageChangeSource source, StorageChangeOptions? options = null, NamedLocks? locks = null) {
+    public StorageChangeWorker Worker(IStorageChangeSource source, StorageChangeOptions? options = null, NamedLocks? locks = null,
+        ILocks? inner = null) {
       options ??= _watching();
-      return new StorageChangeWorker([source], Options.Create(options), Ledger, Publisher, locks ?? Locks(), Time, null);
+      return new StorageChangeWorker([source], Options.Create(options), Ledger, Publisher, inner ?? locks ?? Locks(), Time, null);
     }
   }
 
@@ -251,6 +252,52 @@ public class StorageChangeWorkerTests {
 
     await Assert.That(waiter.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
     await Assert.That(holder.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
+  }
+
+  [Test]
+  public async Task ALockStoreThatCannotBeReached_IsReported_AndTheLockIsAskedForAgainAsync() {
+    var fleet = new Fleet();
+    var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time);
+    var locks = new FailingOnceLocks(fleet.Locks());
+    using var worker = fleet.Worker(source, locks: null, inner: locks);
+    var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+    worker.ReadFailed += (_, ex) => failed.TrySetResult(ex);
+    var started = _signal(h => worker.ReadingStarted += h);
+
+    await worker.StartAsync(CancellationToken.None);
+    var failure = await failed.Task.WaitAsync(_deadline);
+    fleet.Time.Advance(_poll);
+    var reading = await started.Task.WaitAsync(_deadline);
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(failure).IsTypeOf<InvalidOperationException>();
+    await Assert.That(reading).IsEqualTo("mem").Because("the lock is asked for again after the interval, and taken");
+    await Assert.That(locks.Calls).IsEqualTo(2);
+  }
+
+  /// <summary>Named locks whose first session request fails, as when the lock store cannot be reached.</summary>
+  private sealed class FailingOnceLocks(ILocks inner) : ILocks {
+    private int _calls;
+
+    public int Calls => Volatile.Read(ref _calls);
+
+    public Task<ILockSession> AcquireSessionAsync<TLock>(string key, LockAcquireOptions? options = null, CancellationToken cancellationToken = default)
+        where TLock : ISessionLock =>
+      Interlocked.Increment(ref _calls) == 1
+        ? Task.FromException<ILockSession>(new InvalidOperationException("the lock store cannot be reached"))
+        : inner.AcquireSessionAsync<TLock>(key, options, cancellationToken);
+
+    public Task<LockGrant> AcquireAsync<TLock>(string key, Guid operationId, LockAcquireOptions? options = null, CancellationToken cancellationToken = default)
+        where TLock : IOperationLock => throw new NotSupportedException();
+    public Task<IReadOnlyList<LockGrant>> AcquireAsync(IReadOnlyList<LockUse> uses, Guid operationId, LockAcquireOptions? options = null,
+        CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<IReadOnlyList<LockVacancy>> ReleaseAsync<TLock>(Guid operationId, CancellationToken cancellationToken = default) where TLock : IOperationLock =>
+      throw new NotSupportedException();
+    public Task<IReadOnlyList<LockVacancy>> ReleaseOperationAsync(Guid operationId, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+    public Task<bool> IsHeldAsync(long token, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<IReadOnlyList<LockRefusedWait>> CancelWaitAsync(Guid operationId, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
   }
 
   [Test]

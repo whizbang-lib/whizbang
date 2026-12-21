@@ -55,6 +55,8 @@ public class InMemoryStorageChangeSourceTests {
       .WithMessageMatching("*ObjectCreated*");
     await Assert.That(() => source.Append(created)).Throws<InvalidOperationException>();
     await Assert.That(() => source.Append(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => new InMemoryStorageChangeSource().Record(StorageChangeKind.ObjectRenamed, "c", "b"))
+      .Throws<ArgumentException>().WithMessageMatching("*path the object had before*");
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.ObjectCreated)).IsEqualTo(
       "The in-memory source 'in-memory' was created without ObjectCreated; pass them in its capabilities.");
   }

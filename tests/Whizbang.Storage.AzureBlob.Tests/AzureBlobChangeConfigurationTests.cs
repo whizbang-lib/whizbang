@@ -174,6 +174,20 @@ public class AzureBlobChangeConfigurationTests {
       .WithMessageMatching("*storage change source*none is registered*");
   }
 
+  [Test]
+  public async Task TheFeature_MayNameItsOwnServiceUri_OverTheSharedAccountAsync() {
+    await using var provider = _provider(_config(
+      ("Whizbang:Storage:AzureBlob:ConnectionString", EMULATOR),
+      ("Whizbang:Storage:AzureBlob:Changes:Source", "ChangeFeed"),
+      ("Whizbang:Storage:AzureBlob:Changes:ServiceUri", "https://changes1.blob.core.windows.net")),
+      services => services.AddSingleton<Azure.Core.TokenCredential>(new FixedTokenCredential()));
+
+    var source = StorageChangeSourceSelection.Resolve(provider).Single();
+
+    await Assert.That(source.Account).IsEqualTo("changes1").Because("the section's own endpoint wins over the shared connection string");
+    await Assert.That(provider.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value.Changes!.ConnectionString).IsNull();
+  }
+
   private sealed class FixedTokenCredential : Azure.Core.TokenCredential {
     public override Azure.Core.AccessToken GetToken(Azure.Core.TokenRequestContext requestContext, CancellationToken cancellationToken) =>
       new("token", DateTimeOffset.MaxValue);

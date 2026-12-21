@@ -126,6 +126,38 @@ public class AzureBlobChangeFeedSourceTests {
   }
 
   [Test]
+  public async Task ACreateThatNamesNoPreviousVersion_IsANewBlobAsync() {
+    var record = AzureChangeFixtures.ChangeFeedRecords()[0];
+    var data = record.EventData;
+    var bare = Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedModelFactory.BlobChangeFeedEvent(
+      record.Topic, record.Subject, record.EventType, record.EventTime, record.Id,
+      Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedModelFactory.BlobChangeFeedEventData(
+        "PutBlob", data.ClientRequestId, data.RequestId, data.ETag, data.ContentType, data.ContentLength, data.BlobType, data.BlobVersion,
+        data.ContainerVersion, data.BlobAccessTier, 0, null, null, null, false, data.Sequencer, null, null, null, null, null),
+      5, "1");
+
+    await Assert.That(AzureBlobChangeFeedMapping.ToChange(bare, ACCOUNT, blobVersioning: true)!.Kind).IsEqualTo(StorageChangeKind.ObjectCreated)
+      .Because("a record with no previous information replaced no version");
+  }
+
+  [Test]
+  public async Task APageWithNoContinuationToken_KeepsThePositionItWasReadAtAsync() {
+    var record = AzureChangeFixtures.ChangeFeedRecords()[^1];
+    var source = _source(new UntokenedFeed(record));
+
+    var batch = await source.ReadAsync("4", 10, default);
+
+    await Assert.That(batch.Changes.Single().Kind).IsEqualTo(StorageChangeKind.ObjectDeleted);
+    await Assert.That(batch.Cursor).IsEqualTo("4");
+  }
+
+  private sealed class UntokenedFeed(Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent record) : Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedClient {
+    public override Azure.AsyncPageable<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent> GetChangesAsync(string continuationToken) =>
+      Azure.AsyncPageable<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent>.FromPages(
+        [Azure.Page<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent>.FromValues([record], null, new NoResponse())]);
+  }
+
+  [Test]
   public async Task DescribeFix_SaysHowToGetEachMissingCapabilityAsync() {
     var source = _source(new RecordedChangeFeedClient([]));
 
