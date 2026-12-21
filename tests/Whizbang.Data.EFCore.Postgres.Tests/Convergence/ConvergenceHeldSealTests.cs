@@ -25,7 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 [Category("Integration")]
 [Category("Shard14")]
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
-public class ConvergenceHeldSealTests : EFCoreTestBase {
+public partial class ConvergenceHeldSealTests : EFCoreTestBase {
   private const long WIDTH = 10;
 
   /// <summary>
