@@ -120,6 +120,43 @@ public class IntegrityHealthLogTests {
     await Assert.That(line).Contains("facts: legacy_child_eligible_duplicates=3").Because("the count is stated with the reason");
   }
 
+  /// <summary>#3245: a held count this instance has not read is stated as not read in the line, never as 0.</summary>
+  [Test]
+  public async Task AHeldCountNotReadYet_IsStatedAsNull_NeverAsZeroAsync() {
+    var integrity = new StreamIntegrityMetrics(new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") { StopReason = IntegritySealStops.SEALED_EPOCH }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("(null) events are held without the origin's position ((null) awaiting an operator; a count not read yet is null, never 0)");
+  }
+
+  /// <summary>#3243: a held-subset search stopped at its work bound is named as such, with the setting that bounds it.</summary>
+  [Test]
+  public async Task AHeldSubsetSearchPastItsBound_IsNamedAsSuch_AndNamesTheSettingAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+        Facts = [new IntegrityHealthFact(IntegrityHealthFacts.HELD_SUBSET_SEARCH_OVER_BOUND, 2, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("stopped at its work bound").And.Contains("HeldSubsetMaxPairs")
+      .And.Contains("(held_subset_search_over_bound)");
+    await Assert.That(line).Contains("facts: held_subset_search_over_bound=2").Because("the epochs stopped are counted with the reason");
+  }
+
   [Test]
   public async Task WithinTheInterval_NothingRepeats_AndAtTheInterval_TheWholeReportIsLoggedAgainAsync() {
     var (log, logger) = _log();

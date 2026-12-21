@@ -58,6 +58,8 @@ public class OriginPositionFillOptionsTests {
       .Because("#3071, #3075: a held subset is searched among at most 24 candidates of a bucket");
     await Assert.That(fill.HeldSubsetMaxCombinations).IsEqualTo(4096)
       .Because("#3071, #3075: a held subset search evaluates at most 4,096 combinations a bucket");
+    await Assert.That(fill.HeldSubsetMaxPairs).IsEqualTo(100_000)
+      .Because("#3243: past those, a search by digest reads at most 100,000 pairs a bucket, about 450 held events, under 0.2 s");
   }
 
   [Test]
@@ -82,6 +84,7 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter"] = "2.00:00:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates"] = "12",
       ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations"] = "500",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs"] = "2000",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -110,6 +113,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.UnannouncedOriginWarnAfter).IsEqualTo(TimeSpan.FromDays(2));
     await Assert.That(fill.HeldSubsetMaxCandidates).IsEqualTo(12);
     await Assert.That(fill.HeldSubsetMaxCombinations).IsEqualTo(500);
+    await Assert.That(fill.HeldSubsetMaxPairs).IsEqualTo(2_000);
   }
 
   [Test]
@@ -120,7 +124,7 @@ public class OriginPositionFillOptionsTests {
         UnknownAnswersBeforeResolution = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
         CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0, CatchUpMaxPendingRewinds = 0,
         PlacedChildReaskMaxRowsRead = 0, UnannouncedOriginWarnAfter = TimeSpan.Zero, HeldSubsetMaxCandidates = 0,
-        HeldSubsetMaxCombinations = 0,
+        HeldSubsetMaxCombinations = 0, HeldSubsetMaxPairs = 0,
       },
     };
 
@@ -142,6 +146,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs");
   }
 
   [Test]
