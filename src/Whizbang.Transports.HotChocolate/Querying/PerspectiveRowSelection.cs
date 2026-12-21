@@ -1,7 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using HotChocolate.Language;
+using HotChocolate.Execution;
 using HotChocolate.Resolvers;
 using Whizbang.Core.Querying;
 
@@ -17,41 +17,27 @@ internal static class PerspectiveRowSelection {
   /// <summary>The row parts the field being resolved selects.</summary>
   /// <param name="context">The resolver context.</param>
   /// <returns>The parts.</returns>
-  public static PerspectiveRowParts Of(IResolverContext context) {
-    var fragments = context.Operation.Document.Definitions.OfType<FragmentDefinitionNode>()
-      .ToDictionary(f => f.Name.Value, StringComparer.Ordinal);
-    var parts = PerspectiveRowParts.None;
-    foreach (var node in context.Selection.SyntaxNodes) {
-      parts |= _parts(node.Node.SelectionSet, fragments, new HashSet<string>(StringComparer.Ordinal));
-    }
-    return parts;
-  }
+  /// <remarks>
+  /// Read from the operation HotChocolate compiled, whose selection sets have every fragment (named or inline, nested
+  /// or not) already resolved into the fields it selects, so no syntax is walked here.
+  /// </remarks>
+  public static PerspectiveRowParts Of(IResolverContext context) => _parts(context.Operation, context.Selection);
 
-  // Every field named anywhere below, so a row part is read when any selection under the field names it: the field's
+  // Every field selected anywhere below, so a row part is read when any selection under the field names it: the field's
   // own rows, a connection's nodes and edges alike.
-  private static PerspectiveRowParts _parts(
-      SelectionSetNode? set, Dictionary<string, FragmentDefinitionNode> fragments, HashSet<string> visited) {
+  private static PerspectiveRowParts _parts(IOperation operation, ISelection selection) {
     var parts = PerspectiveRowParts.None;
-    if (set is null) {
-      return parts;
-    }
-    foreach (var selection in set.Selections) {
-      switch (selection) {
-        case FieldNode field:
-          parts |= field.Name.Value switch {
-            "data" => PerspectiveRowParts.Data,
-            "scope" => PerspectiveRowParts.Scope,
-            "metadata" => PerspectiveRowParts.Metadata,
-            _ => PerspectiveRowParts.None,
-          };
-          parts |= _parts(field.SelectionSet, fragments, visited);
-          break;
-        case InlineFragmentNode inline:
-          parts |= _parts(inline.SelectionSet, fragments, visited);
-          break;
-        case FragmentSpreadNode spread when visited.Add(spread.Name.Value) && fragments.TryGetValue(spread.Name.Value, out var fragment):
-          parts |= _parts(fragment.SelectionSet, fragments, visited);
-          break;
+    foreach (var type in operation.GetPossibleTypes(selection)) {
+      foreach (var child in operation.GetSelectionSet(selection, type).GetSelections()) {
+        parts |= child.Field.Name switch {
+          "data" => PerspectiveRowParts.Data,
+          "scope" => PerspectiveRowParts.Scope,
+          "metadata" => PerspectiveRowParts.Metadata,
+          _ => PerspectiveRowParts.None,
+        };
+        if (!child.IsLeaf) {
+          parts |= _parts(operation, child);
+        }
       }
     }
     return parts;
