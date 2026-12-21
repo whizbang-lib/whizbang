@@ -33,6 +33,14 @@ The Dapper Postgres project follows the same rules since #2725; its schema templ
 8. **A read of a cluster-wide catalog view names the database** (`pg_locks.database`, `pg_stat_activity.datname`,
    `current_database()`): every test database has the same tables, and a sibling's lock or session otherwise answers
    for yours.
+9. **A test that waits for the cleanup horizon runs on the cleanup-horizon server** (#3257). Deleted rows become
+   removable only once no transaction in any database on the server could still see them, so on the shared container
+   that wait is a wait on every other test, and a full run once held it past its minute. `TableBloat` (real bloat, and
+   `WaitUntilTheDeletedRowsAreRemovableAsync`) runs only on `TestSupport/CleanupHorizonServer`: one container per test
+   session, started by the first test that asks, with the run's template copied per test as on the shared container.
+   An `EFCoreTestBase` class opts in with `protected internal override bool UsesTheCleanupHorizonServer => true;`; a
+   fixture of its own uses `CleanupHorizonServer.CreateDatabaseAsync` or `PerTestDatabaseFactory.CreateOnServerAsync`.
+   The wait reads the server's own `whizbang.cleanup_horizon` setting and refuses any other server, naming the switch.
 
 ### How TUnit schedules the three kinds
 
@@ -62,6 +70,7 @@ merge queue on PR #2318). Check what a test really holds with `TestContext.Curre
 | `TestIsolation/ParallelismPolicyGuardTests` | the base class serializes; any test holds the retired key; a `[NotInParallel]` line has no reason (files older than the rule sit on a list that only shrinks); a class that serializes has a member that serializes too (TUnit ignores the member's keys); the assembly limit is missing; the live container's `max_connections` cannot hold the limit |
 | `TestIsolation/SharedRegistryResetIsolationTests` | a test resets a registry, coalescer, hydrator or test seam without running alone |
 | `TestIsolation/ScratchDatabaseLifecycleGuardTests` | a fixture issues its own `CREATE DATABASE` (two deliberate exceptions) |
+| `TestIsolation/CleanupHorizonServerTests` | the horizon wait or real bloat runs on the shared container instead of refusing it; a test that asks for the cleanup-horizon server gets its database anywhere else; the wait there depends on a transaction held on the shared container |
 | `TestIsolation/BackendTerminationScopeTests` | a test ends backends without naming its database |
 | `TestIsolation/SchemaTemplateGuardTests` | the base class migrates for itself or stops copying the template; a fixture creates a database and migrates the framework context in it from scratch without being on the reasoned list (which only shrinks); a base-class test's database lacks the current template's marker |
 | `ParallelismPolicyGuardTests.TheClassesThatRegisterTheirOwnModels_StayParallelAndNeverClearTheRegistryAsync` | a class that registers its own physical-field models clears the registry or serializes again |

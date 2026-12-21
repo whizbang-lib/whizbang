@@ -31,6 +31,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [Category("Shard4")]
 public class QueueIndexReindexSqlTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private const string PKEY = "wh_active_streams_pkey";
   private const long MIB = 1024 * 1024;
   // The lock timeout these tests give the rebuild and the drop: long enough for a lock nothing holds, short for a test.

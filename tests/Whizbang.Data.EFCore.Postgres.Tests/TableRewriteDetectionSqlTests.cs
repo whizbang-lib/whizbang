@@ -19,6 +19,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>operations/infrastructure/storage-maintenance#how-bloat-is-measured</docs>
 [Category("Shard5")]
 public class TableRewriteDetectionSqlTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private const string DEAD_LETTERS = "wh_dead_letters";
   private const int PURGED = 1200;
   private const int KEPT = 20;
