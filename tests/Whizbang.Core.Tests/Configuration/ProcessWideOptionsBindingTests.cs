@@ -524,6 +524,7 @@ public sealed class ProcessWideOptionsBindingTests {
     ["Whizbang:Core:EnableTagProcessing"] = "false",
     ["Whizbang:Core:TagProcessingMode"] = "AsLifecycleStage",
     ["Whizbang:Core:DefaultQueryScope"] = "Global",
+    ["Whizbang:Core:QueryEngine"] = "EFCore",
     ["Whizbang:Core:EmptyStreamIdPolicy"] = "DeadLetter",
     ["Whizbang:Core:MaxMessagePayloadBytes"] = "1024",
     ["Whizbang:Core:MessagePayloadWarningRatio"] = "0.5",
@@ -540,6 +541,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.EnableTagProcessing).IsFalse();
     await Assert.That(options.TagProcessingMode).IsEqualTo(TagProcessingMode.AsLifecycleStage);
     await Assert.That(options.DefaultQueryScope).IsEqualTo(QueryScope.Global);
+    await Assert.That(options.QueryEngine).IsEqualTo(Whizbang.Core.Querying.QueryEngine.EFCore);
     await Assert.That(options.EmptyStreamIdPolicy).IsEqualTo(EmptyStreamIdPolicy.DeadLetter);
     await Assert.That(options.MaxMessagePayloadBytes).IsEqualTo(1024L);
     await Assert.That(options.MessagePayloadWarningRatio).IsEqualTo(0.5);

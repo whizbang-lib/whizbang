@@ -480,6 +480,14 @@ $script:MigrationEditExceptions = @(
     Path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql'
     Reason = 'SQLite assumed unused before this change; owner decision, #3247. The SQLite tables took the wh_ names the other drivers use, in place, with no upgrade migration.'
   }
+  [pscustomobject]@{
+    Path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.postgresql.sql'
+    Reason = 'A starter template, never shipped or applied: the package carries no SQL and no framework code runs it, so no database was created from it. Its tables took the wh_ names in place; owner decision, #3254.'
+  }
+  [pscustomobject]@{
+    Path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlserver.sql'
+    Reason = 'A starter template, never shipped or applied: the package carries no SQL and no framework code runs it, so no database was created from it. Its tables took the wh_ names in place; owner decision, #3254.'
+  }
 )
 
 function Get-MigrationEditException {
