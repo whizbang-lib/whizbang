@@ -89,6 +89,17 @@ public class InMemoryDriverExtensionsTests {
     await Assert.That(exception.Message).Contains("Call .WithEFCore<TDbContext>() before .WithDriver.InMemory");
   }
 
+  [Test]
+  public async Task InMemoryPerspectiveConfiguration_ConfigureRow_RemapsPerspectiveRowWithoutToJsonAsync() {
+    var modelBuilder = new ModelBuilder();
+    Whizbang.Data.EFCore.Postgres.Perspectives.InMemoryPerspectiveConfiguration.ConfigureRow<InMemoryTestModel>(modelBuilder);
+    var entityType = modelBuilder.Model.FindEntityType(typeof(PerspectiveRow<InMemoryTestModel>));
+
+    await Assert.That(entityType).IsNotNull();
+    await Assert.That(entityType!.FindNavigation(nameof(PerspectiveRow<InMemoryTestModel>.Data))).IsNotNull();
+    await Assert.That(entityType.FindNavigation(nameof(PerspectiveRow<InMemoryTestModel>.Metadata))).IsNotNull();
+  }
+
   /// <summary>
   /// Fake implementation of IDriverOptions for testing error handling.
   /// </summary>

@@ -5,7 +5,7 @@ Runnable C# solution matching **Tutorial 03** (`learn/tutorials/03-events-and-pe
 ## Projects
 
 - `Storefront.Api`: ASP.NET Core Minimal API wired strictly in memory (`WithEFCore<StorefrontDbContext>().WithDriver.InMemory`) separating write receptors (`PlaceOrderReceptor`, `ShipOrderReceptor`), pure read projection (`OrderSummaryPerspective` with `[MustExist]`), and query endpoint (`GET /orders/{orderId}` via `ILensQuery<OrderSummaryView>`).
-- `Storefront.Api.Tests`: TUnit test harness verifying pure `Apply` transitions, separate-batch incremental state preservation via `OrderSummaryPerspectiveRunner`, and `ILensQuery<OrderSummaryView>.DefaultScope.GetByIdAsync(...)` queries in memory.
+- `Storefront.Api.Tests`: TUnit test harness verifying pure `Apply` transitions, separate-batch incremental state preservation via `OrderSummaryPerspectiveRunner`, and `ILensQuery<OrderSummaryView>.Scope(QueryScope.Global).GetByIdAsync(...)` queries in memory.
 
 ## Run Tests
 

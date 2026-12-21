@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "types": [
+    {
+      "pinnedId": "e8c4b110-9c2d-4f1a-8e33-4a9b61c2d002",
+      "clrTypeName": "Storefront.Api.Contracts.CartSubmittedEvent",
+      "kind": "event",
+      "assembly": "Storefront.Api",
+      "formerNames": []
+    }
+  ]
+}

@@ -416,6 +416,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddScoped<Messaging.IWorkFlusher>(sp =>
       (Messaging.IWorkFlusher)sp.GetRequiredService<Messaging.IWorkCoordinatorStrategy>());
 
+    services.TryAddSingleton(_ => Serialization.JsonContextRegistry.CreateCombinedOptions());
+
     services.AddSingleton<Messaging.ILifecycleMessageDeserializer>(sp => {
       var jsonOptions = sp.GetService<System.Text.Json.JsonSerializerOptions>();
       return new Messaging.JsonLifecycleMessageDeserializer(jsonOptions, sp.GetService<DataProtection.ProtectedPayloadLeases>());

@@ -1,16 +1,14 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Storefront.Api.Checkout;
 using Storefront.Api.Contracts;
-using Storefront.Api.Generated;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
-using Whizbang.Core.Observability;
+using Whizbang.Core.Workers;
 
 namespace Storefront.Api.Tests;
 
@@ -20,12 +18,10 @@ namespace Storefront.Api.Tests;
 public class CheckoutTests {
   private static (IDispatcher Dispatcher, CartCheckoutLog Log) _createDispatcher() {
     var services = new ServiceCollection();
-    services.AddSingleton<IServiceInstanceProvider>(
-      new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
     services.AddSingleton<CartCheckoutLog>();
-    services.AddReceptors();
-    services.AddWhizbangDispatcher();
+    _ = services.AddWhizbang();
     var provider = services.BuildServiceProvider();
+    provider.GetService<ISchemaReadyGate>()?.MarkReady();
     return (
       provider.GetRequiredService<IDispatcher>(),
       provider.GetRequiredService<CartCheckoutLog>());

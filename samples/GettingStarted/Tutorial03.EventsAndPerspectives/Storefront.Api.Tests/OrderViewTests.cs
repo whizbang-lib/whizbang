@@ -3,11 +3,9 @@
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Storefront.Api.Contracts;
 using Storefront.Api.Data;
-using Storefront.Api.Generated;
 using Storefront.Api.Perspectives;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -19,34 +17,22 @@ using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres;
-using Whizbang.Data.EFCore.Postgres.Generated;
 
 namespace Storefront.Api.Tests;
 
 /// <summary>
-/// Verifies Tutorial 03 pure perspective projections, [MustExist], and in-memory ILensQuery queries.
+/// Verifies Tutorial 03 pure perspective projections and in-memory ILensQuery queries.
 /// </summary>
 public class OrderViewTests {
   private static ServiceProvider _createProvider(string dbName) {
     var services = new ServiceCollection();
-    services.AddLogging();
-    services.AddSingleton<IServiceInstanceProvider>(
-      new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
-    services.AddSingleton(Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
-    services.AddDbContextFactory<StorefrontDbContext>(options =>
+    services.AddDbContext<StorefrontDbContext>(options =>
       options.UseInMemoryDatabase(dbName)
         .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
-    services.AddScoped(sp =>
-      sp.GetRequiredService<IDbContextFactory<StorefrontDbContext>>().CreateDbContext());
-    services.AddReceptors();
-    services.AddWhizbangDispatcher();
-    services.Configure<Whizbang.Core.Configuration.WhizbangCoreOptions>(options =>
-      options.DefaultQueryScope = QueryScope.Global);
     _ = services
       .AddWhizbang()
       .WithEFCore<StorefrontDbContext>()
       .WithDriver.InMemory;
-    services.AddSingleton<IEventStore>(_ => new InMemoryEventStore());
     return services.BuildServiceProvider();
   }
 
@@ -93,7 +79,7 @@ public class OrderViewTests {
     await Assert.That(runner).IsNotNull();
     await runner!.RunAsync(orderId, perspectiveName, lastProcessedEventId: null, CancellationToken.None);
 
-    var view = await lens.DefaultScope.GetByIdAsync(orderId);
+    var view = await lens.Scope(QueryScope.Global).GetByIdAsync(orderId);
     await Assert.That(view).IsNotNull();
     await Assert.That(view!.Customer).IsEqualTo("Grace Hopper");
     await Assert.That(view.Status).IsEqualTo("Shipped");
@@ -118,7 +104,7 @@ public class OrderViewTests {
       placedId, new OrderPlacedEvent(orderId, "Ada Lovelace", 42.00m), []));
     await runner.RunAsync(orderId, perspectiveName, lastProcessedEventId: null, CancellationToken.None);
 
-    var placedView = await lens.DefaultScope.GetByIdAsync(orderId);
+    var placedView = await lens.Scope(QueryScope.Global).GetByIdAsync(orderId);
     await Assert.That(placedView).IsNotNull();
     await Assert.That(placedView!.Status).IsEqualTo("Placed");
     await Assert.That(placedView.ShippedAt).IsNull();
@@ -128,7 +114,7 @@ public class OrderViewTests {
       MessageId.New(), new OrderShippedEvent(orderId, shippedAt), []));
     await runner.RunAsync(orderId, perspectiveName, lastProcessedEventId: placedId.Value, CancellationToken.None);
 
-    var shippedView = await lens.DefaultScope.GetByIdAsync(orderId);
+    var shippedView = await lens.Scope(QueryScope.Global).GetByIdAsync(orderId);
     await Assert.That(shippedView).IsNotNull();
     await Assert.That(shippedView!.Customer).IsEqualTo("Ada Lovelace");
     await Assert.That(shippedView.Total).IsEqualTo(42.00m);

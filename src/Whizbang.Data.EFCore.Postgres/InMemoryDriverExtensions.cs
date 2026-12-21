@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Whizbang.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Workers;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -46,6 +49,10 @@ public static class InMemoryDriverExtensions {
               "Call .WithEFCore<TDbContext>() before .WithDriver.InMemory");
         }
 
+        // No SQL migration runs under WithDriver.InMemory; open the schema-readiness gate immediately
+        // so live hosts and dispatchers never defer waiting for a migration that never executes.
+        selector.Services.Replace(ServiceDescriptor.Singleton<ISchemaReadyGate>(SchemaReadyGate.AlreadyReady()));
+
         // Invoke model registration callback (infrastructure + perspectives)
         // This is registered by source-generated module initializer in consumer assembly
         // The generated code contains AOT-safe registration using concrete types
@@ -54,6 +61,12 @@ public static class InMemoryDriverExtensions {
             selector.DbContextType,
             new InMemoryUpsertStrategy()
         );
+
+        // Replace Postgres EFCoreEventStore registered by ModelRegistrationRegistry with pure InMemoryEventStore
+        // (shared singleton backing instance exposed via scoped IEventStore so sync decorators resolve cleanly).
+        selector.Services.RemoveAll<IEventStore>();
+        selector.Services.AddSingleton<InMemoryEventStore>();
+        selector.Services.AddScoped<IEventStore>(sp => sp.GetRequiredService<InMemoryEventStore>());
 
         // TURNKEY: Wrap IEventStore with sync tracking decorator
         // This enables perspective synchronization by tracking emitted events

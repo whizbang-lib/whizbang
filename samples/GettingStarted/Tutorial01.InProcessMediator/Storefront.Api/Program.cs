@@ -2,19 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using Storefront.Api.Contracts;
-using Storefront.Api.Generated;
 using Whizbang.Core;
-using Whizbang.Core.Observability;
 
 var builder = WebApplication.CreateSlimBuilder(args);
 
-// 1. Identify the running host instance cleanly.
-builder.Services.AddSingleton<IServiceInstanceProvider>(
-  new ServiceInstanceProvider(configuration: builder.Configuration));
-
-// 2. Register source-generated receptors and Whizbang's in-process dispatcher.
-builder.Services.AddReceptors();
-builder.Services.AddWhizbangDispatcher();
+// Turnkey registration: discovers host identity, source-generated receptors, and IDispatcher.
+_ = builder.Services.AddWhizbang();
 
 var app = builder.Build();
 

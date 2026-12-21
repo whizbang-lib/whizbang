@@ -43,6 +43,7 @@ public static class ServiceCollectionExtensions {
     services.AddOptions<WhizbangAvailabilityOptions>();
     services.AddOptions<WhizbangCorrelationOptions>();
     services.AddOptions<WhizbangSecurityHeadersOptions>();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>, WhizbangHttpJsonOptionsSetup>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<WhizbangAvailabilityOptions>, AspNetOptionsConfigurationBinder>(
       static sp => new AspNetOptionsConfigurationBinder(sp.GetService<IConfiguration>())));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<WhizbangCorrelationOptions>, AspNetOptionsConfigurationBinder>(

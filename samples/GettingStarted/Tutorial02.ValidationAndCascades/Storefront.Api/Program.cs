@@ -3,17 +3,12 @@
 
 using Storefront.Api.Checkout;
 using Storefront.Api.Contracts;
-using Storefront.Api.Generated;
 using Whizbang.Core;
-using Whizbang.Core.Observability;
 
 var builder = WebApplication.CreateSlimBuilder(args);
 
-builder.Services.AddSingleton<IServiceInstanceProvider>(
-  new ServiceInstanceProvider(configuration: builder.Configuration));
 builder.Services.AddSingleton<CartCheckoutLog>();
-builder.Services.AddReceptors();
-builder.Services.AddWhizbangDispatcher();
+_ = builder.Services.AddWhizbang();
 
 var app = builder.Build();
 

@@ -4,6 +4,7 @@
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Whizbang.Core.Lenses;
 using Whizbang.Data.Schema;
 
@@ -188,6 +189,7 @@ __PHYSICAL_FIELD_CONFIGS__
         sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>()
       );
     });
+    services.TryAddSingleton(_ => global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
     services.AddScoped<global::Whizbang.Core.Messaging.IWorkCoordinator, global::Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator<__DBCONTEXT_FQN__>>();
     services.AddScoped<global::Whizbang.Core.Perspectives.IPerspectiveReplayReader>(sp => {
       var context = sp.GetRequiredService<__DBCONTEXT_FQN__>();
@@ -346,9 +348,13 @@ __PHYSICAL_FIELD_CONFIGS__
     // This avoids "A second operation was started on this context instance" errors in parallel resolvers.
     // NOTE: Requires AddPooledDbContextFactory<__DBCONTEXT_FQN__>() instead of AddDbContext<__DBCONTEXT_FQN__>()
     services.AddTransient<global::Whizbang.Core.Lenses.ILensQuery<__MODEL_TYPE__>>(sp => {
-      var dbContextFactory = sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<__DBCONTEXT_FQN__>>();
       var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
       var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
+      var dbContextFactory = sp.GetService<Microsoft.EntityFrameworkCore.IDbContextFactory<__DBCONTEXT_FQN__>>();
+      if (dbContextFactory is null) {
+        var context = sp.GetRequiredService<__DBCONTEXT_FQN__>();
+        return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<__MODEL_TYPE__>(context, "__TABLE_NAME__", scopeContextAccessor, whizbangOptions);
+      }
       var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
         [typeof(__MODEL_TYPE__)] = "__TABLE_NAME__"
       };

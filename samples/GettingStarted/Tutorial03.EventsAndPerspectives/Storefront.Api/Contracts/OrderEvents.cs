@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text.Json.Serialization;
-using Storefront.Api.Perspectives;
 using Whizbang.Core;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.Dispatch;
@@ -32,9 +30,3 @@ public sealed record OrderPlacedEvent(
 public sealed record OrderShippedEvent(
     [property: StreamId] Guid OrderId,
     DateTimeOffset ShippedAt) : IEvent;
-
-[JsonSerializable(typeof(PlaceOrderCommand))]
-[JsonSerializable(typeof(ShipOrderCommand))]
-[JsonSerializable(typeof(OrderReceipt))]
-[JsonSerializable(typeof(OrderSummaryView))]
-internal sealed partial class StorefrontJsonContext : JsonSerializerContext;

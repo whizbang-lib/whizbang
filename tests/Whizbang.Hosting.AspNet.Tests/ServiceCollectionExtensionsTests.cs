@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Observability;
 using Whizbang.Hosting.AspNet;
 
 namespace Whizbang.Hosting.AspNet.Tests;
@@ -86,5 +89,19 @@ public class ServiceCollectionExtensionsTests {
 
     await Assert.That(count).IsEqualTo(1)
       .Because("TryAddEnumerable should prevent duplicate startup filter registrations");
+  }
+
+  [Test]
+  public async Task AddWhizbangAspNet_ConfiguresHttpJsonOptions_WithCombinedWhizbangContextsAsync() {
+    var services = new ServiceCollection();
+
+    services.AddWhizbangAspNet();
+    services.AddWhizbangAspNet();
+
+    await using var provider = services.BuildServiceProvider();
+    var jsonOptions = provider.GetRequiredService<IOptions<JsonOptions>>().Value;
+
+    await Assert.That(jsonOptions.SerializerOptions.GetTypeInfo(typeof(MessageHop))).IsNotNull()
+      .Because("AddWhizbangAspNet should prepend Whizbang's combined AOT TypeInfoResolver to HTTP JsonOptions");
   }
 }

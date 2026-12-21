@@ -20,9 +20,8 @@ public sealed record OrderSummaryView {
 
 /// <summary>Pure projection folding order lifecycle events into <see cref="OrderSummaryView"/>.</summary>
 [PinnedId("4a6c8e01-2b3d-4f5a-9c7e-3d8f1a2b4c03")]
-public sealed class OrderSummaryPerspective :
-    IPerspectiveFor<OrderSummaryView, OrderPlacedEvent>,
-    IPerspectiveFor<OrderSummaryView, OrderShippedEvent> {
+public sealed class OrderSummaryPerspective
+    : IPerspectiveFor<OrderSummaryView, OrderPlacedEvent, OrderShippedEvent> {
   public OrderSummaryView Apply(OrderSummaryView currentData, OrderPlacedEvent @event) =>
     currentData with {
       OrderId = @event.OrderId,

@@ -59,6 +59,7 @@ public static class GeneratedModelRegistration {
             sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>()
           );
         });
+        services.TryAddSingleton(_ => global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
         services.AddScoped<global::Whizbang.Core.Messaging.IWorkCoordinator, global::Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator<global::TestApp.TestDbContext>>();
         services.AddScoped<global::Whizbang.Core.Perspectives.IPerspectiveReplayReader>(sp => {
           var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
@@ -204,9 +205,13 @@ public static class GeneratedModelRegistration {
         // This avoids "A second operation was started on this context instance" errors in parallel resolvers.
         // NOTE: Requires AddPooledDbContextFactory<global::TestApp.TestDbContext>() instead of AddDbContext<global::TestApp.TestDbContext>()
         services.AddTransient<global::Whizbang.Core.Lenses.ILensQuery<global::TestApp.ItemModel>>(sp => {
-          var dbContextFactory = sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
+          var dbContextFactory = sp.GetService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
+          if (dbContextFactory is null) {
+            var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
+            return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<global::TestApp.ItemModel>(context, "wh_per_item__store", scopeContextAccessor, whizbangOptions);
+          }
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.ItemModel)] = "wh_per_item__store"
           };
@@ -237,9 +242,13 @@ public static class GeneratedModelRegistration {
         // This avoids "A second operation was started on this context instance" errors in parallel resolvers.
         // NOTE: Requires AddPooledDbContextFactory<global::TestApp.TestDbContext>() instead of AddDbContext<global::TestApp.TestDbContext>()
         services.AddTransient<global::Whizbang.Core.Lenses.ILensQuery<global::TestApp.TicketModel>>(sp => {
-          var dbContextFactory = sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
+          var dbContextFactory = sp.GetService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
+          if (dbContextFactory is null) {
+            var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
+            return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<global::TestApp.TicketModel>(context, "wh_per_ticket__store", scopeContextAccessor, whizbangOptions);
+          }
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.TicketModel)] = "wh_per_ticket__store"
           };
@@ -270,9 +279,13 @@ public static class GeneratedModelRegistration {
         // This avoids "A second operation was started on this context instance" errors in parallel resolvers.
         // NOTE: Requires AddPooledDbContextFactory<global::TestApp.TestDbContext>() instead of AddDbContext<global::TestApp.TestDbContext>()
         services.AddTransient<global::Whizbang.Core.Lenses.ILensQuery<global::TestApp.CaseModel>>(sp => {
-          var dbContextFactory = sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
+          var dbContextFactory = sp.GetService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
+          if (dbContextFactory is null) {
+            var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
+            return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<global::TestApp.CaseModel>(context, "wh_per_case__store", scopeContextAccessor, whizbangOptions);
+          }
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.CaseModel)] = "wh_per_case__store"
           };
@@ -303,9 +316,13 @@ public static class GeneratedModelRegistration {
         // This avoids "A second operation was started on this context instance" errors in parallel resolvers.
         // NOTE: Requires AddPooledDbContextFactory<global::TestApp.TestDbContext>() instead of AddDbContext<global::TestApp.TestDbContext>()
         services.AddTransient<global::Whizbang.Core.Lenses.ILensQuery<global::TestApp.OrderModel>>(sp => {
-          var dbContextFactory = sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
+          var dbContextFactory = sp.GetService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>();
+          if (dbContextFactory is null) {
+            var context = sp.GetRequiredService<global::TestApp.TestDbContext>();
+            return new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<global::TestApp.OrderModel>(context, "wh_per_order__store", scopeContextAccessor, whizbangOptions);
+          }
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.OrderModel)] = "wh_per_order__store"
           };

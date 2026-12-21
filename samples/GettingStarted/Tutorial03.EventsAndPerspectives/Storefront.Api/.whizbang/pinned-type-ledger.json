@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "types": [
+    {
+      "pinnedId": "7f1e3c4a-9b28-4d6e-8c12-1a4b5d6e7f01",
+      "clrTypeName": "Storefront.Api.Contracts.OrderPlacedEvent",
+      "kind": "event",
+      "assembly": "Storefront.Api",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "9b2d4e6f-1a38-4c7d-9e23-2b5c6e7f8a02",
+      "clrTypeName": "Storefront.Api.Contracts.OrderShippedEvent",
+      "kind": "event",
+      "assembly": "Storefront.Api",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "4a6c8e01-2b3d-4f5a-9c7e-3d8f1a2b4c03",
+      "clrTypeName": "Storefront.Api.Perspectives.OrderSummaryPerspective",
+      "kind": "perspective",
+      "assembly": "Storefront.Api",
+      "formerNames": []
+    }
+  ]
+}

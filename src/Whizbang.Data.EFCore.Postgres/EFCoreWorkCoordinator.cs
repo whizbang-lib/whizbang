@@ -149,7 +149,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   private static TDbContext _initDbContext(TDbContext ctx) {
     ArgumentNullException.ThrowIfNull(ctx);
-    ctx.Database.SetCommandTimeout(TimeSpan.FromSeconds(CoordinatorCommandExtensions.COORDINATOR_COMMAND_TIMEOUT_SECONDS));
+    if (ctx.Database.IsRelational()) {
+      ctx.Database.SetCommandTimeout(TimeSpan.FromSeconds(CoordinatorCommandExtensions.COORDINATOR_COMMAND_TIMEOUT_SECONDS));
+    }
     return ctx;
   }
 

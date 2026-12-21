@@ -1880,6 +1880,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine("    // Apply Whizbang-generated configurations");
       sb.AppendLine("    modelBuilder.ConfigureWhizbang();");
       sb.AppendLine();
+      _appendInMemoryPerspectiveConfiguration(sb, uniqueModels);
       sb.AppendLine("    // Call user's extended configuration");
       sb.AppendLine("    OnModelCreatingExtended(modelBuilder);");
       sb.AppendLine();
@@ -1943,6 +1944,22 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
 
       context.ReportDiagnostic(Diagnostic.Create(descriptor, Location.None, dbContext.ClassName, uniqueModels.Count, keysComment));
     }
+  }
+
+  private static void _appendInMemoryPerspectiveConfiguration(
+      StringBuilder sb,
+      List<PerspectiveModelInfo> uniqueModels) {
+    if (uniqueModels.Count == 0) {
+      return;
+    }
+
+    sb.AppendLine("    // Adapt PerspectiveRow<T> JSON mappings when running against EF Core's non-relational InMemory provider.");
+    sb.AppendLine("    if (Database.ProviderName == \"Microsoft.EntityFrameworkCore.InMemory\") {");
+    foreach (var model in uniqueModels) {
+      sb.AppendLine($"      global::Whizbang.Data.EFCore.Postgres.Perspectives.InMemoryPerspectiveConfiguration.ConfigureRow<{model.ModelTypeName}>(modelBuilder);");
+    }
+    sb.AppendLine("    }");
+    sb.AppendLine();
   }
 
   /// <summary>

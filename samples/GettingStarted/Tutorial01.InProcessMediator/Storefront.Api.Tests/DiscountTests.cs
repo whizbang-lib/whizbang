@@ -1,15 +1,13 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Storefront.Api.Contracts;
-using Storefront.Api.Generated;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
-using Whizbang.Core.Observability;
+using Whizbang.Core.Workers;
 
 namespace Storefront.Api.Tests;
 
@@ -19,11 +17,10 @@ namespace Storefront.Api.Tests;
 public class DiscountTests {
   private static IDispatcher _createDispatcher() {
     var services = new ServiceCollection();
-    services.AddSingleton<IServiceInstanceProvider>(
-      new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
-    services.AddReceptors();
-    services.AddWhizbangDispatcher();
-    return services.BuildServiceProvider().GetRequiredService<IDispatcher>();
+    _ = services.AddWhizbang();
+    var provider = services.BuildServiceProvider();
+    provider.GetService<ISchemaReadyGate>()?.MarkReady();
+    return provider.GetRequiredService<IDispatcher>();
   }
 
   [Test]
