@@ -93,15 +93,20 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
   [Test]
   [Timeout(15_000)]
   public async Task RealPool_Size1_BorrowTimeout_ThrowsOperationCanceledAsync(CancellationToken ct) {
+    // The first borrow opens the pool's one connection with no deadline: a deadline also bounds the
+    // physical open, so a short one failed this borrow whenever the server was slow to accept.
     var opts = _options(size: 1);
-    opts.BorrowTimeoutMilliseconds = 500;
+    opts.BorrowTimeoutMilliseconds = 0;
     await using var pool = new PinnedConnectionPool(opts, _registry(typeof(PinnedWorker)));
 
     var held = await pool.TryPinForAsync(typeof(PinnedWorker), ct);
     try {
+      // The one connection is held, so the next borrow can end only at its deadline. The pool reads the
+      // deadline at each borrow.
+      opts.BorrowTimeoutMilliseconds = 100;
       await Assert.That(async () => await pool.TryPinForAsync(typeof(PinnedWorker), ct))
         .Throws<OperationCanceledException>()
-        .Because("With Size=1 already held and BorrowTimeoutMilliseconds=500, the second borrow MUST time out — confirming the timeout knob is wired.");
+        .Because("With Size=1 already held and a borrow deadline set, the second borrow MUST time out, confirming the timeout knob is wired.");
     } finally {
       await held.DisposeAsync();
     }
