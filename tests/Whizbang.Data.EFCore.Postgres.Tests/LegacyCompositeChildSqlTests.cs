@@ -26,13 +26,16 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/legacy-composite-children</docs>
 [Category("Integration")]
 [Category("Shard4")]
-public class LegacyCompositeChildSqlTests : EFCoreTestBase {
+public partial class LegacyCompositeChildSqlTests : EFCoreTestBase {
   private const string TYPE = "Contracts.StepRecorded, Contracts";
   private const string OTHER_TYPE = "Contracts.ItemStarted, Contracts";
   private const string OLDER_RENDERING = "Contracts.StepRecorded, Contracts, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
   private const string TENANT = "tenant-a";
   private const string BODY = """{"step": 1, "note": "x"}""";
   private const int LEGACY_DUPLICATES = 8;
+
+  /// <summary>EventFlags.NoRebroadcast, which composite fan-out stamps on every child it expands, legacy ones included.</summary>
+  private const int COMPOSITE_CHILD = 4;
 
   /// <summary>The legacy-child boundary every test records: the store ran migration 984 then.</summary>
   private static readonly DateTimeOffset _boundary = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
@@ -151,10 +154,11 @@ public class LegacyCompositeChildSqlTests : EFCoreTestBase {
     for (var k = 0; k < 4; k++) {
       _ = await _legacyAsync(conn, origin, TENANT, ordinal: k);
     }
-    // Held rows that are no legacy children fill the next read.
+    // Held composite children that are no legacy children fill the next read.
     var currentOrigin = TrackedGuid.New().Value;
     for (var k = 0; k < 3; k++) {
-      _ = await _storeAsync(conn, Guid.CreateVersion7(_currentAt.AddMinutes(k)), currentOrigin, TrackedGuid.New().Value, 1, null, TENANT);
+      _ = await _storeAsync(conn, Guid.CreateVersion7(_currentAt.AddMinutes(k)), currentOrigin, TrackedGuid.New().Value, 1, null, TENANT,
+        flags: COMPOSITE_CHILD);
     }
 
     var stopped = (await _identifyAsync(conn, origin, 3, 5)).Single();
@@ -183,9 +187,10 @@ public class LegacyCompositeChildSqlTests : EFCoreTestBase {
     // Held and positioned history of the origin, every id embedded before the boundary, each event in a stream of its own.
     await _executeAsync(conn, $"""
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope,
-                                  commit_sequence, created_at, origin_service_id, origin_commit_sequence)
+                                  commit_sequence, created_at, origin_service_id, origin_commit_sequence, flags)
       SELECT ('01940000-0000-7000-8000-' || lpad(to_hex(x.g), 12, '0'))::uuid, x.s, x.s, 'TestAggregate', 1, '{TYPE}', NULL,
-             nextval('wh_commit_seq'), $1 + make_interval(secs => x.g), '{origin}'::uuid, CASE WHEN x.g % 2 = 0 THEN x.g END
+             nextval('wh_commit_seq'), $1 + make_interval(secs => x.g), '{origin}'::uuid, CASE WHEN x.g % 2 = 0 THEN x.g END,
+             {COMPOSITE_CHILD}
       FROM (SELECT g, gen_random_uuid() AS s FROM generate_series(1, {HELD * 2}) AS g) x
       """, _legacyAt);
     await _executeAsync(conn, "ANALYZE wh_event_store");
@@ -334,7 +339,7 @@ public class LegacyCompositeChildSqlTests : EFCoreTestBase {
     var composite = Guid.CreateVersion7(_legacyAt.AddSeconds(ordinal));
     var id = EraFixtures.LegacyChildId(composite, ordinal, OLDER_RENDERING);
     var stream = TrackedGuid.New().Value;
-    _ = await _storeAsync(conn, id, origin, stream, 1, null, tenant, type);
+    _ = await _storeAsync(conn, id, origin, stream, 1, null, tenant, type, flags: COMPOSITE_CHILD);
     return (id, stream);
   }
 
@@ -343,7 +348,7 @@ public class LegacyCompositeChildSqlTests : EFCoreTestBase {
     await _boundaryAsync(conn);
     var composite = Guid.CreateVersion7(_legacyAt.AddHours(1));
     var id = EraFixtures.LegacyChildId(composite, 0, OLDER_RENDERING);
-    _ = await _storeAsync(conn, id, origin, TrackedGuid.New().Value, 1, 900, tenant);
+    _ = await _storeAsync(conn, id, origin, TrackedGuid.New().Value, 1, 900, tenant, flags: COMPOSITE_CHILD);
     await _executeAsync(conn, """
       INSERT INTO wh_placed_child_origin_ids (event_id, origin_service_id, origin_event_id, origin_commit_sequence, recorded_at)
       VALUES ($1, $2, $3, 900, $4)
@@ -357,15 +362,15 @@ public class LegacyCompositeChildSqlTests : EFCoreTestBase {
     _storeAsync(conn, Guid.CreateVersion7(_currentAt), origin, stream, 2, sequence, tenant, type, body);
 
   private static async Task<Guid> _storeAsync(NpgsqlConnection conn, Guid id, Guid? origin, Guid stream, int version,
-      long? originSequence, string? tenant, string type = TYPE, string body = BODY) {
+      long? originSequence, string? tenant, string type = TYPE, string body = BODY, int flags = 0, DateTimeOffset? createdAt = null) {
     await _executeAsync(conn, """
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope,
                                   commit_sequence, created_at, origin_service_id, origin_commit_sequence, flags)
-      VALUES ($1, $2, $2, 'TestAggregate', $3, $4, $5::jsonb, nextval('wh_commit_seq'), $6, $7, $8, 0);
+      VALUES ($1, $2, $2, 'TestAggregate', $3, $4, $5::jsonb, nextval('wh_commit_seq'), $6, $7, $8, $9);
       """, id, stream, version, type,
       new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = tenant is null ? DBNull.Value : $$"""{"t": "{{tenant}}"}""" },
-      _legacyAt, new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)origin ?? DBNull.Value },
-      new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)originSequence ?? DBNull.Value });
+      createdAt ?? _legacyAt, new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)origin ?? DBNull.Value },
+      new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)originSequence ?? DBNull.Value }, flags);
     await _executeAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, $2::jsonb, '{}'::jsonb)",
       id, body);
     return id;

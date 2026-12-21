@@ -135,17 +135,39 @@ public partial class VerifiedPlacementSqlTests {
     await Assert.That((outcome, placed)).IsEqualTo(("no-match", 0));
   }
 
+  /// <summary>
+  /// Past the candidate cap nothing is placed on a guess: since #3243 the bucket's whole held set is searched by digest, and
+  /// a difference no subset of the deficit's size names places nothing and records why (before #3243 the cap alone did).
+  /// </summary>
   [Test]
   public async Task Subset_MoreCandidatesThanTheCap_PlacesNothing_AndRecordsWhyAsync() {
+    await using var conn = await _openAsync();
+    var (origin, held) = await _subsetLaneAsync(conn, 5);
+    var (lo, hi, count) = await _originWindowAsync(conn, origin, 20, 30, held[2]);
+
+    var (outcome, placed) = await _placeSubsetAsync(conn, origin, 20, 30, (lo ^ 7, hi ^ 11, count), maxCandidates: 4);
+
+    await Assert.That((outcome, placed)).IsEqualTo(("no-match", 0)).Because("never a partial guess past a cap");
+    await Assert.That(await _placedOfAsync(conn, held)).IsEqualTo(0L);
+    await Assert.That(await _recordedOutcomeAsync(conn, origin)).IsEqualTo("no-match");
+  }
+
+  /// <summary>
+  /// #3243: a bucket holding more candidates than the cap is no longer skipped: its whole held set is searched by digest,
+  /// and the one event the difference names is placed (before #3243 it placed nothing and recorded candidates-over-cap).
+  /// </summary>
+  [Test]
+  public async Task Subset_MoreCandidatesThanTheCap_IsSearchedByDigest_AndPlacesTheOneTheDifferenceNamesAsync() {
     await using var conn = await _openAsync();
     var (origin, held) = await _subsetLaneAsync(conn, 5);
     var answer = await _originWindowAsync(conn, origin, 20, 30, held[2]);
 
     var (outcome, placed) = await _placeSubsetAsync(conn, origin, 20, 30, answer, maxCandidates: 4);
 
-    await Assert.That((outcome, placed)).IsEqualTo(("candidates-over-cap", 0)).Because("never a partial guess past a cap");
-    await Assert.That(await _placedOfAsync(conn, held)).IsEqualTo(0L);
-    await Assert.That(await _recordedOutcomeAsync(conn, origin)).IsEqualTo("candidates-over-cap");
+    await Assert.That((outcome, placed)).IsEqualTo(("placed", 1)).Because("past the cap the search is by digest, never a guess");
+    await Assert.That(await _placedOfAsync(conn, held[2])).IsEqualTo(1L);
+    await Assert.That(await _placedOfAsync(conn, held[0], held[1], held[3], held[4])).IsEqualTo(0L);
+    await Assert.That(await _recordedOutcomeAsync(conn, origin)).IsEqualTo("placed");
   }
 
   [Test]

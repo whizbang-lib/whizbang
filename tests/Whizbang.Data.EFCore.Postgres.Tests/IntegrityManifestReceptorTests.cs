@@ -3847,13 +3847,13 @@ public partial class IntegrityManifestReceptorTests {
 
     /// <summary>#3071, #3075: what a held-subset search answers, and the searches asked.</summary>
     public List<HeldSubsetOutcome> SubsetOutcomes { get; set; } = [];
-    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Candidates, int Combinations)> SubsetSearches { get; } = [];
+    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Candidates, int Combinations, int Pairs)> SubsetSearches { get; } = [];
 
     public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
         Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
-        int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+        int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
         CancellationToken cancellationToken = default) {
-      SubsetSearches.Add((sinceSequence, untilSequence, originBuckets, maxCandidates, maxCombinations));
+      SubsetSearches.Add((sinceSequence, untilSequence, originBuckets, maxCandidates, maxCombinations, maxPairs));
       return Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>(SubsetOutcomes);
     }
 
@@ -4177,7 +4177,8 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, ObservingLedger Ledger, IntegrityManifestReceptor Receptor)
-      _heldFixture(StreamIntegrityOptions? options = null, StreamIntegrityMetrics? metrics = null) {
+      _heldFixture(StreamIntegrityOptions? options = null, StreamIntegrityMetrics? metrics = null,
+        Microsoft.Extensions.Logging.ILogger<IntegrityManifestReceptor>? logger = null) {
     var coordinator = new AuditCoordinator();
     var transport = new CaptureTransport();
     var tracker = new IntegrityGapTracker();
@@ -4187,7 +4188,7 @@ public partial class IntegrityManifestReceptorTests {
       tracker: tracker, ledger: ledger, metrics: metrics);
     tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     return (coordinator, transport, ledger,
-      new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance));
+      new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), logger ?? NullLogger<IntegrityManifestReceptor>.Instance));
   }
 
   private static readonly StreamIntegrityOptions _bulkOptions = new() {
@@ -4327,10 +4328,11 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    var (since, until, buckets, candidates, combinations) = coordinator.SubsetSearches.Single();
+    var (since, until, buckets, candidates, combinations, pairs) = coordinator.SubsetSearches.Single();
     await Assert.That((since, until)).IsEqualTo((100L, 300L));
     await Assert.That(buckets.Select(b => (b.EventType, b.DigestLo, b.EventCount))).IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]);
-    await Assert.That((candidates, combinations)).IsEqualTo((24, 4096)).Because("the configured caps of the search");
+    await Assert.That((candidates, combinations, pairs)).IsEqualTo((24, 4096, 100_000))
+      .Because("the configured caps of the search, and the bound of its search by digest past them (#3243)");
     await Assert.That(coordinator.HeldPlacements).IsEmpty().Because("not every held event belongs: the all-or-none placement is not asked");
     await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L).Because("the placed subset proves the bucket");
     await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
@@ -4372,6 +4374,36 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(coordinator.SubsetSearches.Count).IsEqualTo(1);
     await Assert.That(coordinator.SealAdvancedTo).IsNull().Because("two subsets match: nothing is placed, never a guess");
     await Assert.That(counted).Contains((1L, "ambiguous"));
+  }
+
+  /// <summary>
+  /// #3243: a search by digest that stops at its work bound places nothing and is warned of, naming the bucket, the epoch,
+  /// the deficit, the candidates and the setting that bounds it, so an operator can tell it from a bucket nothing matches.
+  /// </summary>
+  [Test]
+  public async Task WindowedType_AHeldSubsetSearchPastItsBound_IsAMismatch_AndIsWarnedNamingTheBucketAndTheBoundAsync() {
+    var logger = new CapturingLogger<IntegrityManifestReceptor>();
+    var options = new StreamIntegrityOptions { RepairDrainEnabled = false, RepairMode = IntegrityRepairMode.AutoRepairCapped };
+    options.OriginPositionFill.HeldSubsetMaxPairs = 500;
+    var (coordinator, _, _, receptor) = _heldFixture(options, logger: logger);
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)], ComputedThrough = 300 };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0xE, 0xE, 3)];
+    coordinator.SubsetOutcomes = [
+      new HeldSubsetOutcome("tenant-a", "Contracts.TypeX", HeldSubsetOutcome.SEARCH_OVER_BOUND, 0, Candidates: 48, Deficit: 3),
+      new HeldSubsetOutcome("tenant-a", "Contracts.TypeY", "no-match", 0, Candidates: 48, Deficit: 1),
+    ];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    await Assert.That(coordinator.SubsetSearches.Single().Pairs).IsEqualTo(500).Because("the configured bound reaches the search");
+    await Assert.That(coordinator.SealAdvancedTo).IsNull().Because("a search stopped at its bound proves nothing");
+    var warnings = logger.Entries
+      .Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("held-subset search"))
+      .Select(e => e.Message).ToList();
+    await Assert.That(warnings.Count).IsEqualTo(1).Because("only the search stopped at its bound is warned of, not the one that found no match");
+    await Assert.That(warnings[0]).Contains("Contracts.TypeX").And.Contains("tenant-a").And.Contains("[100, 300)")
+      .And.Contains("48 held events").And.Contains("the 3 the epoch").And.Contains("HeldSubsetMaxPairs (500)");
   }
 
   [Test]

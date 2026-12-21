@@ -69,7 +69,7 @@ public class IntegrityHealthLogTests {
     await Assert.That(pinned).Contains("50 sequences unverified").Because("the unverified lag");
     await Assert.That(pinned).Contains("(pinned)");
     await Assert.That(pinned).Contains("2 unhealable and 3 exhausted");
-    await Assert.That(pinned).Contains("7 events are held without the origin's position (0 awaiting an operator)");
+    await Assert.That(pinned).Contains("7 events are held without the origin's position (0 awaiting an operator; ");
     await Assert.That(pinned).Contains("holds 12 streams from archiving");
     await Assert.That(pinned).Contains("3 coverage-gap streams");
     await Assert.That(pinned).Contains(IntegrityHealthReport.DOCS_LINK).Because("the line says where to read what to do");
@@ -118,6 +118,66 @@ public class IntegrityHealthLogTests {
     await Assert.That(line).Contains(IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK)
       .Because("the line points at the docs section that says how to clear them (#3184)");
     await Assert.That(line).Contains("facts: legacy_child_eligible_duplicates=3").Because("the count is stated with the reason");
+  }
+
+  /// <summary>#3245: a held count this instance has not read is left blank in the line and said to be not read, never 0.</summary>
+  [Test]
+  public async Task AHeldCountNotReadYet_IsStatedAsNotRead_NeverAsZeroAsync() {
+    var integrity = new StreamIntegrityMetrics(new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") { StopReason = IntegritySealStops.SEALED_EPOCH }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("seal;  events are held without the origin's position ( awaiting an operator; a blank count was not read yet, never 0)")
+      .Because("a count not read is left blank and said to be not read");
+    await Assert.That(line).DoesNotContain("0 events are held").Because("a count not read is never stated as 0");
+  }
+
+  /// <summary>#3243: a held-subset search stopped at its work bound is named as such, with the setting that bounds it.</summary>
+  [Test]
+  public async Task AHeldSubsetSearchPastItsBound_IsNamedAsSuch_AndNamesTheSettingAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+        Facts = [new IntegrityHealthFact(IntegrityHealthFacts.HELD_SUBSET_SEARCH_OVER_BOUND, 2, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("stopped at its work bound").And.Contains("HeldSubsetMaxPairs")
+      .And.Contains("(held_subset_search_over_bound)");
+    await Assert.That(line).Contains("facts: held_subset_search_over_bound=2").Because("the epochs stopped are counted with the reason");
+  }
+
+
+  /// <summary>#3244: legacy children escalated to an operator are named as such, with what to read next.</summary>
+  [Test]
+  public async Task LegacyChildrenAwaitingAnOperator_AreNamedAsSuch_AndPointAtTheLegacyChildrenPageAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+        Facts = [new IntegrityHealthFact("legacy_child_awaiting_operator", 2, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("were escalated to an operator, and no answer from the origin will change them")
+      .And.Contains("(legacy_child_awaiting_operator)");
+    await Assert.That(line).Contains(IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK);
   }
 
   [Test]

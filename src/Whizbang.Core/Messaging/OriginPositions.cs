@@ -324,10 +324,10 @@ public sealed class OriginPositionFillOptions {
   public TimeSpan UnannouncedOriginWarnAfter { get; set; } = TimeSpan.FromDays(7);
 
   /// <summary>
-  /// The most held events of a (tenant, type) bucket the held-subset search considers (<c>...:OriginPositionFill:HeldSubsetMaxCandidates</c>,
+  /// The most held events of a (tenant, type) bucket the held-subset search tries in combinations (<c>...:OriginPositionFill:HeldSubsetMaxCandidates</c>,
   /// default 24, #3071, #3075). In a window that is one epoch, the subset of the bucket's held events whose size is the deficit
-  /// and whose digest is the difference is placed there by verification; a bucket holding more candidates than this is not
-  /// searched, places nothing and records why. At least 1.
+  /// and whose digest is the difference is placed there by verification. A bucket holding more candidates than this is
+  /// searched by digest instead, within <see cref="HeldSubsetMaxPairs"/> (#3243). At least 1.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Subset_MoreCandidatesThanTheCap_PlacesNothing_AndRecordsWhyAsync</tests>
@@ -336,13 +336,29 @@ public sealed class OriginPositionFillOptions {
 
   /// <summary>
   /// The most combinations the held-subset search evaluates for one bucket (<c>...:OriginPositionFill:HeldSubsetMaxCombinations</c>,
-  /// default 4,096, #3071, #3075). Only subsets of three or fewer events, or of all but three or fewer, are searched; past this
-  /// many combinations the search places nothing and records why. At least 1.
+  /// default 4,096, #3071, #3075). Only subsets of three or fewer events, or of all but three or fewer, are tried in
+  /// combinations; past this many the bucket is searched by digest instead, within <see cref="HeldSubsetMaxPairs"/>
+  /// (#3243). At least 1.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Match_MoreCombinationsThanTheCap_PicksNoneAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
   public int HeldSubsetMaxCombinations { get; set; } = 4096;
+
+  /// <summary>
+  /// The most pairs of held events one search by digest reads for a bucket (<c>...:OriginPositionFill:HeldSubsetMaxPairs</c>,
+  /// default 100,000, #3243). Past <see cref="HeldSubsetMaxCandidates"/> or <see cref="HeldSubsetMaxCombinations"/>, the
+  /// held-subset search looks through the bucket's whole held set for the one subset of the deficit's size whose digest is
+  /// the epoch's difference by hashing: one or two missing events read no pairs; three or four read every pair of held
+  /// events (n(n - 1) / 2), so the default allows about 450 held events in a bucket, measured at under 0.2 s per bucket.
+  /// A search past this many places nothing, records <c>search-over-bound</c> with the bucket's deficit and candidates,
+  /// logs a warning, and states the <c>held_subset_search_over_bound</c> health fact until a wider bound, a position or an
+  /// exclusion settles it. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.DigestSearch.cs:Subset_OverTheCap_PastTheWorkBound_PlacesNothing_RecordsWhy_AndStatesItAsAHealthFactAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public int HeldSubsetMaxPairs { get; set; } = DEFAULT_HELD_SUBSET_MAX_PAIRS;
 
   /// <summary>
   /// The share of unknown answers from which an origin is judged to answer unknown for nearly everything
@@ -401,6 +417,9 @@ public sealed class OriginPositionFillOptions {
 
   /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
   public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;
+
+  /// <summary>The default of <see cref="HeldSubsetMaxPairs"/>, which is also the database's default when a call names none.</summary>
+  public const int DEFAULT_HELD_SUBSET_MAX_PAIRS = 100_000;
 }
 
 /// <summary>

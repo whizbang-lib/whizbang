@@ -13,8 +13,9 @@ namespace Whizbang.Core.Messaging;
 /// <see cref="LegacyCompositeChildState.Placed"/> children are corrected by design and never re-keyed;
 /// <see cref="LegacyCompositeChildState.Excluded"/> ones are settled; <see cref="LegacyCompositeChildState.EligibleDuplicate"/>
 /// ones are duplicates the #2818 rule excludes once the origin has answered them unknown three times, which
-/// <see cref="ClearDuplicatesAsync"/> excludes now; <see cref="LegacyCompositeChildState.Waiting"/> ones wait for the
-/// origin's answer.
+/// <see cref="ClearDuplicatesAsync"/> excludes now; <see cref="LegacyCompositeChildState.AwaitingOperator"/> ones were
+/// escalated to an operator, and no answer from the origin will change them; <see cref="LegacyCompositeChildState.Waiting"/>
+/// ones will be asked of the origin again (<see cref="LegacyCompositeChildCount.NextAskAt"/> says when).
 /// </para>
 /// <para>
 /// The cleanup goes through <see cref="IIntegrityExclusions"/> with the selection kind
@@ -35,6 +36,10 @@ public interface ILegacyCompositeChildren {
   /// <see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES"/>, which the report, its gauge and its
   /// log read. The waiting children are no health fact (waiting is their normal state between the origin's daily re-asks,
   /// with nothing for an operator to do); their count is available here and through <c>wh_legacy_composite_children</c>.
+  /// #3244: the children awaiting an operator are a health fact per origin
+  /// (<see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR"/>), and a read that stopped at its bound
+  /// is one service-wide (<see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED"/>). Only what
+  /// integrity counts is read: an audit event or any other event no fold compares is none.
   /// </summary>
   /// <docs>resilience/legacy-composite-children#in-the-integrity-health-report</docs>
   /// <param name="originServiceId">One origin, or null for every origin.</param>
@@ -72,8 +77,17 @@ public enum LegacyCompositeChildState {
   /// </summary>
   EligibleDuplicate,
 
-  /// <summary>Held without a position, with no copy beside it: waiting for the origin's answer.</summary>
+  /// <summary>
+  /// Held without a position, with no copy beside it, not escalated: the origin will be asked about it again, at
+  /// <see cref="LegacyCompositeChildCount.NextAskAt"/> at the earliest.
+  /// </summary>
   Waiting,
+
+  /// <summary>
+  /// Held without a position, with no copy beside it, and escalated to an operator (#3244): the origin answered it unknown
+  /// to the bound, and no further answer will change it. An operator excludes it, or repairs what it stands for.
+  /// </summary>
+  AwaitingOperator,
 }
 
 /// <summary>How many legacy composite children of one origin, tenant and type are in one state (#3184).</summary>
@@ -86,7 +100,14 @@ public enum LegacyCompositeChildState {
 /// <docs>resilience/legacy-composite-children#identifying-them</docs>
 public sealed record LegacyCompositeChildCount(
   Guid OriginServiceId, string TenantScope, string EventType, LegacyCompositeChildState State, long Count,
-  IReadOnlyList<Guid> SampleEventIds);
+  IReadOnlyList<Guid> SampleEventIds) {
+  /// <summary>
+  /// For a <see cref="LegacyCompositeChildState.Waiting"/> group, when the origin is next asked about one of its children it
+  /// answered unknown, by the position fill's own backoff (#3244); null when none was answered unknown yet (each is asked on
+  /// the fill's next lap) and for every other state. A time already past means the next fill cycle asks it.
+  /// </summary>
+  public DateTimeOffset? NextAskAt { get; init; }
+}
 
 /// <summary>A store's legacy composite children by state (#3184).</summary>
 /// <docs>resilience/legacy-composite-children#identifying-them</docs>
