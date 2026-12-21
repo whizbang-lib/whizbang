@@ -120,6 +120,26 @@ public class IntegrityHealthLogTests {
     await Assert.That(line).Contains("facts: legacy_child_eligible_duplicates=3").Because("the count is stated with the reason");
   }
 
+  /// <summary>#3244: legacy children escalated to an operator are named as such, with what to read next.</summary>
+  [Test]
+  public async Task LegacyChildrenAwaitingAnOperator_AreNamedAsSuch_AndPointAtTheLegacyChildrenPageAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+        Facts = [new IntegrityHealthFact("legacy_child_awaiting_operator", 2, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("were escalated to an operator, and no answer from the origin will change them")
+      .And.Contains("(legacy_child_awaiting_operator)");
+    await Assert.That(line).Contains(IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK);
+  }
+
   [Test]
   public async Task WithinTheInterval_NothingRepeats_AndAtTheInterval_TheWholeReportIsLoggedAgainAsync() {
     var (log, logger) = _log();

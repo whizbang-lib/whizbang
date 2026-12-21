@@ -94,14 +94,14 @@ public partial class OriginCopyPredicateGuardTests {
   /// <summary>
   /// #3244 (gravity): the identification of legacy composite children counts only what integrity counts, through the rule
   /// the epoch fold itself is written through, never a copy of it: an audit event, an event delivered at most once or an
-  /// ephemeral one is not compared, so it is not a legacy child to report. If the fold's rule changes, this fails until
-  /// the report reads the same one.
+  /// ephemeral one is not compared, so it is not a legacy child to report. The fold reads its buckets through
+  /// <c>_wh_read_epoch_buckets</c>. If the fold's rule changes, this fails until the report reads the same one.
   /// </summary>
   [Test]
   public async Task TheLegacyChildrenReport_CountsByTheEpochFoldsOwnRuleAsync() {
     var latest = _latest(_migrations());
 
-    List<string> fold = [.. EligibilityRule().Matches(latest["_wh_epoch_buckets"]).Select(m => m.Value).Distinct().Order(StringComparer.Ordinal)];
+    List<string> fold = [.. EligibilityRule().Matches(latest["_wh_read_epoch_buckets"]).Select(m => m.Value).Distinct().Order(StringComparer.Ordinal)];
     List<string> report = [.. EligibilityRule().Matches(latest["wh_legacy_composite_children"]).Select(m => m.Value).Distinct().Order(StringComparer.Ordinal)];
 
     await Assert.That(fold).IsNotEmpty().Because("precondition: the epoch fold names its rule, or the guard would compare nothing");
