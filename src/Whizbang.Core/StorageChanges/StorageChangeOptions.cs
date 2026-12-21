@@ -111,9 +111,7 @@ public sealed class StorageChangeOptions {
   /// <param name="inactive">Why each provider that selected no source has none, quoted when a watch has no source.</param>
   /// <returns>The refusal, or <see langword="null"/>.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeOptionsTests.cs</tests>
-#pragma warning disable IDE0060, RCS1163 // RED: the reasons are quoted in the GREEN commit
   public string? Refusal(IReadOnlyCollection<IStorageChangeSource> sources, IReadOnlyCollection<string>? inactive = null) {
-#pragma warning restore IDE0060, RCS1163
     ArgumentNullException.ThrowIfNull(sources);
     if (BatchSize <= 0) {
       return _notPositive(nameof(BatchSize), BatchSize.ToString(CultureInfo.InvariantCulture), COUNT);
@@ -125,7 +123,7 @@ public sealed class StorageChangeOptions {
       return _notPositive(nameof(DeduplicationWindow), DeduplicationWindow.ToString("c", CultureInfo.InvariantCulture), TIME_SPAN);
     }
     foreach (var (name, watch) in Watches) {
-      if (_refusal(name, watch, sources) is { } refusal) {
+      if (_refusal(name, watch, sources, inactive ?? []) is { } refusal) {
         return refusal;
       }
     }
@@ -133,12 +131,13 @@ public sealed class StorageChangeOptions {
   }
 
   // Why one watch cannot run with the registered sources, or null.
-  private static string? _refusal(string name, StorageChangeWatch watch, IReadOnlyCollection<IStorageChangeSource> sources) {
+  private static string? _refusal(
+      string name, StorageChangeWatch watch, IReadOnlyCollection<IStorageChangeSource> sources, IReadOnlyCollection<string> inactive) {
     var key = $"{SECTION}:{nameof(Watches)}:{name}";
     if (sources.Count == 0) {
       return $"{key} watches for storage changes, and no storage change source is registered. Reference a storage provider that "
         + "reports changes (Whizbang.Storage.AzureBlob, with Whizbang:Storage:AzureBlob:Changes:Source set), or register an "
-        + $"{nameof(IStorageChangeSource)}.";
+        + $"{nameof(IStorageChangeSource)}." + (inactive.Count == 0 ? "" : $" Not active: {string.Join("; ", inactive)}.");
     }
     var registered = string.Join(", ", sources.Select(static s => s.Name));
     if (SourceFor(watch, sources) is not { } source) {

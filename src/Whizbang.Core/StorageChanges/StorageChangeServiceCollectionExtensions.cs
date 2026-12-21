@@ -39,7 +39,7 @@ public static class StorageChangeServiceCollectionExtensions {
     services.TryAddSingleton<IStorageChangePublisher>(static sp => new DispatcherStorageChangePublisher(sp.GetRequiredService<IServiceScopeFactory>()));
     Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
     services.TryAddSingleton(static sp => new StorageChangeWorker(
-      sp.GetServices<IStorageChangeSource>(), sp.GetRequiredService<IOptions<StorageChangeOptions>>(),
+      _sourcesFor(sp), sp.GetRequiredService<IOptions<StorageChangeOptions>>(),
       sp.GetRequiredService<IStorageChangeLedger>(), sp.GetRequiredService<IStorageChangePublisher>(),
       sp.GetRequiredService<Locks.ILocks>(), sp.GetService<TimeProvider>(), sp.GetService<ILogger<StorageChangeWorker>>()));
     Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(
@@ -72,10 +72,18 @@ public static class StorageChangeServiceCollectionExtensions {
   /// <param name="select">Builds the selection when the container is built.</param>
   /// <returns>The same collection.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeRegistrationTests.cs:AProvidersSelection_AddsItsSource_OrSaysWhyItHasNoneAsync</tests>
-#pragma warning disable IDE0060, RCS1163 // RED: a stub until the GREEN commit
   public static IServiceCollection AddWhizbangStorageChangeSource(
-      this IServiceCollection services, Func<IServiceProvider, StorageChangeSourceSelection> select) => throw new NotImplementedException();
-#pragma warning restore IDE0060, RCS1163
+      this IServiceCollection services, Func<IServiceProvider, StorageChangeSourceSelection> select) {
+    ArgumentNullException.ThrowIfNull(services);
+    ArgumentNullException.ThrowIfNull(select);
+    services.AddWhizbangStorageChanges();
+    services.AddSingleton(select);
+    return services;
+  }
+
+  // The sources the worker reads: none to build while nothing is watched, so a provider's clients are made only when used.
+  private static IReadOnlyList<IStorageChangeSource> _sourcesFor(IServiceProvider services) =>
+    services.GetRequiredService<IOptions<StorageChangeOptions>>().Value.Watches.Count == 0 ? [] : StorageChangeSourceSelection.Resolve(services);
 
   /// <summary>Marks the feature registered, so a second registration adds nothing.</summary>
   private sealed class Registered {
@@ -91,11 +99,14 @@ public static class StorageChangeServiceCollectionExtensions {
     }
   }
 
-  // At start: every watch against the registered sources, and the settings' ranges.
+  // At start: every watch against the registered sources, and the settings' ranges. With no watch, no source is built: a
+  // provider's selection reads its own options, whose refusal is its own to report.
   private sealed class RefuseWhatTheSourcesCannotServe(IServiceProvider services) : IValidateOptions<StorageChangeOptions> {
-    public ValidateOptionsResult Validate(string? name, StorageChangeOptions options) =>
-      options.Refusal([.. services.GetServices<IStorageChangeSource>()]) is { } refusal
-        ? ValidateOptionsResult.Fail(refusal)
-        : ValidateOptionsResult.Success;
+    public ValidateOptionsResult Validate(string? name, StorageChangeOptions options) {
+      var refusal = options.Watches.Count == 0
+        ? options.Refusal([])
+        : options.Refusal(StorageChangeSourceSelection.Resolve(services), StorageChangeSourceSelection.ResolveInactive(services));
+      return refusal is null ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(refusal);
+    }
   }
 }

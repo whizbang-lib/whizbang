@@ -1,8 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052, IDE0060 // RED: stubs until the GREEN commit
-
+using System.Globalization;
 using System.Text.Json;
 using Whizbang.Core.StorageChanges;
 
@@ -28,6 +27,95 @@ internal static class AzureBlobEventGridMapping {
   /// <param name="renames">Whether renames are reported (the account has the hierarchical namespace).</param>
   /// <param name="error">Why the body is not a delivery, when it is not.</param>
   /// <returns>The changes, or <see langword="null"/> with <paramref name="error"/> set.</returns>
-  internal static IReadOnlyList<StorageChange>? Parse(BinaryData body, string account, bool renames, out string? error) =>
-    throw new NotImplementedException();
+  internal static IReadOnlyList<StorageChange>? Parse(BinaryData body, string account, bool renames, out string? error) {
+    error = null;
+    JsonDocument document;
+    try {
+      document = JsonDocument.Parse(body.ToMemory());
+    } catch (JsonException ex) {
+      error = "The body is not JSON: " + ex.Message;
+      return null;
+    }
+    using (document) {
+      var root = document.RootElement;
+      var changes = new List<StorageChange>();
+      if (root.ValueKind == JsonValueKind.Array) {
+        foreach (var item in root.EnumerateArray()) {
+          if (!_add(item, account, renames, changes, out error)) {
+            return null;
+          }
+        }
+        return changes;
+      }
+      return _add(root, account, renames, changes, out error) ? changes : null;
+    }
+  }
+
+  // One event: added when it is one the source reports; false, with the reason, when it is not an event at all.
+  private static bool _add(JsonElement item, string account, bool renames, List<StorageChange> changes, out string? error) {
+    error = null;
+    // CloudEvents name the fields differently; both carry the same storage data.
+    var cloud = item.ValueKind == JsonValueKind.Object && item.TryGetProperty("specversion", out _);
+    var type = _string(item, cloud ? "type" : "eventType");
+    var id = _string(item, "id");
+    var time = _string(item, cloud ? "time" : "eventTime");
+    var topic = _string(item, cloud ? "source" : "topic");
+    if (type is null || id is null || time is null || topic is null
+        || !DateTimeOffset.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var occurredAt)) {
+      error = "The body is not an Event Grid or CloudEvents event: it needs a type, an id, a time and a topic (or source).";
+      return false;
+    }
+    if (!string.Equals(_accountOf(topic), account, StringComparison.OrdinalIgnoreCase)) {
+      return true;
+    }
+    var data = item.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : default;
+    var change = type switch {
+      BLOB_DELETED => _deleted(item, data, account),
+      BLOB_RENAMED when renames => _renamed(data, account),
+      _ => null,
+    };
+    if (change is not null) {
+      changes.Add(change with { OccurredAt = occurredAt, ProviderEventId = id, Position = _string(data, "sequencer") });
+    }
+    return true;
+  }
+
+  private static StorageChange? _deleted(JsonElement item, JsonElement data, string account) =>
+    AzureBlobChangeSubjects.Parse(_string(item, "subject"), account) is { } location
+      ? new StorageChange {
+        Kind = StorageChangeKind.ObjectDeleted,
+        Location = location,
+        OccurredAt = default,
+        ProviderEventId = string.Empty,
+        ContentType = _string(data, "contentType"),
+      }
+      : null;
+
+  private static StorageChange? _renamed(JsonElement data, string account) =>
+    AzureBlobChangeSubjects.FromUrl(_string(data, "destinationUrl"), account) is { } location
+      && AzureBlobChangeSubjects.FromUrl(_string(data, "sourceUrl"), account) is { } previous
+      ? new StorageChange {
+        Kind = StorageChangeKind.ObjectRenamed,
+        Location = location,
+        PreviousLocation = previous,
+        OccurredAt = default,
+        ProviderEventId = string.Empty,
+      }
+      : null;
+
+  // ".../providers/Microsoft.Storage/storageAccounts/{account}": the account an event's topic names.
+  private static string? _accountOf(string topic) {
+    var at = topic.IndexOf(STORAGE_ACCOUNTS, StringComparison.OrdinalIgnoreCase);
+    if (at < 0) {
+      return null;
+    }
+    var name = topic[(at + STORAGE_ACCOUNTS.Length)..];
+    var slash = name.IndexOf('/', StringComparison.Ordinal);
+    return slash < 0 ? name : name[..slash];
+  }
+
+  private static string? _string(JsonElement element, string name) =>
+    element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+      ? value.GetString()
+      : null;
 }

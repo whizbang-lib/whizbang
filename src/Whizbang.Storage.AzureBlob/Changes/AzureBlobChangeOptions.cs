@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052, IDE0060 // RED: stubs until the GREEN commit
-
 using Whizbang.Core.Configuration;
 
 namespace Whizbang.Storage.AzureBlob;
@@ -89,5 +87,14 @@ public sealed class AzureBlobChangeOptions {
 
   /// <summary>Why these settings cannot run, or <see langword="null"/>.</summary>
   /// <returns>The refusal.</returns>
-  internal string? Refusal() => throw new NotImplementedException();
+  internal string? Refusal() {
+    if (Source == AzureBlobChangeSource.EventGrid && string.IsNullOrWhiteSpace(QueueName)) {
+      return $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(Source)} is {nameof(AzureBlobChangeSource.EventGrid)}, and "
+        + $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(QueueName)} is not set. Name the Service Bus queue the Event Grid "
+        + "subscription delivers the account's blob events to.";
+    }
+    return ReceiveWaitTime <= TimeSpan.Zero
+      ? $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(ReceiveWaitTime)} is '{ReceiveWaitTime}', which is not a positive time span."
+      : null;
+  }
 }

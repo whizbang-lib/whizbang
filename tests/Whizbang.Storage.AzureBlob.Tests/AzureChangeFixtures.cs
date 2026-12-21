@@ -79,7 +79,7 @@ internal static class AzureChangeFixtures {
       "1");
   }
 
-  private static AccessTier? _tier(string? tier) => tier is null ? null : new AccessTier(tier);
+  private static AccessTier? _tier(string? tier) => tier is null ? default(AccessTier?) : new AccessTier(tier);
 
   private static string? _string(JsonElement element, string name) =>
     element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

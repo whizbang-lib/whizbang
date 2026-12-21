@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052, IDE0060 // RED: stubs until the GREEN commit
-
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Whizbang.Core.StorageChanges;
@@ -24,11 +22,18 @@ public sealed record StorageChangeSourceSelection(IStorageChangeSource? Source, 
   /// <param name="services">The service provider.</param>
   /// <returns>The sources.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeRegistrationTests.cs:AProvidersSelection_AddsItsSource_OrSaysWhyItHasNoneAsync</tests>
-  public static IReadOnlyList<IStorageChangeSource> Resolve(IServiceProvider services) => throw new NotImplementedException();
+  public static IReadOnlyList<IStorageChangeSource> Resolve(IServiceProvider services) {
+    ArgumentNullException.ThrowIfNull(services);
+    return [.. services.GetServices<IStorageChangeSource>(),
+      .. services.GetServices<StorageChangeSourceSelection>().Select(static s => s.Source).OfType<IStorageChangeSource>()];
+  }
 
   /// <summary>Why each provider that selected no source has none.</summary>
   /// <param name="services">The service provider.</param>
   /// <returns>The reasons.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeRegistrationTests.cs:AProvidersSelection_AddsItsSource_OrSaysWhyItHasNoneAsync</tests>
-  public static IReadOnlyList<string> ResolveInactive(IServiceProvider services) => throw new NotImplementedException();
+  public static IReadOnlyList<string> ResolveInactive(IServiceProvider services) {
+    ArgumentNullException.ThrowIfNull(services);
+    return [.. services.GetServices<StorageChangeSourceSelection>().Where(static s => s.Source is null).Select(static s => s.Reason)];
+  }
 }

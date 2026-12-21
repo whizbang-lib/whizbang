@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052, IDE0060 // RED: stubs until the GREEN commit
-
 using Azure.Storage.Blobs.ChangeFeed;
 using Whizbang.Core.StorageChanges;
 
@@ -54,10 +52,47 @@ public sealed class AzureBlobChangeFeedSource : IStorageChangeSource {
   public StorageChangeCapabilities Capabilities { get; }
 
   /// <inheritdoc />
-  public string DescribeFix(StorageChangeCapabilities missing) => throw new NotImplementedException();
+  public string DescribeFix(StorageChangeCapabilities missing) {
+    var fixes = new List<string>();
+    if ((missing & (StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated)) != 0) {
+      fixes.Add("Enable blob versioning on the storage account and set " + AzureBlobStorageOptions.CHANGES_SECTION
+        + ":BlobVersioning to true: the change feed tells a new blob from an overwrite only by the version an overwrite replaced.");
+    }
+    if ((missing & StorageChangeCapabilities.ObjectRenamed) != 0) {
+      fixes.Add("The change feed records no renames; on an account with the hierarchical namespace, set " + AzureBlobStorageOptions.CHANGES_SECTION
+        + ":Source to EventGrid, which reports them.");
+    }
+    if ((missing & (StorageChangeCapabilities.ContainerCreated | StorageChangeCapabilities.ContainerDeleted)) != 0) {
+      fixes.Add("No Azure Blob source reports container changes; remove ContainerCreated and ContainerDeleted from the watch.");
+    }
+    if ((missing & StorageChangeCapabilities.Push) != 0) {
+      fixes.Add("The change feed is published seconds to minutes after a change; set " + AzureBlobStorageOptions.CHANGES_SECTION
+        + ":Source to EventGrid for changes pushed as they happen.");
+    }
+    return string.Join(" ", fixes);
+  }
 
   /// <inheritdoc />
-  public Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public async Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) {
+    // One page of the feed: the SDK fills it up to the size asked for, and its token is the position after it.
+    var pages = _changes(cursor).AsPages(cursor, maxChanges).GetAsyncEnumerator(cancellationToken);
+    await using (pages.ConfigureAwait(false)) {
+      if (!await pages.MoveNextAsync().ConfigureAwait(false)) {
+        return StorageChangeBatch.Empty(cursor);
+      }
+      var page = pages.Current;
+      List<StorageChange> changes = [.. page.Values.Select(e => AzureBlobChangeFeedMapping.ToChange(e, Account, _options.BlobVersioning)).OfType<StorageChange>()];
+      return new StorageChangeBatch(changes, page.ContinuationToken ?? cursor);
+    }
+  }
+
+  // The feed from the saved position; with none, from now or from the beginning, as configured.
+  private Azure.AsyncPageable<BlobChangeFeedEvent> _changes(string? cursor) {
+    if (cursor is not null) {
+      return _client.GetChangesAsync(cursor);
+    }
+    return _options.StartFrom == AzureBlobChangeFeedStart.Beginning ? _client.GetChangesAsync() : _client.GetChangesAsync(_time.GetUtcNow(), null);
+  }
 
   /// <inheritdoc />
   /// <remarks>Nothing to acknowledge: the saved position is the acknowledgement.</remarks>

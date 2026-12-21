@@ -92,8 +92,19 @@ public class StorageChangeRegistrationTests {
     services.AddLogging();
     services.AddWhizbangStorageChanges();
     await using var provider = services.BuildServiceProvider();
+    var watching = new ServiceCollection();
+    watching.AddLogging();
+    watching.AddWhizbangStorageChanges(options => options.Watches["w"] = new StorageChangeWatch());
+    var selected = 0;
+    watching.AddWhizbangStorageChangeSource(_ => {
+      selected++;
+      return new StorageChangeSourceSelection(new FakeStorageChangeSource(StorageChangeCapabilities.ObjectDeleted), "configured");
+    });
+    await using var watchingProvider = watching.BuildServiceProvider();
 
     await Assert.That(provider.GetRequiredService<StorageChangeWorker>()).IsNotNull();
+    await Assert.That(watchingProvider.GetRequiredService<StorageChangeWorker>()).IsNotNull();
+    await Assert.That(selected).IsEqualTo(1).Because("with a watch, the worker is built over the selected sources");
   }
 
   [Test]

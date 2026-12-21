@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052, IDE0060 // RED: stubs until the GREEN commit
-
 using Azure.Messaging.ServiceBus;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -59,18 +57,61 @@ public sealed partial class AzureBlobEventGridSource : IStorageChangeSource {
   public StorageChangeCapabilities Capabilities { get; }
 
   /// <inheritdoc />
-  public string DescribeFix(StorageChangeCapabilities missing) => throw new NotImplementedException();
+  public string DescribeFix(StorageChangeCapabilities missing) {
+    const string useTheChangeFeed = AzureBlobStorageOptions.CHANGES_SECTION + ":Source to ChangeFeed";
+    var fixes = new List<string>();
+    if ((missing & (StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated)) != 0) {
+      fixes.Add("Event Grid's BlobCreated cannot tell a new blob from an overwrite; set " + useTheChangeFeed
+        + ", with blob versioning enabled on the account and " + AzureBlobStorageOptions.CHANGES_SECTION + ":BlobVersioning set to true.");
+    }
+    if ((missing & StorageChangeCapabilities.ObjectPropertiesChanged) != 0) {
+      fixes.Add("Event Grid publishes no metadata, property or tag changes; set " + useTheChangeFeed + ".");
+    }
+    if ((missing & StorageChangeCapabilities.ObjectRenamed) != 0) {
+      fixes.Add("Event Grid reports renames only on an account with the hierarchical namespace: enable it and set "
+        + AzureBlobStorageOptions.CHANGES_SECTION + ":HierarchicalNamespace to true.");
+    }
+    if ((missing & (StorageChangeCapabilities.ContainerCreated | StorageChangeCapabilities.ContainerDeleted)) != 0) {
+      fixes.Add("No Azure Blob source reports container changes; remove ContainerCreated and ContainerDeleted from the watch.");
+    }
+    if ((missing & (StorageChangeCapabilities.Ordered | StorageChangeCapabilities.Replayable)) != 0) {
+      fixes.Add("Event Grid delivers unordered and keeps no history; set " + useTheChangeFeed + ", which is ordered per blob and replayable.");
+    }
+    return string.Join(" ", fixes);
+  }
 
   /// <inheritdoc />
   /// <remarks>
   /// Waits up to <see cref="AzureBlobChangeOptions.ReceiveWaitTime"/> for a delivery. A delivery that is not a storage event is
   /// dead-lettered at once; every other one is held (peek-locked) until <see cref="AcknowledgeAsync"/> completes it.
   /// </remarks>
-  public Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public async Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) {
+    var received = await _receiver.ReceiveMessagesAsync(maxChanges, _options.ReceiveWaitTime, cancellationToken).ConfigureAwait(false);
+    var changes = new List<StorageChange>();
+    var held = new List<ServiceBusReceivedMessage>(received.Count);
+    foreach (var message in received) {
+      if (AzureBlobEventGridMapping.Parse(message.Body, Account, _options.HierarchicalNamespace, out var error) is { } parsed) {
+        changes.AddRange(parsed);
+        held.Add(message);
+        continue;
+      }
+      LogDeadLettered(_logger, message.MessageId, _receiver.EntityPath, error!);
+      await _receiver.DeadLetterMessageAsync(message, NOT_A_STORAGE_EVENT, error, cancellationToken).ConfigureAwait(false);
+    }
+    return new StorageChangeBatch(changes, null) { Receipt = held };
+  }
 
   /// <inheritdoc />
   /// <remarks>Completes the batch's deliveries, so Service Bus does not deliver them again.</remarks>
-  public Task AcknowledgeAsync(StorageChangeBatch batch, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public async Task AcknowledgeAsync(StorageChangeBatch batch, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(batch);
+    if (batch.Receipt is not IReadOnlyList<ServiceBusReceivedMessage> held) {
+      return;
+    }
+    foreach (var message in held) {
+      await _receiver.CompleteMessageAsync(message, cancellationToken).ConfigureAwait(false);
+    }
+  }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
     Message = "Storage changes: delivery {MessageId} on queue {Queue} is not an Event Grid storage event and was dead-lettered: {Reason}")]
