@@ -101,6 +101,7 @@ public class GraphQLLensPolymorphicGeneratorTests {
         [StreamId] public Guid Id { get; init; }
         [VectorField(3)] public float[]? Embedding { get; init; }
         [VectorField(3)] public float[]? Summary { get; init; }
+        [VectorField(3)] public static float[]? Shared { get; set; }
       }
       """);
 
@@ -112,5 +113,7 @@ public class GraphQLLensPolymorphicGeneratorTests {
     await Assert.That(sqlField.IndexOf(".Use(global::Whizbang.Transports.HotChocolate.Querying.WhizbangVectorDistance.Middleware)", StringComparison.Ordinal))
       .IsLessThan(sqlField.IndexOf(".UseSorting<", StringComparison.Ordinal));
     await Assert.That(efField).DoesNotContain("WhizbangVectorDistance");
+    // A static member is not stored on the row, so the rows cannot be ordered by it.
+    await Assert.That(sqlField).DoesNotContain("d.Field(\"shared\")");
   }
 }

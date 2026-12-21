@@ -146,6 +146,43 @@ public class GraphQLLensCustomQueryGeneratorTests {
     }
   }
 
+  private static string _itemLens(string query) => $$"""
+    public sealed class ItemLens(ILensQuery<CatalogItem> inner) : IItemLens {
+      {{query}}
+      public IScopedLensAccess<CatalogItem> Scope(QueryScope scope) => inner.Scope(scope);
+      public IScopedLensAccess<CatalogItem> ScopeOverride(QueryScope scope, ScopeFilterOverride overrideValues) => inner.ScopeOverride(scope, overrideValues);
+      public IScopedLensAccess<CatalogItem> DefaultScope => inner.DefaultScope;
+      public Task<CatalogItem?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => inner.GetByIdAsync(id, cancellationToken);
+    }
+    """;
+
+  [Test]
+  [System.Diagnostics.CodeAnalysis.RequiresAssemblyFiles]
+  public async Task AGetterDeclaredAfterAnotherAccessor_IsStillReadAsync() {
+    var (code, diagnostics) = _generate(_itemLens("public IQueryable<PerspectiveRow<CatalogItem>> Query { set { } get => inner.Query; }"));
+
+    await Assert.That(code).Contains(SQL_CONDITION + "[typeof(global::TestApp.ItemLens)])) {");
+    await Assert.That(_whiz066(diagnostics)).IsEmpty();
+  }
+
+  [Test]
+  [System.Diagnostics.CodeAnalysis.RequiresAssemblyFiles]
+  public async Task AQueryPropertyWithNoGetterYet_IsCustom_AndTheGeneratorKeepsRunningAsync() {
+    // The generator runs on code as it is typed: a property with no accessors, or with no getter, returns nothing the
+    // generator can recognize as the model's lens query.
+    string[] unfinished = [
+      "public IQueryable<PerspectiveRow<CatalogItem>> Query { }",
+      "public IQueryable<PerspectiveRow<CatalogItem>> Query { set { } }",
+    ];
+
+    foreach (var query in unfinished) {
+      var (code, diagnostics) = _generate(_itemLens(query));
+
+      await Assert.That(_whiz066(diagnostics).Count()).IsEqualTo(1).Because(query);
+      await Assert.That(code).DoesNotContain("WhizbangLensQueryEngine.IsSql").Because(query);
+    }
+  }
+
   [Test]
   [System.Diagnostics.CodeAnalysis.RequiresAssemblyFiles]
   public async Task OneCustomImplementationAmongPassThroughs_MakesTheLensCustomAsync() {
