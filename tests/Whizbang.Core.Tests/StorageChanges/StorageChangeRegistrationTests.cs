@@ -95,4 +95,36 @@ public class StorageChangeRegistrationTests {
 
     await Assert.That(provider.GetRequiredService<StorageChangeWorker>()).IsNotNull();
   }
+
+  [Test]
+  public async Task AProvidersSelection_AddsItsSource_OrSaysWhyItHasNoneAsync() {
+    var selected = new FakeStorageChangeSource(StorageChangeCapabilities.ObjectDeleted, name: "selected");
+    var direct = new FakeStorageChangeSource(StorageChangeCapabilities.ObjectDeleted, name: "direct");
+    var services = new ServiceCollection();
+    services.AddSingleton<IStorageChangeSource>(direct);
+    services.AddWhizbangStorageChangeSource(_ => new StorageChangeSourceSelection(selected, "configured"));
+    services.AddWhizbangStorageChangeSource(_ => new StorageChangeSourceSelection(null, "Provider:Changes:Source is not set"));
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(StorageChangeSourceSelection.Resolve(provider).Select(s => s.Name)).IsEquivalentTo(["direct", "selected"],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(StorageChangeSourceSelection.ResolveInactive(provider)).IsEquivalentTo(["Provider:Changes:Source is not set"]);
+    await Assert.That(provider.GetServices<IHostedService>().OfType<Startup.StartupStageGatedService<StorageChangeWorker>>().Count())
+      .IsEqualTo(1).Because("selecting a source registers storage change events, once");
+    await Assert.That(() => StorageChangeServiceCollectionExtensions.AddWhizbangStorageChangeSource(null!, _ => null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => services.AddWhizbangStorageChangeSource(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => StorageChangeSourceSelection.Resolve(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => StorageChangeSourceSelection.ResolveInactive(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task AWatchWithNoSource_IsRefused_QuotingWhyEachProviderHasNoneAsync() {
+    var services = new ServiceCollection();
+    services.AddSingleton(_config(("Whizbang:StorageChanges:Watches:incoming:Kinds", "ObjectDeleted")));
+    services.AddWhizbangStorageChangeSource(_ => new StorageChangeSourceSelection(null, "Provider:Changes:Source is not set"));
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(() => provider.GetRequiredService<IStartupValidator>().Validate())
+      .Throws<OptionsValidationException>().WithMessageMatching("*no storage change source is registered*Not active: Provider:Changes:Source is not set.*");
+  }
 }

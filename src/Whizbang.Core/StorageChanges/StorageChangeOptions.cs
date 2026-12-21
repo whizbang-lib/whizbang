@@ -108,9 +108,12 @@ public sealed class StorageChangeOptions {
   /// for a capability its source does not declare, naming the provider, what is missing and the fix.
   /// </summary>
   /// <param name="sources">The registered sources.</param>
+  /// <param name="inactive">Why each provider that selected no source has none, quoted when a watch has no source.</param>
   /// <returns>The refusal, or <see langword="null"/>.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeOptionsTests.cs</tests>
-  public string? Refusal(IReadOnlyCollection<IStorageChangeSource> sources) {
+#pragma warning disable IDE0060, RCS1163 // RED: the reasons are quoted in the GREEN commit
+  public string? Refusal(IReadOnlyCollection<IStorageChangeSource> sources, IReadOnlyCollection<string>? inactive = null) {
+#pragma warning restore IDE0060, RCS1163
     ArgumentNullException.ThrowIfNull(sources);
     if (BatchSize <= 0) {
       return _notPositive(nameof(BatchSize), BatchSize.ToString(CultureInfo.InvariantCulture), COUNT);

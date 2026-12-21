@@ -1,0 +1,19 @@
+{
+  "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+  "subject": "/blobServices/default/containers/uploads/blobs/archive/a b.pdf",
+  "eventType": "Microsoft.Storage.BlobRenamed",
+  "eventTime": "2026-12-20T09:32:00.0000000Z",
+  "id": "6f6a5a8c-801f-0044-1e9f-0b6b0d000000",
+  "data": {
+    "api": "RenameFile",
+    "requestId": "6f6a5a8c-801f-0044-1e9f-0b6b0d000000",
+    "destinationUrl": "https://acct1.dfs.core.windows.net/uploads/archive/a%20b.pdf",
+    "sourceUrl": "https://acct1.dfs.core.windows.net/uploads/inbox/a%20b.pdf",
+    "sequencer": "00000000000004420000000000028963",
+    "storageDiagnostics": {
+      "batchId": "4cd23d4b-2006-0031-005b-5f6a7b06d7c5"
+    }
+  },
+  "dataVersion": "",
+  "metadataVersion": "1"
+}

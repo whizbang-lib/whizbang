@@ -4,7 +4,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
-    <Description>Azure Blob Storage for Whizbang: message body offload (claim check) and event archive objects, active when referenced and configured (Whizbang:Storage:AzureBlob). Supports Azurite and live Azure Blob Storage. Holds no database code: the database driver owns the archive's transaction.</Description>
+    <Description>Azure Blob Storage for Whizbang: message body offload (claim check), event archive objects and storage change events (change feed or Event Grid), active when referenced and configured (Whizbang:Storage:AzureBlob). Supports Azurite and live Azure Blob Storage. Holds no database code: the database driver owns the archive's transaction.</Description>
     <!-- The README package table groups by these (scripts/Update-ReadmeStats.ps1). -->
     <WhizbangPackageTier>Application</WhizbangPackageTier>
     <WhizbangPackageArea>Object storage</WhizbangPackageArea>
@@ -15,6 +15,11 @@
          otherwise look for SoftwareExtravaganza.Whizbang.Storage.AzureBlob 0.4521.0 and fail with NU1101). Delete this
          after the package's first stable release, when the baseline moves (docs/RELEASING.md, "Public API baseline"). -->
     <WhizbangUnreleasedPackage>true</WhizbangUnreleasedPackage>
+    <!-- #3241: Azure.Storage.Blobs.ChangeFeed is published only as a preview, so a stable pack of this package reports
+         NU5104 (a stable package depending on a prerelease). Scoped to this package; whether to ship over the preview or
+         read the feed without the SDK is the owner's call on #3241. The source needs the SDK's Avro reader and
+         continuation tokens. -->
+    <NoWarn>$(NoWarn);NU5104</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -25,6 +30,9 @@
 
   <ItemGroup>
     <PackageReference Include="Azure.Storage.Blobs" />
+    <!-- #3241: the storage change sources: the change feed, and Event Grid deliveries read from a Service Bus queue. -->
+    <PackageReference Include="Azure.Storage.Blobs.ChangeFeed" />
+    <PackageReference Include="Azure.Messaging.ServiceBus" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>

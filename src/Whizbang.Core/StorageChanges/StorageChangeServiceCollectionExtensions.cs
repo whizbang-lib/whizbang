@@ -63,6 +63,20 @@ public static class StorageChangeServiceCollectionExtensions {
     return services;
   }
 
+  /// <summary>
+  /// Registers a storage provider's change source, chosen when the container is built: the provider decides from its
+  /// settings whether it has one, and says why when it has none. Registers storage change events too. A provider package
+  /// calls it from its own registration, so a host that references the package and configures it needs no call.
+  /// </summary>
+  /// <param name="services">The service collection.</param>
+  /// <param name="select">Builds the selection when the container is built.</param>
+  /// <returns>The same collection.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeRegistrationTests.cs:AProvidersSelection_AddsItsSource_OrSaysWhyItHasNoneAsync</tests>
+#pragma warning disable IDE0060, RCS1163 // RED: a stub until the GREEN commit
+  public static IServiceCollection AddWhizbangStorageChangeSource(
+      this IServiceCollection services, Func<IServiceProvider, StorageChangeSourceSelection> select) => throw new NotImplementedException();
+#pragma warning restore IDE0060, RCS1163
+
   /// <summary>Marks the feature registered, so a second registration adds nothing.</summary>
   private sealed class Registered {
     public static readonly Registered Instance = new();
