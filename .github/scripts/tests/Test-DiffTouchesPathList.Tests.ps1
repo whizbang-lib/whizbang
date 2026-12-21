@@ -184,3 +184,56 @@ Describe '.github/native-aot-paths.txt' {
     $dead | Should -BeNullOrEmpty
   }
 }
+
+# The native AOT GraphQL host (#3142) has its own list, read the same way: Test · Native AOT GraphQL runs only when a
+# change reaches a path its build or run reads.
+Describe '.github/native-aot-graphql-paths.txt' {
+  BeforeAll {
+    $script:GraphQLListPath = Join-Path $Root '.github' 'native-aot-graphql-paths.txt'
+    $script:GraphQLPatterns = Get-PathListPattern -Path $GraphQLListPath
+    function script:Test-GraphQLListed([string]$path) { return [bool](Select-PathListMatch -File @($path) -Pattern $script:GraphQLPatterns) }
+  }
+
+  It 'matches <path>' -ForEach @(
+      @{ path = 'src/Whizbang.Transports.HotChocolate/Extensions/HotChocolateWhizbangExtensions.cs' },
+      @{ path = 'src/Whizbang.Transports.HotChocolate/buildTransitive/Whizbang.Transports.HotChocolate.ILLink.xml' },
+      @{ path = 'src/Whizbang.Transports.HotChocolate.Generators/GraphQLMutationTypeGenerator.cs' },
+      @{ path = 'src/Whizbang.Core/Dispatcher.cs' }, @{ path = 'src/Whizbang.Generators/Whizbang.Generators.csproj' },
+      @{ path = 'tests/Whizbang.NativeAot.GraphQL.Tests/Catalog.cs' },
+      @{ path = 'tests/Whizbang.NativeAot.GraphQL.Tests/native-aot-warnings.txt' }, @{ path = 'tests/Directory.Build.props' },
+      # every root file, as for the other host
+      @{ path = 'Directory.Build.props' }, @{ path = 'Directory.Build.targets' }, @{ path = 'Directory.Packages.props' },
+      @{ path = 'global.json' }, @{ path = 'nuget.config' }, @{ path = '.editorconfig' }, @{ path = '.config/dotnet-tools.json' },
+      # the pipeline that runs it
+      @{ path = '.github/workflows/ci.yml' }, @{ path = '.github/actions/setup-dotnet-retry/action.yml' },
+      @{ path = '.github/native-aot-graphql-paths.txt' }, @{ path = '.github/scripts/Test-DiffTouchesPathList.ps1' },
+      @{ path = '.github/scripts/Test-InertDiff.ps1' }, @{ path = '.github/scripts/Test-NativeAotWarningBaseline.ps1' }) {
+    Test-GraphQLListed $path | Should -BeTrue
+  }
+
+  It 'does not match <path>, which the host never reads' -ForEach @(
+      @{ path = 'tests/Whizbang.NativeAot.Integration.Tests/Dispatch/TaggedDispatchTests.cs' },
+      @{ path = 'tests/Whizbang.Transports.HotChocolate.Tests/Unit/StartupStatusQueryTests.cs' },
+      @{ path = 'samples/ECommerce/ECommerce.BFF.API/Program.cs' }, @{ path = 'scripts/Run-Tests.ps1' },
+      @{ path = '.github/native-aot-paths.txt' }, @{ path = '.github/ci-images.txt' }) {
+    Test-GraphQLListed $path | Should -BeFalse
+  }
+
+  It 'matches every file the test project compiles, references or imports from outside its own folder' {
+    $projectDir = Join-Path $Root 'tests' 'Whizbang.NativeAot.GraphQL.Tests'
+    $includes = @(Select-Xml -Path (Join-Path $projectDir 'Whizbang.NativeAot.GraphQL.Tests.csproj') -XPath '//Compile[@Include] | //ProjectReference[@Include] | //Import[@Project]' |
+        ForEach-Object { if ($_.Node.HasAttribute('Project')) { $_.Node.GetAttribute('Project') } else { $_.Node.GetAttribute('Include') } } |
+        Where-Object { $_.StartsWith('..') })
+    $outside = @($includes | ForEach-Object { [System.IO.Path]::GetRelativePath($Root, [System.IO.Path]::GetFullPath((Join-Path $projectDir $_))) -replace '\\', '/' })
+    $outside | Should -Contain 'src/Whizbang.Transports.HotChocolate/buildTransitive/SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets' -Because 'the host imports the package''s trimming roots; finding no import means this read is wrong'
+    @($outside | Where-Object { -not (Test-GraphQLListed $_) }) | Should -BeNullOrEmpty -Because 'a change to a file the host compiles or imports must run it'
+  }
+
+  It 'has no pattern that matches no tracked file (a typo would silently skip the host)' {
+    $files = @(git -C $Root ls-files)
+    $files.Count | Should -BeGreaterThan 1000 -Because 'the job needs a full checkout for this test to mean anything'
+    $lines = @(Get-Content $GraphQLListPath | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+    $dead = @($lines | Where-Object { $p = ConvertTo-GlobRegex $_; -not ($files | Where-Object { $p.IsMatch($_) } | Select-Object -First 1) })
+    $dead | Should -BeNullOrEmpty
+  }
+}

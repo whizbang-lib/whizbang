@@ -170,6 +170,7 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
     // Testcontainers generates: Endpoint=amqp://127.0.0.1:PORT/;SharedAccessKeyName=...
     // Azure Service Bus client expects: Endpoint=sb://localhost:PORT;SharedAccessKeyName=...;UseDevelopmentEmulator=true
     // See: https://github.com/Azure/azure-service-bus-emulator-installer/issues/51
+    // upstream-workaround: Azure/azure-service-bus-emulator-installer#51
     var serviceBusConnection = _convertToServiceBusConnectionString(serviceBusConnectionRaw);
 
     Console.WriteLine($"[SharedFixture] PostgreSQL Connection: {_connectionString}");
@@ -204,9 +205,9 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
       _bffHost.StartAsync(cancellationToken)
     );
 
-    // WORKAROUND: Azure Service Bus Emulator reports ready before it can actually process messages
-    // Wait for the emulator to be truly ready by checking health endpoint and waiting 30s
-    // See: https://github.com/Azure/azure-service-bus-emulator-installer/issues/35
+    // The emulator reports healthy before it can process messages: wait on its health endpoint (added upstream for
+    // Azure/azure-service-bus-emulator-installer#35 and #24, both closed), then for its own SQL startup, which no
+    // upstream issue tracks, so this wait is not on the upstream-workaround list.
     Console.WriteLine("[SharedFixture] Waiting for Azure Service Bus Emulator to be fully ready...");
     await _waitForServiceBusEmulatorReadyAsync(cancellationToken);
 
@@ -568,7 +569,6 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
             // 2. Database creation (SbGatewayDatabase, SbMessageContainerDatabase00001)
             // 3. Topic and subscription creation
             // 4. "Emulator Service is Successfully Up!" message
-            // See: https://github.com/Azure/azure-service-bus-emulator-installer/issues/35
             Console.WriteLine("[SharedFixture] Waiting 180 seconds for emulator to fully initialize (SQL Server + databases + topics/subscriptions)...");
             await Task.Delay(180000, cancellationToken);
             Console.WriteLine("[SharedFixture] Emulator should now be ready for message sending");

@@ -205,6 +205,52 @@ public class PlacedChildChunkAndPinStabilityTests : EFCoreTestBase {
     await Assert.That(reportReason).IsEqualTo("pinned");
   }
 
+  /// <summary>
+  /// #3220 item 7: a pin's age is measured from when repair gave up on the discrepancy (its <c>unhealable_at</c> or
+  /// <c>exhausted_at</c>), not from the first health reading after an upgrade, which read every long-standing pin as age 0
+  /// for the whole <c>DegradedAfter</c> threshold. Re-arming the given-up row clears <c>unhealable_at</c>, and the pin's age
+  /// must not restart with it.
+  /// </summary>
+  [Test]
+  public async Task PinnedSince_IsWhenRepairGaveUp_NotTheFirstReading_AndSurvivesARearmAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var ctx = CreateDbContext();
+    var coordinator = _coordinator(ctx);
+    var origin = (Guid)TrackedGuid.New();
+    var stream = (Guid)TrackedGuid.New();
+    const int MAX_ATTEMPTS = 6;
+    var gaveUp = _t0 - TimeSpan.FromHours(5);
+    await _executeAsync(conn, "INSERT INTO wh_integrity_seals (origin_service_id, sealed_through, updated_at) VALUES (@o, 10, @now)",
+      ("o", origin), ("now", _t0));
+    await _executeAsync(conn, """
+      INSERT INTO wh_integrity_known_origins (origin_service_id, origin_service_name, request_topic, last_checkpoint_at, last_commit_sequence)
+      VALUES (@o, 'orders-origin', 'origin.requests', @now, 100)
+      """, ("o", origin), ("now", _t0));
+    await _executeAsync(conn, """
+      INSERT INTO wh_integrity_ledger
+        (origin_service_id, tenant_scope, event_type, stream_id, origin_lo, origin_hi, local_lo, local_hi,
+         repair_attempts, first_seen_at, last_reported_at, window_from, window_until, unhealable_at)
+      VALUES (@o, 'tenant-a', 'Contracts.PinAgeTest', @s, 1, 2, 0, 0, 0, @seen, @seen, 20, 30, @seen)
+      """, ("o", origin), ("s", stream), ("seen", gaveUp));
+
+    var first = (await coordinator.GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single(p => p.OriginServiceId == origin);
+
+    await Assert.That(first.PinnedSince).IsEqualTo(gaveUp)
+      .Because("the pin has stood since repair gave up on the discrepancy, whenever the report first read it");
+
+    _ = await coordinator.IntegrityClaimLedgerRecheckAsync(
+      [origin], _t0 - TimeSpan.FromMinutes(1), _t0, 10,
+      new IntegrityGivenUpRearm(MAX_ATTEMPTS, TimeSpan.FromHours(2), TimeSpan.FromHours(24)));
+    await Assert.That(await _scalarAsync<int>(conn,
+      "SELECT given_up_rearms FROM wh_integrity_ledger WHERE origin_service_id = @o", ("o", origin))).IsEqualTo(1)
+      .Because("precondition: the given-up row was re-armed, which clears its unhealable_at");
+    var rearmed = (await coordinator.GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single(p => p.OriginServiceId == origin);
+
+    await Assert.That(rearmed.PinnedSince).IsEqualTo(gaveUp)
+      .Because("a re-armed row still pins its origin, and its age keeps counting from when repair first gave up");
+  }
+
   private static async Task<(bool Healthy, string? Reason)> _reportStateAsync(NpgsqlConnection conn, int maxAttempts, Guid origin) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT healthy, reason FROM wh_integrity_health_report(@m, 100) WHERE origin_service_id = @o";

@@ -66,6 +66,8 @@
     <Project Path="src/Whizbang.Data.Schema/Whizbang.Data.Schema.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.RoslynBaseline.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators/Whizbang.Generators.csproj" />
@@ -141,8 +143,10 @@
     <Project Path="tests/Whizbang.Migrate.Tests/Whizbang.Migrate.Tests.csproj" />
     <Project Path="tests/Whizbang.Migrate.Component.Tests/Whizbang.Migrate.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Observability.Tests/Whizbang.Observability.Tests.csproj" />
+    <Project Path="tests/Whizbang.NativeAot.GraphQL.Tests/Whizbang.NativeAot.GraphQL.Tests.csproj" />
     <Project Path="tests/Whizbang.NativeAot.Integration.Tests/Whizbang.NativeAot.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Observability.Component.Tests/Whizbang.Observability.Component.Tests.csproj" />
+    <Project Path="tests/Whizbang.Packages.Component.Tests/Whizbang.Packages.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Partitioning.Tests/Whizbang.Partitioning.Tests.csproj" />
     <Project Path="tests/Whizbang.Partitioning.Component.Tests/Whizbang.Partitioning.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Policies.Tests/Whizbang.Policies.Tests.csproj" />

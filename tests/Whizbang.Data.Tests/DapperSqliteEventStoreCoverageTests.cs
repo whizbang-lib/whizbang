@@ -229,7 +229,7 @@ public sealed class DapperSqliteEventStoreCoverageTests {
     // invisible to every read, so a test asserting "no events came back" passes without the
     // code under test ever having run.
     const string sql = @"
-      INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
+      INSERT INTO wh_event_store (stream_id, sequence_number, envelope, created_at)
       VALUES (@StreamId, @SequenceNumber, @Envelope, @CreatedAt)";
     await _testBase.Connection.ExecuteAsync(sql,
       new {

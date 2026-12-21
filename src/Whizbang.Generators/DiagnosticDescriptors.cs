@@ -18,7 +18,7 @@ public static class DiagnosticDescriptors {
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/DiagnosticDescriptorsTests.cs:RetiredDiagnosticIds_AreNeverDeclaredAgainAsync</tests>
   public static readonly System.Collections.Immutable.ImmutableArray<string> RETIRED_IDS = [
-    "WHIZ003", "WHIZ005", "WHIZ017", "WHIZ020", "WHIZ023", "WHIZ042", "WHIZ050", "WHIZ051", "WHIZ052", "WHIZ057", "WHIZ611", "WHIZ803", "WHIZ810",
+    "WHIZ003", "WHIZ005", "WHIZ017", "WHIZ020", "WHIZ023", "WHIZ042", "WHIZ050", "WHIZ051", "WHIZ052", "WHIZ057", "WHIZ611", "WHIZ803", "WHIZ810", "WHIZ813",
   ];
 
   private const string CATEGORY = "Whizbang.SourceGeneration";

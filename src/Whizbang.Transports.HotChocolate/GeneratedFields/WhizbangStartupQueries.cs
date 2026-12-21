@@ -9,6 +9,7 @@ using Whizbang.Core.Observability;
 using Whizbang.Core.Startup;
 using Whizbang.Transports.HotChocolate;
 
+// upstream-workaround: ChilliCream/graphql-platform#10375
 // HotChocolate's source generator writes some names as HotChocolate.X rather than global::HotChocolate.X
 // (ChilliCream/graphql-platform#10375), which inside Whizbang.Transports.* would resolve to this package's own
 // Whizbang.Transports.HotChocolate namespace. The generated classes live outside it for that reason.

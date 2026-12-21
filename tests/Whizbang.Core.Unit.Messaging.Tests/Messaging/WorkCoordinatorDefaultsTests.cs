@@ -1014,6 +1014,20 @@ public class WorkCoordinatorDefaultsTests {
       .Because("no substrate is no heal, and a zero would read as an empty queue");
   }
 
+  /// <summary>
+  /// #3219: an engine without the sealed-epoch refold queue reports no drain, so its gauges report no series rather than
+  /// an empty queue.
+  /// </summary>
+  [Test]
+  public async Task DrainSealedEpochRefoldsAsync_WithoutProviderSupport_ReportsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var drain = await coordinator.DrainSealedEpochRefoldsAsync(64, TimeSpan.FromMinutes(20));
+
+    await Assert.That(drain).IsSameReferenceAs(SealedEpochRefoldDrain.NotReported);
+    await Assert.That(drain.Reported).IsFalse();
+  }
+
   [Test]
   public async Task GetIntegrityLedgerTallyAsync_WithoutProviderSupport_ReportsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
@@ -1753,6 +1767,17 @@ public class WorkCoordinatorDefaultsTests {
 
     await Assert.That(folded).IsNull()
       .Because("#2815: an engine that cannot fold a window by stream says so, and the origin answers every stream, paged");
+  }
+
+  [Test]
+  public async Task IntegrityRedecideTypeLanesAsync_WithoutProviderSupport_DecidesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+    var lane = new IntegrityRepairLedger.DivergenceKey(Guid.Empty, null, "Contracts.TypeA", Guid.Empty);
+
+    var decided = await coordinator.IntegrityRedecideTypeLanesAsync(Guid.Empty,
+      [new IntegrityReportObservation(lane, 1, 2, 3, 4, IsDeficit: false, DeficitEvents: -1)], null, 10, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(decided).IsEqualTo(0).Because("#3223: an engine with no ledger has no row to decide again");
   }
 
   [Test]

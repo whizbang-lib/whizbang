@@ -33,9 +33,10 @@
                     In the merge queue the quality gate is queue-quality, one leg per pull request in
                     the group (#2070), in place of quality.
 
-    The native AOT host (Test - Native AOT, #3121) runs only when the change reaches a path its build or run
-    reads: Plan - Detect changes answers native-aot from .github/native-aot-paths.txt. When it answers false the
-    host is skipped and the skip counts as a pass, so an unrelated change is not blocked by it.
+    The native AOT hosts (Test - Native AOT, #3121, and Test - Native AOT GraphQL, #3142) each run only when the
+    change reaches a path their build or run reads: Plan - Detect changes answers native-aot from
+    .github/native-aot-paths.txt and native-aot-graphql from .github/native-aot-graphql-paths.txt. When it answers
+    false the host is skipped and the skip counts as a pass, so an unrelated change is not blocked by it.
 
     On every path, any failed or canceled job fails the gate. A push to a release branch must also have
     built and packed, whatever path it took (#1208): that run is the one the stable publish promotes
@@ -88,9 +89,13 @@ $ErrorActionPreference = 'Stop'
 $script:Suites = @('unit-tests', 'component-tests', 'postgres-integration', 'inmemory-integration', 'rabbitmq-integration',
     'servicebus-integration', 'azureblob-integration', 'general-integration')
 
-# The native AOT host (#3121): not one of the suites above (it collects no coverage and Quality does not wait for it),
-# and path-filtered, so it is required only when the change reaches it.
-$script:NativeAotJob = 'native-aot'
+# The native AOT hosts (#3121, #3142): not suites above (they collect no coverage and Quality does not wait for them),
+# and path-filtered, so each is required only when the change reaches it. Job -> what it is, in a failure message. Each
+# job's change-detector answer is the changes job's output of the same name.
+$script:NativeAotJobs = [ordered]@{
+  'native-aot'         = 'the native AOT host'
+  'native-aot-graphql' = 'the native AOT GraphQL host'
+}
 
 # The gate job's name in the run a release PR yields to. Same workflow, so the same name.
 $script:GateJobName = "Gate $([char]0x00B7) CI result"   # the middle dot, kept ASCII-only in source
@@ -152,13 +157,15 @@ function Get-CiVerdict {
     if ($result -ne 'success' -and $result -notin @('failure', 'cancelled')) { $problems.Add("$job is $result, but $why") }
   }
 
-  # The native AOT host runs only when the change reaches a path its build or run reads (the change detector's
-  # native-aot answer, from .github/native-aot-paths.txt). Unaffected, its skip is a pass, so an unrelated change is
-  # not blocked; affected, or with no answer at all, it must be green. Only this run's own paths ask: a reused,
-  # fast-forward or yielded run stands on a run whose gate already required it.
+  # A native AOT host runs only when the change reaches a path its build or run reads (the change detector's answer
+  # of the job's name, from its path list). Unaffected, its skip is a pass, so an unrelated change is not blocked;
+  # affected, or with no answer at all, it must be green. Only this run's own paths ask: a reused, fast-forward or
+  # yielded run stands on a run whose gate already required it.
   $requireNativeAot = {
-    if ((Get-NeedOutput -Needs $NeedsTable -Job 'changes' -Name 'native-aot') -ne 'false') {
-      & $require $script:NativeAotJob 'the change reaches the native AOT host'
+    foreach ($nativeJob in $script:NativeAotJobs.Keys) {
+      if ((Get-NeedOutput -Needs $NeedsTable -Job 'changes' -Name $nativeJob) -ne 'false') {
+        & $require $nativeJob "the change reaches $($script:NativeAotJobs[$nativeJob])"
+      }
     }
   }
 

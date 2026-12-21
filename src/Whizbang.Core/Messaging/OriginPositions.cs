@@ -171,7 +171,10 @@ public sealed class OriginPositionFillOptions {
   public int BatchSize { get; set; } = 500;
 
   /// <summary>Requests one maintenance cycle sends (<c>...:OriginPositionFill:MaxBatchesPerCycle</c>, default 10). At least 1.
-  /// With the batch size, it bounds the held rows one cycle reads to 5,000 index entries by default.</summary>
+  /// With the batch size, it bounds the held rows one cycle reads to 5,000 index entries by default. #3217: the position walk
+  /// and the re-ask sources (pending exclusions, place checks, placed children) each have this budget, so a re-ask backlog
+  /// never spends the walk's batches; the walk's grows to the catch-up budget while a backlog is caught up.</summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.WalkBudget.cs:Step_UnderDefaults_TheWalkAsksItsOwnBudget_WhileMorePlacedChildrenAreDueThanACycleSendsAsync</tests>
   public int MaxBatchesPerCycle { get; set; } = 10;
 
   /// <summary>
@@ -359,6 +362,42 @@ public sealed class OriginPositionFillOptions {
   /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_JudgesAnUnanswerableOrigin_AtNinetyPercentOverAThousandAnswers_AndBindsBothAsync</tests>
   public int UnknownHeavyMinAnswers { get; set; } = 1000;
+
+  /// <summary>
+  /// The position walk's requests on each maintenance tick (<c>...:OriginPositionFill:WalkBatchesPerTick</c>, default 10,
+  /// #3217). The walk asks on every tick, on the maintainer, also while the housekeeping idle gate defers the pass; on a
+  /// service that is never idle a pass is forced only once an hour, so asking in the pass alone kept a large unpositioned
+  /// history to about 5,000 events an hour. Each request names at most <see cref="BatchSize"/> events and reads at most
+  /// <see cref="MaxRowsReadPerBatch"/> index entries, so a tick reads at most this many times that. Applying the answers
+  /// (the fill, and the rewinds it flags) stays on the idle-gated integrity drain. Zero asks nothing on the tick; the pass
+  /// still asks. At least 0.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs</tests>
+  public int WalkBatchesPerTick { get; set; } = 10;
+
+  /// <summary>
+  /// The most walk requests that may wait for their answer to be filled before a tick asks no more
+  /// (<c>...:OriginPositionFill:MaxOutstandingWalkAsks</c>, default 200, #3217). A request is outstanding from when it is
+  /// sent until the integrity drain has applied its answer, so answers can never pile up faster than the gated drain fills
+  /// them: at most this many answers (100,000 events by default) wait for a drain pass. Counted on the maintainer, in
+  /// memory; a restart or a move of the maintainer duty starts from none, so at most this many more may be sent once. At
+  /// least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs</tests>
+  public int MaxOutstandingWalkAsks { get; set; } = 200;
+
+  /// <summary>
+  /// How long a walk request may wait for its answer to be filled before it no longer counts as outstanding
+  /// (<c>...:OriginPositionFill:OutstandingWalkAskExpiry</c>, default 4 hours, #3217). An answer can be lost (an origin of
+  /// an earlier release that does not echo the request id, or a delivery the drain dropped at its attempt bound); without
+  /// an expiry such requests would hold the bound for good. Longer than a busy round trip, in which both services' drains
+  /// are forced about once an hour. Must be positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs</tests>
+  public TimeSpan OutstandingWalkAskExpiry { get; set; } = TimeSpan.FromHours(4);
 
   /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
   public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;

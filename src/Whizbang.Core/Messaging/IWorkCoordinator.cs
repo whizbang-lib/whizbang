@@ -3765,6 +3765,26 @@ public interface IWorkCoordinator {
     Task.FromResult(-1);
 
   /// <summary>
+  /// #3219: drains the sealed-epoch refold queue (#3205): up to <paramref name="maxEpochs"/> distinct queued epochs, oldest
+  /// first, each under a lock it only tries (an epoch another transaction is refolding stays queued), refolding the ones
+  /// whose fold drifted and advancing the origin generation once when a local sealed epoch was rewritten. It reports what
+  /// it drained and what still waits, and records the epochs that waited longer than <paramref name="staleAfter"/> as the
+  /// service's health fact <see cref="Observability.IntegrityHealthFacts.SEALED_EPOCH_REFOLDS_UNDRAINED"/>. Called by
+  /// every running instance on every maintenance tick, whatever the integrity options and however busy the service is,
+  /// because a commit queues wherever a sealed epoch exists. Default: no reading, for engines without the queue.
+  /// </summary>
+  /// <param name="maxEpochs">The most distinct epochs this call drains.</param>
+  /// <param name="staleAfter">How long an epoch may wait before it counts as not draining.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The drain's reading, or <see cref="SealedEpochRefoldDrain.NotReported"/>.</returns>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealedEpochLateWriteSqlTests.Drain.cs:TheDrain_RefoldsAQueuedReceivedEpoch_AndReportsWhatItDrainedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DrainSealedEpochRefoldsAsync_WithoutProviderSupport_ReportsNothingAsync</tests>
+  Task<SealedEpochRefoldDrain> DrainSealedEpochRefoldsAsync(
+      int maxEpochs, TimeSpan staleAfter, CancellationToken cancellationToken = default) =>
+    Task.FromResult(SealedEpochRefoldDrain.NotReported);
+
+  /// <summary>
   /// #2363: whether a cut (a truncate, close the books, an archive, an end-of-life cut) waits until the history it removes
   /// is sealed here, and, for this service's own history, until every consumer reported having verified it. Written to
   /// the store's <c>integrity_cut_waits_for_seal</c> and <c>integrity_cut_waits_for_consumers</c> settings, only when
@@ -4695,6 +4715,30 @@ public interface IWorkCoordinator {
   Task<int> IntegrityRearmTypeLanesForWindowAsync(
     Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeKeys, long? windowFrom, long windowUntil,
     int maxRepairAttempts, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// #3223: decides again each type-lane row (the empty stream) recorded as a deficit over exactly the compared window when
+  /// the comparison finds its type no longer short there (an observation whose <see cref="IntegrityReportObservation.DeficitEvents"/>,
+  /// the origin's count less this service's, is zero or less): the row records the observation's digests and difference,
+  /// is no longer a deficit, and its repair ladder is cleared, so a deficit repair could never close no longer pins the
+  /// seal. A row over another window, a per-stream row, a row still short and a row that is no deficit are left as they
+  /// are; an unhealable mark, the given-up re-arms and a recorded loss stay. Returns the rows decided again. Default 0 (no
+  /// ledger).
+  /// </summary>
+  /// <param name="originServiceId">The origin the comparison was against.</param>
+  /// <param name="observations">The type lanes the comparison found not short, with its digests and difference (stream ids are ignored).</param>
+  /// <param name="windowFrom">The compared window's start (null: from the start, 0).</param>
+  /// <param name="windowUntil">The compared window's end.</param>
+  /// <param name="now">The comparison's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows decided again.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-is-asked-for-the-window-it-is-short-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRedecideSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRedecideTypeLanesAsync_WithoutProviderSupport_DecidesNothingAsync</tests>
+  Task<int> IntegrityRedecideTypeLanesAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations, long? windowFrom, long windowUntil,
+    DateTimeOffset now, CancellationToken cancellationToken = default) =>
     Task.FromResult(0);
 
   /// <summary>

@@ -3017,6 +3017,7 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
   #endregion
 
   #region PerspectiveDataCoalescer registration — WORKAROUND(dotnet/efcore#38625)
+  // upstream-workaround: dotnet/efcore#38625
 
   // EF Core 10's ComplexProperty().ToJson() materializes a JSON-absent complex collection as null (the CLR
   // `= []` initializer is ignored), so rows written before a nested collection property was added are

@@ -243,6 +243,7 @@ WHIZ808 | active | Whizbang.Generators | Split class model cannot be copied
 WHIZ810 | retired | Whizbang.Data.EFCore.Postgres.Generators | Perspective model contained a Dictionary property; retired in #1911 (dictionaries are stored as key/value arrays), never reused
 WHIZ811 | active | Whizbang.Data.EFCore.Postgres.Generators | Perspective model contains polymorphic type
 WHIZ812 | active | Whizbang.Data.EFCore.Postgres.Generators | Perspective model declares a JSON converter that is never consulted
+WHIZ813 | retired | Whizbang.Data.EFCore.Postgres.Generators | Perspective model renames a nested object Entity Framework does not rename; retired in #3139 before it shipped (the options extension gives a nested object its [JsonPropertyName]), never reused
 WHIZ820 | active | Whizbang.Data.EFCore.Postgres.Generators | Table name exceeds database limit
 WHIZ821 | active | Whizbang.Data.EFCore.Postgres.Generators | Column name exceeds database limit
 WHIZ822 | active | Whizbang.Data.EFCore.Postgres.Generators | Index name exceeds database limit

@@ -85,8 +85,8 @@
       },
       "Aspire.Hosting": {
         "type": "Transitive",
-        "resolved": "17.0.1",
-        "contentHash": "g6VwTAGkMrq2fY4OIKihxLz7mGpmdhNZa3EH35W3exwECXEc02xdK9myV7furN+nCJK6xZMImDGsCazXaOBSwg==",
+        "resolved": "17.0.2",
+        "contentHash": "vmQe+EiHLXlGOE99gzJApgR/Z6XrZNq4hFiMAkRvFPlkDRVnCpal/ENHrHP7bL8+eXrqYC6MSNzdAl4hsrEJHA==",
         "dependencies": {
           "AspNetCore.HealthChecks.Uris": "9.0.0",
           "Google.Protobuf": "3.36.1",
@@ -116,11 +116,11 @@
       },
       "Aspire.Hosting.Azure": {
         "type": "Transitive",
-        "resolved": "17.0.1",
-        "contentHash": "ncgzEMDzyZNdHoGka04dwXvsgVVNrZwRepNmcedTHKbSvb7ZulXnCZ4VsD+6EnRljbRMmQy76V21G98oWG9qQA==",
+        "resolved": "17.0.2",
+        "contentHash": "c3qFPx/Pgc9rjfh8rCOrDTNmScojlCVwR9EuetoNzOezcaRZYmsjHNa81ARD0kyYg+dLp3Z08g662kXjurjJ4w==",
         "dependencies": {
           "AspNetCore.HealthChecks.Uris": "9.0.0",
-          "Aspire.Hosting": "17.0.1",
+          "Aspire.Hosting": "17.0.2",
           "Azure.Core": "1.63.0",
           "Azure.Identity": "1.21.0",
           "Azure.Provisioning": "1.6.0",
@@ -156,12 +156,12 @@
       },
       "Aspire.Hosting.SqlServer": {
         "type": "Transitive",
-        "resolved": "17.0.1",
-        "contentHash": "MPOfUOLGRgyQSNlJnl6vfUnWyp9OsYmy7NX9CSPZRTseVcsUNoaOeB1GG1UVXSN959pLFnOP4slPA2ap77ta+w==",
+        "resolved": "17.0.2",
+        "contentHash": "1ReXX3PZ/S6selTfQL1Xg4KrMfauIfycrdVFCFIXsRyRsV1mEPPxdIOoqjiiFg963PyRm5FsidbKvmobohYEYQ==",
         "dependencies": {
           "AspNetCore.HealthChecks.SqlServer": "9.0.0",
           "AspNetCore.HealthChecks.Uris": "9.0.0",
-          "Aspire.Hosting": "17.0.1",
+          "Aspire.Hosting": "17.0.2",
           "Google.Protobuf": "3.36.1",
           "Grpc.AspNetCore": "2.83.0",
           "Grpc.Net.ClientFactory": "2.83.0",
@@ -1069,8 +1069,8 @@
       "ecommerce.shippingworker": {
         "type": "Project",
         "dependencies": {
-          "Aspire.Hosting.Azure.ServiceBus": "[17.0.1, )",
-          "Aspire.Hosting.RabbitMQ": "[17.0.1, )",
+          "Aspire.Hosting.Azure.ServiceBus": "[17.0.2, )",
+          "Aspire.Hosting.RabbitMQ": "[17.0.2, )",
           "ECommerce.Contracts": "[1.0.0, )",
           "ECommerce.ServiceDefaults": "[1.0.0, )",
           "Microsoft.Bcl.Cryptography": "[10.0.16, )",
@@ -1129,7 +1129,7 @@
       "SoftwareExtravaganza.Whizbang.Hosting.Azure.ServiceBus": {
         "type": "Project",
         "dependencies": {
-          "Aspire.Hosting.Azure.ServiceBus": "[17.0.1, )",
+          "Aspire.Hosting.Azure.ServiceBus": "[17.0.2, )",
           "Azure.Messaging.ServiceBus": "[7.21.0, )",
           "MessagePack": "[2.5.307, )",
           "Microsoft.Bcl.Cryptography": "[10.0.16, )",
@@ -1140,7 +1140,7 @@
       "SoftwareExtravaganza.Whizbang.Hosting.RabbitMQ": {
         "type": "Project",
         "dependencies": {
-          "Aspire.Hosting.RabbitMQ": "[17.0.1, )",
+          "Aspire.Hosting.RabbitMQ": "[17.0.2, )",
           "MessagePack": "[2.5.307, )",
           "RabbitMQ.Client": "[7.2.2, )",
           "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )"
@@ -1167,14 +1167,14 @@
       },
       "Aspire.Hosting.Azure.ServiceBus": {
         "type": "CentralTransitive",
-        "requested": "[17.0.1, )",
-        "resolved": "17.0.1",
-        "contentHash": "SrKVl2Z4ExKhi8EcxIA+Xmx5Yiy1Ezcb2U2FMO6BBe2JtbJpPx2WXVQo/Bq2VsdDK1mpU5kzlb5XmL1CbEbr+A==",
+        "requested": "[17.0.2, )",
+        "resolved": "17.0.2",
+        "contentHash": "sHUNDx52faWxlQFp1W75MK5IQrOjLVuP8Cuai42ScEgGo02CkoQMBNDJ1AfAlitPWA0Pje15InilmP0tr5z/8Q==",
         "dependencies": {
           "AspNetCore.HealthChecks.SqlServer": "9.0.0",
           "AspNetCore.HealthChecks.Uris": "9.0.0",
-          "Aspire.Hosting.Azure": "17.0.1",
-          "Aspire.Hosting.SqlServer": "17.0.1",
+          "Aspire.Hosting.Azure": "17.0.2",
+          "Aspire.Hosting.SqlServer": "17.0.2",
           "Azure.Core": "1.63.0",
           "Azure.Identity": "1.21.0",
           "Azure.Provisioning": "1.6.0",
@@ -1215,13 +1215,13 @@
       },
       "Aspire.Hosting.RabbitMQ": {
         "type": "CentralTransitive",
-        "requested": "[17.0.1, )",
-        "resolved": "17.0.1",
-        "contentHash": "mLaSYnUytwhHuu+fLBthB8kd16w7pkAjlA3XTys/dOuVYHpTRnsWk6ARRej5gtMuWHShOdSzWbJnlpqvJQ82DA==",
+        "requested": "[17.0.2, )",
+        "resolved": "17.0.2",
+        "contentHash": "VQB7SRCAa5RntZ1CLLEJvKeZHdLem1dCaqdS7pDKegCs+u6MqaDQThX+m5vX0/BpwhT2MZAmJUwUL4FMiiQ0zw==",
         "dependencies": {
           "AspNetCore.HealthChecks.Rabbitmq": "9.0.0",
           "AspNetCore.HealthChecks.Uris": "9.0.0",
-          "Aspire.Hosting": "17.0.1",
+          "Aspire.Hosting": "17.0.2",
           "Google.Protobuf": "3.36.1",
           "Grpc.AspNetCore": "2.83.0",
           "Grpc.Net.ClientFactory": "2.83.0",
@@ -1250,7 +1250,7 @@
       },
       "Azure.Core": {
         "type": "CentralTransitive",
-        "requested": "[1.65.0, )",
+        "requested": "[1.65.1, )",
         "resolved": "1.63.0",
         "contentHash": "5egODg5yWcRV0kkAv22jQL7YmsfupX7intDYbxZMu8giASSQVfG5+mwC+BdJOWvhFT1Y+9KzuvbUGqAVEBzsfw==",
         "dependencies": {

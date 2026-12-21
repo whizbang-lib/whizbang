@@ -31,6 +31,16 @@
     <ProjectReference Include="../Whizbang.Transports.Mutations/Whizbang.Transports.Mutations.csproj" />
   </ItemGroup>
 
+  <!-- upstream-workaround: ChilliCream/graphql-platform#10566
+       The trimming roots HotChocolate 16 needs under native AOT, shipped to every consumer (#3142): buildTransitive is
+       imported for a direct and a transitive reference alike. They root whole HotChocolate and GreenDonut assemblies, so
+       a native binary is bigger; they go once https://github.com/ChilliCream/graphql-platform/issues/10566 is fixed. -->
+  <ItemGroup>
+    <None Include="buildTransitive\SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets" Pack="true" PackagePath="buildTransitive\SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets" CopyToOutputDirectory="Never" />
+    <None Include="buildTransitive\Whizbang.Transports.HotChocolate.ILLink.xml" Pack="true" PackagePath="buildTransitive\Whizbang.Transports.HotChocolate.ILLink.xml" CopyToOutputDirectory="Never" />
+    <None Include="buildTransitive\Whizbang.Transports.HotChocolate.AspNetCore.ILLink.xml" Pack="true" PackagePath="buildTransitive\Whizbang.Transports.HotChocolate.AspNetCore.ILLink.xml" CopyToOutputDirectory="Never" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Whizbang.Transports.HotChocolate.Tests" />
     <InternalsVisibleTo Include="Whizbang.Transports.HotChocolate.Component.Tests" />

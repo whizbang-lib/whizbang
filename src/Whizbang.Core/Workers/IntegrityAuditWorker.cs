@@ -481,6 +481,8 @@ public sealed partial class IntegrityAuditWorker(
         || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)) {
       return false;   // no cross-service infrastructure — the local half already ran.
     }
+    // #3215: every ask is measured against the transport's limit before it is sent.
+    var wire = IntegrityWire.From(services, transport, serializer, _options);
 
     // The assembly-qualified WIRE form ("Type, Assembly") — the origin matches these against its
     // event_type/digest columns, which store that form; a CLR-FullName-only list silently
@@ -512,8 +514,14 @@ public sealed partial class IntegrityAuditWorker(
       // with its id so its answer is read against them. An origin due them is asked even when nothing else moved.
       Guid requestId = TrackedGuid.New();
       var askLink = Observability.IntegrityTracing.LinkFrom(cycleSpan, requestId);
+      // #3215: only as many questions as fit beside the types, measured with the real serializer on the ask with the
+      // widest values its numbers can take; the rest stay unclaimed and are asked first by the next audit.
+      var probe = _ask(requester, topic, consumed, eventNamespaces, sweep, long.MaxValue, long.MaxValue, long.MaxValue,
+        pairGuard.StampFor(originName, IntegrityPairSide.Consumer, consumed), askLink);
+      var questionsThatFit = wire.MostThatFit(RequestIntegrityManifest.MAX_STREAM_START_QUESTIONS,
+        count => probe with { StreamStartQuestions = [.. Enumerable.Repeat(Guid.Empty, count)] }, originName);
       var startQuestions = await coordinator.IntegrityClaimStreamStartQuestionsAsync(originId, requestId,
-        auditClock.GetUtcNow(), STREAM_START_REASK_AFTER, RequestIntegrityManifest.MAX_STREAM_START_QUESTIONS, cancellationToken)
+        auditClock.GetUtcNow(), STREAM_START_REASK_AFTER, questionsThatFit, cancellationToken)
         .ConfigureAwait(false);
       if (!sweep && startQuestions.Count > 0) {
         reason = STREAM_STARTS_ASK_REASON;
@@ -542,46 +550,21 @@ public sealed partial class IntegrityAuditWorker(
       // #2262: the generation recorded beside the seal, so the origin answers how far its history was rewritten since and
       // a new generation lowers the seal only that far. A sweep's answer passes the same guard, so it names it too.
       var knownGeneration = await coordinator.GetIntegritySealGenerationAsync(originId, cancellationToken).ConfigureAwait(false);
-      var envelope = new MessageEnvelope<RequestIntegrityManifest> {
-        Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-        MessageId = new MessageId(TrackedGuid.New()),
-        Payload = new RequestIntegrityManifest {
-          RequesterService = requester,
-          Topic = topic,
-          EventTypes = consumed,
-          EventNamespaces = eventNamespaces,
-          Level = ManifestLevel.Types,
-          UseRecompute = sweep,
-          Windowed = true,
-          // #2927: an answer aligned to the origin's epoch grid is read as asked; over cut history only it can match.
-          AlignsToEpochs = true,
-          SinceSequence = since,
-          // #2816: the seal this service holds, which the origin records; a sweep's window starts below it.
-          ConsumerSealedThrough = seal,
-          // #2813: the walk counts the positions its windows cover from here, against the audit's budget.
-          AuditPositionsWalked = 0,
-          KnownOriginGeneration = knownGeneration,
-          // #2362: this service's rules for the types it asks about; the origin halts the pair when its own differ.
-          RuleFingerprint = pairGuard.StampFor(originName, IntegrityPairSide.Consumer, consumed),
-          // #2365: the ask's id and the cycle's trace link, echoed by the origin's answer.
-          RequestId = askLink.RequestId,
-          // #3044: the open stream starts the origin is asked about; null asks nothing.
-          StreamStartQuestions = startQuestions.Count > 0 ? startQuestions : null,
-          TraceParent = askLink.TraceParent,
-        },
-        Hops = [
-          Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
-        ],
-        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-        Target = originName,
-      };
-      var serialized = serializer.SerializeEnvelope(envelope);
       // Publish the DIRECTED request to the ORIGIN-carried address (a topic the origin actually
       // consumes) — never to the requester's own topics (observed live: requests published
       // there were never received by any origin, only fanned out as noise).
-      await transport.PublishAsync(serialized.JsonEnvelope,
-        IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), _options), serialized.EnvelopeType,
-        cancellationToken: cancellationToken).ConfigureAwait(false);
+      var ask = _ask(requester, topic, consumed, eventNamespaces, sweep, since, seal, knownGeneration, probe.RuleFingerprint!, askLink) with {
+        // #3044: the open stream starts the origin is asked about; null asks nothing.
+        StreamStartQuestions = startQuestions.Count > 0 ? startQuestions : null,
+      };
+      var sent = await wire.PublishAsync(ask, new IntegrityWireAddress(originName, originRequestTopic, null), cancellationToken)
+        .ConfigureAwait(false);
+      if (sent.Parts == 0) {
+        // #3215: it could not be made to fit; the wire logged it and the health fact counts it. The origin was reached as
+        // far as this service can reach it, so the cycle is not retried on the startup window for it.
+        skipped++;
+        continue;
+      }
       metrics?.ManifestsRequested.Add(1,
         new KeyValuePair<string, object?>("origin", originName),
         new KeyValuePair<string, object?>("sweep", sweep),
@@ -601,7 +584,34 @@ public sealed partial class IntegrityAuditWorker(
     return false;
   }
 
-  /// <summary>The <c>reason</c> tag of an ask the store decided (#2349).</summary>
+  /// <summary>One audit ask of an origin's type-level window from <paramref name="since"/> (#80-B, #2816, #2262, #2362, #2365).</summary>
+  [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One ask: who asks and where it is answered, what it asks about, the window and seal, the rules and the trace link.")]
+  private static RequestIntegrityManifest _ask(string requester, string topic, IReadOnlyList<string> consumed,
+      IReadOnlyList<string>? eventNamespaces, bool sweep, long since, long seal, long? knownGeneration, RuleFingerprint rules,
+      Observability.IntegrityTraceLink link) => new() {
+        RequesterService = requester,
+        Topic = topic,
+        EventTypes = consumed,
+        EventNamespaces = eventNamespaces,
+        Level = ManifestLevel.Types,
+        UseRecompute = sweep,
+        Windowed = true,
+        // #2927: an answer aligned to the origin's epoch grid is read as asked; over cut history only it can match.
+        AlignsToEpochs = true,
+        SinceSequence = since,
+        // #2816: the seal this service holds, which the origin records; a sweep's window starts below it.
+        ConsumerSealedThrough = seal,
+        // #2813: the walk counts the positions its windows cover from here, against the audit's budget.
+        AuditPositionsWalked = 0,
+        KnownOriginGeneration = knownGeneration,
+        // #2362: this service's rules for the types it asks about; the origin halts the pair when its own differ.
+        RuleFingerprint = rules,
+        // #2365: the ask's id and the cycle's trace link, echoed by the origin's answer.
+        RequestId = link.RequestId,
+        TraceParent = link.TraceParent,
+      };
+
   /// <summary>
   /// #3044: how long a stream start that is still open waits between two asks of its origin: an answer that settles it
   /// closes it at once, and one that cannot (an origin that predates the question, or holds nothing either) is asked again

@@ -250,6 +250,9 @@ public class GraphQLLensScopeSchemaTests {
 
     await Assert.That(result.ToJson(false)).IsEqualTo(
       "{\"data\":{\"items\":[{\"data\":{\"name\":\"a\"}},{\"data\":{\"name\":\"b\"}},{\"data\":{\"name\":\"c\"}},{\"data\":{\"name\":\"d\"}}]}}");
+    // The descriptor declares the unpaged field's type; nothing infers it from a C# member, so the schema must carry
+    // the non-null list of non-null rows the reflected field had.
+    await Assert.That(executor.Schema.QueryType.Fields["items"].Type.Print()).IsEqualTo("[ItemsRow!]!");
   }
 
   [Test]

@@ -94,6 +94,7 @@ public class WhizbangIdFilterHandlerTests {
 
     var comparison = (BinaryExpression)WhizbangIdFilterHandler.IdNotEquals(_optionalField(), id);
 
+    await Assert.That(comparison.NodeType).IsEqualTo(ExpressionType.NotEqual);
     await Assert.That(comparison.Right.Type).IsEqualTo(typeof(GraphQLOrderId?));
     await Assert.That(Expression.Lambda<Func<GraphQLOrderId?>>(comparison.Right).Compile()()).IsEqualTo(id);
   }

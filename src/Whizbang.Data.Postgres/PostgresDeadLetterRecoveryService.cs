@@ -366,6 +366,25 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     return result is int n ? n : 0;
   }
 
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_replay_held_dead_letters_for_generation</c> (migration 1540, #3220).</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MissingRegistrationReplaySqlTests.cs</tests>
+  public async Task<int> ReplayHeldForGenerationAsync(
+      string currentGeneration, IReadOnlyList<MessageFailureReason> reasons, int staggerMinutes, CancellationToken ct = default) {
+    ArgumentException.ThrowIfNullOrEmpty(currentGeneration);
+    ArgumentNullException.ThrowIfNull(reasons);
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync(
+      $"SELECT {_fn("wh_replay_held_dead_letters_for_generation")}(@gen, @reasons, @stagger)", ct).ConfigureAwait(false);
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("gen", NpgsqlTypes.NpgsqlDbType.Text) { Value = currentGeneration });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter(nameof(reasons), NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer) {
+      Value = reasons.Select(static reason => (int)reason).ToArray(),
+    });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("stagger", NpgsqlTypes.NpgsqlDbType.Integer) { Value = staggerMinutes });
+    // The function returns its row count, never null.
+    return (int)(await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
+  }
+
   private async Task _execAsync(string sql, Guid id, CancellationToken ct, [CallerMemberName] string caller = "<unknown>") {
     using var __ = await _acquireAsync(ct, caller).ConfigureAwait(false);
     await using var call = await _callAsync(sql, ct).ConfigureAwait(false);

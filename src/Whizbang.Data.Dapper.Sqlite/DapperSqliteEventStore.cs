@@ -355,7 +355,7 @@ public class DapperSqliteEventStore(
   /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:AppendAsync_ShouldStoreEventAsync</tests>
   /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreTests.cs:AppendAsync_ConcurrentAppends_ShouldBeThreadSafeAsync</tests>
   protected override string GetAppendSql() => @"
-    INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
+    INSERT INTO wh_event_store (stream_id, sequence_number, envelope, created_at)
     VALUES (@StreamId, @SequenceNumber, @Envelope, @CreatedAt)";
 
   /// <summary>
@@ -366,7 +366,7 @@ public class DapperSqliteEventStore(
   /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:ReadAsync_FromMiddle_ShouldReturnSubsetAsync</tests>
   protected override string GetReadSql() => @"
     SELECT envelope AS Envelope
-    FROM whizbang_event_store
+    FROM wh_event_store
     WHERE stream_id = @StreamId AND sequence_number >= @FromSequence
     ORDER BY sequence_number";
 
@@ -377,7 +377,7 @@ public class DapperSqliteEventStore(
   /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:GetLastSequenceAsync_AfterAppends_ShouldReturnCorrectSequenceAsync</tests>
   protected override string GetLastSequenceSql() => @"
     SELECT COALESCE(MAX(sequence_number), -1)
-    FROM whizbang_event_store
+    FROM wh_event_store
     WHERE stream_id = @StreamId";
 
   protected override string GetEventsBetweenSql() {
@@ -387,7 +387,7 @@ public class DapperSqliteEventStore(
   /// <summary>Every row of a stream, in the order it was written.</summary>
   private async Task<List<EnvelopeRow>> _readStreamAsync(IDbConnection connection, Guid streamId, CancellationToken cancellationToken) {
     const string sql = @"SELECT envelope AS Envelope
-          FROM whizbang_event_store
+          FROM wh_event_store
           WHERE stream_id = @StreamId
           ORDER BY created_at, rowid";
     await using var statement = CreateStatement(connection, sql).Bind(STREAM_ID_PARAMETER, streamId);

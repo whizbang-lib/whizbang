@@ -1,0 +1,29 @@
+# Paths the native AOT GraphQL host's build or run reads (Test · Native AOT GraphQL in ci.yml, #3142). Plan · Detect
+# changes answers native-aot-graphql=true when a change touches any of them (.github/scripts/Test-DiffTouchesPathList.ps1),
+# and the host runs; otherwise it is skipped and Gate · CI result counts the skip as a pass, so an unrelated change is
+# not held up by it. A queue run, a dispatch, a release-branch push and any diff that cannot be read always run it.
+#
+# A missing entry skips the host on a change that breaks it, so the list errs wide: every root file, the whole library
+# (the transport's buildTransitive trimming roots included), the test project and what it compiles or imports from
+# elsewhere (Test-DiffTouchesPathList.Tests.ps1 reads the project file and fails when one of those is not listed), and
+# the pipeline pieces the job runs.
+#
+# Syntax: globs relative to the repo root. `**` crosses directories, `*` does not.
+
+# Every root file: Directory.Build.props/.targets/.rsp, Directory.Packages.props, global.json, nuget.config, the
+# banned-symbol lists, .editorconfig, the global analyzer configs and the signing key.
+*
+.config/**
+src/**
+
+# The test project (its warning baseline included), and the shared test sources and props every test project takes.
+tests/Whizbang.NativeAot.GraphQL.Tests/**
+tests/*
+
+# The pipeline that runs it.
+.github/workflows/ci.yml
+.github/actions/setup-dotnet-retry/**
+.github/native-aot-graphql-paths.txt
+.github/scripts/Test-DiffTouchesPathList.ps1
+.github/scripts/Test-InertDiff.ps1
+.github/scripts/Test-NativeAotWarningBaseline.ps1

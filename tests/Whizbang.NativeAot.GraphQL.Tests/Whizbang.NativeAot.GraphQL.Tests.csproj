@@ -1,0 +1,86 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The native AOT GraphQL host (#3142). Whizbang.Transports.HotChocolate runs on HotChocolate 16, whose schema creation,
+    filtering, sorting and DataLoaders reach code by reflection and build generic methods at run time; on the JIT all
+    of that works, so only a native executable shows what a consumer that publishes with PublishAot gets. This project
+    is published as one and run that way in CI (Test · Native AOT GraphQL in .github/workflows/ci.yml, whenever a change
+    touches .github/native-aot-graphql-paths.txt). It is the GraphQL sibling of tests/Whizbang.NativeAot.Integration.Tests
+    and follows its rules:
+
+    PublishAot is set here, never as -p:PublishAot on the command line: a global property reaches every referenced
+    project, the netstandard2.0 source generators included, and fails them with NETSDK1207.
+
+    Run-Tests.ps1 never runs this project (WhizbangTestType NativeAot): run on the JIT it would prove nothing it set
+    out to. CI still builds it with the solution, so a compile error in it fails the ordinary build.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>Whizbang.NativeAot.GraphQL.Tests</RootNamespace>
+    <WhizbangTestType>NativeAot</WhizbangTestType>
+    <WhizbangTestTags>NativeAot;GraphQL</WhizbangTestTags>
+
+    <PublishAot>true</PublishAot>
+    <!-- No lock file: PublishAot adds the SDK's own native compiler packages to the restore, at the version of the
+         installed SDK's runtime and for the restoring machine's platform, so a lock file written on one machine fails
+         locked-mode restore on another. Every package this project names is still pinned by Directory.Packages.props,
+         and nothing here ships. -->
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <!-- The JSON paths under test must not fall back to reflection; this is what a trimmed or AOT consumer gets. -->
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <!-- A call in this project or in Whizbang that needs run-time code generation, or reflection the trimmer cannot see,
+         fails the build or the publish, as in the other native AOT host. -->
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075;IL3050</WarningsAsErrors>
+    <!-- HotChocolate's assemblies are not clean under native AOT, so the native compiler's warnings are not all errors
+         here (the repository's TreatWarningsAsErrors would make every one of them an error and the publish could never
+         finish). They are held by the warning baseline instead: native-aot-warnings.txt, compared with the publish log by
+         .github/scripts/Test-NativeAotWarningBaseline.ps1, which fails on a warning it does not list and on an entry the
+         publish no longer reports. -->
+    <IlcTreatWarningsAsErrors>false</IlcTreatWarningsAsErrors>
+    <!-- One warning per package assembly (IL2104, IL3053), so the baseline names HotChocolate's assemblies, not every
+         call site in them, and stays the same from one HotChocolate patch to the next. Whizbang's assemblies and this
+         one are reported per call site (WhizbangNativeAotWarnPerCallSite below): they must have no warning at all. -->
+    <TrimmerSingleWarn>true</TrimmerSingleWarn>
+
+    <!-- Test names use underscores (Given_When_Then). -->
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <!-- HotChocolate's source generator writes this host's query type and DataLoader, as a consumer's own types are
+         written (the changelog for #3142 tells consumers to add it). -->
+    <PackageReference Include="HotChocolate.Types.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Transports.HotChocolate/Whizbang.Transports.HotChocolate.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/Whizbang.Transports.HotChocolate.Generators/Whizbang.Transports.HotChocolate.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- Whizbang's assemblies and this one report each trim and AOT warning at its call site, so one cannot hide in a
+       per-assembly summary: the baseline lists none of theirs, and IL2026, IL2046, IL2075 and IL3050 from them fail the
+       publish. -->
+  <Target Name="WhizbangNativeAotWarnPerCallSite" BeforeTargets="WriteIlcRspFileForCompilation">
+    <ItemGroup>
+      <_WhizbangPerCallSiteAssembly Include="@(ResolvedFileToPublish->'%(Filename)')"
+                                    Condition="'%(ResolvedFileToPublish.PostprocessAssembly)' == 'true' and $([System.String]::Copy('%(Filename)').StartsWith('Whizbang.'))" />
+      <_WhizbangPerCallSiteAssembly Include="$(TargetName)" />
+      <IlcArg Include="@(_WhizbangPerCallSiteAssembly->Distinct()->'--nosinglewarnassembly:%(Identity)')" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The HotChocolate trimming roots Whizbang.Transports.HotChocolate ships to its consumers (a workaround for
+       ChilliCream/graphql-platform#10566), imported exactly as NuGet imports the package's buildTransitive file, so
+       this host proves continuously that they are enough for a consumer's native binary. -->
+  <Import Project="../../src/Whizbang.Transports.HotChocolate/buildTransitive/SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets" />
+
+</Project>

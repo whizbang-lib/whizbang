@@ -230,6 +230,15 @@ public static class PostgresDriverExtensions {
                 sp.GetService<ILogger<Perspectives.StrongIdScalarRewriteStep>>(),
                 sp.GetService<TimeProvider>()));
 
+        // TURNKEY: the document-key rewrite carried on from where startup left it (#3139): for a context whose model is aligned
+        // (DocumentKeyAlignment.AlignWithModel, the default), a document written under the serializer's keys moves to the model's. One per
+        // DbContext; a context with nothing to move is settled at once.
+        selector.Services.AddScoped<Whizbang.Core.Workers.IMaintenanceStep>(sp =>
+            new Perspectives.DocumentKeyRewriteStep(
+                dbContextType,
+                sp.GetService<ILogger<Perspectives.DocumentKeyRewriteStep>>(),
+                sp.GetService<TimeProvider>()));
+
         // TURNKEY: the partition manager (#1611). It converts wh_log, wh_signals and wh_lifecycle_completions once
         // (#1646) and keeps the framework's partitioned tables while Whizbang:Workers:Maintenance:Partitioning:Enabled
         // is true, and is idle otherwise. One per DbContext, since each context's schema has its own tables.
@@ -567,6 +576,12 @@ public static class PostgresDriverExtensions {
         // <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, OriginPositionFillStep>(
           OriginPositionFillStep.FromServices));
+        // TURNKEY (#3217): the same walk's asks on every maintenance tick, ahead of the idle gate, bounded per tick and by the
+        // walk requests still waiting for their answers to be filled, which one singleton counts for the ticks, the passes
+        // and the answer receptor. Applying the answers stays on the idle-gated integrity drain.
+        selector.Services.TryAddSingleton<OriginPositionAskWindow>();
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceTickStep, OriginPositionFillStep>(
+          OriginPositionFillStep.FromServices));
         // TURNKEY (#3067): this driver's receptors answer a position ask with the id a child placed by correspondence is held
         // under, so the addressed-delivery hello announces it, and consumers ask its placed children for their ids.
         // <docs>messaging/addressed-delivery#the-integrity-capability</docs>
@@ -596,6 +611,9 @@ public static class PostgresDriverExtensions {
         // (#3184), which queues an integrity exclusion the step below applies. Never run by the framework itself.
         // <docs>resilience/legacy-composite-children</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+        // TURNKEY: the drain sends an ordinary composite with each child's origin position, read from this store (#3216).
+        // <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
           IntegrityExclusionStep.FromServices));
         // TURNKEY: #3184 into #3164: each cycle states the legacy duplicates an operator can clear in the integrity health

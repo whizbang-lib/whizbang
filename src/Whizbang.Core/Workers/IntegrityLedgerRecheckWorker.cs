@@ -182,6 +182,7 @@ public sealed partial class IntegrityLedgerRecheckWorker(
     var knownGenerations = new Dictionary<Guid, long?>();
     // #2657: this service's own id, which an origin records on the events it received from here; read once per tick.
     var localServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
+    var wire = IntegrityWire.From(services, transport, serializer, _options, _time);
     foreach (var group in claimed.GroupBy(c => (c.OriginServiceId, c.EventType, c.WindowFrom, c.WindowUntil))) {
       var (originName, requestTopic) = byOrigin[group.Key.OriginServiceId];
       if (!knownGenerations.TryGetValue(group.Key.OriginServiceId, out var knownGeneration)) {
@@ -195,42 +196,32 @@ public sealed partial class IntegrityLedgerRecheckWorker(
       var windowed = group.Key.WindowFrom is not null;
       var (requesterServiceId, candidates) = await _writtenHereCandidatesAsync(coordinator, localServiceId, group, cancellationToken)
         .ConfigureAwait(false);
-      var envelope = new MessageEnvelope<RequestIntegrityManifest> {
-        Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-        MessageId = new MessageId(TrackedGuid.New()),
-        Payload = new RequestIntegrityManifest {
-          RequesterService = requester,
-          Topic = replyTopic,
-          EventTypes = [group.Key.EventType],
-          Level = ManifestLevel.Streams,
-          Windowed = windowed,
-          UseRecompute = !windowed,
-          SinceSequence = group.Key.WindowFrom ?? 0,
-          UntilSequence = group.Key.WindowUntil,
-          MaxDigests = windowed ? _options.MaxDigestsPerManifest : null,
-          // #2815: the rows' streams, so the origin answers them alone, in one page, however wide the type.
-          StreamIds = _streamsOf(windowed, group),
-          // #3052: counting their archived history, as the drill-down that recorded the rows counted it, when this store
-          // counts its own the same way.
-          CountsArchivedHistory = windowed && coordinator.CountsArchivedHistoryInWindows,
-          Recheck = true,
-          RequesterServiceId = requesterServiceId,
-          WrittenHereCandidates = candidates,
-          // #2943: and the rows' streams, so an origin that archived them answers what it holds under this lane.
-          WrittenHereStreams = _writtenHereStreamsOf(candidates, group),
-          KnownOriginGeneration = knownGeneration,
-          RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(originName, IntegrityPairSide.Consumer, [group.Key.EventType]),
-          RequestId = TrackedGuid.New(),
-          TraceParent = IntegrityTracing.CurrentTraceParent,
-        },
-        Hops = [ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, now)],
-        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-        Target = originName,
-      };
-      var serialized = serializer.SerializeEnvelope(envelope);
-      await transport.PublishAsync(serialized.JsonEnvelope,
-        IntegrityControlDestination.For(requestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), _options),
-        serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+      // #3215: bounded by the transport's message size limit; an ask naming more streams than fit is asked in parts.
+      await wire.PublishAsync(new RequestIntegrityManifest {
+        RequesterService = requester,
+        Topic = replyTopic,
+        EventTypes = [group.Key.EventType],
+        Level = ManifestLevel.Streams,
+        Windowed = windowed,
+        UseRecompute = !windowed,
+        SinceSequence = group.Key.WindowFrom ?? 0,
+        UntilSequence = group.Key.WindowUntil,
+        MaxDigests = windowed ? _options.MaxDigestsPerManifest : null,
+        // #2815: the rows' streams, so the origin answers them alone, in one page, however wide the type.
+        StreamIds = _streamsOf(windowed, group),
+        // #3052: counting their archived history, as the drill-down that recorded the rows counted it, when this store
+        // counts its own the same way.
+        CountsArchivedHistory = windowed && coordinator.CountsArchivedHistoryInWindows,
+        Recheck = true,
+        RequesterServiceId = requesterServiceId,
+        WrittenHereCandidates = candidates,
+        // #2943: and the rows' streams, so an origin that archived them answers what it holds under this lane.
+        WrittenHereStreams = _writtenHereStreamsOf(candidates, group),
+        KnownOriginGeneration = knownGeneration,
+        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(originName, IntegrityPairSide.Consumer, [group.Key.EventType]),
+        RequestId = TrackedGuid.New(),
+        TraceParent = IntegrityTracing.CurrentTraceParent,
+      }, new IntegrityWireAddress(originName, requestTopic, null), cancellationToken).ConfigureAwait(false);
       var count = group.Count();
       metrics?.LedgerRowsRechecked.Add(count, new KeyValuePair<string, object?>("origin", originName));
       LogRechecked(_logger, count, group.Key.EventType, originName);
@@ -238,7 +229,7 @@ public sealed partial class IntegrityLedgerRecheckWorker(
 
     // The provider is set: the requester checked above is its service name.
     await _recheckTypeLanesAsync(
-      coordinator, new RecheckAsker(services, transport, serializer, instanceProvider!, requester, replyTopic, now), typeLanes,
+      coordinator, new RecheckAsker(services, wire, requester, replyTopic), typeLanes,
       byOrigin, knownGenerations, metrics, cancellationToken).ConfigureAwait(false);
   }
 
@@ -258,9 +249,7 @@ public sealed partial class IntegrityLedgerRecheckWorker(
 
   /// <summary>Where a tick's asks go from: the scope's services, the transport and serializer, and this service's name,
   /// return address and clock.</summary>
-  private sealed record RecheckAsker(
-    IServiceProvider Services, ITransport Transport, IEnvelopeSerializer Serializer, IServiceInstanceProvider InstanceProvider,
-    string Requester, string ReplyTopic, DateTimeOffset Now);
+  private sealed record RecheckAsker(IServiceProvider Services, IntegrityWire Wire, string Requester, string ReplyTopic);
 
   /// <summary>
   /// #2723: asks each origin of the claimed type lanes, once for all its claimed types, for each type's roll-up over its
@@ -294,31 +283,21 @@ public sealed partial class IntegrityLedgerRecheckWorker(
   /// the origin's stored digests, not windowed, so a match proves the type's gap closed whatever the seal and the other
   /// types, and heals its type lanes (#2207). The answer is a compare, never a drill-down or a repair.
   /// </summary>
-  private async Task _askTypeLanesAsync(RecheckAsker asker, TypeLaneAsk ask, CancellationToken cancellationToken) {
-    var envelope = new MessageEnvelope<RequestIntegrityManifest> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestIntegrityManifest {
-        RequesterService = asker.Requester,
-        Topic = asker.ReplyTopic,
-        EventTypes = ask.EventTypes,
-        Level = ManifestLevel.Types,
-        Windowed = false,
-        UseRecompute = false,
-        Recheck = true,
-        KnownOriginGeneration = ask.KnownGeneration,
-        RuleFingerprint = IntegrityPairGuard.Resolve(asker.Services).StampFor(ask.OriginName, IntegrityPairSide.Consumer, ask.EventTypes),
-        RequestId = TrackedGuid.New(),
-        TraceParent = IntegrityTracing.CurrentTraceParent,
-      },
-      Hops = [ControlPlaneHop.Create(typeof(RequestIntegrityManifest), asker.InstanceProvider, asker.Now)],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = ask.OriginName,
-    };
-    var serialized = asker.Serializer.SerializeEnvelope(envelope);
-    await asker.Transport.PublishAsync(serialized.JsonEnvelope,
-      IntegrityControlDestination.For(ask.RequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), _options),
-      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+  private static async Task _askTypeLanesAsync(RecheckAsker asker, TypeLaneAsk ask, CancellationToken cancellationToken) {
+    // #3215: bounded by the transport's message size limit; a re-check of more types than fit is asked in halves of them.
+    await asker.Wire.PublishAsync(new RequestIntegrityManifest {
+      RequesterService = asker.Requester,
+      Topic = asker.ReplyTopic,
+      EventTypes = ask.EventTypes,
+      Level = ManifestLevel.Types,
+      Windowed = false,
+      UseRecompute = false,
+      Recheck = true,
+      KnownOriginGeneration = ask.KnownGeneration,
+      RuleFingerprint = IntegrityPairGuard.Resolve(asker.Services).StampFor(ask.OriginName, IntegrityPairSide.Consumer, ask.EventTypes),
+      RequestId = TrackedGuid.New(),
+      TraceParent = IntegrityTracing.CurrentTraceParent,
+    }, new IntegrityWireAddress(ask.OriginName, ask.RequestTopic, null), cancellationToken).ConfigureAwait(false);
   }
 
   private bool _hasEligibleTargets(IServiceProvider services) {

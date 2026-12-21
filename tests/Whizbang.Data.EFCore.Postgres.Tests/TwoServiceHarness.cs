@@ -396,6 +396,49 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// #3216: delivers emitted events to the consumer as the children of one ordinary composite the origin published, through
+  /// the receiver's real expansion (<see cref="CompositeInboxFanout.TryExpand"/>): each child is stored with no origin
+  /// position (the composite carries none), the fan-out flag, and the lineage hop naming the composite. The events must have
+  /// been emitted under the ids the expansion derives, <see cref="CompositeChildIdentity.ForChild(Guid, int, string)"/> of
+  /// the composite, their ordinal and their type, as the origin's own fan-out stores them. Returns the ids stored.
+  /// <paramref name="withOriginPositions"/> true sends the composite as a producer of this release does: carrying each
+  /// child's commit sequence and stream version, read from the origin's store by the producer's own lookup
+  /// (<see cref="PostgresCompositeChildPositions"/>).
+  /// </summary>
+  public async Task<List<Guid>> DeliverAsCompositeChildrenAsync(Guid compositeId, IReadOnlyList<Guid> ids, bool withOriginPositions = false) {
+    var children = ids.Select(id => _emitted[id].Emit).ToList();
+    List<JsonElement> payloads = [.. children.Select(e => JsonElement.Parse(e.Payload))];
+    var composite = new TwoServiceOrdinaryComposite(payloads, [.. children.Select(e => e.Type)], [.. children.Select(e => e.Stream)]);
+    List<long>? sequences = null;
+    List<long>? versions = null;
+    if (withOriginPositions) {
+      var lookup = new PostgresCompositeChildPositions(new PostgresArchiveConnection(async _ => await _openAsync(Origin), Schema: null));
+      var positions = await lookup.PositionsOfAsync(ids);
+      sequences = [.. ids.Select(id => positions.TryGetValue(id, out var p) ? p.CommitSequence : 0)];
+      versions = [.. ids.Select(id => positions.TryGetValue(id, out var p) ? p.StreamVersion : 0)];
+    }
+    var source = new MessageEnvelope<JsonElement> {
+      MessageId = MessageId.From(compositeId),
+      Payload = JsonElement.Parse("{}"),
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      SourceServiceId = OriginId,
+      InnerSourceCommitSequences = sequences,
+      InnerSourceStreamVersions = versions,
+    };
+    await using var scope = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(_json))
+      .BuildServiceProvider();
+    var expanded = CompositeInboxFanout.TryExpand(composite, source, scope);
+    if (expanded.Outcome != CompositeInboxFanout.FanoutOutcome.Expanded
+        || !expanded.Children.Select(c => c.MessageId).SequenceEqual(ids)) {
+      throw new InvalidOperationException(
+        $"the expansion derived {string.Join(", ", expanded.Children.Select(c => c.MessageId))} ({expanded.Outcome}), not the emitted ids");
+    }
+    return await _storeOnConsumerAsync([.. expanded.Children]);
+  }
+
+  /// <summary>
   /// #3010: delivers emitted events to the consumer as <see cref="DeliverAsync"/> does, in batches of
   /// <paramref name="batch"/> through one inbox store and one claim pass each, as a busy consumer receives them. Returns the
   /// ids stored.
@@ -1334,3 +1377,15 @@ internal sealed record TwoServiceEngine(
     TimeProvider? OriginClock = null, bool Maintenance = false, bool DeferDeliveries = false, bool ObjectArchives = false,
     IReadOnlyList<string>? OriginOwnedDomains = null, IMessageTypeCatalog? Catalog = null, bool WriterHops = false,
     bool ConsumerKeepsOnlyConsumed = false);
+
+/// <summary>
+/// #3216: an ordinary composite as the receiver reads it off the wire: its children's payloads and type names, and the
+/// stream each was stored on, with no carried ids or positions (it preserves no identity).
+/// </summary>
+internal sealed class TwoServiceOrdinaryComposite(
+    IReadOnlyList<JsonElement> payloads, IReadOnlyList<string> typeNames, IReadOnlyList<Guid> streams) : IRawInnerComposite {
+  public IEnumerable<IMessage> InnerEvents => [];
+  public IReadOnlyList<JsonElement> InnerPayloads => payloads;
+  public IReadOnlyList<string> InnerTypeNames => typeNames;
+  public IReadOnlyList<Guid>? InnerStreamIds => streams;
+}

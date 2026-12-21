@@ -6,6 +6,7 @@ using Whizbang.Data.Dapper.Custom;
 
 namespace Whizbang.Data.Dapper.Postgres;
 
+// upstream-workaround: DapperLib/DapperAOT#251
 /// <summary>
 /// The base store's statements run as <see cref="PostgresStatement"/>s, on the framework's command (#3019, #3150).
 /// </summary>

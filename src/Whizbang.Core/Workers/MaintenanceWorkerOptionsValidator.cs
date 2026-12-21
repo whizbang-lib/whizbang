@@ -22,6 +22,7 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PartitioningOptionsTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/QueueIndexReindexStepTests.cs:TheThreshold_IsValidatedAsync</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs:TheValidator_RejectsTheTableRewriteSettingsByNameAsync</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerSealedEpochRefoldDrainTests.cs:TheBudget_DefaultsTo64_BindsFromConfiguration_AndIsAtLeastOneAsync</tests>
 public sealed class MaintenanceWorkerOptionsValidator : IValidateOptions<MaintenanceWorkerOptions> {
   /// <inheritdoc />
   public ValidateOptionsResult Validate(string? name, MaintenanceWorkerOptions options) {
@@ -38,6 +39,10 @@ public sealed class MaintenanceWorkerOptionsValidator : IValidateOptions<Mainten
     // Round 11 (#3068): a run of failures is reported at this many in a row; fewer than one would report nothing ever.
     if (options.FailedCyclesBeforeError < 1) {
       failures.Add($"Whizbang:Workers:Maintenance:FailedCyclesBeforeError must be at least 1 (the cycles in a row a task may fail before it is reported as an error); it is {options.FailedCyclesBeforeError}.");
+    }
+    // #3219: a drain of zero epochs would leave every deferred refold of a sealed epoch waiting forever.
+    if (options.SealedEpochRefoldsPerTick < 1) {
+      failures.Add($"Whizbang:Workers:Maintenance:SealedEpochRefoldsPerTick must be at least 1 (the sealed epochs one maintenance tick drains from the refold queue); it is {options.SealedEpochRefoldsPerTick}.");
     }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
