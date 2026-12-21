@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052 // RED: stubs until the GREEN commit
-
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -28,7 +26,26 @@ public static class StorageChangeServiceCollectionExtensions {
   /// <param name="services">The service collection.</param>
   /// <returns>The same collection.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeRegistrationTests.cs:AddWhizbang_RegistersStorageChanges_WithNothingWatchedAsync</tests>
-  public static IServiceCollection AddWhizbangStorageChanges(this IServiceCollection services) => throw new NotImplementedException();
+  public static IServiceCollection AddWhizbangStorageChanges(this IServiceCollection services) {
+    ArgumentNullException.ThrowIfNull(services);
+    if (services.Any(static d => d.ServiceType == typeof(Registered))) {
+      return services;
+    }
+    services.AddSingleton(Registered.Instance);
+    services.AddOptions<StorageChangeOptions>().ValidateOnStart();
+    services.AddSingleton<IConfigureOptions<StorageChangeOptions>>(sp => new BindFromConfiguration(sp.GetService<IConfiguration>()));
+    services.AddSingleton<IValidateOptions<StorageChangeOptions>>(sp => new RefuseWhatTheSourcesCannotServe(sp));
+    services.TryAddSingleton<IStorageChangeLedger, InMemoryStorageChangeLedger>();
+    services.TryAddSingleton<IStorageChangePublisher>(static sp => new DispatcherStorageChangePublisher(sp.GetRequiredService<IServiceScopeFactory>()));
+    Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
+    services.TryAddSingleton(static sp => new StorageChangeWorker(
+      sp.GetServices<IStorageChangeSource>(), sp.GetRequiredService<IOptions<StorageChangeOptions>>(),
+      sp.GetRequiredService<IStorageChangeLedger>(), sp.GetRequiredService<IStorageChangePublisher>(),
+      sp.GetRequiredService<Locks.ILocks>(), sp.GetService<TimeProvider>(), sp.GetService<ILogger<StorageChangeWorker>>()));
+    Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(
+      services, Startup.StartupStage.Running, static sp => sp.GetRequiredService<StorageChangeWorker>());
+    return services;
+  }
 
   /// <summary>
   /// Registers storage change events, then <paramref name="configure"/>, which runs after configuration is bound and so
@@ -38,6 +55,33 @@ public static class StorageChangeServiceCollectionExtensions {
   /// <param name="configure">Adds watches or changes settings.</param>
   /// <returns>The same collection.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeRegistrationTests.cs:AWatchDeclaredInCode_IsCheckedAndReadLikeAConfiguredOneAsync</tests>
-  public static IServiceCollection AddWhizbangStorageChanges(this IServiceCollection services, Action<StorageChangeOptions> configure) =>
-    throw new NotImplementedException();
+  public static IServiceCollection AddWhizbangStorageChanges(this IServiceCollection services, Action<StorageChangeOptions> configure) {
+    ArgumentNullException.ThrowIfNull(services);
+    ArgumentNullException.ThrowIfNull(configure);
+    services.AddWhizbangStorageChanges();
+    services.Configure(configure);
+    return services;
+  }
+
+  /// <summary>Marks the feature registered, so a second registration adds nothing.</summary>
+  private sealed class Registered {
+    public static readonly Registered Instance = new();
+  }
+
+  // Whizbang:StorageChanges, bound before any code configuration (registered first), so code given to the registration wins.
+  private sealed class BindFromConfiguration(IConfiguration? configuration) : IConfigureOptions<StorageChangeOptions> {
+    public void Configure(StorageChangeOptions options) {
+      if (configuration is not null) {
+        options.Bind(configuration);
+      }
+    }
+  }
+
+  // At start: every watch against the registered sources, and the settings' ranges.
+  private sealed class RefuseWhatTheSourcesCannotServe(IServiceProvider services) : IValidateOptions<StorageChangeOptions> {
+    public ValidateOptionsResult Validate(string? name, StorageChangeOptions options) =>
+      options.Refusal([.. services.GetServices<IStorageChangeSource>()]) is { } refusal
+        ? ValidateOptionsResult.Fail(refusal)
+        : ValidateOptionsResult.Success;
+  }
 }

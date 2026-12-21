@@ -1,12 +1,12 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052 // RED: stubs until the GREEN commit
-
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using System.Globalization;
 using Npgsql;
+using NpgsqlTypes;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.StorageChanges;
 using Whizbang.Data.Postgres.Notifications;
@@ -53,20 +53,66 @@ public sealed class PgStorageChangeLedger : IStorageChangeLedger {
   }
 
   /// <inheritdoc />
-  public Task<string?> ReadCursorAsync(string source, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public async Task<string?> ReadCursorAsync(string source, CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_read_storage_change_cursor(@source)", conn);
+    cmd.Parameters.AddWithValue(SOURCE, source);
+    return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+  }
 
   /// <inheritdoc />
-  public Task SaveCursorAsync(string source, string cursor, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public async Task SaveCursorAsync(string source, string cursor, CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_save_storage_change_cursor(@source, @position)", conn);
+    cmd.Parameters.AddWithValue(SOURCE, source);
+    cmd.Parameters.AddWithValue("position", cursor);
+    _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
 
   /// <inheritdoc />
-  public Task<IReadOnlyCollection<string>> FindDispatchedAsync(
-      string source, IReadOnlyCollection<string> providerEventIds, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public async Task<IReadOnlyCollection<string>> FindDispatchedAsync(
+      string source, IReadOnlyCollection<string> providerEventIds, CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT * FROM wh_find_dispatched_storage_changes(@source, @ids)", conn);
+    cmd.Parameters.AddWithValue(SOURCE, source);
+    cmd.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = providerEventIds.ToArray() });
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    var found = new List<string>();
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      found.Add(reader.GetString(0));
+    }
+    return found;
+  }
 
   /// <inheritdoc />
-  public Task MarkDispatchedAsync(string source, string providerEventId, DateTimeOffset dispatchedAt, CancellationToken cancellationToken) =>
-    throw new NotImplementedException();
+  public async Task MarkDispatchedAsync(string source, string providerEventId, DateTimeOffset dispatchedAt, CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_mark_storage_change_dispatched(@source, @id, @at)", conn);
+    cmd.Parameters.AddWithValue(SOURCE, source);
+    cmd.Parameters.AddWithValue("id", providerEventId);
+    cmd.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = dispatchedAt });
+    _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
 
   /// <inheritdoc />
-  public Task<int> ForgetDispatchedAsync(string source, DateTimeOffset before, CancellationToken cancellationToken) =>
-    throw new NotImplementedException();
+  public async Task<int> ForgetDispatchedAsync(string source, DateTimeOffset before, CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_forget_dispatched_storage_changes(@source, @before)", conn);
+    cmd.Parameters.AddWithValue(SOURCE, source);
+    cmd.Parameters.Add(new NpgsqlParameter(nameof(before), NpgsqlDbType.TimestampTz) { Value = before });
+    return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
+  }
+
+  private const string SOURCE = "source";
+
+  private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
+    var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback()).WithAppliedSearchPath();
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource(), resolution);
+    if (!plan.IsAvailable) {
+      throw new InvalidOperationException(
+        "No database connection is available for the storage change ledger, so the reader can neither resume nor tell a "
+        + "change it already dispatched. Configure the driver's connection.");
+    }
+    return await plan.OpenAsync(cancellationToken).ConfigureAwait(false);
+  }
 }

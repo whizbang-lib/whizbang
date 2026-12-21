@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052 // RED: stubs until the GREEN commit
-
 
 using System.Globalization;
 using Whizbang.Core.StorageChanges;
@@ -72,7 +70,13 @@ public sealed class InMemoryStorageChangeSource : IStorageChangeSource {
   public Exception? FailNextRead { get; set; }
 
   /// <summary>Every change recorded or appended, in order.</summary>
-  public IReadOnlyList<StorageChange> Changes => throw new NotImplementedException();
+  public IReadOnlyList<StorageChange> Changes {
+    get {
+      lock (_gate) {
+        return [.. _log];
+      }
+    }
+  }
 
   /// <summary>
   /// Records a change of <paramref name="kind"/> to the object at <paramref name="path"/> in <paramref name="container"/>
@@ -85,8 +89,24 @@ public sealed class InMemoryStorageChangeSource : IStorageChangeSource {
   /// <returns>The change recorded.</returns>
   /// <exception cref="InvalidOperationException">The source does not declare <paramref name="kind"/>.</exception>
   /// <exception cref="ArgumentException">A rename names no previous path.</exception>
-  public StorageChange Record(StorageChangeKind kind, string container, string path = "", string? previousPath = null) =>
-    throw new NotImplementedException();
+  public StorageChange Record(StorageChangeKind kind, string container, string path = "", string? previousPath = null) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(container);
+    ArgumentNullException.ThrowIfNull(path);
+    if (kind == StorageChangeKind.ObjectRenamed && previousPath is null) {
+      throw new ArgumentException("A rename names the path the object had before it.", nameof(previousPath));
+    }
+    var number = Interlocked.Increment(ref _recorded);
+    var change = new StorageChange {
+      Kind = kind,
+      Location = new StorageObjectLocation(PROVIDER_NAME, Account, container, path),
+      PreviousLocation = previousPath is null ? null : new StorageObjectLocation(PROVIDER_NAME, Account, container, previousPath),
+      OccurredAt = _time.GetUtcNow(),
+      ProviderEventId = Name + "-" + number.ToString(CultureInfo.InvariantCulture),
+      Position = number.ToString("D20", CultureInfo.InvariantCulture),
+    };
+    Append(change);
+    return change;
+  }
 
   /// <summary>
   /// Appends <paramref name="change"/> as given: for a change with a provider id already delivered, a redelivery, as a
@@ -94,15 +114,68 @@ public sealed class InMemoryStorageChangeSource : IStorageChangeSource {
   /// </summary>
   /// <param name="change">The change.</param>
   /// <exception cref="InvalidOperationException">The source does not declare its kind.</exception>
-  public void Append(StorageChange change) => throw new NotImplementedException();
+  public void Append(StorageChange change) {
+    ArgumentNullException.ThrowIfNull(change);
+    if (!Capabilities.HasFlag(change.Capability)) {
+      throw new InvalidOperationException(
+        $"The in-memory source '{Name}' does not declare {change.Kind}, so it cannot report one; create it with that capability.");
+    }
+    TaskCompletionSource appended;
+    lock (_gate) {
+      _log.Add(change);
+      _pending.Add(change);
+      appended = _appended;
+      _appended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    appended.TrySetResult();
+  }
 
   /// <inheritdoc />
-  public string DescribeFix(StorageChangeCapabilities missing) => throw new NotImplementedException();
+  public string DescribeFix(StorageChangeCapabilities missing) =>
+    $"The in-memory source '{Name}' was created without {StorageChangeCapabilityNames.Describe(missing)}; pass them in its capabilities.";
 
   /// <inheritdoc />
-  public Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) =>
-    throw new NotImplementedException();
+  public async Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) {
+    Task appended;
+    lock (_gate) {
+      Reads++;
+      if (FailNextRead is { } failure) {
+        FailNextRead = null;
+        throw failure;
+      }
+      appended = _appended.Task;
+    }
+    var batch = _read(cursor, maxChanges);
+    if (batch.Changes.Count > 0 || !Capabilities.HasFlag(StorageChangeCapabilities.Push)) {
+      return batch;
+    }
+    // A push read with nothing to read waits for the next change, as a broker's receive does.
+    await appended.WaitAsync(cancellationToken).ConfigureAwait(false);
+    return _read(cursor, maxChanges);
+  }
+
+  // A replayable source reads from its position; a queue delivers, from its start, what was not acknowledged.
+  private StorageChangeBatch _read(string? cursor, int maxChanges) {
+    lock (_gate) {
+      if (Capabilities.HasFlag(StorageChangeCapabilities.Replayable)) {
+        var from = cursor is null ? 0 : int.Parse(cursor, NumberStyles.None, CultureInfo.InvariantCulture);
+        List<StorageChange> read = [.. _log.Skip(from).Take(maxChanges)];
+        return new StorageChangeBatch(read, (from + read.Count).ToString(CultureInfo.InvariantCulture));
+      }
+      List<StorageChange> pending = [.. _pending.Take(maxChanges)];
+      return new StorageChangeBatch(pending, null) { Receipt = pending.Count };
+    }
+  }
 
   /// <inheritdoc />
-  public Task AcknowledgeAsync(StorageChangeBatch batch, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public Task AcknowledgeAsync(StorageChangeBatch batch, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(batch);
+    if (batch.Receipt is int count) {
+      lock (_gate) {
+        // A queue drops what it delivered, so it is not delivered again.
+        _pending.RemoveRange(0, Math.Min(count, _pending.Count));
+      }
+    }
+    return Task.CompletedTask;
+  }
 }

@@ -31,8 +31,8 @@ public class StorageChangeRegistrationTests {
     await Assert.That(provider.GetRequiredService<IOptions<StorageChangeOptions>>().Value.Watches.Count).IsEqualTo(0);
     await Assert.That(provider.GetRequiredService<IStorageChangeLedger>()).IsTypeOf<InMemoryStorageChangeLedger>();
     await Assert.That(provider.GetRequiredService<IStorageChangePublisher>()).IsTypeOf<DispatcherStorageChangePublisher>();
-    await Assert.That(provider.GetServices<IHostedService>().OfType<Startup.StartupStageGatedService<StorageChangeWorker>>().Single().Stage)
-      .IsEqualTo(Startup.StartupStage.Running);
+    await Assert.That(services.Any(d => d.ServiceType == typeof(StorageChangeWorker))).IsTrue()
+      .Because("the worker is registered, and hosted at Running (asserted where the composition is small enough to start)");
     provider.GetRequiredService<IStartupValidator>().Validate();
   }
 
@@ -62,8 +62,8 @@ public class StorageChangeRegistrationTests {
 
     await Assert.That(options.Watches["code"].Kinds).IsEqualTo(StorageChangeCapabilities.ObjectCreated);
     await Assert.That(options.BatchSize).IsEqualTo(9).Because("code given to the registration runs after configuration, and wins");
-    await Assert.That(provider.GetServices<IHostedService>().OfType<Startup.StartupStageGatedService<StorageChangeWorker>>().Count())
-      .IsEqualTo(1).Because("registering twice hosts one worker");
+    await Assert.That(provider.GetServices<IHostedService>().OfType<Startup.StartupStageGatedService<StorageChangeWorker>>().Single().Stage)
+      .IsEqualTo(Startup.StartupStage.Running).Because("registering twice hosts one worker, once the service is running");
     provider.GetRequiredService<IStartupValidator>().Validate();
   }
 

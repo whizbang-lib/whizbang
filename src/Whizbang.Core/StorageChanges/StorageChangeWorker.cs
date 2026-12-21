@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163, S4487, CS0067, S3264, CA1822, S2933, CS0169, RCS1170, CA1823, IDE0052 // RED: stubs until the GREEN commit
-
 
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -91,5 +89,87 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
   public event Action<string, Exception>? ReadFailed;
 
   /// <inheritdoc />
-  protected override Task ExecuteAsync(CancellationToken stoppingToken) => throw new NotImplementedException();
+  protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+    List<StorageChangeReader> readers = [.. _sources
+      .Select(source => new StorageChangeReader(source, _options, _ledger, _publisher, _time, _sources))
+      .Where(static reader => reader.HasWatches)];
+    if (readers.Count == 0) {
+      return;
+    }
+    await Task.WhenAll(readers.Select(reader => _runAsync(reader, stoppingToken))).ConfigureAwait(false);
+  }
+
+  // One source: take its lock, or wait the poll interval and ask again while another instance holds it.
+  private async Task _runAsync(StorageChangeReader reader, CancellationToken stoppingToken) {
+    var name = reader.Source.Name;
+    using var wakes = new Async.WakeSet(_time, stoppingToken);
+    while (true) {
+      // Armed before the request, so an instance told the lock is held waits a whole interval from here.
+      wakes.StartTimeout(_options.PollInterval);
+      ILockSession session;
+      try {
+        session = await _locks.AcquireSessionAsync<StorageChangeReaderLock>(
+          name, new LockAcquireOptions { OnContention = LockContention.Reject }, stoppingToken).ConfigureAwait(false);
+      } catch (LockContendedException) {
+        LogHeldElsewhere(_logger, name);
+        HeldElsewhere?.Invoke(name);
+        if ((await wakes.WaitAsync().ConfigureAwait(false)).IsStopped) {
+          return;
+        }
+        continue;
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
+        return;
+      }
+      await using (session.ConfigureAwait(false)) {
+        LogReading(_logger, name);
+        ReadingStarted?.Invoke(name);
+        if (!await _readWhileHeldAsync(reader, session, stoppingToken).ConfigureAwait(false)) {
+          return;
+        }
+      }
+    }
+  }
+
+  // Reads while the lock is held. Returns whether to ask for the lock again (it was lost), or false when stopping.
+  private async Task<bool> _readWhileHeldAsync(StorageChangeReader reader, ILockSession session, CancellationToken stoppingToken) {
+    var name = reader.Source.Name;
+    var push = reader.Source.Capabilities.HasFlag(StorageChangeCapabilities.Push);
+    using var held = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, session.Lost);
+    using var wakes = new Async.WakeSet(_time, held.Token);
+    while (true) {
+      // The interval runs from the read's start, so a test or a monitor that saw the pass can move the clock past it.
+      wakes.StartTimeout(_options.PollInterval);
+      bool idle;
+      try {
+        StorageChangePass pass;
+        using (await RunPermit.EnterAsync(held.Token).ConfigureAwait(false)) {
+          pass = await reader.ReadNextAsync(held.Token).ConfigureAwait(false);
+        }
+        Dispatched?.Invoke(pass);
+        // A push source's read waits for a change itself; any other source is read again once the interval passes.
+        idle = pass.Read == 0 && !push;
+      } catch (OperationCanceledException) when (held.IsCancellationRequested) {
+        return !stoppingToken.IsCancellationRequested;
+      } catch (Exception ex) {
+        LogReadFailed(_logger, ex, name, _options.PollInterval.TotalSeconds);
+        ReadFailed?.Invoke(name, ex);
+        idle = true;
+      }
+      if (idle && (await wakes.WaitAsync().ConfigureAwait(false)).IsStopped) {
+        return !stoppingToken.IsCancellationRequested;
+      }
+    }
+  }
+
+  [LoggerMessage(EventId = 1, Level = LogLevel.Information,
+    Message = "Storage changes: this instance holds the reader lock of source {Source} and reads it")]
+  static partial void LogReading(ILogger logger, string source);
+
+  [LoggerMessage(EventId = 2, Level = LogLevel.Debug,
+    Message = "Storage changes: another instance reads source {Source}; this one asks again after the poll interval")]
+  static partial void LogHeldElsewhere(ILogger logger, string source);
+
+  [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
+    Message = "Storage changes: reading source {Source} failed; it is read again from its saved position in {Seconds}s")]
+  static partial void LogReadFailed(ILogger logger, Exception exception, string source, double seconds);
 }
