@@ -192,6 +192,7 @@ Whizbang:Perspectives:Rebuild:StrictHoldTimeout=00:02:00
 Whizbang:Perspectives:Rewind:DebounceWindow=00:00:05
 Whizbang:Perspectives:Rewind:Enabled=true
 Whizbang:Perspectives:Rewind:FlaggedRewindCarryRetryInterval=01:00:00
+Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds=1
 Whizbang:Perspectives:Rewind:MaxConcurrentRewinds=3
 Whizbang:Perspectives:Rewind:MaxDebounceWindow=00:00:30
 Whizbang:Perspectives:Rewind:MaxFlaggedRewindsCarriedPerPass=1000

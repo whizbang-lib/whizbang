@@ -5,6 +5,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Tests.Observability;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
@@ -106,6 +107,83 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
         .Because("the rewind a live event waits on is the live event's work, done at once and not deferred");
       await Assert.That(gate.Task.IsCompleted).IsFalse().Because("it ran while the repair budget was taken");
       await Assert.That(runner.RunWithEventsCallCount).IsEqualTo(0).Because("a flagged cursor is resolved by its rewind (#2366)");
+    } finally {
+      gate.TrySetResult();
+      await cts.CancelAsync();
+      await worker.ExecuteTask!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_WithNoBoundOnRepairRewinds_RunsEveryRepairAtOnce_AsBeforeAsync(CancellationToken cancellationToken) {
+    var (streamA, triggerA, workA) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var (streamB, triggerB, workB) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var coordinator = new DrainWorkCoordinator { CursorsBatchToReturn = [_flaggedCursor(streamA, triggerA), _flaggedCursor(streamB, triggerB)] };
+    coordinator.EnqueueStreamEvents([_raw(streamA, triggerA, workA, commitSequence: 50)]);
+    coordinator.EnqueueStreamEvents([_raw(streamB, triggerB, workB, commitSequence: 50)]);
+    var eventStore = new DrainEventStore();
+    eventStore.EnqueueDeserialized([_envelope(triggerA, new DrainDeepEvent("a"))]);
+    eventStore.EnqueueDeserialized([_envelope(triggerB, new DrainDeepEvent("b"))]);
+    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var runner = new DrainRunner { BlockRewindsOf = [triggerA, triggerB], RewindGate = gate.Task };
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), configure: o => o.MaxConcurrentDrainConsumers = 2,
+      rewindOptions: new PerspectiveRewindOptions { MaxConcurrentRepairRewinds = 0 });
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    try {
+      await harness.EnqueueDrainStreamAsync(streamA, cts.Token);
+      await runner.RewindStartedFor(triggerA).WaitAsync(cancellationToken);
+      await harness.EnqueueDrainStreamAsync(streamB, cts.Token);
+      await runner.RewindStartedFor(triggerB).WaitAsync(cancellationToken);
+      await Assert.That(gate.Task.IsCompleted).IsFalse().Because("zero puts no bound on repair rewinds: both run together");
+    } finally {
+      gate.TrySetResult();
+      await cts.CancelAsync();
+      await worker.ExecuteTask!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_AFlaggedPairWithNothingToApply_IsARepair_LeftPendingWhileTheBudgetIsTaken_AndCountedAsync(
+      CancellationToken cancellationToken) {
+    var (streamA, triggerA, workA) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var (streamB, triggerB, workB) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var coordinator = new DrainWorkCoordinator { CursorsBatchToReturn = [_flaggedCursor(streamA, triggerA), _flaggedCursor(streamB, triggerB)] };
+    // B's trigger is a type the perspective does not read: its rewind runs from the stored trigger (#2601). Fetched first,
+    // with a healthy companion stream whose completion says the batch was handled; A's rows are the second fetch.
+    var (eventStore, companionWork) = _withACompanionStream(coordinator, _raw(streamB, triggerB, workB) with { EventType = UNREAD_EVENT_TYPE });
+    coordinator.EnqueueStreamEvents([_raw(streamA, triggerA, workA, commitSequence: 50)]);
+    eventStore.EnqueueDeserialized([_envelope(triggerA, new DrainDeepEvent("a"))]);
+    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var runner = new DrainRunner { BlockRewindsOf = [triggerA], RewindGate = gate.Task };
+    using var meterFactory = new TestMeterFactory();
+    var metrics = _metricsOf(meterFactory);
+    using var meters = new MetricAssertionHelper(meterFactory.CreatedMeters[0]);
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), configure: o => o.MaxConcurrentDrainConsumers = 2,
+      metrics: metrics);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    try {
+      await harness.EnqueueDrainStreamAsync(streamB, cts.Token);
+      await harness.CompletionCapture.WaitForEventWorkIdsAsync(_signalWait, companionWork).WaitAsync(cancellationToken);
+      await Assert.That(runner.RewindCalls.Select(c => c.TriggerEventId)).IsEquivalentTo([triggerB])
+        .Because("with the budget free, the flagged pair with nothing to apply is rewound");
+
+      coordinator.EnqueueStreamEvents([_raw(streamB, triggerB, workB) with { EventType = UNREAD_EVENT_TYPE }]);
+      await harness.EnqueueDrainStreamAsync(streamA, cts.Token);
+      await runner.RewindStartedFor(triggerA).WaitAsync(cancellationToken);
+      var batchEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      worker.OnBatchCycleComplete += () => batchEnded.TrySetResult();
+      await harness.EnqueueDrainStreamAsync(streamB, cts.Token);
+      await batchEnded.Task.WaitAsync(cancellationToken);
+
+      await Assert.That(runner.RewindCalls.Count(c => c.TriggerEventId == triggerB)).IsEqualTo(1)
+        .Because("while A's repair runs, B's second repair is left pending");
+      await Assert.That(_sum(meters, "whizbang.perspective.repair_rewinds_deferred")).IsEqualTo(1d);
     } finally {
       gate.TrySetResult();
       await cts.CancelAsync();

@@ -67,6 +67,23 @@ public class PerspectiveRewindOptions {
   /// <docs>fundamentals/perspectives/rewind#debounce</docs>
   public TimeSpan MaxDebounceWindow { get; set; } = TimeSpan.FromSeconds(30);
 
+  /// <summary>The default <see cref="MaxConcurrentRepairRewinds"/>.</summary>
+  public const int DEFAULT_MAX_CONCURRENT_REPAIR_REWINDS = 1;
+
+  /// <summary>
+  /// The most repair rewinds one instance runs at a time (#3256). A repair rewind is one a writer flagged on a stream that
+  /// holds no new event for the perspective: the received-stream re-sequence's, a position fill's, a carried flag's. Its
+  /// replay can be long, and it holds the consumer loop that runs it; while this many run, the next one is left pending
+  /// for a later claim instead, so a sweep of many idle streams never holds every consumer loop and live work on other
+  /// streams keeps its pace. A rewind that live work waits on (the flagged stream also holds an event past the cursor, or
+  /// a live event found the inversion) is not a repair: it runs at once, at the priority of the work waiting on it. Zero
+  /// or less puts no bound on repair rewinds. Default: <see cref="DEFAULT_MAX_CONCURRENT_REPAIR_REWINDS"/>.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#repair-rewinds-yield-to-live-work</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.RepairRewindBudget.cs:DrainMode_ASweepOfRepairRewinds_TakesOneConsumerAtATime_AndLiveWorkOnAnotherStreamStillCompletesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.RepairRewindBudget.cs:DrainMode_AFlaggedStreamWithALiveEvent_RewindsAtOnce_EvenWhileARepairRewindHoldsTheBudgetAsync</tests>
+  public int MaxConcurrentRepairRewinds { get; set; } = DEFAULT_MAX_CONCURRENT_REPAIR_REWINDS;
+
   /// <summary>The default <see cref="MaxFlaggedRewindsCarriedPerPass"/>.</summary>
   public const int DEFAULT_MAX_FLAGGED_REWINDS_CARRIED_PER_PASS = 1000;
 

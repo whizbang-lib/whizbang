@@ -240,6 +240,10 @@ public partial class PerspectiveWorker(
 
   private readonly IPerspectiveSnapshotStore _snapshotStore = snapshotStore;
   private readonly PerspectiveRewindOptions _rewindOptions = rewindOptions.Value;
+  // #3256: the repair rewinds this instance runs at a time (PerspectiveRewindOptions.MaxConcurrentRepairRewinds); null for no bound.
+  private readonly SemaphoreSlim? _repairRewindSlots = rewindOptions.Value.MaxConcurrentRepairRewinds > 0
+    ? new SemaphoreSlim(rewindOptions.Value.MaxConcurrentRepairRewinds, rewindOptions.Value.MaxConcurrentRepairRewinds)
+    : null;
   // A second logger, deliberately on its own category so an operator can turn the startup scan's
   // chatter up or down without touching the worker's own level.
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Minor Code Smell", "S6669:Logger fields should be named \"logger\"", Justification = "The name distinguishes this logger from the worker's own _logger; the rule assumes one logger per type.")]
