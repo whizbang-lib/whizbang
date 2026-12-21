@@ -148,6 +148,14 @@ public sealed record StreamResequence(Guid StreamId, IReadOnlyList<ResequencedEv
   /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.Guard.cs:Guard_AStreamReSequencedAgainWithNoNewReceivedEvents_IsRecordedAsARepeat_AndAnUnboundedRunNeverHoldsItAsync</tests>
   public int Repeats { get; init; }
+
+  /// <summary>
+  /// The perspectives whose cursors on the stream the re-sequence flagged (or, in a dry run, would flag), by name (#3256),
+  /// so the rewinds it causes are counted per perspective. Empty from a re-sequence that does not name them.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#what-it-costs</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.Progress.cs</tests>
+  public IReadOnlyList<string> RewoundPerspectives { get; init; } = [];
 }
 
 /// <summary>An out-of-order stream left alone, and why.</summary>
