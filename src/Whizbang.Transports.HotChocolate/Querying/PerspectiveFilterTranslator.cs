@@ -3,6 +3,7 @@
 
 using HotChocolate;
 using HotChocolate.Data.Filters;
+using HotChocolate.Internal;
 using HotChocolate.Language;
 using HotChocolate.Types;
 using Whizbang.Core.Perspectives;
@@ -28,10 +29,13 @@ internal static class PerspectiveFilterTranslator {
   public static QueryPredicate? Translate(Type model, IFilterInputType rowType, IValueNode literal) =>
     literal is ObjectValueNode node ? _object(rowType, node, Position.Root(model)) : null;
 
-  /// <summary>Where a filter field sits: the row itself, a member path, or the element of a list or dictionary.</summary>
+  /// <summary>
+  /// Where a filter field sits: the row itself, a member path, or the element of a list or dictionary. At a dictionary's
+  /// entry, before its key or value is chosen, <paramref name="EntryValue"/> describes the entry's value.
+  /// </summary>
   private sealed record Position(
     Type Model, PerspectiveRowPart Part, IReadOnlyList<PerspectiveQueryMember> Path, IReadOnlyList<PerspectiveQueryMember> Members,
-    string? Column = null, bool IsRoot = false, bool IsEntry = false, PerspectiveQueryMember? EntryValue = null,
+    string? Column = null, bool IsRoot = false, PerspectiveQueryMember? EntryValue = null,
     PerspectiveQueryMember? ElementMember = null) {
     public static Position Root(Type model) => new(model, PerspectiveRowPart.Row, [], [], IsRoot: true);
 
@@ -65,7 +69,19 @@ internal static class PerspectiveFilterTranslator {
 
   // A subtype field (as{Subtype}) of an abstract member: the member, or the list element, it is declared on.
   private static PerspectiveQueryMemberSubtype? _subtypeOf(Position position, IFilterField field) =>
-    (position.Leaf ?? position.ElementMember)?.Subtypes.FirstOrDefault(s => s.Type == field.RuntimeType?.Source);
+    (position.Leaf ?? position.ElementMember) is { } holder ? _subtypeIn(holder.Subtypes, field.RuntimeType) : null;
+
+  /// <summary>The subtype a field's runtime type names, or null; a field with no runtime type names none.</summary>
+  /// <param name="subtypes">The subtypes of the member the field is on.</param>
+  /// <param name="runtime">The field's runtime type.</param>
+  /// <returns>The subtype, or null.</returns>
+  /// <remarks>
+  /// Internal so its contract is asserted directly: every field of the filter input types Whizbang and HotChocolate
+  /// declare carries a runtime type, and a host field declared by name alone needs a handler of its own before a schema
+  /// holding it can be built.
+  /// </remarks>
+  internal static PerspectiveQueryMemberSubtype? _subtypeIn(IReadOnlyList<PerspectiveQueryMemberSubtype> subtypes, IExtendedType? runtime) =>
+    runtime is null ? null : subtypes.FirstOrDefault(s => s.Type == runtime.Source);
 
   // The abstract member is stored as the subtype, and the subtype's members match: the position stays on the member and
   // ranges over the subtype's members.
@@ -88,10 +104,10 @@ internal static class PerspectiveFilterTranslator {
           PerspectiveRowMembers.ColumnOf(name) ?? throw _untranslatable(field, "it is not a column of the row")),
       };
     }
-    if (position.IsEntry) {
+    if (position.EntryValue is { } entryValue) {
       return name == "Key"
-        ? position with { Part = PerspectiveRowPart.ElementKey, IsEntry = false, Members = [] }
-        : position with { Part = PerspectiveRowPart.Element, IsEntry = false, Members = position.EntryValue?.Members ?? [] };
+        ? position with { Part = PerspectiveRowPart.ElementKey, EntryValue = null, Members = [] }
+        : position with { Part = PerspectiveRowPart.Element, EntryValue = null, Members = entryValue.Members };
     }
 
     var member = position.Members.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.Ordinal))
@@ -113,7 +129,13 @@ internal static class PerspectiveFilterTranslator {
       return _quantified(field, value, position);
     }
     if (id == DefaultFilterOperations.Any) {
-      return new QueryNonEmpty(position.ToPath(), value is BooleanValueNode { Value: true });
+      // As a quantifier: an element that is itself a list has no member of its own to test.
+      if (position.Leaf is null) {
+        throw _untranslatable(field, "it is not on a list member");
+      }
+      return value is BooleanValueNode flag
+        ? new QueryNonEmpty(position.ToPath(), flag.Value)
+        : throw _untranslatable(field, "its value is neither true nor false");
     }
 
     var path = position.ToPath();
@@ -141,9 +163,12 @@ internal static class PerspectiveFilterTranslator {
     };
   }
 
+  // An ordering against null is refused, as HotChocolate's own handlers refuse it, rather than answered as no rows.
   private static QueryComparison _compare(
       QueryMemberPath path, QueryComparisonOperator op, IFilterOperationField field, IValueNode value, PerspectiveQueryMember? leaf) =>
-    new(path, op, _value(field, value, leaf));
+    value is NullValueNode
+      ? throw _untranslatable(field, "an ordering takes a value, not null")
+      : new(path, op, _value(field, value, leaf));
 
   private static QueryTextMatch _text(QueryMemberPath path, QueryTextMatchKind kind, IFilterOperationField field, IValueNode value) =>
     value is StringValueNode text
@@ -160,7 +185,7 @@ internal static class PerspectiveFilterTranslator {
     var element = list.Element ?? throw _untranslatable(field, "the member map holds no element for it");
     var entry = list.Shape == PerspectiveQueryMemberShape.Dictionary;
     var inner = new Position(position.Model, PerspectiveRowPart.Element, [], entry ? [] : element.Members,
-      IsEntry: entry, EntryValue: entry ? element : null, ElementMember: entry ? null : element);
+      EntryValue: entry ? element : null, ElementMember: entry ? null : element);
     var elementType = (IFilterInputType)field.Type.NamedType();
     if (value is not ObjectValueNode node) {
       throw _untranslatable(field, "its value is not an object");
@@ -174,8 +199,8 @@ internal static class PerspectiveFilterTranslator {
   // A scalar element is filtered at a path holding the element itself, so it is read with its type; the dialect reads
   // the element, not a member of it.
   private static QueryPredicate _elementRooted(QueryPredicate predicate) => predicate switch {
-    QueryAllOf all => new QueryAllOf([.. all.Operands.Select(_elementRooted)]),
-    QueryAnyOf any => new QueryAnyOf([.. any.Operands.Select(_elementRooted)]),
+    QueryAllOf all => new QueryAllOf(_eachElementRooted(all.Operands)),
+    QueryAnyOf any => new QueryAnyOf(_eachElementRooted(any.Operands)),
     QueryNot not => new QueryNot(_elementRooted(not.Operand)),
     QueryComparison c when _isElementItself(c.Member) => c with { Member = c.Member with { Members = [] } },
     QueryMembership m when _isElementItself(m.Member) => m with { Member = m.Member with { Members = [] } },
@@ -183,11 +208,22 @@ internal static class PerspectiveFilterTranslator {
     _ => predicate,
   };
 
+  private static List<QueryPredicate> _eachElementRooted(IReadOnlyList<QueryPredicate> operands) => [.. operands.Select(_elementRooted)];
+
   private static bool _isElementItself(QueryMemberPath path) =>
     path.Part == PerspectiveRowPart.Element && path.Members.Count == 1 && path.Members[0].Name.Length == 0;
 
-  // One value, coerced through the operation's leaf type; an enumeration stored by name is bound as its name.
-  private static object? _value(IFilterOperationField field, IValueNode value, PerspectiveQueryMember? leaf) {
+  /// <summary>One value, coerced through the operation's leaf type; an enumeration stored by name is bound as its name.</summary>
+  /// <param name="field">The operation.</param>
+  /// <param name="value">The value's literal.</param>
+  /// <param name="leaf">The member compared, when the operation is on one.</param>
+  /// <returns>The value as the member reads it.</returns>
+  /// <remarks>
+  /// Internal so two of its contracts are asserted directly: a text match never coerces through here (it reads the
+  /// literal's text), so a char member taking a whole text in a text match is unreachable from a request; and only
+  /// operations whose type is a leaf reach a value.
+  /// </remarks>
+  internal static object? _value(IFilterOperationField field, IValueNode value, PerspectiveQueryMember? leaf) {
     if (value is NullValueNode) {
       return null;
     }

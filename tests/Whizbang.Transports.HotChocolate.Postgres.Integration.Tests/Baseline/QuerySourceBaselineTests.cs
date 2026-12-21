@@ -60,4 +60,19 @@ public sealed class QuerySourceBaselineTests(SqlEngineBaselineHost host) {
 
     await Assert.That(rows.TotalCount).IsEqualTo(BaselineSeed.Scalars.Count + 1);
   }
+
+  [Test]
+  public async Task AValueReadAsNull_IsBoundAsTheDatabasesNull_NotRefusedByTheDriverAsync() {
+    // A request never orders against null (the translator refuses it), but the source is public: a null value reaches
+    // the database as its NULL, against which nothing is greater.
+    await using var scope = host.Services.CreateAsyncScope();
+    var source = scope.ServiceProvider.GetRequiredService<IPerspectiveQuerySource<ScalarItem>>();
+    var count = Whizbang.Core.Perspectives.PerspectiveQueryMemberRegistry.Resolve(typeof(ScalarItem), ["Count"])!;
+    var greater = new QueryComparison(new QueryMemberPath(PerspectiveRowPart.Data, [count]), QueryComparisonOperator.GreaterThan, null);
+
+    var rows = await source.ReadAsync(PerspectiveQuery.All with { Filter = greater }, QueryScope.Global, includeTotalCount: true);
+
+    await Assert.That(rows.TotalCount).IsEqualTo(0);
+    await Assert.That(rows.Rows).IsEmpty();
+  }
 }

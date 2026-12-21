@@ -79,6 +79,9 @@ public static class BaselineCases {
     _s("count: { gt: 2 }", "s3,s4"),
     _s("count: { gte: 2 }", "s2,s3,s4"),
     _s("count: { lt: 2 }", "s1"),
+    // An ordering against null is refused on both engines, as HotChocolate refuses it, rather than answered.
+    _s("count: { gt: null }", "error: "),
+    _s("count: { ngt: null }", "error: "),
     _s("count: { lte: 2 }", "s1,s2"),
     _s("count: { ngt: 2 }", "s1,s2"),
     _s("count: { ngte: 2 }", "s1"),
@@ -190,6 +193,7 @@ public static class BaselineCases {
     _h("tags: { all: { eq: \"blue\" } }", "h2,h3"),
     _h("tags: { any: true }", "h1,h2"),
     _h("tags: { any: false }", "h3"),
+    _h("tags: { any: null }", "error: "),
     _h("scores: { some: { gt: 4 } }", "h1,h3"),
     _h("scores: { all: { lt: 6 } }", "h1,h2"),
 

@@ -29,6 +29,7 @@ public sealed record EngineItem {
   public Dictionary<string, int> Counts { get; init; } = [];
   public float[]? Embedding { get; init; }
   public EngineShape? Shape { get; init; }
+  public List<List<string>> Matrix { get; init; } = [];
 }
 
 /// <summary>An abstract member, stored with its discriminator.</summary>
@@ -83,6 +84,26 @@ public sealed record EnginePartialMap;
 /// <summary>A model with no member map at all.</summary>
 public sealed record EngineUnmapped;
 
+/// <summary>
+/// A host's own row filter input: a row member the row has no column for, and a computed field naming no member.
+/// </summary>
+public sealed class HostRowFilterInput : global::HotChocolate.Data.Filters.FilterInputType<PerspectiveRow<EngineItem>> {
+  protected override void Configure(IFilterInputTypeDescriptor<PerspectiveRow<EngineItem>> descriptor) {
+    descriptor.BindFieldsExplicitly();
+    descriptor.Field(row => row.DeletedAt);
+    descriptor.Field(row => row.Version + 1).Name("bumped");
+  }
+}
+
+/// <summary>A host's own row sort input, as <see cref="HostRowFilterInput"/>.</summary>
+public sealed class HostRowSortInput : global::HotChocolate.Data.Sorting.SortInputType<PerspectiveRow<EngineItem>> {
+  protected override void Configure(ISortInputTypeDescriptor<PerspectiveRow<EngineItem>> descriptor) {
+    descriptor.BindFieldsExplicitly();
+    descriptor.Field(row => row.DeletedAt);
+    descriptor.Field(row => row.Version + 1).Name("bumped");
+  }
+}
+
 /// <summary>An enumeration the engine binds by name.</summary>
 public enum EngineMood { Calm, Loud }
 
@@ -129,6 +150,9 @@ public class WhizbangSqlEngineTranslationTests {
         Members = [_scalar("Label", typeof(string))],
         Discriminator = "$type",
         Subtypes = [new PerspectiveQueryMemberSubtype("EngineCircle", typeof(EngineCircle), [_scalar("Radius", typeof(double)), _scalar("Label", typeof(string))])],
+      },
+      new PerspectiveQueryMember("Matrix", "Matrix", typeof(List<List<string>>), PerspectiveQueryMemberShape.List) {
+        Element = new PerspectiveQueryMember("", "", typeof(List<string>), PerspectiveQueryMemberShape.List) { Element = _scalar("", typeof(string)) },
       },
     ]);
   }
@@ -566,5 +590,117 @@ public class WhizbangSqlEngineTranslationTests {
     await Assert.That(WhizbangSqlFilterProvider.Merge(existing, null)).IsSameReferenceAs(existing);
     await Assert.That(WhizbangSqlFilterProvider.Merge(null, requested)).IsSameReferenceAs(requested);
     await Assert.That(WhizbangSqlFilterProvider.Merge(null, null)).IsNull();
+  }
+
+  private static async Task<(IFilterInputType Filter, ISortInputType Sort, ServiceProvider Provider)> _hostRowTypesAsync() {
+    var services = new ServiceCollection();
+    services.AddGraphQL()
+      .AddWhizbangLenses()
+      .AddQueryType(d => d.Name(OperationTypeNames.Query).Field("rows")
+        .Type<NonNullType<ListType<NonNullType<ObjectType<PerspectiveRow<EngineItem>>>>>>()
+        .UseFiltering<HostRowFilterInput>()
+        .UseSorting<HostRowSortInput>()
+        .Resolve(_ => Array.Empty<PerspectiveRow<EngineItem>>()));
+    var provider = services.BuildServiceProvider();
+    var schema = (await provider.GetRequestExecutorAsync()).Schema;
+    var filter = schema.Types.OfType<IFilterInputType>().Single(t => t.Fields.Any(f => f.Name == "bumped"));
+    var sort = schema.Types.OfType<ISortInputType>().Single(t => t.Fields.Any(f => f.Name == "bumped"));
+    return (filter, sort, provider);
+  }
+
+  [Test]
+  public async Task ARowFieldAHostAdds_WithNoColumnOrNoMember_IsRefusedAsync() {
+    var (filter, sort, provider) = await _hostRowTypesAsync();
+    await using var _ = provider;
+
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ deletedAt: { eq: null } }"))))
+      .Contains("'deletedAt'").And.Contains("it is not a column of the row");
+    await Assert.That(_refusal(() => PerspectiveSortTranslator.Translate(typeof(EngineItem), sort, _literal("{ deletedAt: ASC }"))))
+      .Contains("'deletedAt'").And.Contains("it is not a column of the row");
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ bumped: { eq: 2 } }"))))
+      .Contains("'bumped'").And.Contains("it names no member");
+    await Assert.That(_refusal(() => PerspectiveSortTranslator.Translate(typeof(EngineItem), sort, _literal("{ bumped: ASC }"))))
+      .Contains("'bumped'").And.Contains("it names no member");
+  }
+
+  [Test]
+  public async Task AnyGivenNeitherTrueNorFalse_IsRefused_NotReadAsEmptyAsync() {
+    // HotChocolate's own list handler takes only a Boolean; a null must not be read as "has no elements".
+    var (filter, _, provider) = await _rowTypesAsync();
+    await using var _ = provider;
+
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { tags: { any: null } } }"))))
+      .Contains("WHIZBANG_SQL_UNTRANSLATABLE").And.Contains("its value is neither true nor false");
+  }
+
+  [Test]
+  public async Task AListOfLists_IsRefusedAtTheInnerQuantifierAsync() {
+    // The element is itself a list: the inner quantifier has no member of its own to range over.
+    var (filter, _, provider) = await _rowTypesAsync();
+    await using var _ = provider;
+
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { matrix: { some: { some: { eq: \"a\" } } } } }"))))
+      .Contains("it is not on a list member");
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { matrix: { some: { any: true } } } }"))))
+      .Contains("it is not on a list member");
+  }
+
+  [Test]
+  public async Task ATextMatchOnAnElementsMember_StaysOnThatMemberAsync() {
+    var (filter, _, provider) = await _rowTypesAsync();
+    await using var _ = provider;
+
+    var quantified = (QueryQuantified)PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { lines: { some: { sku: { contains: \"x\" } } } } }"))!;
+
+    var match = (QueryTextMatch)quantified.Element;
+    await Assert.That(match.Member.Members.Single().Name).IsEqualTo("Sku");
+    await Assert.That(match.Value).IsEqualTo("x");
+  }
+
+  [Test]
+  public async Task AValueIsCoercedThroughItsOperationsLeafType_AndATextMatchOnACharTakesTheWholeTextAsync() {
+    // Asserted below the translator's entry: a text match never coerces through here (it reads the literal's text), and an
+    // operation whose type is not a leaf (a list's some) never reaches a value, so both contracts are pinned directly.
+    var (filter, _, provider) = await _rowTypesAsync();
+    await using var _ = provider;
+    var data = (IFilterInputType)((IFilterField)filter.Fields["data"]).Type.NamedType();
+    var name = (IFilterInputType)((IFilterField)data.Fields["name"]).Type.NamedType();
+    var tags = (IFilterInputType)((IFilterField)data.Fields["tags"]).Type.NamedType();
+    var contains = (IFilterOperationField)name.Fields["contains"];
+    var eq = (IFilterOperationField)name.Fields["eq"];
+    var some = (IFilterOperationField)tags.Fields["some"];
+    var initial = _scalar("Initial", typeof(char));
+
+    await Assert.That(PerspectiveFilterTranslator._value(contains, new StringValueNode("ab"), initial)).IsEqualTo("ab");
+    await Assert.That(PerspectiveFilterTranslator._value(eq, new StringValueNode("a"), initial)).IsEqualTo('a');
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator._value(some, new StringValueNode("a"), leaf: null)))
+      .Contains("its value type is not a scalar or an enumeration");
+  }
+
+  [Test]
+  public async Task ASubtypeIsChosenOnlyForAFieldWithARuntimeTypeAsync() {
+    // A host field declared by name alone has no runtime type; it names no subtype however the member's subtypes read.
+    var circle = new PerspectiveQueryMemberSubtype("EngineCircle", typeof(EngineCircle), []);
+    var (filter, _, provider) = await _rowTypesAsync();
+    await using var _ = provider;
+    var data = (IFilterInputType)((IFilterField)filter.Fields["data"]).Type.NamedType();
+    var shape = (IFilterInputType)((IFilterField)data.Fields["shape"]).Type.NamedType();
+    var asCircle = (IFilterField)shape.Fields["asEngineCircle"];
+
+    await Assert.That(PerspectiveFilterTranslator._subtypeIn([circle], runtime: null)).IsNull();
+    await Assert.That(PerspectiveFilterTranslator._subtypeIn([circle], asCircle.RuntimeType)).IsSameReferenceAs(circle);
+  }
+
+  [Test]
+  public async Task AnOrderingAgainstNull_IsRefused_AsHotChocolateRefusesItAsync() {
+    var (filter, _, provider) = await _rowTypesAsync();
+    await using var _ = provider;
+
+    foreach (var op in new[] { "gt", "gte", "lt", "lte", "ngt", "ngte", "nlt", "nlte" }) {
+      await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal($"{{ data: {{ count: {{ {op}: null }} }} }}"))))
+        .Contains("WHIZBANG_SQL_UNTRANSLATABLE").And.Contains("an ordering takes a value, not null").Because(op);
+    }
+    // Equality against null stays a null test.
+    await Assert.That(PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { name: { eq: null } } }"))).IsTypeOf<QueryComparison>();
   }
 }
