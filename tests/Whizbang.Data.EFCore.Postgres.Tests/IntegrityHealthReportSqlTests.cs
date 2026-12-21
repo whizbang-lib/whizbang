@@ -69,6 +69,45 @@ public class IntegrityHealthReportSqlTests : EFCoreTestBase {
     await Assert.That(reading.ServiceFacts).IsEmpty();
   }
 
+  /// <summary>
+  /// #3245: the instance that has just taken the maintainer duty reports integrity health on its maintenance tick before its
+  /// first origin-position fill. Its report must state the held counts the database holds (here three events held without
+  /// the origin's position, two of them awaiting an operator), never "0 held", which reads as the opposite of the truth.
+  /// </summary>
+  [Test]
+  public async Task AHealthReportOnANewMaintainer_BeforeItsFirstFillCycle_StatesTheHeldCountsTheDatabaseHoldsAsync() {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    await _auditAsync(conn, origin, sealedThrough: 10, name: "billing");
+    var held = new[] { (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New() };
+    foreach (var id in held) {
+      await _executeAsync(conn, """
+        INSERT INTO wh_unplaced_carried_events (event_id, digest_id, origin_service_id, scope_tenant, event_type, stream_id, created_at, carried_at, placed_position)
+        VALUES (@e, @e, @o, '', @ty, @s, @at, @at, NULL)
+        """, ("e", id), ("o", origin), ("ty", TYPE), ("s", (Guid)TrackedGuid.New()), ("at", _at));
+    }
+    await _executeAsync(conn, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers, escalated_at)
+      SELECT x, @o, @at, 3, @at FROM unnest(@ids) AS x
+      """, ("o", origin), ("at", _at), ("ids", held.Take(2).ToArray()));
+    var whizbang = new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>());
+    // The previous maintainer's fill read the counts; the duty moved, and the new maintainer's own metrics have read nothing.
+    var previous = new StreamIntegrityMetrics(whizbang);
+    previous.UpdateUnfilledOriginPositions([(origin, 3L)]);
+    previous.UpdateOriginPositionsAwaitingOperator([(origin, 2L)]);
+    var newMaintainer = new StreamIntegrityMetrics(whizbang);
+
+    newMaintainer.UpdateIntegrityHealth(await _coordinator().GetIntegrityHealthAsync(MAX_ATTEMPTS));
+    var pair = newMaintainer.HealthReport().Pairs.Single(p => p.OriginServiceId == origin);
+
+    await Assert.That(pair.UnplacedHeldEvents).IsEqualTo(3L)
+      .Because("three events are held without the origin's position; a report before the first fill must not say none are");
+    await Assert.That(pair.AwaitingOperator).IsEqualTo(2L)
+      .Because("two of them were escalated to an operator and are still unsettled");
+    await Assert.That(pair.Healthy).IsFalse().Because("held events awaiting an operator make the pair unhealthy from the first report");
+  }
+
   [Test]
   public async Task Findings_StateAStopOnlyWhileTheSealHasNotPassedIt_TheLaterReplacingTheEarlierAsync() {
     await using var conn = await _openAsync();
@@ -213,7 +252,7 @@ public class IntegrityHealthReportSqlTests : EFCoreTestBase {
         UnhealableBuckets = health.UnhealableBuckets,
         ExhaustedBuckets = health.ExhaustedBuckets,
         StopReason = health.StopReason,
-        AwaitingOperator = row.Awaiting!.Value,
+        AwaitingOperator = row.Awaiting,
         Facts = health.Facts,
       };
       await Assert.That(row.Reason).IsEqualTo(logs.Reason)
