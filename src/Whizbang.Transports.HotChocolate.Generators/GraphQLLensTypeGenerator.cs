@@ -83,7 +83,7 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
 
     // The implementations of lens interfaces, each with whether its query is the model's lens query passed through (#3166).
     var implementations = context.SyntaxProvider.CreateSyntaxProvider(
-        predicate: static (node, _) => GraphQLLensImplementationDiscovery.IsCandidate(node),
+        predicate: static (node, _) => IsLensImplementationCandidate(node),
         transform: static (ctx, ct) => GraphQLLensImplementationDiscovery.Extract(ctx, ct)
     ).SelectMany(static (found, _) => found);
 
@@ -93,6 +93,15 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
         static (ctx, found) => _generateLensCode(ctx, found.Left!, found.Right)
     );
   }
+
+  /// <summary>
+  /// Syntactic predicate: the classes that might implement a lens interface, whose query this generator reads (#3166).
+  /// </summary>
+  /// <param name="node">The syntax node.</param>
+  /// <returns>Whether the node might implement a lens interface.</returns>
+  /// <remarks>Public so the build-cost guard can run it over ordinary code (#1650).</remarks>
+  /// <tests>tests/Whizbang.Generators.Component.Tests/BuildCost/SyntaxCandidateGuardTests.cs</tests>
+  public static bool IsLensImplementationCandidate(SyntaxNode node) => GraphQLLensImplementationDiscovery.IsCandidate(node);
 
   /// <summary>
   /// Syntactic predicate: quickly filter to types that might have [GraphQLLens].

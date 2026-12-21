@@ -27,10 +27,20 @@ namespace Whizbang.Generators;
 /// <tests>tests/Whizbang.Generators.Tests/PerspectiveQueryMemberGeneratorTests.cs</tests>
 [Generator]
 public sealed class PerspectiveQueryMemberGenerator : IIncrementalGenerator {
+  /// <summary>
+  /// The syntactic filter: the declarations that can expose a model to queries, the same ones
+  /// <see cref="QueryExposureRegistrationGenerator"/> reads.
+  /// </summary>
+  /// <param name="node">The syntax node.</param>
+  /// <returns>Whether the node can expose a model.</returns>
+  /// <remarks>Public so the build-cost guard can run it over ordinary code (#1650).</remarks>
+  /// <tests>tests/Whizbang.Generators.Component.Tests/BuildCost/SyntaxCandidateGuardTests.cs</tests>
+  public static bool IsQueryMemberCandidate(SyntaxNode node) => QueryExposureRegistrationGenerator.IsExposureSurfaceCandidate(node);
+
   /// <inheritdoc/>
   public void Initialize(IncrementalGeneratorInitializationContext context) {
     var models = context.SyntaxProvider.CreateSyntaxProvider(
-        predicate: static (node, _) => QueryExposureRegistrationGenerator.IsExposureSurfaceCandidate(node),
+        predicate: static (node, _) => IsQueryMemberCandidate(node),
         transform: static (ctx, ct) => _extract(ctx, ct))
       .Where(static found => found is not null)
       .Select(static (found, _) => found!.Value);
