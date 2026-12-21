@@ -141,6 +141,25 @@ public class AzureBlobChangeFeedSourceTests {
   }
 
   [Test]
+  public async Task ARecordWithNoETagOrContentType_ReportsNeitherAsync() {
+    var record = AzureChangeFixtures.ChangeFeedRecords()[2];
+    var data = record.EventData;
+    var bare = Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedModelFactory.BlobChangeFeedEvent(
+      record.Topic, record.Subject, record.EventType, record.EventTime, record.Id,
+      Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedModelFactory.BlobChangeFeedEventData(
+        "SetBlobMetadata", data.ClientRequestId, data.RequestId, default, null, data.ContentLength, data.BlobType, null,
+        data.ContainerVersion, null, 0, null, null, null, false, data.Sequencer, null, null, null, null, null),
+      5, "1");
+
+    var change = AzureBlobChangeFeedMapping.ToChange(bare, ACCOUNT, blobVersioning: false)!;
+
+    await Assert.That(change.ETag).IsNull();
+    await Assert.That(change.ContentType).IsNull();
+    await Assert.That(change.VersionId).IsNull();
+    await Assert.That(change.PropertyChange).IsEqualTo(StoragePropertyChange.Metadata);
+  }
+
+  [Test]
   public async Task APageWithNoContinuationToken_KeepsThePositionItWasReadAtAsync() {
     var record = AzureChangeFixtures.ChangeFeedRecords()[^1];
     var source = _source(new UntokenedFeed(record));
