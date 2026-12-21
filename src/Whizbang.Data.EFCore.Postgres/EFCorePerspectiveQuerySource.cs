@@ -79,7 +79,10 @@ public sealed class EFCorePerspectiveQuerySource<TModel, TContext>(
   // The table as the context maps it, schema included, so a context outside the search path reads its own table.
   private string _qualified(DbContext context) {
     var entity = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>));
-    return EFCorePerspectiveQuerySourceParts.QualifiedTable(entity?.GetSchema(), entity?.GetTableName(), table);
+    // The table the framework's SQL addresses (PerspectiveRowTables): for a row with a shared vector, the table under its
+    // read view, the shared vector being read where it is (#2629).
+    return EFCorePerspectiveQuerySourceParts.QualifiedTable(
+      entity?.GetSchema(), entity is null ? null : PerspectiveRowTables.TableOf(entity), table);
   }
 }
 
