@@ -61,12 +61,12 @@ internal sealed class SchemaConfig {
   /// <summary>
   /// Prefix for infrastructure tables.
   /// </summary>
-  public string InfrastructurePrefix { get; set; } = "wb_";
+  public string InfrastructurePrefix { get; set; } = "wh_";
 
   /// <summary>
   /// Prefix for perspective tables.
   /// </summary>
-  public string PerspectivePrefix { get; set; } = "wb_per_";
+  public string PerspectivePrefix { get; set; } = "wh_per_";
 
   /// <summary>
   /// Connection string name (if different database).
