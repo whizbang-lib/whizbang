@@ -4,6 +4,7 @@
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
@@ -71,8 +72,11 @@ public partial class ConvergenceHeldSealTests {
     _ = await EraFixtures.DeliverWithoutOriginPositionAsync(h, [.. held.Skip(mid), .. held.Take(mid)]);
     await EraFixtures.PurgeBeforePositionsWereKeptAsync(h, heldStreams);
 
+    // As on the deployment, every held event has been answered unknown to the bound before the audit searches the epochs:
+    // the consumer's audit asks are lost until then, so no epoch is searched while only a few held events are candidates.
+    h.Interceptor = async hop => hop.Kind != nameof(RequestIntegrityManifest) || await _allAnsweredToTheBoundAsync(h, held);
     var log = new List<string>();
-    for (var cycle = 1; cycle <= 16; cycle++) {
+    for (var cycle = 1; cycle <= 30; cycle++) {
       _ = await ConvergenceRunner.CycleAsync(pair, cycle);
       pair.Clock.Advance(TimeSpan.FromDays(1));
       var census = await ConvergenceCensus.TakeAsync(pair);
@@ -98,6 +102,11 @@ public partial class ConvergenceHeldSealTests {
       .Because($"the seal reaches the sealable head {final.SealableHead} (stands at {final.Seal})\n{string.Join("\n", log)}\n{outcomes}");
     await Assert.That(final.BelowSeal).IsEmpty();
   }
+
+  private static async Task<bool> _allAnsweredToTheBoundAsync(TwoServiceHarness h, List<Guid> held) =>
+    await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT count(*) FROM wh_origin_position_unknown WHERE event_id = ANY(@ids) AND answers >= @bound",
+      ("ids", held.ToArray()), ("bound", h.Options.OriginPositionFill.UnknownAnswersBeforeResolution)) == held.Count;
 
   private static Task<long> _unplacedAsync(TwoServiceHarness h, List<Guid> held) => TwoServiceHarness.CountAsync(h.Consumer, """
     SELECT count(*) FROM wh_event_store e

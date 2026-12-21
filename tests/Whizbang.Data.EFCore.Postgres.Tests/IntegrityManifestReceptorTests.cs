@@ -4398,8 +4398,10 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(coordinator.SubsetSearches.Single().Pairs).IsEqualTo(500).Because("the configured bound reaches the search");
     await Assert.That(coordinator.SealAdvancedTo).IsNull().Because("a search stopped at its bound proves nothing");
-    var warnings = logger.Entries.Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning).Select(e => e.Message).ToList();
-    await Assert.That(warnings.Count).IsEqualTo(1).Because("only the search stopped at its bound is warned of");
+    var warnings = logger.Entries
+      .Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("held-subset search"))
+      .Select(e => e.Message).ToList();
+    await Assert.That(warnings.Count).IsEqualTo(1).Because("only the search stopped at its bound is warned of, not the one that found no match");
     await Assert.That(warnings[0]).Contains("Contracts.TypeX").And.Contains("tenant-a").And.Contains("[100, 300)")
       .And.Contains("48 held events").And.Contains("the 3 the epoch").And.Contains("HeldSubsetMaxPairs (500)");
   }

@@ -5,6 +5,7 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -106,8 +107,8 @@ public partial class VerifiedPlacementSqlTests {
       .IsEqualTo(1L).Because("the integrity health report names the pair while its seal has not passed the epoch");
 
     // A wider bound places them, and the fact falls back to zero.
-    var widened = await _placeSubsetBoundedAsync(conn, origin, answer, maxPairs: 1_000);
-    await Assert.That((widened.Outcome, widened.Placed)).IsEqualTo(("placed", 3));
+    var (widenedOutcome, widenedPlaced, _, _) = await _placeSubsetBoundedAsync(conn, origin, answer, maxPairs: 1_000);
+    await Assert.That((widenedOutcome, widenedPlaced)).IsEqualTo(("placed", 3));
     await Assert.That(await _scalarAsync(conn,
         $"SELECT value FROM wh_integrity_health_facts WHERE origin_service_id = '{origin}' AND fact = 'held_subset_search_over_bound'"))
       .IsEqualTo(0L);
@@ -157,11 +158,35 @@ public partial class VerifiedPlacementSqlTests {
     var oldestThree = held.Take(3).ToArray();
     var answer = await _originWindowAsync(conn, origin, 20, 30, oldestThree);
 
-    var result = await _placeSubsetBoundedAsync(conn, origin, answer, maxPairs: 100);
+    var (outcome, placed, _, _) = await _placeSubsetBoundedAsync(conn, origin, answer, maxPairs: 100);
 
-    await Assert.That((result.Outcome, result.Placed)).IsEqualTo(("placed", 3))
+    await Assert.That((outcome, placed)).IsEqualTo(("placed", 3))
       .Because("a search stopped at its bound leaves the O(N) checks, and the oldest three by arrival are the difference");
     await Assert.That(await _placedOfAsync(conn, oldestThree)).IsEqualTo(3L);
+  }
+
+  /// <summary>
+  /// #3243: the work coordinator's call passes the pair bound and reads each bucket's candidates and deficit; a window wider
+  /// than one epoch searches nothing and reads neither.
+  /// </summary>
+  [Test]
+  public async Task Coordinator_PassesThePairBound_AndReadsEachBucketsCandidatesAndDeficit_NoneOutsideOneEpochAsync() {
+    await using var conn = await _openAsync();
+    var (origin, held) = await _subsetLaneAsync(conn, MANY_HELD);
+    var (lo, hi, count) = await _originWindowAsync(conn, origin, 20, 30, held[4], held[9], held[30]);
+    await using var ctx = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
+    StreamDigest[] buckets = [new() { TenantScope = TENANT, EventType = TYPE, StreamId = Guid.Empty, DigestLo = lo, DigestHi = hi, EventCount = count }];
+
+    var bounded = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(origin, 20, 30, buckets, BOUND, TimeSpan.Zero,
+      SUBSET_CANDIDATES, SUBSET_COMBINATIONS, maxPairs: 100);
+    var wide = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(origin, 10, 30, buckets, BOUND, TimeSpan.Zero,
+      SUBSET_CANDIDATES, SUBSET_COMBINATIONS, maxPairs: 100_000);
+
+    await Assert.That(bounded.Single()).IsEqualTo(new HeldSubsetOutcome(TENANT, TYPE, HeldSubsetOutcome.SEARCH_OVER_BOUND, 0, MANY_HELD, 3))
+      .Because("the bound reaches the search, and the bucket's candidates and deficit come back with its outcome");
+    await Assert.That(wide.Single()).IsEqualTo(new HeldSubsetOutcome(TENANT, TYPE, "not-one-epoch", 0, 0, null))
+      .Because("a window wider than one epoch reads no held set and has no deficit");
   }
 
   // ── the search, over lanes ──────────────────────────────────────────────────────────────────────────────────
