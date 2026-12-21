@@ -79,6 +79,17 @@ internal static class ConvergenceScenarios {
       "the consumer holds the origin's copy of a legacy child beside the child, and nothing excludes the child until the "
       + "origin has answered it unknown three times, asked once a day",
       LegacyChildrenBesideADuplicateNotYetExcludedAsync),
+    new("legacy-child-duplicate-with-a-different-body-beside-unplaced-siblings", "#3242",
+      "the consumer's legacy copy of a child differs from the origin's copy beside it in the fields the origin stamped at "
+      + "store time, so no rule recognizes it as a duplicate: the origin answers it unknown to the bound and it is escalated, "
+      + "and while it is held the origin cannot place its two siblings by correspondence, so the epoch they sit in never "
+      + "matches and the seal stays inside it",
+      (cs, o) => LegacyChildDuplicateWithADifferentBodyAsync(cs, o, withSiblings: true)),
+    new("legacy-child-duplicate-with-a-different-body-alone", "#3242",
+      "the consumer consumes only the duplicated child's type, and its legacy copy differs from the origin's copy beside it "
+      + "in the fields the origin stamped at store time, so no rule recognizes it as a duplicate: it is escalated to an "
+      + "operator and the seal stops before it",
+      (cs, o) => LegacyChildDuplicateWithADifferentBodyAsync(cs, o, withSiblings: false)),
     new("legacy-children-placed-above-the-seal-beside-a-mismatch", "#3200",
       "a type-level mismatch in the same tenant and type drills down to stream level over the window, whose chunk fold "
       + "omits placed-child corrections, marks the already-placed children unhealable, re-arms them, and marks them again",
@@ -286,6 +297,58 @@ internal static class ConvergenceScenarios {
       string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
     var (pair, _, copies, _) = await _legacyChildrenAsync("legacy-children-beside-a-duplicate-not-yet-excluded", connectionString, options);
     var h = pair.Harness;
+    _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
+    return pair;
+  }
+
+  /// <summary>
+  /// #3242: a workflow step's composite emitted three children of three types, the middle one carrying fields the origin
+  /// stamps at store time (<see cref="StepStamped"/>). The consumer derived its own ids for them before #2266 and holds them
+  /// without the origin's position; it stored the middle one with the body it rendered from the composite as published: no
+  /// account, an empty originating service, and its own send time a few milliseconds off. The origin's copy of the middle
+  /// child later reached it through repair, beside its legacy copy. With <paramref name="withSiblings"/> false the consumer
+  /// consumes only the middle child's type and holds only it.
+  /// </summary>
+  public static async Task<ConvergencePair> LegacyChildDuplicateWithADifferentBodyAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool withSiblings) {
+    string[] children = [ConvergenceEmit.TypeOf<StepRecorded>(), ConvergenceEmit.TypeOf<StepStamped>(), ConvergenceEmit.TypeOf<ItemCompleted>()];
+    var entry = ConvergenceEmit.TypeOf<EntryAppended>();
+    string[] types = withSiblings ? [.. children, entry] : [children[1], entry];
+    var name = withSiblings
+      ? "legacy-child-duplicate-with-a-different-body-beside-unplaced-siblings"
+      : "legacy-child-duplicate-with-a-different-body-alone";
+    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+
+    var fillers = TrackedGuid.New().Value;
+    var delivered = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b, filler, delivered);
+
+    var command = TrackedGuid.New().Value;
+    var composite = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var stamped = new StepStamped(stream, 1, TrackedGuid.New().Value, "origin-service", ConvergencePair.Start.AddMinutes(-5));
+    var copies = await h.EmitAsync(
+      ConvergenceEmit.Of(stream, new StepRecorded(stream, 0), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 0, children[0])),
+      ConvergenceEmit.Of(stream, stamped, Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 1, children[1])),
+      ConvergenceEmit.Of(stream, new ItemCompleted(stream, 2), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 2, children[2])));
+    await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+
+    // The receiver's rendering: the three fields the origin stamps at store time differ, every other field is equal.
+    var receiverBody = ConvergenceEmit.ReceiverRenderingOf(
+      stamped with { AccountId = null, OriginatingService = "", SentAt = stamped.SentAt.AddTicks(47_000) });
+    List<(int, string, string?)> held = [(1, ConvergenceEmit.OlderBuildOf<StepStamped>(1, 65), receiverBody)];
+    if (withSiblings) {
+      held.Insert(0, (0, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65), null));
+      held.Add((2, ConvergenceEmit.OlderBuildOf<ItemCompleted>(1, 65), null));
+    }
+    _ = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(h, command, composite, [.. copies], held);
     _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
     return pair;

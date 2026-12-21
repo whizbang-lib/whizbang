@@ -52,6 +52,63 @@ public partial class OriginCopyPredicateGuardTests {
       .Because("the rule, the cleanup's selection and the identification each read the one predicate: " + string.Join(", ", skipsIt));
   }
 
+  /// <summary>The key two copies of one composite child share (#3242): an id's composite prefix and ordinal field.</summary>
+  private const string KEY = "_wh_composite_child_key";
+
+  /// <summary>Whether a stream holds the origin's positioned copy of the same child by structure (#3242).</summary>
+  private const string TWIN = "_wh_origin_child_twin_held";
+
+  /// <summary>The guard that the rest of a duplicate's composite is settled (#3242).</summary>
+  private const string SETTLED = "_wh_composite_children_settled";
+
+  /// <summary>An id's first 23 hex digits taken as text: its composite prefix and ordinal field.</summary>
+  [GeneratedRegex(@"left\(\s*replace\(\s*[\w.]+::text\s*,\s*'-'\s*,\s*''\s*\)\s*,\s*23\s*\)", RegexOptions.IgnoreCase)]
+  private static partial Regex ChildKey();
+
+  /// <summary>
+  /// #3242 (gravity): a legacy child beside the origin's copy of the same child is a duplicate by structure (same stream,
+  /// composite prefix, ordinal field and type). The key two copies of one child share is taken in one place,
+  /// <c>_wh_composite_child_key</c>; the one origin copy predicate compares it, with its guard that the rest of the
+  /// composite is settled, so the rule, the cleanup and the identification gain it together; and the guard's own twin check
+  /// reads the same key. A second function taking an id's prefix and ordinal field is a second copy, and fails here.
+  /// </summary>
+  [Test]
+  public async Task TheStructureOfADuplicate_IsWrittenOnce_AndTheOriginCopyPredicateReadsItWithItsGuardAsync() {
+    var latest = _latest(_migrations());
+
+    List<string> writesIt = [.. latest.Where(f => ChildKey().IsMatch(f.Value)).Select(f => f.Key).Order(StringComparer.Ordinal)];
+    List<string> skipsIt = [.. new[] { PREDICATE, TWIN }.Where(f => !latest.TryGetValue(f, out var body) || !body.Contains(KEY + "(", StringComparison.Ordinal))];
+
+    await Assert.That(writesIt).IsEquivalentTo([KEY])
+      .Because("the key two copies of one composite child share is taken once: " + string.Join(", ", writesIt));
+    await Assert.That(skipsIt).IsEmpty()
+      .Because("the origin copy predicate and the twin check compare the one key: " + string.Join(", ", skipsIt));
+    await Assert.That(latest[PREDICATE]).Contains(SETTLED + "(")
+      .Because("the origin copy predicate the rule, the cleanup and the identification read takes the structural proof with its guard");
+  }
+
+  /// <summary>An eligibility rule a fold or a count is written through, any version (constants.txt).</summary>
+  [GeneratedRegex(@"__(?:DIGEST_ELIGIBLE|INTEGRITY_COUNTED)(?:_V\d+)?__\(")]
+  private static partial Regex EligibilityRule();
+
+  /// <summary>
+  /// #3244 (gravity): the identification of legacy composite children counts only what integrity counts, through the rule
+  /// the epoch fold itself is written through, never a copy of it: an audit event, an event delivered at most once or an
+  /// ephemeral one is not compared, so it is not a legacy child to report. If the fold's rule changes, this fails until
+  /// the report reads the same one.
+  /// </summary>
+  [Test]
+  public async Task TheLegacyChildrenReport_CountsByTheEpochFoldsOwnRuleAsync() {
+    var latest = _latest(_migrations());
+
+    List<string> fold = [.. EligibilityRule().Matches(latest["_wh_epoch_buckets"]).Select(m => m.Value).Distinct().Order(StringComparer.Ordinal)];
+    List<string> report = [.. EligibilityRule().Matches(latest["wh_legacy_composite_children"]).Select(m => m.Value).Distinct().Order(StringComparer.Ordinal)];
+
+    await Assert.That(fold).IsNotEmpty().Because("precondition: the epoch fold names its rule, or the guard would compare nothing");
+    await Assert.That(report).IsEquivalentTo(fold)
+      .Because("the report's held read counts by the epoch fold's rule: " + string.Join(", ", report));
+  }
+
   [Test]
   public async Task TheGuard_FlagsASecondCopyOfThePredicate_AndNotACommentAsync() {
     var probe = _latest([

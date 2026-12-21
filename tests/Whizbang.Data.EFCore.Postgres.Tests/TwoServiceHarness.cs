@@ -472,11 +472,14 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// <summary>
   /// #2962: delivers an emitted event to the consumer under another id, as a receiver that derived its own id for a
   /// composite's child before #2266 holds the origin's event. <paramref name="withSequence"/> false delivers it without the
-  /// origin's commit sequence, as such a child was held. Returns the ids stored.
+  /// origin's commit sequence, as such a child was held. <paramref name="payload"/>, when given, is the body the receiver
+  /// stored in place of the origin's (#3242). Returns the ids stored.
   /// </summary>
-  public Task<List<Guid>> DeliverUnderAsync(Guid emitted, Guid storedAs, bool withSequence = true) {
+  public Task<List<Guid>> DeliverUnderAsync(Guid emitted, Guid storedAs, bool withSequence = true, string? payload = null) {
     var (e, seq, _) = _emitted[emitted];
-    return _storeOnConsumerAsync([_inboxRow(storedAs, e, withSequence ? seq : 0, restoreIfMissing: false)]);
+    // #3242: a receiver that derived the event itself stored the body it rendered, not the origin's.
+    var stored = payload is null ? e : e with { Payload = payload };
+    return _storeOnConsumerAsync([_inboxRow(storedAs, stored, withSequence ? seq : 0, restoreIfMissing: false)]);
   }
 
   private InboxMessage _inboxRow(Guid id, TwoServiceEmit e, long seq, bool restoreIfMissing, long? streamVersion = null) {
