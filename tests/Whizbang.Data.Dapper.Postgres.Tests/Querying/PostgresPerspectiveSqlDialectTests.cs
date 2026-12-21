@@ -386,4 +386,62 @@ public class PostgresPerspectiveSqlDialectTests {
     await Assert.That(statement.Parameters.Select(p => p.Value)).Contains(id)
       .Because("the document stores the Guid, so the id binds as its Guid, not as the id object");
   }
+
+  [Test]
+  public async Task AQuantifierOrASubtypeWithNothingToRangeOver_IsRefused_NotAFailureAsync() {
+    // The translators never build these; the dialect is public and refuses them by name instead of failing on a null.
+    var circle = new PerspectiveQueryMemberSubtype("circle", typeof(object), []);
+    var anything = new QueryComparison(new QueryMemberPath(PerspectiveRowPart.Element, []), QueryComparisonOperator.Equal, "a");
+    var undescribed = new PerspectiveQueryMember("Tags", "Tags", typeof(List<string>), PerspectiveQueryMemberShape.List);
+
+    await Assert.That(() => _select(new QueryQuantified(new QueryMemberPath(PerspectiveRowPart.Data, []), QueryQuantifier.Some, anything)))
+      .Throws<NotSupportedException>().WithMessageContaining("A quantifier needs the list member it ranges over");
+    await Assert.That(() => _select(new QuerySubtype(new QueryMemberPath(PerspectiveRowPart.Element, []), circle, null)))
+      .Throws<NotSupportedException>().WithMessageContaining("A subtype test needs the member or the list element it is declared on");
+    await Assert.That(() => _select(new QueryQuantified(_data(undescribed), QueryQuantifier.Some,
+        new QuerySubtype(new QueryMemberPath(PerspectiveRowPart.Element, []), circle, null))))
+      .Throws<NotSupportedException>().WithMessageContaining("A subtype test needs the member or the list element it is declared on");
+  }
+
+  [Test]
+  public async Task AnElementTheMemberMapDoesNotDescribe_IsReadAsTextAsync() {
+    var undescribed = new PerspectiveQueryMember("Tags", "Tags", typeof(List<string>), PerspectiveQueryMemberShape.List);
+    var element = new QueryComparison(new QueryMemberPath(PerspectiveRowPart.Element, []), QueryComparisonOperator.Equal, "blue");
+
+    var statement = _select(new QueryQuantified(_data(undescribed), QueryQuantifier.Some, element));
+
+    await Assert.That(_where(statement)).Contains("WHERE e1.value #>> '{}' = @q_element)");
+    await Assert.That(statement.Parameters.Single(p => p.Key == "q_element").Value).IsEqualTo("blue");
+  }
+
+  [Test]
+  public async Task TheRowsIdAndTimestamps_AreReadFromTheirColumnsAsync() {
+    var id = Guid.Parse("01900000-0000-7000-8000-0000000000c1");
+    var at = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    await Assert.That(_where(_select(new QueryComparison(new QueryMemberPath(PerspectiveRowPart.Row, [], "id"), QueryComparisonOperator.Equal, id))))
+      .StartsWith("(r.id = @q_id");
+    await Assert.That(_where(_select(new QueryComparison(new QueryMemberPath(PerspectiveRowPart.Row, [], "created_at"), QueryComparisonOperator.GreaterThan, at))))
+      .Contains("r.created_at > @q_");
+  }
+
+  [Test]
+  public async Task APromotedColumn_IsSelectedBesideTheDocument_AVectorAsItsArrayAsync() {
+    var request = _request() with { SplitColumns = [new("Sku", IsVector: false), new("Embedding", IsVector: true)] };
+
+    var columns = PostgresPerspectiveSqlDialect._columns(request);
+
+    await Assert.That(columns[^2]).IsEqualTo("r.\"sku\"");
+    await Assert.That(columns[^1]).Contains("embedding").And.Contains("real[]");
+  }
+
+  [Test]
+  public async Task OnlyAGuidOrNullableGuid_IsAGuidAsync() {
+    // Asserted directly: every read but the row id carries its member's type, and the row id is told apart by its kind
+    // before this is asked, so a read without a type never reaches it.
+    await Assert.That(PostgresPerspectiveSqlDialect._isGuid(typeof(Guid))).IsTrue();
+    await Assert.That(PostgresPerspectiveSqlDialect._isGuid(typeof(Guid?))).IsTrue();
+    await Assert.That(PostgresPerspectiveSqlDialect._isGuid(typeof(string))).IsFalse();
+    await Assert.That(PostgresPerspectiveSqlDialect._isGuid(null)).IsFalse();
+  }
 }

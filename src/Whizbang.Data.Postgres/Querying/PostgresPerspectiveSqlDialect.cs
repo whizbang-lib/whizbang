@@ -90,6 +90,15 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
     return columns;
   }
 
+  /// <summary>Whether a member's type is a <see cref="Guid"/> or a nullable one.</summary>
+  /// <param name="type">The member's type, when the read carries one.</param>
+  /// <returns>True for a Guid.</returns>
+  /// <remarks>
+  /// Internal so its contract is asserted directly: every read but the row id carries its member's type, and the row id
+  /// is told apart by its kind before this is asked, so a read without a type never reaches it.
+  /// </remarks>
+  internal static bool _isGuid(Type? type) => type is not null && (Nullable.GetUnderlyingType(type) ?? type) == typeof(Guid);
+
   /// <summary>Renders one statement's conditions and orderings, collecting its parameters.</summary>
   private sealed class Renderer(Type model) {
     private readonly Dictionary<string, object?> _parameters = new(StringComparer.Ordinal);
@@ -174,8 +183,6 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
       return negated ? "COALESCE(" + compared + ", FALSE)" : compared;
     }
 
-    private static bool _isGuid(Type? type) => type is not null && (Nullable.GetUnderlyingType(type) ?? type) == typeof(Guid);
-
     private string _text(QueryTextMatch text, bool negated, Element? element) {
       var read = Read(text.Member, element);
       var escaped = text.Value.Replace("\\", "\\\\", StringComparison.Ordinal)
@@ -192,10 +199,11 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
     // missing value first, so a missing member of an element fails it as C# would.
     private string _quantified(QueryQuantified quantified, Element? element) {
       var alias = "e" + (++_aliases).ToString(CultureInfo.InvariantCulture);
-      var member = quantified.Member.Leaf;
-      var dictionary = member?.Shape == PerspectiveQueryMemberShape.Dictionary;
+      var member = quantified.Member.Leaf
+        ?? throw new NotSupportedException("A quantifier needs the list member it ranges over.");
+      var dictionary = member.Shape == PerspectiveQueryMemberShape.Dictionary;
       var source = _document(quantified.Member, element);
-      var inner = new Element(alias, dictionary, member?.Element);
+      var inner = new Element(alias, dictionary, member.Element);
       // A dictionary is stored as an array of {"Key": .., "Value": ..} pairs (#1911), so both range over array elements.
       var from = $"jsonb_array_elements(CASE WHEN jsonb_typeof({source}) = 'array' THEN {source} ELSE '[]'::jsonb END) AS {alias}(value)";
       return quantified.Quantifier switch {
@@ -213,7 +221,9 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
 
     private string _subtype(QuerySubtype subtype, bool negated, Element? element) {
       // On a member, its own discriminator; on a list element (the path holds no member), the element's.
-      var discriminator = (subtype.Member.Leaf ?? element?.Member)!.Discriminator!;
+      var owner = subtype.Member.Leaf ?? element?.Member
+        ?? throw new NotSupportedException("A subtype test needs the member or the list element it is declared on.");
+      var discriminator = owner.Discriminator!;
       var holder = subtype.Member.Members.Count == 0 ? _elementValue(element!) : _document(subtype.Member, element);
       var stored = holder + " ->> " + _literal(discriminator);
       var isSubtype = $"{stored} = @{Param("subtype", subtype.Subtype.Discriminator)}";
@@ -302,7 +312,7 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
       for (var i = 0; i < depth; i++) {
         text.Append(" -> ").Append(_literal(path.Members[i].JsonKey));
       }
-      return text.Length == root.Length ? root : "(" + text + ")";
+      return text.Length == root.Length ? root : text.Insert(0, '(').Append(')').ToString();
     }
 
     // The jsonb value of a whole member (a list, a dictionary, an object), through its promoted jsonb column when it has one.
