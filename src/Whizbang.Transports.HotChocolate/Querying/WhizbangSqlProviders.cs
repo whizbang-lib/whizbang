@@ -140,9 +140,9 @@ public sealed class WhizbangSqlCursorPagingProvider : CursorPagingProvider {
   /// <param name="sourceType">The field's result type (unused).</param>
   /// <param name="providerName">The provider name asked for (unused).</param>
   /// <returns>The provider.</returns>
-#pragma warning disable RCS1163 // The delegate's shape is HotChocolate's GetCursorPagingProvider; the provider is the same for every field.
+#pragma warning disable RCS1163, IDE0060 // The delegate's shape is HotChocolate's GetCursorPagingProvider; the provider is the same for every field.
   public static CursorPagingProvider Resolve(IServiceProvider services, IExtendedType sourceType, string? providerName = null) => _instance;
-#pragma warning restore RCS1163
+#pragma warning restore RCS1163, IDE0060
 
   /// <inheritdoc/>
   public override bool CanHandle(IExtendedType source) {

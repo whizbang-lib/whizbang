@@ -3,13 +3,12 @@
 
 using System.Diagnostics.CodeAnalysis;
 using HotChocolate;
-using HotChocolate.Execution.Configuration;
-using HotChocolate.Types;
-using Microsoft.Extensions.DependencyInjection;
-
 using HotChocolate.Data.Filters;
 using HotChocolate.Data.Projections;
 using HotChocolate.Data.Sorting;
+using HotChocolate.Execution.Configuration;
+using HotChocolate.Types;
+using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Transports.HotChocolate.Querying;
 
 namespace Whizbang.Transports.HotChocolate;

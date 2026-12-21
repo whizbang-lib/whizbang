@@ -31,6 +31,8 @@ public sealed record QueryProtectedLookup(QueryMemberPath Member, IReadOnlyList<
 /// <docs>fundamentals/security/subject-data-protection#refused-queries</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Querying/PerspectiveProtectedQueryTests.cs</tests>
 public static class PerspectiveProtectedQuery {
+  private const string CIPHERTEXT_ONLY = "the database holds only its ciphertext";
+
   /// <summary><paramref name="query"/> with its protected members guarded.</summary>
   /// <param name="model">The perspective model.</param>
   /// <param name="query">The query.</param>
@@ -50,7 +52,7 @@ public static class PerspectiveProtectedQuery {
     var guard = new Guarded(model, serviceDefault, hash ?? ((member, value, type) => ProtectedIndex.Hash(member.DataClass, member.Purpose, value, type)));
     foreach (var order in query.Order) {
       if (order is QueryMemberOrder { Member: var member } && guard.SealedOf(member) is { } sealedMember) {
-        throw _refused(model, sealedMember, "order", "the database holds only its ciphertext");
+        throw _refused(model, sealedMember, "order", CIPHERTEXT_ONLY);
       }
     }
     if (query.Filter is not { } filter) {
@@ -68,11 +70,11 @@ public static class PerspectiveProtectedQuery {
       QueryComparison { Operator: QueryComparisonOperator.Equal or QueryComparisonOperator.NotEqual } c when SealedOf(c.Member) is { } m =>
         m.Indexed
           ? new QueryProtectedLookup(c.Member, [_hash(m, c.Value, c.Member)], c.Operator == QueryComparisonOperator.NotEqual)
-          : throw _refused(model, m, "compare", "the database holds only its ciphertext"),
+          : throw _refused(model, m, "compare", CIPHERTEXT_ONLY),
       QueryMembership membership when SealedOf(membership.Member) is { } m =>
         m.Indexed
           ? new QueryProtectedLookup(membership.Member, [.. membership.Values.Select(v => _hash(m, v, membership.Member))])
-          : throw _refused(model, m, "in", "the database holds only its ciphertext"),
+          : throw _refused(model, m, "in", CIPHERTEXT_ONLY),
       QueryComparison c when SealedOf(c.Member) is { } m => throw _refused(model, m, "order", _reasonFor(m)),
       QueryTextMatch t when SealedOf(t.Member) is { } m => throw _refused(model, m, "match text in", _reasonFor(m)),
       QueryQuantified q => q with { Element = Rewrite(q.Element) },
@@ -93,7 +95,7 @@ public static class PerspectiveProtectedQuery {
     }
 
     private static string _reasonFor(ProtectedMember member) =>
-      member.Indexed ? "an indexed member answers ==, != and in only" : "the database holds only its ciphertext";
+      member.Indexed ? "an indexed member answers ==, != and in only" : CIPHERTEXT_ONLY;
 
     private string? _hash(ProtectedMember member, object? value, QueryMemberPath path) =>
       value is null ? null : hash(member, value, path.Leaf!.Type);

@@ -142,13 +142,13 @@ internal static class GraphQLLensPolymorphicDiscovery {
   // FilterInputType<BaselineShape> (ListFilterInputTypeOfBaselineShapeFilterInput); the input itself is named from its
   // runtime type either way. A sort input has no list form, so its class is named as the input.
   private static string _className(string kind, string type) {
-    var simple = type.Substring(type.LastIndexOf('.') + 1);
+    var simple = type[(type.LastIndexOf('.') + 1)..];
     return kind == "Filter" ? "FilterInputTypeOf" + simple + "FilterInput" : simple + "SortInput";
   }
 
   // asBaselineCircle for global::Ns.BaselineCircle.
   private static string _fieldName(string subtype) {
-    var simple = subtype.Substring(subtype.LastIndexOf('.') + 1);
+    var simple = subtype[(subtype.LastIndexOf('.') + 1)..];
     return "as" + simple;
   }
 }

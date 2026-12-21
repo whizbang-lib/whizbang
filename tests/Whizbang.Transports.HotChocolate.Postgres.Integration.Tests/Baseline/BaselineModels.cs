@@ -125,8 +125,10 @@ public sealed record PolymorphicItem {
   [StreamId]
   public Guid Id { get; init; }
   public string Name { get; init; } = "";
+#pragma warning disable WHIZ811 // the baseline covers polymorphic members whose stored form carries the subtype; a discriminator property would change what both engines are held to
   public BaselineShape? Shape { get; init; }
   public List<BaselineShape> Shapes { get; init; } = [];
+#pragma warning restore WHIZ811
 }
 
 /// <summary>A vector member.</summary>

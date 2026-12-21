@@ -144,10 +144,10 @@ public class CollectivePredicateSqlGoldenTests {
     yield return ("float-gt", r => r.Data.Weight > 1.25f);
     yield return ("short-gt", r => r.Data.Small > 2);
     yield return ("ulong-gt", r => r.Data.Huge > 5UL);
-#pragma warning disable RCS1049, S1125 // an equality with a bool literal is the corpus shape; a bare member is not a predicate it compiles
+#pragma warning disable RCS1049, RCS1033, S1125 // an equality with a bool literal is the corpus shape; a bare member is not a predicate it compiles
     yield return ("bool-eq", r => r.Data.Active == true);
     yield return ("bool-eq-false", r => r.Data.Active == false);
-#pragma warning restore RCS1049, S1125
+#pragma warning restore RCS1049, RCS1033, S1125
     yield return ("maybe-bool-eq-null", r => r.Data.MaybeActive == null);
     yield return ("maybe-bool-neq", r => r.Data.MaybeActive != true);
     yield return ("guid-eq", r => r.Data.Reference == _guid);

@@ -5,9 +5,9 @@ using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core;
 using Whizbang.Core.Lenses;
+using Whizbang.Core.Perspectives;
 using Whizbang.Core.Perspectives.Sync;
 using Whizbang.Core.Security;
-using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline;
 

@@ -586,7 +586,7 @@ public class WhizbangSqlEngineTranslationTests {
 
     var both = WhizbangSqlFilterProvider.Merge(existing, requested);
 
-    await Assert.That(((QueryAllOf)both!).Operands).IsEquivalentTo(new[] { existing, requested });
+    await Assert.That(((QueryAllOf)both!).Operands).IsEquivalentTo([existing, requested]);
     await Assert.That(WhizbangSqlFilterProvider.Merge(existing, null)).IsSameReferenceAs(existing);
     await Assert.That(WhizbangSqlFilterProvider.Merge(null, requested)).IsSameReferenceAs(requested);
     await Assert.That(WhizbangSqlFilterProvider.Merge(null, null)).IsNull();

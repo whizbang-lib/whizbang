@@ -180,7 +180,7 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
       } else {
         compared = OrderAgainstValue(Ordered(read, TypeNameFormatter.ForLog(model)), op, comparison.Value, columnOnLeft: true, negated, PREFIX, _parameters);
       }
-      return negated ? "COALESCE(" + compared + ", FALSE)" : compared;
+      return negated ? _orFalse(compared) : compared;
     }
 
     private string _text(QueryTextMatch text, bool negated, Element? element) {
@@ -192,7 +192,7 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
         QueryTextMatchKind.StartsWith => $"{read.Sql} LIKE @{Param("text", escaped + "%")} ESCAPE '\\'",
         _ => $"{read.Sql} LIKE @{Param("text", "%" + escaped)} ESCAPE '\\'",
       };
-      return negated ? "COALESCE(" + matched + ", FALSE)" : matched;
+      return negated ? _orFalse(matched) : matched;
     }
 
     // EXISTS over the list's elements (or the dictionary's entries). All is "no element fails", made false for a
@@ -228,7 +228,7 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
       var stored = holder + " ->> " + _literal(discriminator);
       var isSubtype = $"{stored} = @{Param("subtype", subtype.Subtype.Discriminator)}";
       if (subtype.Inner is null) {
-        return negated ? "COALESCE(" + isSubtype + ", FALSE)" : isSubtype;
+        return negated ? _orFalse(isSubtype) : isSubtype;
       }
       var inner = Predicate(subtype.Inner, negated, element);
       return negated ? $"(COALESCE({isSubtype}, FALSE) AND {inner})" : $"({isSubtype} AND {inner})";
@@ -345,13 +345,16 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
       if (lookup.NotEqual) {
         return hashes.Count == 0 ? stored + " IS NOT NULL" : "(" + stored + " <> " + hashes[0] + " OR " + stored + " IS NULL)";
       }
-      return negated ? "COALESCE(" + matched + ", FALSE)" : matched;
+      return negated ? _orFalse(matched) : matched;
     }
 
     private static Type _rowColumnType(string column) => column == "version" ? typeof(int) : typeof(DateTime);
 
     // A JSON key as a SQL literal; keys come from generated metadata, never from a request, and are escaped all the same.
     private static string _literal(string key) => "'" + key.Replace("'", "''", StringComparison.Ordinal) + "'";
+
+    // A negated predicate counts a missing value as not matching: NULL becomes FALSE, so NOT over it is TRUE.
+    private static string _orFalse(string predicate) => "COALESCE(" + predicate + ", FALSE)";
   }
 
   /// <summary>The element a quantifier ranges over: its alias, whether it is a dictionary entry, and its description.</summary>

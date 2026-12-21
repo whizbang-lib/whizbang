@@ -3,9 +3,9 @@
 
 using System.Data;
 using System.Diagnostics.Metrics;
+using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using Npgsql;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
