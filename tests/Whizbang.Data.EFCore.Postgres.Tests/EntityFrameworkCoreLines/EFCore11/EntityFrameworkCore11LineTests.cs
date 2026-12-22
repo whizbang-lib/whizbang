@@ -13,7 +13,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 /// The EF Core 11 line (#3167): compiled into the net11.0 build of the library and of this suite alone, so these run on
 /// the net11.0 leg, against the EF Core 11 and Npgsql provider 11 packages that framework resolves.
 /// </summary>
-/// <docs>data/efcore-versions</docs>
+/// <docs>fundamentals/perspectives/jsonb-containment</docs>
 [Category("Shard1")]
 public class EntityFrameworkCore11LineTests {
   [Test]
