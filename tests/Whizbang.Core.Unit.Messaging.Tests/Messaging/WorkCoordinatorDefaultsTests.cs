@@ -1233,6 +1233,16 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ComputeCarriedUnplacedDigestsAsync_WithoutProviderSupport_ReturnsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var folds = await coordinator.ComputeCarriedUnplacedDigestsAsync(Guid.Empty, ["Contracts.T"], TimeSpan.Zero);
+
+    await Assert.That(folds).IsEmpty()
+      .Because("a store that cannot tell carries nothing a comparison knows of, so no bucket is sent to the search for it (#3265)");
+  }
+
+  [Test]
   public async Task IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
