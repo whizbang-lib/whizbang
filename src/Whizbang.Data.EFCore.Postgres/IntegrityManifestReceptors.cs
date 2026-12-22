@@ -2034,6 +2034,11 @@ public sealed partial class IntegrityManifestReceptor(
       ? await _unsequencedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false)
       : [];
     _leaveOut(heldByBucket, cutPrefix?.Unplaced, typeLevel: true);
+    // #3265: the events this service cut before it knew their origin positions are carried unplaced, counted by no window
+    // and no longer held in the store; read for the buckets that disagree, so a short one they could complete is searched.
+    var carriedByBucket = windowed
+      ? await _carriedUnplacedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false)
+      : [];
 
     var mismatched = new List<string>();
     var matched = new List<StreamDigest>();
@@ -2065,6 +2070,14 @@ public sealed partial class IntegrityManifestReceptor(
         continue;
       }
       var mine = placement.Held;
+      if (carriedByBucket.TryGetValue(bucket, out var carried) && (placed?.EventCount ?? 0) < origin.EventCount
+          && IntegrityDigestMath.PlaceHeld(origin, placed, _withCarried(sequenceless, carried)).Verdict
+            is HeldWindowVerdict.Matches or HeldWindowVerdict.Undecided) {
+        // #3265: the held and carried events together cover the deficit: the search finds the subset of them the epoch
+        // lacks, carried ones included, and places it by verification; a mismatch if it finds none.
+        heldSubsets.Add((origin, mine));
+        continue;
+      }
       if (windowed && placement.Verdict == HeldWindowVerdict.Undecided && (placed?.EventCount ?? 0) < origin.EventCount) {
         // #3071, #3075: a subset of the held events may be what the window lacks; searched below, and a mismatch if not.
         heldSubsets.Add((origin, mine));
@@ -2191,6 +2204,8 @@ public sealed partial class IntegrityManifestReceptor(
         .ConfigureAwait(false);
       // #2668, #2865: the history below the first unproven position can still be sealed.
       await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken).ConfigureAwait(false);
+      // #3266: what this service holds more of than the origin folded in a sealed epoch is asked of the origin by id.
+      await _askAboutSurplusAsync(coordinator, options, message, mismatchedBuckets, cancellationToken).ConfigureAwait(false);
       if (message.NarrowingUntil is not null) {
         return true;   // #2865: the window this part narrows already drilled down and repaired; the part asks for nothing again.
       }
@@ -2670,6 +2685,55 @@ public sealed partial class IntegrityManifestReceptor(
       _clock(services).GetUtcNow(), cancellationToken).ConfigureAwait(false);
     return false;
   }
+
+  /// <summary>
+  /// #3266: the buckets of a mismatched window this service holds more of than the origin folded. In a window that is one
+  /// sealed epoch, their positioned events are events the origin may have lost after delivering them, with no purge or
+  /// position record: no deficit search, position fill or duplicate rule ever asks about them, and the seal stays at the
+  /// epoch. Each is recorded for the position fill to ask the origin about by id
+  /// (<see cref="IWorkCoordinator.IntegrityRecordSurplusAsync"/>, which decides whether the window is one sealed epoch); an
+  /// event the origin answers it does not hold becomes the <c>origin_lost_positioned_events</c> health fact. Nothing is
+  /// excluded here.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_ASurplusInASealedEpoch_IsRecordedToAskTheOriginAbout_AndEachOutcomeIsLoggedAsync</tests>
+  private async Task _askAboutSurplusAsync(IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
+      List<(StreamDigest Origin, StreamDigest? Mine)> buckets, CancellationToken cancellationToken) {
+    List<SurplusBucket> surplus = [.. buckets
+      .Where(b => (b.Mine?.EventCount ?? 0) > b.Origin.EventCount)
+      .Select(b => new SurplusBucket(b.Origin.TenantScope, b.Origin.EventType, b.Origin.EventCount, b.Mine!.EventCount))];
+    if (surplus.Count == 0) {
+      return;
+    }
+    var since = message.SinceSequence.GetValueOrDefault();
+    var through = message.ComputedThrough.GetValueOrDefault();
+    var bound = options.OriginPositionFill.SurplusAskMaxEventsPerBucket;
+    var outcomes = await coordinator.IntegrityRecordSurplusAsync(message.OriginServiceId, since, through, surplus, bound, cancellationToken)
+      .ConfigureAwait(false);
+    foreach (var outcome in outcomes) {
+      if (outcome.Outcome == SurplusAskOutcome.OVER_BOUND) {
+        LogSurplusOverBound(logger, message.OriginServiceName, outcome.EventType, outcome.TenantScope, since, through, bound);
+      } else if (outcome.Recorded > 0) {
+        LogSurplusAsked(logger, message.OriginServiceName, outcome.Recorded, outcome.EventType, outcome.TenantScope, since, through);
+      }
+    }
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': this service holds more {EventType} (tenant '{TenantScope}') in the " +
+              "sealed epoch [{Since}, {Through}) than the origin folded; {Recorded} of its positioned events there are asked of " +
+              "the origin by id, and any it answers it no longer holds is reported as origin_lost_positioned_events (#3266)")]
+  private static partial void LogSurplusAsked(ILogger logger, string originServiceName, int recorded, string eventType, string tenantScope,
+    long since, long through);
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A source-generated log message: each parameter is a structured field an operator filters on (origin, bucket, epoch, bound).")]
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Integrity vs origin '{OriginServiceName}': this service holds more {EventType} (tenant '{TenantScope}') in the " +
+              "sealed epoch [{Since}, {Through}) than the origin folded, but more of them than " +
+              "Whizbang:StreamIntegrity:OriginPositionFill:SurplusAskMaxEventsPerBucket ({MaxEvents}) allows to ask about; none is " +
+              "asked, and the seal stays at the epoch until a wider bound, the origin or an operator settles it (#3266)")]
+  private static partial void LogSurplusOverBound(ILogger logger, string originServiceName, string eventType, string tenantScope,
+    long since, long through, int maxEvents);
 
   /// <summary>
   /// #3071, #3075: searches each bucket whose held events cover the window's deficit without all of them belonging there for
@@ -3319,6 +3383,34 @@ public sealed partial class IntegrityManifestReceptor(
       IdLo = g.Aggregate((long?)0L, (x, p) => x ^ p.IdLo),
       IdHi = g.Aggregate((long?)0L, (x, p) => x ^ p.IdHi),
     });
+
+  /// <summary>
+  /// #3265: the folds, per (tenant, type), of the events this service carries unplaced from the manifest's origin (cut
+  /// before their positions were known), keyed like the local fold, for the types whose placed fold disagrees with the
+  /// origin's. Nothing is read when every bucket agrees.
+  /// </summary>
+  private static async Task<Dictionary<(string? TenantScope, string EventType, Guid StreamId), StreamDigest>> _carriedUnplacedByBucketAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message,
+      Dictionary<(string? TenantScope, string EventType, Guid StreamId), StreamDigest> localByBucket,
+      TimeSpan settle, CancellationToken cancellationToken) {
+    var types = message.Digests
+      .Where(o => !localByBucket.TryGetValue((o.TenantScope, o.EventType, o.StreamId), out var mine)
+        || mine.DigestLo != o.DigestLo || mine.DigestHi != o.DigestHi)
+      .Select(o => o.EventType).Distinct(StringComparer.Ordinal).ToList();
+    if (types.Count == 0) {
+      return [];
+    }
+    var carried = await coordinator.ComputeCarriedUnplacedDigestsAsync(message.OriginServiceId, types, settle, cancellationToken)
+      .ConfigureAwait(false);
+    return carried.ToDictionary(d => (d.TenantScope, d.EventType, d.StreamId));
+  }
+
+  /// <summary>#3265: a bucket's held fold with its carried, unplaced events folded in, as the held-subset search reads them.</summary>
+  private static StreamDigest _withCarried(StreamDigest? held, StreamDigest carried) => carried with {
+    DigestLo = (held?.DigestLo ?? 0) ^ carried.DigestLo,
+    DigestHi = (held?.DigestHi ?? 0) ^ carried.DigestHi,
+    EventCount = (held?.EventCount ?? 0) + carried.EventCount,
+  };
 
   /// <summary>
   /// #2102: the folds of the events this service holds from the manifest's origin without the origin's commit

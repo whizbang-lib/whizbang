@@ -122,6 +122,12 @@
         "resolved": "10.35.0.4138",
         "contentHash": "T5o/tuyPw9pHRkyWxW07TkSri4I4pLpqwH922JuhphDjHAM7BUHaGE67h/w+65evHsIar8mYB2Ey6OmOLj9QDw=="
       },
+      "YamlDotNet": {
+        "type": "Direct",
+        "requested": "[18.1.2, )",
+        "resolved": "18.1.2",
+        "contentHash": "tICOyA2dfHxfaz1zYUQuos988sMUk/EMjmZ+BR97Y0I6vdjwSdAsIiZM5ev8abxYc+8Sbej1mYCYT2J3sjJ98w=="
+      },
       "Aspire.Hosting": {
         "type": "Transitive",
         "resolved": "17.0.2",
@@ -1348,11 +1354,6 @@
         "resolved": "9.0.18",
         "contentHash": "1/iz9Eex1TBMYdAk+m3igaMvL+nk+rY1EqL6u93an/j1ghxmB24vGOKXkVFy3NSPA39s1H/+SNoK257tHoXoLA=="
       },
-      "YamlDotNet": {
-        "type": "Transitive",
-        "resolved": "18.1.0",
-        "contentHash": "5K+9KFg2TdTl7VXv88Qzi/0lqK6JFoNP3lRuImPYGRV7K/QYklDyTrj4+A+KAki1JsQi6qKY+hDyY7d6WRqjrw=="
-      },
       "Yarp.ReverseProxy": {
         "type": "Transitive",
         "resolved": "2.3.0",
@@ -1424,7 +1425,8 @@
           "MessagePack": "[2.5.307, )",
           "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )",
-          "SoftwareExtravaganza.Whizbang.Transports.AzureServiceBus": "[0.100.0-local.111, )"
+          "SoftwareExtravaganza.Whizbang.Transports.AzureServiceBus": "[0.100.0-local.111, )",
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "SoftwareExtravaganza.Whizbang.Hosting.RabbitMQ": {
@@ -1433,7 +1435,8 @@
           "Aspire.Hosting.RabbitMQ": "[17.0.2, )",
           "MessagePack": "[2.5.307, )",
           "RabbitMQ.Client": "[7.2.2, )",
-          "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )"
+          "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )",
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "SoftwareExtravaganza.Whizbang.Rules": {

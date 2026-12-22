@@ -360,6 +360,13 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   public PassiveCounter<long> OriginStreamVersionsFilled { get; }
 
+  /// <summary>
+  /// #3256: fill cycles in which an origin's count of received events without a position read the same as in the cycles
+  /// before it, three or more in a row: the fill is asking and nothing is filled. Tagged by <c>origin</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-fill-that-makes-no-progress</docs>
+  public PassiveCounter<long> OriginPositionFillNoProgress { get; }
+
   /// <summary>#2544: position answers that did not fill, tagged by <c>origin</c> and <c>answer</c>: <c>not_yet_stamped</c>
   /// (asked again on the next lap) or <c>unknown</c> (never asked again).</summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
@@ -786,6 +793,9 @@ public sealed class StreamIntegrityMetrics {
     OriginStreamVersionsFilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_stream_versions_filled",
       description: "Received events given the origin stream version an origin's answer carried; tagged by origin");
+    OriginPositionFillNoProgress = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_position_fill.no_progress",
+      description: "Fill cycles in which an origin's count of received events without a position has not moved for three cycles or more; tagged by origin");
     OriginPositionsUnfilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_not_filled",
       description: "Position answers that filled nothing; tagged by origin and answer (not_yet_stamped | unknown)");

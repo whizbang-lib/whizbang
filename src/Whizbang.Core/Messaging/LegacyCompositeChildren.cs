@@ -30,7 +30,7 @@ namespace Whizbang.Core.Messaging;
 public interface ILegacyCompositeChildren {
   /// <summary>
   /// The store's legacy composite children by state, per origin, tenant and type, with a count and a sample of ids. Read
-  /// only, and bounded by <see cref="LegacyCompositeChildOptions.MaxRowsRead"/> rows of each source, so it is safe to run on
+  /// only, and bounded by <see cref="LegacyCompositeChildOptions.MaxRowsRead"/> rows of each source per origin, so it is safe to run on
   /// a busy store. The integrity health report states its eligible duplicates too: each maintenance cycle runs it once and
   /// records, per origin, the count an operator can clear now as the health fact
   /// <see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES"/>, which the report, its gauge and its
@@ -38,8 +38,10 @@ public interface ILegacyCompositeChildren {
   /// with nothing for an operator to do); their count is available here and through <c>wh_legacy_composite_children</c>.
   /// #3244: the children awaiting an operator are a health fact per origin
   /// (<see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR"/>), and a read that stopped at its bound
-  /// is one service-wide (<see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED"/>). Only what
-  /// integrity counts is read: an audit event or any other event no fold compares is none.
+  /// is one too (<see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED"/>, per origin since #3267). Only
+  /// what integrity counts is read: an audit event or any other event no fold compares is none. #3267: an event is a legacy
+  /// child only by a composite's structure as well as its id's time; one without it is
+  /// <see cref="LegacyCompositeChildState.UnknownToOrigin"/> once the origin answered it unknown.
   /// </summary>
   /// <docs>resilience/legacy-composite-children#in-the-integrity-health-report</docs>
   /// <param name="originServiceId">One origin, or null for every origin.</param>
@@ -88,6 +90,15 @@ public enum LegacyCompositeChildState {
   /// to the bound, and no further answer will change it. An operator excludes it, or repairs what it stands for.
   /// </summary>
   AwaitingOperator,
+
+  /// <summary>
+  /// Not a legacy composite child (#3267): held without a position under an id embedded before the legacy boundary, but with
+  /// no composite's structure (no other event held or archived under its composite prefix, and a first hop naming no
+  /// composite), and the origin answered it unknown. An event of a stream the origin purged before it kept positions, or a
+  /// lone event: reported apart so an operator does not look for composite children that do not exist. Escalated ones
+  /// count among the held events awaiting an operator (<c>origin_positions_awaiting_operator</c>), never as legacy children.
+  /// </summary>
+  UnknownToOrigin,
 }
 
 /// <summary>How many legacy composite children of one origin, tenant and type are in one state (#3184).</summary>
@@ -117,6 +128,12 @@ public sealed record LegacyCompositeChildReport {
 
   /// <summary>True when a read stopped at <see cref="LegacyCompositeChildOptions.MaxRowsRead"/>: the counts are floors.</summary>
   public bool Truncated { get; init; }
+
+  /// <summary>
+  /// #3267: the origins whose own read stopped at <see cref="LegacyCompositeChildOptions.MaxRowsRead"/>, each read to a bound
+  /// of its own: their counts are floors, and every other origin's are complete.
+  /// </summary>
+  public IReadOnlyList<Guid> TruncatedOrigins { get; init; } = [];
 
   /// <summary>How many children are in <paramref name="state"/>, over every origin, tenant and type.</summary>
   /// <param name="state">The state.</param>
@@ -168,8 +185,8 @@ public sealed class LegacyCompositeChildOptions {
   public const int MAX_SAMPLE_SIZE = 100;
 
   /// <summary>
-  /// The most rows one identification reads of each of its sources (<c>...:LegacyCompositeChildren:MaxRowsRead</c>, default
-  /// 10,000). At least 1.
+  /// The most rows one identification reads of each of its sources for each origin (<c>...:LegacyCompositeChildren:MaxRowsRead</c>,
+  /// default 10,000; per origin since #3267, so one origin's rows never hide another's). At least 1.
   /// </summary>
   public int MaxRowsRead { get; set; } = 10_000;
 

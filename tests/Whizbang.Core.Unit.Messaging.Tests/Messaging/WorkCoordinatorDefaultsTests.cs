@@ -1233,6 +1233,16 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ComputeCarriedUnplacedDigestsAsync_WithoutProviderSupport_ReturnsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var folds = await coordinator.ComputeCarriedUnplacedDigestsAsync(Guid.Empty, ["Contracts.T"], TimeSpan.Zero);
+
+    await Assert.That(folds).IsEmpty()
+      .Because("a store that cannot tell carries nothing a comparison knows of, so no bucket is sent to the search for it (#3265)");
+  }
+
+  [Test]
   public async Task IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
@@ -1242,6 +1252,16 @@ public class WorkCoordinatorDefaultsTests {
 
     await Assert.That(outcomes).IsEmpty()
       .Because("a store that cannot search leaves the bucket a mismatch: nothing is placed without the proof (#3071, #3075)");
+  }
+
+  [Test]
+  public async Task IntegrityRecordSurplusAsync_WithoutProviderSupport_RecordsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var outcomes = await coordinator.IntegrityRecordSurplusAsync(Guid.Empty, 0, 10, [new SurplusBucket(null, "Contracts.T", 1, 3)], 5_000);
+
+    await Assert.That(outcomes).IsEmpty()
+      .Because("a store that cannot record a surplus asks the origin about nothing, and nothing is reported (#3266)");
   }
 
   [Test]

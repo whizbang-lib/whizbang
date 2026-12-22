@@ -273,8 +273,46 @@ public class BucketAwareClaimSqlTests : EFCoreTestBase {
       .Because("with room for one stream the perspective claim takes the most urgent one, so an interactive event's projection is not queued behind three standard streams");
   }
 
-  private static async Task<Guid> _seedPerspectiveEventAsync(NpgsqlConnection conn, int priority, TimeSpan age) {
-    var streamId = Guid.CreateVersion7();
+  /// <summary>
+  /// #3256: today's claim side of a rewind's priority. Every rewind trigger is queued at background priority, but a stream is
+  /// offered in the band of its most urgent row: a stream whose background rewind trigger sits beside a live row is taken
+  /// with the live work, ahead of idle streams that hold only repair triggers, and its claim leases the trigger's row too,
+  /// so the drain runs the rewind inline at the live work's priority.
+  /// </summary>
+  [Test]
+  public async Task ClaimOrphanedPerspectiveEvents_ALiveRowBesideABackgroundRewind_IsTakenAheadOfIdleRepairs_WithTheRewindsRowAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    var instance = Guid.CreateVersion7();
+    await _registerInstanceAsync(conn, instance);
+    for (var i = 0; i < 3; i++) {
+      _ = await _seedPerspectiveEventAsync(conn, 250, TimeSpan.FromMinutes(10));
+    }
+    var live = await _seedPerspectiveEventAsync(conn, 250, TimeSpan.FromMinutes(10));
+    _ = await _seedPerspectiveEventAsync(conn, 150, TimeSpan.FromSeconds(1), live);
+
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT stream_id FROM claim_orphaned_perspective_events(@inst, NOW() + INTERVAL '5 minutes', NOW(), 1, 0, 1)";
+    cmd.Parameters.AddWithValue("inst", instance);
+    var claimedStreams = new List<Guid>();
+    await using (var reader = await cmd.ExecuteReaderAsync()) {
+      while (await reader.ReadAsync()) {
+        claimedStreams.Add(reader.GetGuid(0));
+      }
+    }
+    await using var leased = conn.CreateCommand();
+    leased.CommandText = "SELECT count(*) FROM wh_perspective_events WHERE stream_id = @sid AND instance_id = @inst";
+    leased.Parameters.AddWithValue("sid", live);
+    leased.Parameters.AddWithValue("inst", instance);
+
+    await Assert.That(claimedStreams.Distinct().Single()).IsEqualTo(live)
+      .Because("the stream is offered in the band of its live row, not of its rewind trigger");
+    await Assert.That((long)(await leased.ExecuteScalarAsync())!).IsEqualTo(2L)
+      .Because("the trigger's row is leased with the live row, so the rewind runs with the live work");
+  }
+
+  private static async Task<Guid> _seedPerspectiveEventAsync(NpgsqlConnection conn, int priority, TimeSpan age, Guid? stream = null) {
+    var streamId = stream ?? Guid.CreateVersion7();
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = """
       INSERT INTO wh_perspective_events

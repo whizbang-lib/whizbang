@@ -220,6 +220,38 @@ public class ProtectedIndexTests {
       .Because("every cache miss that enters the wait path must be counted even if the async store completes before Task.IsCompleted is polled");
   }
 
+  // #3262: a key store whose answer was already waiting (a database reply already on the socket) completes the cache's
+  // fetch before the reader looks at it. The reader still went to the key store for a key that was not cached.
+  [Test]
+  public async Task ASynchronousRead_OfAKeyNotCached_WhoseStoreAnswersAtOnce_IsStillCountedAsync() {
+    var (leases, store) = _leases();
+    var reference = new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health);
+    var stored = (await store.GetOrCreateManyAsync([reference]))[reference];
+
+    var first = leases.KeyForRead(reference, stored.DekId, stored.Version);
+    var again = leases.KeyForRead(reference);
+
+    await Assert.That(first).IsSameReferenceAs(stored);
+    await Assert.That(again).IsSameReferenceAs(stored);
+    await Assert.That(store.GetManyCalls).IsEqualTo(1).Because("the second read finds the key cached");
+    await Assert.That(leases.BlockingFetches).IsEqualTo(1)
+      .Because("the first read fetched a key that was not cached, on the reading thread, however fast the store answered");
+  }
+
+  [Test]
+  public async Task ASynchronousWrite_OfAKeyNotCached_WhoseStoreAnswersAtOnce_IsStillCountedAsync() {
+    var (leases, store) = _leases();
+    var reference = new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health);
+
+    var created = leases.KeyForWrite(reference);
+    var again = leases.KeyForWrite(reference);
+
+    await Assert.That(again).IsSameReferenceAs(created);
+    await Assert.That(store.GetOrCreateManyCalls).IsEqualTo(1).Because("the second write finds the key cached");
+    await Assert.That(leases.BlockingFetches).IsEqualTo(1)
+      .Because("the first write created a key that was not cached, on the writing thread, however fast the store answered");
+  }
+
   private sealed class RacedMissCache : ISubjectKeyCache {
     public ValueTask<IKeyLease> AcquireAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
       new(new RacedLeaseSource(), 0);

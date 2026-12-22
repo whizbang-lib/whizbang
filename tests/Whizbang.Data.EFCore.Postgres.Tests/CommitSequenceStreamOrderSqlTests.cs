@@ -473,14 +473,22 @@ public class CommitSequenceStreamOrderSqlTests : EFCoreTestBase {
 
   private static readonly int[] _oneEachCall = [1, 1, 1];
 
-  private static Task _fillBacklogAsync(NpgsqlConnection conn, int streams) => _execAsync(conn, $"""
-    INSERT INTO wh_event_store
-      (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at)
-    SELECT gen_random_uuid(), s.stream_id, s.stream_id, 'TestAggregate', v, 'TestEvent', NULL, NOW()
-    FROM (SELECT gen_random_uuid() AS stream_id FROM generate_series(1, {streams})) s
-    CROSS JOIN generate_series(1, {BACKLOG_VERSIONS}) v;
-    ANALYZE wh_event_store;
-    """);
+  // The backlog is up to 160,000 rows written through every index of the store in one statement. Its duration is the
+  // machine's, not the code's: under a loaded host it passed Npgsql's default 30 s command timeout and failed a test
+  // whose measure (index entries read) does not depend on time at all. So the setup runs with no client-side limit.
+  private static async Task _fillBacklogAsync(NpgsqlConnection conn, int streams) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandTimeout = 0;
+    cmd.CommandText = $"""
+      INSERT INTO wh_event_store
+        (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at)
+      SELECT gen_random_uuid(), s.stream_id, s.stream_id, 'TestAggregate', v, 'TestEvent', NULL, NOW()
+      FROM (SELECT gen_random_uuid() AS stream_id FROM generate_series(1, {streams})) s
+      CROSS JOIN generate_series(1, {BACKLOG_VERSIONS}) v;
+      ANALYZE wh_event_store;
+      """;
+    await cmd.ExecuteNonQueryAsync();
+  }
 
   /// <summary>
   /// One stamp of <see cref="BATCH"/>, rolled back, with the index entries it read on the event store's indexes: counted

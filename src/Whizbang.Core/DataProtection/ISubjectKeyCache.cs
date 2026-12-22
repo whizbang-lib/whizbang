@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
+
 namespace Whizbang.Core.DataProtection;
 
 /// <summary>
@@ -33,6 +35,23 @@ public interface ISubjectKeyCache {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The lease; dispose it when the unit of work ends.</returns>
   ValueTask<IKeyLease> AcquireOrCreateAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Holds the keys only when every one is resident, without asking the key store (#3262): what a synchronous document
+  /// reader or writer asks first, so a key it then fetches is counted as a wait however fast the store answers. A cache
+  /// that does not say what it holds reports nothing resident, so every synchronous read through it is counted.
+  /// </summary>
+  /// <param name="refs">The keys to hold.</param>
+  /// <param name="lease">The lease when every key is resident; dispose it when the unit of work ends.</param>
+  /// <returns><see langword="true"/> when every key was resident and is now held; otherwise nothing is held.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#the-key-cache</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyCacheTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyCacheDefaultsTests.cs</tests>
+  bool TryAcquireResident(IReadOnlyCollection<SubjectKeyRef> refs, [NotNullWhen(true)] out IKeyLease? lease) {
+    ArgumentNullException.ThrowIfNull(refs);
+    lease = null;
+    return false;
+  }
 
   /// <summary>Drops the keys at once, every version of each, whatever holds them: the local half of an erasure.</summary>
   /// <param name="refs">The keys destroyed.</param>

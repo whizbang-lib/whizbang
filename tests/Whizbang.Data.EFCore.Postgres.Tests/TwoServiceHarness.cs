@@ -74,6 +74,13 @@ internal enum TwoServiceRelease {
   /// correspondence (#2962, #2991), which a later release answers with a position and its own id (#3076).
   /// </summary>
   BeforeCompositeChildPlacement,
+
+  /// <summary>
+  /// #3264: a release before #3242 (round 16), which names composite child ids (integrity level 1) and answers stream
+  /// versions, but cannot set aside a legacy child the asker also holds under the origin's own id (a twin): under a prefix
+  /// whose held set holds a twin the correspondence fails, so it answers unknown every child of that prefix it would place.
+  /// </summary>
+  BeforeTwinSetAside,
 }
 
 /// <summary>One side's store.</summary>
@@ -264,9 +271,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
         Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Notifications.WhizbangNotificationOptions()),
         new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
         new Whizbang.Data.Postgres.Notifications.DriverConnectionStringFallback(Consumer.ConnectionString))
-      .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease == TwoServiceRelease.Current
-        ? Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS
-        : Whizbang.Core.Addressing.IntegrityCapability.NONE, cancellationToken);
+      .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease switch {
+        TwoServiceRelease.Current => Whizbang.Core.Addressing.IntegrityCapability.MAX,
+        TwoServiceRelease.BeforeTwinSetAside => Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS,
+        _ => Whizbang.Core.Addressing.IntegrityCapability.NONE,
+      }, cancellationToken);
 
   /// <summary>How many times each side has restarted (#3010).</summary>
   public (int Origin, int Consumer) Restarts { get; private set; }
@@ -919,6 +928,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     if (OriginRelease == TwoServiceRelease.Current && ConsumerRelease == TwoServiceRelease.Current) {
       return answer;
     }
+    if (OriginRelease == TwoServiceRelease.BeforeTwinSetAside) {
+      return _beforeTwinSetAside(answer);
+    }
     var level = OriginRelease == TwoServiceRelease.Current ? answer.IntegrityLevel : Whizbang.Core.Addressing.IntegrityCapability.NONE;
     // #3169: a release that cannot place composite children answers unknown what only correspondence places.
     var unplaceable = OriginRelease == TwoServiceRelease.BeforeCompositeChildPlacement
@@ -928,6 +940,25 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       AnswersStreamVersions = false,
       IntegrityLevel = level,
       Positions = [.. answer.Positions.Except(unplaceable).Select(p => p with { StreamVersion = null, OriginEventId = null })],
+      Unknown = [.. answer.Unknown, .. unplaceable.Select(p => p.EventId)],
+    };
+  }
+
+  /// <summary>
+  /// #3264: the answer as a release before the twin set-aside gives it: at the level that names composite child ids, and
+  /// unknown for every child it placed by correspondence under a prefix whose held set (the ask's
+  /// <see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>) holds two copies of one child, the receiver's legacy copy
+  /// and the origin's own (same prefix, ordinal field and version-free type).
+  /// </summary>
+  private OriginPositionsAnswer _beforeTwinSetAside(OriginPositionsAnswer answer) {
+    var held = PositionAsks().LastOrDefault(a => a.RequestId == answer.RequestId)?.HeldUnderAskedPrefixes ?? [];
+    var twinned = held.GroupBy(h => (Key: h.EventId.ToString("N")[..23], h.EventType)).Where(g => g.Count() > 1)
+      .Select(g => g.Key.Key[..20]).ToHashSet(StringComparer.Ordinal);
+    var unplaceable = answer.Positions
+      .Where(p => p.OriginEventId is not null && twinned.Contains(p.EventId.ToString("N")[..20])).ToList();
+    return answer with {
+      IntegrityLevel = Math.Min(answer.IntegrityLevel, Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS),
+      Positions = [.. answer.Positions.Except(unplaceable)],
       Unknown = [.. answer.Unknown, .. unplaceable.Select(p => p.EventId)],
     };
   }

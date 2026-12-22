@@ -30,6 +30,16 @@ public class SubjectKeyCacheDefaultsTests {
     await Assert.That(() => keys.Forget(null!)).Throws<ArgumentNullException>();
   }
 
+  // #3262: a cache that cannot say what it holds reports nothing resident, so a synchronous reader counts every fetch.
+  [Test]
+  public async Task AnEarlierCache_HoldsNothingResident_SoEverySynchronousReadIsCountedAsync() {
+    ISubjectKeyCache keys = new OneVersionCache();
+
+    await Assert.That(keys.TryAcquireResident([_personal], out var lease)).IsFalse();
+    await Assert.That(lease).IsNull();
+    await Assert.That(() => keys.TryAcquireResident(null!, out _)).Throws<ArgumentNullException>();
+  }
+
   [Test]
   public async Task AnEarlierLease_FindsAVersion_OnlyWhenItIsTheOneItHoldsAsync() {
     IKeyLease lease = new OneVersionLease();

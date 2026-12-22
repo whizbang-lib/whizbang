@@ -74,7 +74,7 @@ public sealed record ReceivedStreamResequenceRequest {
   /// The convergence guard's bound (#3133): the most times in a row this run re-sequences a stream with no new received
   /// event since its previous re-sequence. A stream that comes back past it is held: reported as
   /// <see cref="ResequenceSkipReason.Held"/>, left in its stored order and not rewound, until a new received event reaches
-  /// it. Null holds nothing (an operator's run), though a declaring run records every re-sequence either way. Zero holds a
+  /// it, or (#3250) an origin position is filled on one of its received events. Null holds nothing (an operator's run), though a declaring run records every re-sequence either way. Zero holds a
   /// stream the first time it comes back. A dry run reports the holds a declaring run would make.
   /// </summary>
   /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
@@ -127,7 +127,8 @@ public enum ResequenceSkipReason {
   /// <summary>
   /// The stream came back again with no new received event after
   /// <see cref="ReceivedStreamResequenceRequest.MaxRepeatsWithoutNewEvents"/> re-sequences in a row (#3133): it is not
-  /// re-sequenced or rewound again until a new received event reaches it, or a run without the bound takes it.
+  /// re-sequenced or rewound again until a new received event reaches it, an origin position is filled on one of its
+  /// received events (#3250), or a run without the bound takes it.
   /// </summary>
   Held,
 }
@@ -143,11 +144,20 @@ public enum ResequenceSkipReason {
 public sealed record StreamResequence(Guid StreamId, IReadOnlyList<ResequencedEvent> Moves, int PerspectivesRewound, int SnapshotsRemoved) {
   /// <summary>
   /// How many times in a row the stream has now been re-sequenced with no new received event since the re-sequence before
-  /// (#3133): 0 the first time, and after a new received event; in a dry run, what a declaring run would record.
+  /// (#3133): 0 the first time, and after a new received event or (#3250) an origin position filled on one of its received
+  /// events; in a dry run, what a declaring run would record.
   /// </summary>
   /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.Guard.cs:Guard_AStreamReSequencedAgainWithNoNewReceivedEvents_IsRecordedAsARepeat_AndAnUnboundedRunNeverHoldsItAsync</tests>
   public int Repeats { get; init; }
+
+  /// <summary>
+  /// The perspectives whose cursors on the stream the re-sequence flagged (or, in a dry run, would flag), by name (#3256),
+  /// so the rewinds it causes are counted per perspective. Empty from a re-sequence that does not name them.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#what-it-costs</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.Progress.cs</tests>
+  public IReadOnlyList<string> RewoundPerspectives { get; init; } = [];
 }
 
 /// <summary>An out-of-order stream left alone, and why.</summary>

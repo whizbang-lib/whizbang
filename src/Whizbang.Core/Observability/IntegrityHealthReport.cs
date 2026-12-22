@@ -19,6 +19,10 @@ public sealed record IntegrityHealthReport {
   public const string LEGACY_DUPLICATES_DOCS_LINK =
     "https://whizbang-lib.github.io/docs/v1.0.0/resilience/legacy-composite-children#clearing-the-duplicates";
 
+  /// <summary>The docs section that says how to settle the events an origin lost after delivering them (#3266).</summary>
+  public const string ORIGIN_LOST_DOCS_LINK =
+    "https://whizbang-lib.github.io/docs/v1.0.0/resilience/stream-integrity#an-event-the-origin-lost";
+
   /// <summary>No report: the health reading was not taken (another instance holds the maintainer duty, or the read failed).</summary>
   public static IntegrityHealthReport NotReported { get; } = new();
 

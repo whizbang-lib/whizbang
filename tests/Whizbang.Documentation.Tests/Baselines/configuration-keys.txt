@@ -347,6 +347,7 @@ Whizbang:Perspectives:Rebuild:StrictHoldTimeout
 Whizbang:Perspectives:Rewind:DebounceWindow
 Whizbang:Perspectives:Rewind:Enabled
 Whizbang:Perspectives:Rewind:FlaggedRewindCarryRetryInterval
+Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds
 Whizbang:Perspectives:Rewind:MaxConcurrentRewinds
 Whizbang:Perspectives:Rewind:MaxDebounceWindow
 Whizbang:Perspectives:Rewind:MaxFlaggedRewindsCarriedPerPass
@@ -603,6 +604,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:OutstandingWalkAskExpiry
 Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead
 Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified
 Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle
+Whizbang:StreamIntegrity:OriginPositionFill:SurplusAskMaxEventsPerBucket
 Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers
