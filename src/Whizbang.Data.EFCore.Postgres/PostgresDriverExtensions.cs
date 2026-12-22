@@ -583,10 +583,11 @@ public static class PostgresDriverExtensions {
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceTickStep, OriginPositionFillStep>(
           OriginPositionFillStep.FromServices));
         // TURNKEY (#3067): this driver's receptors answer a position ask with the id a child placed by correspondence is held
-        // under, so the addressed-delivery hello announces it, and consumers ask its placed children for their ids.
+        // under, so the addressed-delivery hello announces it, and consumers ask its placed children for their ids. #3264:
+        // they also set a legacy twin aside in the correspondence (#3242), so it announces that level.
         // <docs>messaging/addressed-delivery#the-integrity-capability</docs>
         selector.Services.TryAddSingleton(new global::Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement(
-          global::Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS));
+          global::Whizbang.Core.Addressing.IntegrityCapability.SETS_ASIDE_LEGACY_TWINS));
         // TURNKEY (#3087): the maintenance step that counts the live instances by the integrity level each heartbeat says,
         // for the whizbang.stream_integrity.instances_by_level gauge.
         // <docs>resilience/stream-integrity#integrity-instruments</docs>

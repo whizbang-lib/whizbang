@@ -212,19 +212,31 @@ public sealed partial class OriginPositionsAnswerReceptor(
   /// because the child cannot be placed: it is not evidence, counted in <c>incompatible_answers{kind=composite_child_unknown}</c>. Each such
   /// child it answered unknown is recorded as an unable answer, which the unknown-answer bound and its backoff do not count,
   /// and is left out of the answer that is resolved and filled. Once the origin answers as a release that can, its children
-  /// are asked again at once (<c>wh_record_origin_answers_ids</c>).
+  /// are asked again at once (<c>wh_record_origin_answers_ids</c>). #3264: likewise, an answer from an instance that names
+  /// composite child ids but cannot set a legacy twin aside (below <see cref="IntegrityCapability.SETS_ASIDE_LEGACY_TWINS"/>)
+  /// is not evidence about the siblings of a twin (<c>wh_origin_position_record_unable_twin_answers</c>); the twin's own
+  /// legacy copy, which every release answers unknown, still counts.
   /// </summary>
   /// <returns>The composite children set aside.</returns>
   /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <docs>resilience/legacy-composite-children#an-earlier-origin-cannot-set-a-twin-aside</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceOriginBeforeTwinSetAsideTests.cs:AConsumerUpgradedBeforeItsOrigin_NeverCountsTheOldOriginsUnknownForATwinsSiblings_AndSealsToTheHeadAsync</tests>
   private async Task<IReadOnlySet<Guid>> _setAsideUnableAnswersAsync(IServiceProvider services,
       OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now, CancellationToken cancellationToken) {
-    if (message.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS || message.Unknown.Count == 0) {
+    if (message.IntegrityLevel >= IntegrityCapability.SETS_ASIDE_LEGACY_TWINS || message.Unknown.Count == 0) {
       return _none;
     }
-    var unable = await store.RecordUnableAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false);
+    var namesIds = message.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS;
+    var unable = namesIds
+      ? await store.RecordUnableTwinAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false)
+      : await store.RecordUnableAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false);
     if (unable.Count > 0) {
-      LogUnableAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      if (namesIds) {
+        LogUnableTwinAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      } else {
+        LogUnableAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      }
       _countIncompatible(services, INCOMPATIBLE_COMPOSITE_CHILD_UNKNOWN);
     }
     return unable;
@@ -244,6 +256,12 @@ public sealed partial class OriginPositionsAnswerReceptor(
               "cannot place composite children: not counted toward the unknown-answer bound, asked again at the recheck " +
               "interval, and at once when it answers as a release that can (#3076)")]
   static partial void LogUnableAnswersSetAside(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
+  [LoggerMessage(EventId = 12, Level = LogLevel.Information,
+    Message = "{Count} legacy composite child event(s) beside a twin answered unknown by '{OriginServiceName}' ({OriginServiceId}), " +
+              "a release that cannot set the twin aside: not counted toward the unknown-answer bound, asked again at the " +
+              "recheck interval, and at once when it answers as a release that can (#3264)")]
+  static partial void LogUnableTwinAnswersSetAside(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   /// <summary>
   /// #2818: before the answer is filled, counts its unknown answers against the events already recorded unknown and

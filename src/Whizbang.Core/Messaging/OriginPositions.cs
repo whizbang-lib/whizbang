@@ -149,8 +149,10 @@ public sealed record OriginPositionsAnswer : ICommand, IControlPlaneMessage {
   /// #3087: the answering instance's integrity capability level (<see cref="Whizbang.Core.Addressing.IntegrityCapability"/>),
   /// the same value its hello and its heartbeat carry. The asker accepts the answer as evidence only for the questions that
   /// level can answer: a composite child's unknown, and a placed child's origin id, need
-  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS"/>; a plain position needs none. An
-  /// answer from an instance that predates the field reads as <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/>.
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS"/>, and (#3264) the unknown of a legacy
+  /// twin's sibling needs <see cref="Whizbang.Core.Addressing.IntegrityCapability.SETS_ASIDE_LEGACY_TWINS"/>; a plain position
+  /// needs none. An answer from an instance that predates the field reads as
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/>.
   /// </summary>
   /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
   public int IntegrityLevel { get; init; }

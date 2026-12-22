@@ -496,12 +496,34 @@ public sealed class OriginPositionStore {
   /// <returns>The composite children it recorded.</returns>
   /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownSqlTests.cs:AnUnknownAnsweredByAReleaseThatCouldNotPlaceChildren_IsAskedAgainNow_UnderTheCycleBudgetAsync</tests>
-  public async Task<IReadOnlySet<Guid>> RecordUnableAnswersAsync(Guid originServiceId, IReadOnlyList<Guid> unknown, DateTimeOffset now,
-      CancellationToken cancellationToken) {
+  public Task<IReadOnlySet<Guid>> RecordUnableAnswersAsync(Guid originServiceId, IReadOnlyList<Guid> unknown, DateTimeOffset now,
+      CancellationToken cancellationToken) =>
+    _recordUnableAsync("wh_origin_position_record_unable_answers", originServiceId, unknown, now, cancellationToken);
+
+  /// <summary>
+  /// #3264: records an unknown answer from an origin release that names composite child ids but cannot set a legacy twin
+  /// aside (below <see cref="IntegrityCapability.SETS_ASIDE_LEGACY_TWINS"/>), for each of <paramref name="unknown"/> that is
+  /// a legacy child held from <paramref name="originServiceId"/> without its position, under a composite that holds such a
+  /// twin, other than the twin's own legacy copy (<c>wh_origin_position_record_unable_twin_answers</c>): one more unable
+  /// answer, which the unknown-answer bound and its backoff do not count. The caller leaves the events it returns out of the
+  /// answer it resolves and fills.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="unknown">The events it answered unknown.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The legacy children it recorded.</returns>
+  /// <docs>resilience/legacy-composite-children#an-earlier-origin-cannot-set-a-twin-aside</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceOriginBeforeTwinSetAsideTests.cs:AConsumerUpgradedBeforeItsOrigin_NeverCountsTheOldOriginsUnknownForATwinsSiblings_AndSealsToTheHeadAsync</tests>
+  public Task<IReadOnlySet<Guid>> RecordUnableTwinAnswersAsync(Guid originServiceId, IReadOnlyList<Guid> unknown, DateTimeOffset now,
+      CancellationToken cancellationToken) =>
+    _recordUnableAsync("wh_origin_position_record_unable_twin_answers", originServiceId, unknown, now, cancellationToken);
+
+  private async Task<IReadOnlySet<Guid>> _recordUnableAsync(string function, Guid originServiceId, IReadOnlyList<Guid> unknown,
+      DateTimeOffset now, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(unknown);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT * FROM {_prefix}wh_origin_position_record_unable_answers($1, $2, $3)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT * FROM {_prefix}{function}($1, $2, $3)", connection);
     command.Parameters.AddWithValue(originServiceId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown.ToArray() });
     command.Parameters.AddWithValue(now);
@@ -1037,13 +1059,14 @@ public sealed class OriginPositionStore {
   /// child ids, its origin is recorded as naming them (so its placed children can be asked), and each placed child it
   /// answered under the request the child was asked under is not asked again (<c>wh_record_origin_answers_ids</c>). From an
   /// instance below that level the answer is not evidence: the asks it answered are given back and stay open
-  /// (<c>wh_placed_child_reask_give_back</c>). Returns the re-asks given back.
+  /// (<c>wh_placed_child_reask_give_back</c>). Returns the re-asks given back. #3264: the level the answer came at is
+  /// recorded with the origin.
   /// </summary>
   /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
   private async Task<int> _settlePlacedChildReasksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, OriginPositionsAnswer answer,
       DateTimeOffset now, CancellationToken cancellationToken) {
     if (answer.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS) {
-      await using var answersIds = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_record_origin_answers_ids($1, $2, $3, $4)", connection, transaction);
+      await using var answersIds = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_record_origin_answers_ids($1, $2, $3, $4, $5)", connection, transaction);
       answersIds.Parameters.AddWithValue(answer.OriginServiceId);
       answersIds.Parameters.AddWithValue(now);
       answersIds.Parameters.Add(new NpgsqlParameter {
@@ -1051,6 +1074,9 @@ public sealed class OriginPositionStore {
         Value = answer.Positions.Select(p => p.EventId).Concat(answer.Unknown).ToArray(),
       });
       answersIds.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)answer.RequestId ?? DBNull.Value });
+      // #3264: the level it answered at, as this release reads it; the first answer at the level that sets a legacy twin
+      // aside asks every child under a twinned composite again at once.
+      answersIds.Parameters.AddWithValue(IntegrityCapability.Negotiate(answer.IntegrityLevel));
       _ = await answersIds.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
       return 0;
     }
