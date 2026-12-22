@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Npgsql;
 using TUnit.Core;
 using Whizbang.Testing.Containers;
 
@@ -67,6 +68,33 @@ public static class CleanupHorizonServer {
   internal static async Task DropDatabaseAsync(string name, CancellationToken cancellationToken) {
     var server = await ConnectionStringAsync(cancellationToken);
     await PerTestDatabaseFactory.DropFromServerAsync(server, name, cancellationToken);
+  }
+
+  /// <summary>
+  /// Throws unless <paramref name="conn"/> is on this server, which the server itself says through <see cref="SETTING"/>.
+  /// Call it before any wait on the cleanup horizon; <c>TestIsolation/CleanupHorizonSourceGuardTests</c> fails for a test
+  /// file that reads the horizon without it.
+  /// </summary>
+  /// <param name="conn">An open connection the caller is about to wait on.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>A task that completes when the connection is known to be on this server.</returns>
+  /// <remarks>
+  /// A wait on the horizon can only be as reliable as the server's horizon is the caller's own. On the shared container
+  /// it is every test's, in every database and every test process on the machine, and a full run once held it past the
+  /// wait's minute. So no such wait runs there at all: a test that needs one fails at once, saying what to do, rather
+  /// than passing until a busy run.
+  /// </remarks>
+  internal static async Task RefuseAnyOtherServerAsync(NpgsqlConnection conn, CancellationToken ct) {
+    await using var which = conn.CreateCommand();
+    which.CommandText = $"SELECT current_setting('{SETTING}', true)";
+    if (await which.ExecuteScalarAsync(ct) as string == DEDICATED) {
+      return;
+    }
+    throw new InvalidOperationException(
+      "Waiting on the server's cleanup horizon, which the oldest transaction in any database on the server holds "
+      + "back, runs only on the cleanup-horizon server, never on the shared container (#3257). In an EFCoreTestBase "
+      + $"class, override {nameof(EFCoreTestBase.UsesTheCleanupHorizonServer)} to return true; elsewhere, create the "
+      + $"database with {nameof(CleanupHorizonServer)}.{nameof(CreateDatabaseAsync)}.");
   }
 
   /// <summary>Removes the server when the test session ends, if a test started it.</summary>

@@ -41,6 +41,8 @@ The Dapper Postgres project follows the same rules since #2725; its schema templ
    An `EFCoreTestBase` class opts in with `protected internal override bool UsesTheCleanupHorizonServer => true;`; a
    fixture of its own uses `CleanupHorizonServer.CreateDatabaseAsync` or `PerTestDatabaseFactory.CreateOnServerAsync`.
    The wait reads the server's own `whizbang.cleanup_horizon` setting and refuses any other server, naming the switch.
+   A wait written by hand does the same: call `CleanupHorizonServer.RefuseAnyOtherServerAsync` before it, or
+   `TestIsolation/CleanupHorizonSourceGuardTests` fails for any file whose code reads `pg_snapshot_xmin(...)`.
 
 ### How TUnit schedules the three kinds
 
@@ -71,6 +73,7 @@ merge queue on PR #2318). Check what a test really holds with `TestContext.Curre
 | `TestIsolation/SharedRegistryResetIsolationTests` | a test resets a registry, coalescer, hydrator or test seam without running alone |
 | `TestIsolation/ScratchDatabaseLifecycleGuardTests` | a fixture issues its own `CREATE DATABASE` (two deliberate exceptions) |
 | `TestIsolation/CleanupHorizonServerTests` | the horizon wait or real bloat runs on the shared container instead of refusing it; a test that asks for the cleanup-horizon server gets its database anywhere else; the wait there depends on a transaction held on the shared container |
+| `TestIsolation/CleanupHorizonSourceGuardTests` | a test file's code reads the cleanup horizon (`pg_snapshot_xmin`) without calling `CleanupHorizonServer.RefuseAnyOtherServerAsync`, unless it is on the reasoned list of deliberate readers, which only shrinks |
 | `TestIsolation/BackendTerminationScopeTests` | a test ends backends without naming its database |
 | `TestIsolation/SchemaTemplateGuardTests` | the base class migrates for itself or stops copying the template; a fixture creates a database and migrates the framework context in it from scratch without being on the reasoned list (which only shrinks); a base-class test's database lacks the current template's marker |
 | `ParallelismPolicyGuardTests.TheClassesThatRegisterTheirOwnModels_StayParallelAndNeverClearTheRegistryAsync` | a class that registers its own physical-field models clears the registry or serializes again |
