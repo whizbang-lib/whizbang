@@ -153,9 +153,9 @@ public partial class VerifiedPlacementSqlTests {
     await _execAsync(conn, $"UPDATE wh_unplaced_carried_events SET digest_id = '{carried[0]}' WHERE event_id = '{carried[2]}'");
     var removed = await _removedRowsAsync(conn, origin);
 
-    var result = await _placeSubsetBoundedAsync(conn, origin, answer, maxPairs: 100_000);
+    var (outcome, placed, _, _) = await _placeSubsetBoundedAsync(conn, origin, answer, maxPairs: 100_000);
 
-    await Assert.That((result.Outcome, result.Placed)).IsEqualTo(("ambiguous", 0))
+    await Assert.That((outcome, placed)).IsEqualTo(("ambiguous", 0))
       .Because("a digest two subsets share proves neither");
     await Assert.That(await _removedRowsAsync(conn, origin)).IsEqualTo(removed);
   }
@@ -179,7 +179,7 @@ public partial class VerifiedPlacementSqlTests {
     await using var conn = await _openAsync();
     var (origin, _, carried) = await _carriedLaneAsync(conn, 1, 0);
     await _execAsync(conn, $"UPDATE wh_unplaced_carried_events SET created_at = '{_now.AddMinutes(-1):O}'::timestamptz WHERE event_id = '{carried[0]}'");
-    var answer = await _originEpochWithAsync(conn, origin, carried[0]);
+    var (lo, hi, count) = await _originEpochWithAsync(conn, origin, carried[0]);
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = """
       SELECT outcome || ':' || placed || ':' || candidates FROM wh_verified_placement_place_subset_within(@o, 20, 30, ARRAY[@te], ARRAY[@ty],
@@ -188,9 +188,9 @@ public partial class VerifiedPlacementSqlTests {
     cmd.Parameters.AddWithValue("o", origin);
     cmd.Parameters.AddWithValue("te", TENANT);
     cmd.Parameters.AddWithValue("ty", TYPE);
-    cmd.Parameters.AddWithValue("lo", answer.Lo);
-    cmd.Parameters.AddWithValue("hi", answer.Hi);
-    cmd.Parameters.AddWithValue("n", answer.Count);
+    cmd.Parameters.AddWithValue(nameof(lo), lo);
+    cmd.Parameters.AddWithValue(nameof(hi), hi);
+    cmd.Parameters.AddWithValue("n", count);
     cmd.Parameters.AddWithValue("bound", BOUND);
     cmd.Parameters.AddWithValue("now", _now);
 
@@ -278,16 +278,16 @@ public partial class VerifiedPlacementSqlTests {
       ANALYZE wh_unplaced_carried_events;
       """);
     var answer = await _originEpochWithAsync(conn, origin, carried[1]);
-    var before = await _carriedScansAsync(conn);
+    var (seqBefore, rowsBefore) = await _carriedScansAsync(conn);
 
     var result = await _placeSubsetBoundedAsync(conn, origin, answer, maxPairs: 100_000);
     _ = await _textAsync(conn, $"SELECT count(*) FROM wh_carried_unplaced_type_digests('{origin}', ARRAY['{TYPE}'], NOW(), 0)");
-    var after = await _carriedScansAsync(conn);
+    var (seqAfter, rowsAfter) = await _carriedScansAsync(conn);
 
     await Assert.That(result).IsEqualTo(("placed", 1, 3, (int?)1));
-    await Assert.That(after.SeqScans - before.SeqScans).IsEqualTo(0L)
+    await Assert.That(seqAfter - seqBefore).IsEqualTo(0L)
       .Because($"neither read scans the origin's {OTHERS + 3} carried events");
-    await Assert.That(after.IndexRows - before.IndexRows).IsLessThanOrEqualTo(12L)
+    await Assert.That(rowsAfter - rowsBefore).IsLessThanOrEqualTo(12L)
       .Because("each read reads the bucket's three carried events through the bucket index, and the placement its three rows by key");
   }
 
