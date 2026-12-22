@@ -5,6 +5,7 @@ using System.Text;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using Npgsql;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Pooler;
 
@@ -13,6 +14,19 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Pooler;
 /// transaction may reach a different server connection. Shared by every test that runs framework code through a
 /// transaction-mode pooler (#2518, #2910).
 /// </summary>
+/// <remarks>
+/// <para>
+/// No resource reaper (#3274). Testcontainers starts one reaper per process under a name fixed for the process, and a
+/// reaper whose start failed on a loaded Docker host stays created under that name: every later container of the process
+/// that wanted it failed at once on the name, so one slow pooler start failed every pooler test after it, each in
+/// milliseconds. A pooler is removed by Docker when its disposal stops it, and removed outright when its start fails.
+/// </para>
+/// <para>
+/// Ready means a query through the alias reaches the server (#3274), not that the port listens: a pooler that is
+/// listening but cannot log in to its server fails its start, naming the alias and the server's answer, rather than
+/// handing the test a connection string whose every use fails without a cause.
+/// </para>
+/// </remarks>
 internal static class PgBouncerPooler {
   /// <summary>
   /// The pooler image by tag and digest, as <c>.github/ci-images.txt</c> pins it, so a test pulls the image CI approved
@@ -52,8 +66,10 @@ internal static class PgBouncerPooler {
 
   /// <summary>
   /// Starts pgbouncer with one database, <paramref name="alias"/>, that reaches <paramref name="serverConnectionString"/>'s
-  /// database under its own name, in transaction mode. Its port wait and its start, the image pull included, each have a
-  /// deadline, and missing one fails with a <see cref="TimeoutException"/> that says which.
+  /// database under its own name, in transaction mode, and returns once a query through the alias has answered. Its port
+  /// wait and its start, the image pull and that first query included, each have a deadline, and missing one fails with a
+  /// <see cref="TimeoutException"/> that says which. A query the server refuses fails with an
+  /// <see cref="InvalidOperationException"/> naming the alias, whose inner exception is the server's answer.
   /// </summary>
   /// <param name="serverConnectionString">The test's direct connection string.</param>
   /// <param name="alias">The database name clients ask the pooler for.</param>
@@ -84,6 +100,9 @@ internal static class PgBouncerPooler {
       """;
     var users = $"\"{server.Username}\" \"{server.Password}\"\n";
     var container = new ContainerBuilder(image)
+      // #3274: no resource reaper (see the remarks); Docker removes the pooler when its disposal stops it.
+      .WithCleanUp(false)
+      .WithAutoRemove(true)
       .WithExtraHost("host.docker.internal", "host-gateway")
       .WithResourceMapping(Encoding.UTF8.GetBytes(ini), "/etc/pgbouncer/pgbouncer.ini")
       .WithResourceMapping(Encoding.UTF8.GetBytes(users), "/etc/pgbouncer/userlist.txt")
@@ -94,16 +113,44 @@ internal static class PgBouncerPooler {
     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
     var allowed = startDeadline ?? StartDeadline;
     deadline.CancelAfter(allowed);
+    string? id = null;
+    container.Created += (_, _) => id = container.Id;
     try {
       await container.StartAsync(deadline.Token);
+      await _queryThroughAsync(AliasedConnectionString(serverConnectionString, container, alias), deadline.Token);
     } catch (Exception e) when (e is OperationCanceledException or TimeoutException) {
-      await container.DisposeAsync();
+      await _discardAsync(container, id);
       throw new TimeoutException(
         $"pgbouncer ({image}) did not start within {allowed}, or its port "
-        + $"{PORT} did not listen within {PortWait}: pulling the image, starting the container "
-        + "or waiting for the port.", e);
+        + $"{PORT} did not listen within {PortWait}: pulling the image, starting the container, "
+        + $"waiting for the port or the first query through '{alias}'.", e);
+    } catch (NpgsqlException e) {
+      await _discardAsync(container, id);
+      throw new InvalidOperationException(
+        $"pgbouncer ({image}) is listening, but a query through '{alias}' did not reach "
+        + $"{server.Host}:{server.Port}/{server.Database}: {e.Message}", e);
     }
     return container;
+  }
+
+  /// <summary>The readiness signal: one query through the alias, on a connection of its own, answered.</summary>
+  private static async Task _queryThroughAsync(string aliased, CancellationToken cancellationToken) {
+    var unpooled = new NpgsqlConnectionStringBuilder(aliased) { Pooling = false }.ConnectionString;
+    await using var connection = new NpgsqlConnection(unpooled);
+    await connection.OpenAsync(cancellationToken);
+    await using var command = new NpgsqlCommand("SELECT 1", connection);
+    _ = await command.ExecuteScalarAsync(cancellationToken);
+  }
+
+  /// <summary>
+  /// Disposes a pooler whose start failed, and removes it: disposal only stops it, and Docker's removal on stop does not
+  /// reach a container that never ran. Docker answering that there is no such container means it is already gone.
+  /// </summary>
+  private static async Task _discardAsync(IContainer container, string? id) {
+    await container.DisposeAsync();
+    if (id is not null) {
+      _ = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, $"rm -f {id}", CancellationToken.None);
+    }
   }
 
   /// <summary>
