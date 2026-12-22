@@ -74,11 +74,14 @@ public class CollectionMemberDiscoveryTests {
         public Pair<string, int> Both { get; set; } = new();
         public Guid? Maybe { get; set; }
         public Tier Level { get; set; }
+        public Money Cost { get; set; }
       }
       public enum Tier { Low, High }
+      public struct Money { public decimal Amount { get; set; } public List<string> Notes { get; set; } }
       """);
 
-    await Assert.That(found).IsEquivalentTo([("Frozen", false), ("Viewed", true)]);
+    await Assert.That(found).IsEquivalentTo([("Frozen", false), ("Viewed", true), ("Cost.Notes", true)])
+      .Because("a struct is walked like a class; a generic that is not a collection, a nullable and an enum are values");
   }
 
   [Test]
@@ -91,6 +94,12 @@ public class CollectionMemberDiscoveryTests {
 
     await Assert.That(found).IsEquivalentTo([("Children", true)])
       .Because("the walk visits a type once per path, so a cycle the opaque rule does not see still ends");
+  }
+
+  [Test]
+  public async Task NoNamedModel_HasNoCollectionsAsync() {
+    await Assert.That(CollectionMemberDiscovery.From(null)).IsEmpty()
+      .Because("a model type argument that is not a named type (a type parameter) has nothing to walk");
   }
 
   [Test]

@@ -43,12 +43,12 @@ public static class CollectionMemberDiscovery {
   /// Every collection Entity Framework fills in place in the model's mapped document, in walk order, or none when the
   /// model is stored opaquely.
   /// </summary>
-  /// <param name="modelType">The perspective's model type.</param>
+  /// <param name="modelType">The perspective's model type, or null when it is not a named type (nothing to walk).</param>
   /// <returns>Each collection's property, its member path (such as <c>Items.Notes</c>) and whether it has a setter
   /// that is not init-only, of any visibility.</returns>
-  public static IReadOnlyList<(IPropertySymbol Property, string Path, bool HasSetter)> From(INamedTypeSymbol modelType) {
+  public static IReadOnlyList<(IPropertySymbol Property, string Path, bool HasSetter)> From(INamedTypeSymbol? modelType) {
     var found = new List<(IPropertySymbol Property, string Path, bool HasSetter)>();
-    if (MappedPathDiscovery.MustStoreOpaquely(modelType)) {
+    if (modelType is null || MappedPathDiscovery.MustStoreOpaquely(modelType)) {
       return found;
     }
 

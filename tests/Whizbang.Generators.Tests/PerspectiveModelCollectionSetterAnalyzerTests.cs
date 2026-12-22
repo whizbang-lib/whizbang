@@ -194,4 +194,41 @@ public class PerspectiveModelCollectionSetterAnalyzerTests {
 
     await Assert.That(reported).Count().IsEqualTo(1);
   }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AModelFromAReferencedAssembly_IsReportedAtThePerspectiveAsync() {
+    var models = AnalyzerTestHelper.CreateCompilationWithFrameworkReferences("""
+      using System.Collections.Generic;
+      namespace Models;
+      public class LedgerModel {
+        public List<string> Tags { get; init; } = [];
+      }
+      """).WithAssemblyName("Models").WithOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    await using var image = new MemoryStream();
+    var emitted = models.Emit(image);
+    await Assert.That(emitted.Success).IsTrue().Because("the model assembly has to compile to be referenced");
+    var compilation = AnalyzerTestHelper.CreateCompilationWithFrameworkReferences("""
+        using System;
+        using Whizbang.Core;
+        using Whizbang.Core.Perspectives;
+        using Models;
+        namespace TestApp;
+        public record Noted([property: StreamId] Guid Id) : IEvent;
+        public class LedgerProjection : IPerspectiveFor<LedgerModel, Noted> {
+          public LedgerModel Apply(LedgerModel currentData, Noted eventData) => currentData;
+        }
+        """)
+      .AddReferences(MetadataReference.CreateFromImage(image.ToArray()),
+        CSharpCompilation.Create("Whizbang.Data.EFCore.Postgres").ToMetadataReference());
+
+    var options = MSBuildGlobalOptions.For();
+    options["build_property.EnableAotAnalyzer"] = "true";
+    var reported = (await AnalyzerTestHelper.GetDiagnosticsAsync<PerspectiveModelCollectionSetterAnalyzer>(
+      compilation, globalOptions: options)).Where(d => d.Id == "WHIZ206").ToList();
+
+    await Assert.That(reported).Count().IsEqualTo(1);
+    await Assert.That(_locatedAt(reported[0])).IsEqualTo("LedgerProjection")
+      .Because("a property with no source in this compilation is reported at the perspective that projects its model");
+  }
 }
