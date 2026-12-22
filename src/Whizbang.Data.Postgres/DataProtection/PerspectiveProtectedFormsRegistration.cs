@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.RunControl;
 using Whizbang.Core.Startup;
 using Whizbang.Data.Postgres.Operations;
 
@@ -46,7 +47,8 @@ internal static class PerspectiveProtectedFormsRegistration {
       ct => sp.GetRequiredService<PerspectiveProtectedForms>().ReconcileAsync(ct),
       PerspectiveProtectedForms.DEFAULT_INTERVAL,
       sp.GetService<TimeProvider>() ?? TimeProvider.System,
-      sp.GetRequiredService<ILogger<PerspectiveProtectedFormsWorker>>()));
+      sp.GetRequiredService<ILogger<PerspectiveProtectedFormsWorker>>(),
+      sp.GetService<WhizbangRunPermit>()));
   }
 
   /// <summary>

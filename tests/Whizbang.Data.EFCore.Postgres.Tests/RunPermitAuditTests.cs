@@ -46,6 +46,8 @@ public sealed class RunPermitAuditTests {
     "ClaimWorker", "CoalesceShipWorker", "MultiStreamCommandWorker", "ScheduleWorker", "TransportConsumerWorker",
     // Claims queued rebuilds from the operations ledger, which another instance may have queued (#2724).
     "RebuildBackgroundWorker",
+    // Records this instance's protected stored forms and queues the rebuild a change needs (#3186).
+    "PerspectiveProtectedFormsWorker",
     // Registered by the host itself rather than the library; it obeys the container's permit by default all the same.
     "ServiceBusConsumerWorker",
   };

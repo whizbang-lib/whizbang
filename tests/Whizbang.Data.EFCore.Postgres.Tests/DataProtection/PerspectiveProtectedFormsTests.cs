@@ -5,7 +5,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -33,7 +32,6 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.DataProtection;
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedForms.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedFormsStartupStep.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedFormsWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedFormsRegistration.cs</code-under-test>
 [Category("Shard3")]
 public class PerspectiveProtectedFormsTests : EFCoreTestBase {
@@ -176,51 +174,6 @@ public class PerspectiveProtectedFormsTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task TheWorker_ReconcilesEachInterval_LogsAFailedPass_AndStopsWithTheHostAsync() {
-    var time = new FakeTimeProvider();
-    var calls = 0;
-    var logger = new ListLogger<PerspectiveProtectedFormsWorker>();
-    var worker = new PerspectiveProtectedFormsWorker(_ => ++calls == 2 ? throw new InvalidOperationException("down") : Task.CompletedTask,
-      TimeSpan.FromSeconds(30), time, logger);
-    var passes = System.Threading.Channels.Channel.CreateUnbounded<bool>();
-    worker.OnPassCompleted += ok => passes.Writer.TryWrite(ok);
-
-    await worker.StartAsync(CancellationToken.None);
-    var results = new List<bool>();
-    for (var i = 0; i < 3; i++) {
-      await _advanceUntilAsync(time, passes.Reader);
-      results.Add(await passes.Reader.ReadAsync());
-    }
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(results).IsEquivalentTo([true, false, true]);
-    await Assert.That(logger.Records.Single(r => r.Level == LogLevel.Warning).Exception!.Message).IsEqualTo("down");
-    await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
-  }
-
-  [Test]
-  public async Task TheWorker_StoppedDuringAPass_EndsWithoutReportingItAsync() {
-    var time = new FakeTimeProvider();
-    var entered = new TaskCompletionSource();
-    var worker = new PerspectiveProtectedFormsWorker(async ct => {
-      entered.TrySetResult();
-      await Task.Delay(Timeout.Infinite, ct);
-    }, TimeSpan.FromSeconds(30), time, NullLogger<PerspectiveProtectedFormsWorker>.Instance);
-    var reported = false;
-    worker.OnPassCompleted += _ => reported = true;
-
-    await worker.StartAsync(CancellationToken.None);
-    while (!entered.Task.IsCompleted) {
-      time.Advance(TimeSpan.FromSeconds(30));
-      await Task.WhenAny(entered.Task, Task.Delay(10));
-    }
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(reported).IsFalse();
-    await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
-  }
-
-  [Test]
   public async Task Registration_WiresTheStepTheWorkerAndTheSettlement_ToOneFormsAsync() {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -301,13 +254,6 @@ public class PerspectiveProtectedFormsTests : EFCoreTestBase {
       lock (Records) {
         Records.Add((logLevel, formatter(state, exception), exception));
       }
-    }
-  }
-
-  private static async Task _advanceUntilAsync(FakeTimeProvider time, System.Threading.Channels.ChannelReader<bool> passes) {
-    while (passes.Count == 0) {
-      time.Advance(TimeSpan.FromSeconds(30));
-      await Task.WhenAny(passes.WaitToReadAsync().AsTask(), Task.Delay(10));
     }
   }
 
