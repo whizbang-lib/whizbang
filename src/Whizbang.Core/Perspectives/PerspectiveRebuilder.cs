@@ -322,6 +322,8 @@ public sealed partial class PerspectiveRebuilder(
     RebuildRun? run = null;
     // What the caller named, counted before anything filters the list; zero when it named nothing.
     var requested = streamIds?.Count ?? 0;
+    // #3186: only a rebuild given no list of streams rewrites every row (an empty list rewrites none).
+    var everyStream = streamIds is null;
     // One id per rebuild, so the Started/Completed pair for this run can be found together. Time-ordered so a
     // reader can sort rebuilds without joining anything.
     Guid rebuildStreamId = TrackedGuid.New();
@@ -368,6 +370,10 @@ public sealed partial class PerspectiveRebuilder(
       run.StreamsToReplay = streamIds.Count;
 
       await _flushWriteBehindAsync(sp, perspectiveName, requested > 0 ? streamIds : null, ct);
+
+      // #3186: what waits on a rewrite of every row (a protected member's change of stored form) is asked now, before
+      // anything is replayed, so a change made after this point is not taken as rewritten.
+      var settlements = await _beginSettlementsAsync(sp, perspectiveName, everyStream, ct);
 
       // Blue-green needs a driver that can build and swap a shadow table. Without one the rebuild
       // replays in place, as it always did, and says so rather than claiming a swap it never made.
@@ -458,6 +464,7 @@ public sealed partial class PerspectiveRebuilder(
           StreamsSkipped = run.StreamsSkipped,
         }, run);
       }
+      await _settleAsync(settlements, run, swapped: swapper is not null, ct);
       _logRebuildCompleted(partOfRun, run, sw.ElapsedMilliseconds);
       var (digestAfter, digestAfterFailure) = digester is null
           ? (null, null)
@@ -485,6 +492,47 @@ public sealed partial class PerspectiveRebuilder(
       };
     } finally {
       _activeRebuilds.TryRemove(perspectiveName, out _);
+    }
+  }
+
+  /// <summary>
+  /// #3186: asks each registered <see cref="IPerspectiveRewriteSettlement"/> what waits on this rebuild, for a rebuild of
+  /// every stream only (one of named streams, or one stream of a run, rewrites only some rows, or none). A settlement that
+  /// fails is logged and left out; it never fails the rebuild.
+  /// </summary>
+  private async Task<List<Func<CancellationToken, ValueTask>>> _beginSettlementsAsync(
+      IServiceProvider sp, string perspectiveName, bool everyStream, CancellationToken ct) {
+    var settlements = new List<Func<CancellationToken, ValueTask>>();
+    if (!everyStream) {
+      return settlements;
+    }
+    foreach (var settlement in sp.GetServices<IPerspectiveRewriteSettlement>()) {
+      try {
+        if (await settlement.BeginAsync(perspectiveName, ct).ConfigureAwait(false) is { } settle) {
+          settlements.Add(settle);
+        }
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        LogSettlementFailed(logger, ex, perspectiveName);
+      }
+    }
+    return settlements;
+  }
+
+  /// <summary>
+  /// #3186: settles what waited on this rebuild, once it has rewritten every row: a swap replaced the table with the rows
+  /// it replayed; in place, a refused (state-based) stream's row was left as it was, so nothing settles. A settlement that
+  /// fails is logged; the rebuild's rows stand, and the next whole rebuild settles it.
+  /// </summary>
+  private async Task _settleAsync(List<Func<CancellationToken, ValueTask>> settlements, RebuildRun run, bool swapped, CancellationToken ct) {
+    if (!swapped && run.StreamsRefused > 0) {
+      return;
+    }
+    foreach (var settle in settlements) {
+      try {
+        await settle(ct).ConfigureAwait(false);
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        LogSettlementFailed(logger, ex, run.PerspectiveName);
+      }
     }
   }
 
@@ -1539,6 +1587,10 @@ public sealed partial class PerspectiveRebuilder(
   [LoggerMessage(Level = LogLevel.Warning,
       Message = "Rebuild of perspective {Perspective} stream {StreamId} folded a row that differs from the stored one, and the row's ordering guard refused the write; the row keeps what it holds")]
   private static partial void LogRebuildWriteRefused(ILogger logger, string perspective, Guid streamId);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+      Message = "Rebuild of perspective {Perspective}: what waited on a rewrite of every row (a protected member's change of stored form) could not be read or settled; it stays unsettled until the next whole rebuild (#3186)")]
+  private static partial void LogSettlementFailed(ILogger logger, Exception ex, string perspective);
 
   [LoggerMessage(Level = LogLevel.Error,
       Message = "Failed {Mode} rebuild of perspective {Perspective} after {Streams} streams in {ElapsedMs}ms")]
