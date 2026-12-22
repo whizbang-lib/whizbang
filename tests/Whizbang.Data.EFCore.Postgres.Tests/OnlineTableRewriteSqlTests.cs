@@ -25,6 +25,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [Category("Shard4")]
 public class OnlineTableRewriteSqlTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
 
   private sealed class CapturingLogger<T> : ILogger<T> {
     public List<string> Messages { get; } = [];

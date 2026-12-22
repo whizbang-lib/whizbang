@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 using Npgsql;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// Real bloat on a framework table (<c>wh_settings</c>), for the tests that prove a rewrite reclaims space.
 /// </summary>
+/// <remarks>
+/// Only on <see cref="CleanupHorizonServer"/> (#3257): a class whose tests use it overrides
+/// <see cref="EFCoreTestBase.UsesTheCleanupHorizonServer"/>, and the wait refuses any other server.
+/// </remarks>
 internal static class TableBloat {
   /// <summary>Real bloat: fill a framework table, delete most of it, keep it over the candidate
   /// floor — the heap stays sized for the dead rows until something rewrites it.</summary>
@@ -42,6 +47,29 @@ internal static class TableBloat {
   }
 
   /// <summary>
+  /// Refuses any server but the cleanup-horizon server, which the server itself says through its setting (#3257).
+  /// </summary>
+  /// <remarks>
+  /// The wait below can only be as reliable as the server's horizon is the caller's own. On the shared container it is
+  /// every test's, in every database and every test process on the machine, and a full run once held it past the
+  /// wait's minute. So the wait does not run there at all: a test that needs it fails at once, saying what to do,
+  /// rather than passing until a busy run.
+  /// </remarks>
+  private static async Task _refuseASharedServerAsync(NpgsqlConnection conn, CancellationToken ct) {
+    await using var which = conn.CreateCommand();
+    which.CommandText = $"SELECT current_setting('{CleanupHorizonServer.SETTING}', true)";
+    if (await which.ExecuteScalarAsync(ct) as string == CleanupHorizonServer.DEDICATED) {
+      return;
+    }
+    throw new InvalidOperationException(
+      "Waiting for deleted rows to become removable waits for the server's cleanup horizon, which the oldest "
+      + "transaction in any database on the server holds back, so it runs only on the cleanup-horizon server, never "
+      + "on the shared container (#3257). In an EFCoreTestBase class, override "
+      + $"{nameof(EFCoreTestBase.UsesTheCleanupHorizonServer)} to return true; elsewhere, create the database with "
+      + $"{nameof(CleanupHorizonServer)}.{nameof(CleanupHorizonServer.CreateDatabaseAsync)}.");
+  }
+
+  /// <summary>
   /// Blocks until PostgreSQL will actually let the carved rows go.
   /// </summary>
   /// <remarks>
@@ -64,9 +92,14 @@ internal static class TableBloat {
   /// still have seen those rows has finished and they are removable by definition. This polls
   /// because a cleanup horizon is external state with nothing to subscribe to; it is a wait on a
   /// real condition rather than a sleep chosen by feel.</para>
+  ///
+  /// <para>Waiting on the shared container was still a wait on every other test: a full run held the
+  /// horizon past the minute below (#3257). So it runs only on <see cref="CleanupHorizonServer"/>,
+  /// whose horizon only the tests that wait for it move, and refuses any other server.</para>
   /// </remarks>
   internal static async Task WaitUntilTheDeletedRowsAreRemovableAsync(
       NpgsqlConnection conn, CancellationToken ct) {
+    await _refuseASharedServerAsync(conn, ct);
     long deletedThrough;
     await using (var mark = conn.CreateCommand()) {
       mark.CommandText = "SELECT pg_snapshot_xmax(pg_current_snapshot())::TEXT::BIGINT";

@@ -122,7 +122,7 @@ public static class PerTestDatabaseFactory {
   /// that still cannot finish is abandoned as before (see <see cref="DropAsync"/>), never failing the test.
   /// </para>
   /// </remarks>
-  private static string _adminConnectionString() => ForSetup(SharedPostgresContainer.ConnectionString);
+  private static string _adminConnectionString(string server) => ForSetup(server);
 
   /// <summary>
   /// Runs one attempt at a time until it succeeds, it is not contention, or the attempts run out.
@@ -175,7 +175,28 @@ public static class PerTestDatabaseFactory {
       string namePrefix,
       TimeProvider? timeProvider = null,
       CancellationToken cancellationToken = default) =>
-    _createAsync(namePrefix, template: null, timeProvider, cancellationToken);
+    _createAsync(SharedPostgresContainer.ConnectionString, namePrefix, template: null, timeProvider, cancellationToken);
+
+  /// <summary>
+  /// Creates a database for one test on a server other than the shared container, and returns it with the string that
+  /// reaches it.
+  /// </summary>
+  /// <param name="server">A connection string to the server, as a role that may create databases.</param>
+  /// <param name="namePrefix">A short prefix naming the fixture, so a leftover database is traceable.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The database and a connection string to it on <paramref name="server"/>.</returns>
+  /// <remarks>
+  /// For a test that needs a server of its own because some of the server's state is shared by every database on it
+  /// (the cleanup horizon, a restart). Drop the database with <see cref="DropFromServerAsync"/>.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TestIsolation/CleanupHorizonServerTests.cs</tests>
+  public static Task<PerTestDatabase> CreateOnServerAsync(
+      string server,
+      string namePrefix,
+      CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(server);
+    return _createAsync(server, namePrefix, template: null, timeProvider: null, cancellationToken);
+  }
 
   /// <summary>
   /// Creates a database for one test as a copy of <paramref name="template"/>, and returns it with the
@@ -199,7 +220,26 @@ public static class PerTestDatabaseFactory {
       string template,
       CancellationToken cancellationToken = default) {
     ArgumentException.ThrowIfNullOrWhiteSpace(template);
-    return _createAsync(namePrefix, template, timeProvider: null, cancellationToken);
+    return _createAsync(SharedPostgresContainer.ConnectionString, namePrefix, template, timeProvider: null, cancellationToken);
+  }
+
+  /// <summary>
+  /// <see cref="CreateFromTemplateAsync"/> on a server other than the shared container.
+  /// </summary>
+  /// <param name="server">A connection string to the server, as a role that may create databases.</param>
+  /// <param name="namePrefix">A short prefix naming the fixture, so a leftover database is traceable.</param>
+  /// <param name="template">The database on <paramref name="server"/> to copy.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The database and a connection string to it on <paramref name="server"/>.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TestIsolation/CleanupHorizonServerTests.cs</tests>
+  public static Task<PerTestDatabase> CreateFromTemplateOnServerAsync(
+      string server,
+      string namePrefix,
+      string template,
+      CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(server);
+    ArgumentException.ThrowIfNullOrWhiteSpace(template);
+    return _createAsync(server, namePrefix, template, timeProvider: null, cancellationToken);
   }
 
   /// <summary>
@@ -252,6 +292,7 @@ public static class PerTestDatabaseFactory {
   }
 
   private static async Task<PerTestDatabase> _createAsync(
+      string server,
       string namePrefix,
       string? template,
       TimeProvider? timeProvider,
@@ -275,7 +316,7 @@ public static class PerTestDatabaseFactory {
     var statement = template is null ? $"CREATE DATABASE {name}" : $"CREATE DATABASE {name} TEMPLATE {template}";
     await RunWithRetryAsync(
       async () => {
-        await using var admin = new NpgsqlConnection(_adminConnectionString());
+        await using var admin = new NpgsqlConnection(_adminConnectionString(server));
         await admin.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var create = new NpgsqlCommand(statement, admin);
         await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -284,7 +325,7 @@ public static class PerTestDatabaseFactory {
       clock,
       cancellationToken).ConfigureAwait(false);
 
-    var connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
+    var connectionString = new NpgsqlConnectionStringBuilder(server) {
       Database = name,
       Timezone = "UTC",
     }.ConnectionString;
@@ -304,16 +345,40 @@ public static class PerTestDatabaseFactory {
   /// win its race is abandoned rather than raised, because a teardown that throws turns a passing
   /// test red for tidying up.
   /// </remarks>
-  public static async Task DropAsync(
+  public static Task DropAsync(
       string name,
       TimeProvider? timeProvider = null,
+      CancellationToken cancellationToken = default) =>
+    _dropAsync(SharedPostgresContainer.ConnectionString, name, timeProvider, cancellationToken);
+
+  /// <summary>
+  /// <see cref="DropAsync"/> for a database <see cref="CreateOnServerAsync"/> or
+  /// <see cref="CreateFromTemplateOnServerAsync"/> made on a server other than the shared container.
+  /// </summary>
+  /// <param name="server">The connection string the database was created with.</param>
+  /// <param name="name">The database name.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the database is gone or the attempt is abandoned.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TestIsolation/CleanupHorizonServerTests.cs</tests>
+  public static Task DropFromServerAsync(
+      string server,
+      string name,
       CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(server);
+    return _dropAsync(server, name, timeProvider: null, cancellationToken);
+  }
+
+  private static async Task _dropAsync(
+      string server,
+      string name,
+      TimeProvider? timeProvider,
+      CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
     try {
       await RunWithRetryAsync(
         async () => {
-          await using var admin = new NpgsqlConnection(_adminConnectionString());
+          await using var admin = new NpgsqlConnection(_adminConnectionString(server));
           await admin.OpenAsync(cancellationToken).ConfigureAwait(false);
           await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {name} WITH (FORCE)", admin);
           await drop.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -388,7 +453,7 @@ public static class PerTestDatabaseFactory {
         // The system clock, not the caller's: timeProvider says when "an hour ago" was, while the
         // backoff inside the drop has to wait on a clock that advances by itself. A fake one here
         // would leave the first contended drop waiting for a tick nobody is going to deliver.
-        await DropAsync(name, TimeProvider.System, cancellationToken).ConfigureAwait(false);
+        await _dropAsync(connectionString, name, TimeProvider.System, cancellationToken).ConfigureAwait(false);
         claimed++;
       }
     } catch (NpgsqlException) {
