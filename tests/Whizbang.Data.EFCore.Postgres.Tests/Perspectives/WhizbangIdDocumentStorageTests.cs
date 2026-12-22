@@ -13,6 +13,7 @@ using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 using Whizbang.Data.Postgres;
 using Whizbang.Testing.Containers;
+using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 
@@ -765,9 +766,8 @@ public class WhizbangIdDocumentStorageTests {
     await Assert.That(both).IsEqualTo(2);
     await Assert.That(one).IsEqualTo(1);
     var setter = string.Join("\n", capture.Statements);
-    // A plain jsonb path: the Npgsql provider 10 (EF Core 10, net10.0) writes jsonb_set, the provider 11 (EF Core 11,
-    // net11.0) jsonb_set_lax, which sets a null value as JSON null (#3167). Either is the setter this test is about.
-    await Assert.That(setter).Matches(@"SET data = jsonb_set(_lax)?\(").Because(setter);
+    // A plain jsonb path, written with the line's function (jsonb_set on the provider 10, jsonb_set_lax on 11, #3167).
+    await Assert.That(setter).Contains($"SET data = {EntityFrameworkCoreLineExpectations.JSON_SET_FUNCTION}(").Because(setter);
     await Assert.That(setter).DoesNotContain("SET data = CASE").Because(setter);
     await Assert.That(await _storedTextAsync(old.Id)).Contains($"\"OrderId\": \"{newOrder.Value}\"");
     await Assert.That(await _storedTextAsync(old.Id)).Contains($"\"ParentId\": \"{newParent.Value}\"");

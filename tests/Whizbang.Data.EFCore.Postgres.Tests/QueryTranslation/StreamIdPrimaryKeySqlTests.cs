@@ -11,6 +11,7 @@ using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
+using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 
@@ -544,7 +545,7 @@ public class StreamIdPrimaryKeySqlTests {
   // ========================================
 
   private const string KEY_EQUALITY = "w.id = @";
-  private const string KEY_IN_SET = "w.id::uuid = ANY (";
+  private static readonly string _keyInSet = $"{EntityFrameworkCoreLineExpectations.StrongIdKey("w")} = ANY (";
   private const string DOCUMENT_ORDER_ID = "'OrderId'";
   private const string ROW_ID = "w.id";
   private const string SELECT_ROW_ID = "SELECT w.id";
@@ -679,7 +680,7 @@ public class StreamIdPrimaryKeySqlTests {
     var ids = new List<TestOrderId> { TestOrderId.From(_typedProbeId), TestOrderId.From(_typedOtherId) };
     var sql = _typedSql(models => models.Where(x => ids.Contains(x.OrderId)));
 
-    await Assert.That(sql).Contains(KEY_IN_SET);
+    await Assert.That(sql).Contains(_keyInSet);
   }
 
   /// <summary>A set held in an array is answered too.</summary>
@@ -688,7 +689,7 @@ public class StreamIdPrimaryKeySqlTests {
     var ids = new[] { TestOrderId.From(_typedProbeId), TestOrderId.From(_typedOtherId) };
     var sql = _typedSql(models => models.Where(x => ids.Contains(x.OrderId)));
 
-    await Assert.That(sql).Contains(KEY_IN_SET);
+    await Assert.That(sql).Contains(_keyInSet);
   }
 
   /// <summary>A projection of a strongly-typed stream id reads the row's id, as the id type, and not the document.</summary>
@@ -709,7 +710,7 @@ public class StreamIdPrimaryKeySqlTests {
   public async Task StrongId_ProjectedOrderBy_StreamId_OrdersByTheRowIdAsync() {
     var sql = _typedSql(models => models.OrderBy(x => x.Title).ThenByDescending(x => x.OrderId));
 
-    await Assert.That(sql).Contains("w.id::uuid DESC");
+    await Assert.That(sql).Contains($"{EntityFrameworkCoreLineExpectations.StrongIdKey("w")} DESC");
     await Assert.That(sql).DoesNotContain(DOCUMENT_ORDER_ID);
   }
 
@@ -758,7 +759,7 @@ public class StreamIdPrimaryKeySqlTests {
       .Where(x => others.Where(o => o.Data.Title == "a").Select(o => o.Data.ParentId).Contains(x.OrderId))
       .ToQueryString();
 
-    await Assert.That(sql).Contains("w.id::uuid IN (");
+    await Assert.That(sql).Contains($"{EntityFrameworkCoreLineExpectations.StrongIdKey("w")} IN (");
   }
 
   /// <summary>

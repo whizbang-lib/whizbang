@@ -13,6 +13,7 @@ using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
 using Whizbang.Testing.Containers;
+using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -537,7 +538,7 @@ public class StreamIdPrimaryKeyIntegrationTests {
     var titles = await query.ToListAsync();
 
     await Assert.That(titles).IsEquivalentTo([OBJECT_FORM]);
-    await Assert.That(query.ToQueryString()).Contains("w.id::uuid IN (");
+    await Assert.That(query.ToQueryString()).Contains($"{EntityFrameworkCoreLineExpectations.StrongIdKey("w")} IN (");
   }
 
   /// <summary>
@@ -557,7 +558,7 @@ public class StreamIdPrimaryKeyIntegrationTests {
     var titles = await query.ToListAsync();
 
     await Assert.That(titles).IsEquivalentTo([OBJECT_FORM, REFUSED_VERSION]);
-    await Assert.That(query.ToQueryString()).Contains("to_jsonb(w0.id::uuid)");
+    await Assert.That(query.ToQueryString()).Contains($"to_jsonb({EntityFrameworkCoreLineExpectations.StrongIdKey("w0")})");
   }
 
   /// <summary>
