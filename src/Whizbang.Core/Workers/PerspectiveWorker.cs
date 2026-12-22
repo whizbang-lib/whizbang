@@ -5739,6 +5739,13 @@ public partial class PerspectiveWorker(
   }
 
   // LoggerMessage definitions
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Repair rewind of {PerspectiveName} stream {StreamId} (trigger {TriggerEventId}) left for a later claim: "
+      + "{MaxConcurrentRepairRewinds} repair rewind(s) already run on this instance "
+      + "(Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds), and live work comes first (#3256)")]
+  private static partial void LogRepairRewindDeferred(ILogger logger, string perspectiveName, Guid streamId, Guid triggerEventId,
+    int maxConcurrentRepairRewinds);
+
   [LoggerMessage(
     EventId = 1,
     Level = LogLevel.Information,
