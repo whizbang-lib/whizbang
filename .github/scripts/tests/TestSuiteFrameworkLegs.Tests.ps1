@@ -42,6 +42,17 @@ Describe 'Each test suite runs one leg per target framework (#2427)' {
     $build | Should -Match '-getProperty:TargetFramework -getProperty:TargetFrameworks'
   }
 
+  # The EF Core suite runs on every release framework on every branch (#3167): net10.0 resolves EF Core 10 and net11.0
+  # EF Core 11, and a development build, which targets net11.0 alone, would otherwise never test EF Core 10.
+  It 'has the EF Core suite target every release framework, and Build · Compile name them' {
+    Get-Content -LiteralPath (Join-Path $Root 'tests' 'Whizbang.Data.EFCore.Postgres.Tests' 'Whizbang.Data.EFCore.Postgres.Tests.csproj') -Raw |
+      Should -Match '<TargetFrameworks>\$\(WhizbangReleaseTargetFrameworks\)</TargetFrameworks>'
+    $build = Get-Content -LiteralPath (Join-Path $Workflows 'reusable-build.yml') -Raw
+    $build | Should -Match 'value: \$\{\{ jobs\.build\.outputs\.release-test-frameworks \}\}'
+    $build | Should -Match 'release-test-frameworks: \$\{\{ steps\.frameworks\.outputs\.release-test-frameworks \}\}'
+    $build | Should -Match '-getProperty:WhizbangReleaseTargetFrameworks'
+  }
+
   It 'has Build · Compile name the one framework coverage is measured on, from Directory.Build.props' {
     $build = Get-Content -LiteralPath (Join-Path $Workflows 'reusable-build.yml') -Raw
     $build | Should -Match 'value: \$\{\{ jobs\.build\.outputs\.coverage-framework \}\}'
@@ -74,7 +85,8 @@ Describe 'Each test suite runs one leg per target framework (#2427)' {
   }
 
   # A leg's frameworks follow what it selects: only sample tests (which target the samples' frameworks alone, also in a
-  # release build), the samples' list; anything else, the build's. A sample-only leg given the build's list ran a
+  # release build), the samples' list; only projects that target every release framework on every branch (#3167), the
+  # release list; anything else, the build's. A sample-only leg given the build's list ran a
   # net10.0 leg with nothing to test; one given the samples' list for library tests would drop net10.0 silently. The
   # selection is worked out as Run-Tests.ps1 makes it: the suite's -Mode and -Tag, then the leg's project filter.
   It 'passes every suite leg the frameworks of the projects it selects' {
@@ -84,7 +96,8 @@ Describe 'Each test suite runs one leg per target framework (#2427)' {
           if ($text -match '<WhizbangTestType>\s*(\w+)\s*</WhizbangTestType>') {
             $type = $Matches[1]
             $tags = if ($text -match '<WhizbangTestTags>([^<]+)</WhizbangTestTags>') { @($Matches[1] -split ';' | ForEach-Object Trim) } else { @() }
-            [pscustomobject]@{ Name = $_.BaseName; Type = $type; Tags = $tags; Sample = $_.FullName.StartsWith((Join-Path $Root 'samples')) }
+            [pscustomobject]@{ Name = $_.BaseName; Type = $type; Tags = $tags; Sample = $_.FullName.StartsWith((Join-Path $Root 'samples'))
+              Release = $text -match '<TargetFrameworks>\$\(WhizbangReleaseTargetFrameworks\)</TargetFrameworks>' }
           }
         })
     # An expression as one leg sees it: a matrix.shard choice, matrix.projectFilter, a quoted literal, or itself.
@@ -93,6 +106,9 @@ Describe 'Each test suite runs one leg per target framework (#2427)' {
       if ($Value -match '^\$\{\{\s*(.+?)\s*\}\}$') { $Value = $Matches[1] }
       if ($Value -match "^matrix\.shard == '([^']+)' && (.+?) \|\| (.+)$") {
         return Resolve-LegValue $(if ($Leg.shard -eq $Matches[1]) { $Matches[2] } else { $Matches[3] }) $Leg
+      }
+      if ($Value -match "^startsWith\(matrix\.shard, '([^']+)'\) && (.+?) \|\| (.+)$") {
+        return Resolve-LegValue $(if ($Leg.shard.StartsWith($Matches[1])) { $Matches[2] } else { $Matches[3] }) $Leg
       }
       if ($Value -eq 'matrix.projectFilter') { return $Leg.projectFilter }
       if ($Value -match "^'(.*)'$") { return $Matches[1] }
@@ -120,7 +136,9 @@ Describe 'Each test suite runs one leg per target framework (#2427)' {
             $_.Type -eq $mode -and (-not $tag -or $_.Tags -contains $tag) -and (-not $projectFilter -or $_.Name -match $projectFilter) })
         $what = "$($job.Groups[1].Value)$(if ($leg.shard) { " ($($leg.shard))" })"
         $selected.Count | Should -BeGreaterThan 0 -Because "$what must select a test project"
-        $expected = if (@($selected | Where-Object { -not $_.Sample }).Count -eq 0) { 'needs.build.outputs.sample-test-frameworks' } else { 'needs.build.outputs.test-frameworks' }
+        $expected = if (@($selected | Where-Object { -not $_.Sample }).Count -eq 0) { 'needs.build.outputs.sample-test-frameworks' }
+          elseif (@($selected | Where-Object { -not $_.Release }).Count -eq 0) { 'needs.build.outputs.release-test-frameworks' }
+          else { 'needs.build.outputs.test-frameworks' }
         Resolve-LegValue $frameworks $leg | Should -Be $expected -Because "$what selects $(($selected.Name) -join ', ')"
         $checked++
       }

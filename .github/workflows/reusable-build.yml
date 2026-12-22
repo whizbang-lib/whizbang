@@ -54,6 +54,13 @@ on:
           The target frameworks the tests were built for, as a JSON array: ["net10.0","net11.0"] on a release build,
           ["net11.0"] otherwise. Each suite runs one leg per framework (#2427).
         value: ${{ jobs.build.outputs.test-frameworks }}
+      release-test-frameworks:
+        description: >-
+          The target frameworks of a test project that targets every release framework on every branch, as a JSON
+          array: WhizbangReleaseTargetFrameworks in Directory.Build.props, ["net10.0","net11.0"]. The EF Core suite does
+          (#3167): net10.0 resolves EF Core 10 and net11.0 EF Core 11, so a suite leg that selects only such projects
+          runs one leg per framework in this list, on a development build too.
+        value: ${{ jobs.build.outputs.release-test-frameworks }}
       sample-test-frameworks:
         description: >-
           The target frameworks the sample tests were built for, as a JSON array: samples/ECommerce/Directory.Build.props
@@ -87,6 +94,7 @@ jobs:
     outputs:
       test-frameworks: ${{ steps.frameworks.outputs.test-frameworks }}
       sample-test-frameworks: ${{ steps.frameworks.outputs.sample-test-frameworks }}
+      release-test-frameworks: ${{ steps.frameworks.outputs.release-test-frameworks }}
       coverage-framework: ${{ steps.frameworks.outputs.coverage-framework }}
 
     steps:
@@ -103,12 +111,13 @@ jobs:
 
       # Directory.Build.props decides the frameworks from the branch (WhizbangReleaseBuild), as Run-Tests.ps1 reads
       # them, so the suites split into the same frameworks this build compiles. The samples' own props pin theirs.
-      # Coverage is measured on the development framework alone (coverage-framework, #2135).
+      # Coverage is measured on the development framework alone (coverage-framework, #2135). A test project that targets
+      # every release framework on every branch (the EF Core suite, #3167) is tested on each (release-test-frameworks).
       - name: Name the frameworks the tests target
         id: frameworks
         shell: pwsh
         run: |
-          # Step outputs: test-frameworks, sample-test-frameworks
+          # Step outputs: test-frameworks, sample-test-frameworks, release-test-frameworks, coverage-framework
           foreach ($output in @(
               @{ Name = 'test-frameworks'; Props = 'Directory.Build.props' },
               @{ Name = 'sample-test-frameworks'; Props = 'samples/ECommerce/Directory.Build.props' })) {
@@ -120,6 +129,12 @@ jobs:
             Write-Host "$($output.Name): $json"
             "$($output.Name)=$json" >> $env:GITHUB_OUTPUT
           }
+          $release = @(((dotnet msbuild Directory.Build.props -getProperty:WhizbangReleaseTargetFrameworks) | Out-String).Trim() -split ';' |
+              ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          if ($release.Count -eq 0) { throw 'Could not read WhizbangReleaseTargetFrameworks from Directory.Build.props.' }
+          $json = ConvertTo-Json -Compress -InputObject $release
+          Write-Host "release-test-frameworks: $json"
+          "release-test-frameworks=$json" >> $env:GITHUB_OUTPUT
           $coverage = ((dotnet msbuild Directory.Build.props -getProperty:WhizbangDevelopmentTargetFramework) | Out-String).Trim()
           if (-not $coverage) { throw 'Could not read WhizbangDevelopmentTargetFramework from Directory.Build.props.' }
           Write-Host "coverage-framework: $coverage"
