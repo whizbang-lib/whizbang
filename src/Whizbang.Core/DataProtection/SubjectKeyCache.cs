@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Options;
 
 namespace Whizbang.Core.DataProtection;
@@ -51,6 +52,29 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
     _acquireAsync(refs, create: true, cancellationToken);
 
   /// <inheritdoc />
+  public bool TryAcquireResident(IReadOnlyCollection<SubjectKeyRef> refs, [NotNullWhen(true)] out IKeyLease? lease) {
+    ArgumentNullException.ThrowIfNull(refs);
+    lock (_gate) {
+      _sweep();
+      var now = _clock.GetUtcNow();
+      foreach (var key in refs) {
+        if (!_entries.TryGetValue(key, out var entry) || !_fresh(entry, now)) {
+          // Nothing held and nothing counted: the acquire that follows counts every key.
+          lease = null;
+          return false;
+        }
+      }
+      var held = new Dictionary<SubjectKeyRef, Entry>();
+      foreach (var key in refs) {
+        _hold(held, key, _entries[key]);
+        Interlocked.Increment(ref _hits);
+      }
+      lease = new Lease(this, held);
+      return true;
+    }
+  }
+
+  /// <inheritdoc />
   public void Revoke(IReadOnlyCollection<SubjectKeyRef> refs) {
     ArgumentNullException.ThrowIfNull(refs);
     lock (_gate) {
@@ -93,7 +117,7 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
       var now = _clock.GetUtcNow();
       foreach (var key in refs) {
         // #3089: an entry older than MaxAge is fetched again however hot it is, so another process's rotation reaches it.
-        if (_entries.TryGetValue(key, out var entry) && now - entry.FetchedAt < _options.MaxAge) {
+        if (_entries.TryGetValue(key, out var entry) && _fresh(entry, now)) {
           _hold(held, key, entry);
           Interlocked.Increment(ref _hits);
         } else {
@@ -125,6 +149,9 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
     }
     return new Lease(this, held);
   }
+
+  // #3089: an entry older than MaxAge is served no more, however hot it is.
+  private bool _fresh(Entry entry, DateTimeOffset now) => now - entry.FetchedAt < _options.MaxAge;
 
   // Under the gate: counts one hold per key per lease.
   private static void _hold(Dictionary<SubjectKeyRef, Entry> held, SubjectKeyRef key, Entry entry) {
