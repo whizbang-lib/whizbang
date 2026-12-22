@@ -110,8 +110,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
   // #3256: each origin whose count of received events without a position has not moved is counted every cycle, and named in
   // a warning the cycle it is first judged stalled.
   private void _reportStalls(IServiceProvider services, IReadOnlyList<(Guid OriginServiceId, long Unfilled)> unfilled,
-      StreamIntegrityMetrics? metrics) {
-    var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+      StreamIntegrityMetrics? metrics, DateTimeOffset now) {
     foreach (var stall in (services.GetService<OriginPositionFillProgress>() ?? _progress).Observe(unfilled, now)) {
       metrics?.OriginPositionFillNoProgress.Add(1, new KeyValuePair<string, object?>("origin", stall.OriginServiceId.ToString()));
       if (stall.NewlyStalled) {
@@ -269,15 +268,16 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var unfilled = await store.UnfilledAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateUnfilledOriginPositions(unfilled);
+    // The cycle reads the clock once before its sources; the stall report and the unannounced-origin check share it.
+    var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
     // #3256: a count that does not move is reported as no progress, not left to read as work under way.
-    _reportStalls(services, unfilled, metrics);
+    _reportStalls(services, unfilled, metrics, now);
     // #3015: the operator's view of what was escalated to them and is still unsettled; read only when it is published.
     metrics?.UpdateOriginPositionsAwaitingOperator(await store.AwaitingOperatorAsync(cancellationToken).ConfigureAwait(false));
     // #3070: the unresolved identity rows per origin, and an origin that never announced it names ids, named once.
     var unresolved = await store.IdentityUnresolvedAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateIdentityUnresolved(unresolved);
-    _nameUnannouncedOrigins(unresolved, options.UnannouncedOriginWarnAfter,
-      (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(), services.GetService<OriginNotices>() ?? _notices);
+    _nameUnannouncedOrigins(unresolved, options.UnannouncedOriginWarnAfter, now, services.GetService<OriginNotices>() ?? _notices);
 
     if (await _wireAsync(services, integrity, store, cancellationToken).ConfigureAwait(false) is not { } wire) {
       return _skipped(NO_WIRE);
