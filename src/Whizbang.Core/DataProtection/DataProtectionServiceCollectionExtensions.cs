@@ -142,7 +142,8 @@ public static class DataProtectionServiceCollectionExtensions {
       sp.GetRequiredService<ISubjectStreamLocator>(), sp.GetRequiredService<ISubjectErasureRows>(),
       sp.GetRequiredService<IServiceScopeFactory>(),
       sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
-      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureCascade>>()));
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureCascade>>(),
+      sp.GetService<ProtectedStorageConversions>()));
     services.TryAddSingleton(sp => {
       var metrics = sp.GetRequiredService<SubjectDataProtectionMetrics>();
       var follower = new SubjectErasureFollower(
