@@ -299,6 +299,7 @@ public sealed class ProcessWideOptionsBindingTests {
       ["Whizbang:Perspectives:Rewind:StartupScanEnabled"] = "false",
       ["Whizbang:Perspectives:Rewind:StartupRewindMode"] = "Background",
       ["Whizbang:Perspectives:Rewind:MaxConcurrentRewinds"] = "9",
+      ["Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds"] = "4",
       ["Whizbang:Perspectives:Rewind:DebounceWindow"] = "00:00:01",
       ["Whizbang:Perspectives:Rewind:MaxDebounceWindow"] = "00:00:09",
     });
@@ -309,6 +310,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.StartupScanEnabled).IsFalse();
     await Assert.That(options.StartupRewindMode).IsEqualTo(RewindStartupMode.Background);
     await Assert.That(options.MaxConcurrentRewinds).IsEqualTo(9);
+    await Assert.That(options.MaxConcurrentRepairRewinds).IsEqualTo(4).Because("#3256: the repair rewind budget binds from the same section");
     await Assert.That(options.DebounceWindow).IsEqualTo(TimeSpan.FromSeconds(1));
     await Assert.That(options.MaxDebounceWindow).IsEqualTo(TimeSpan.FromSeconds(9));
   }

@@ -153,6 +153,18 @@ public sealed class PerspectiveMetrics {
   public PassiveCounter<long> RewindRepeats { get; }
 
   /// <summary>
+  /// Repair rewinds left pending for a later claim because <see cref="Whizbang.Core.Perspectives.PerspectiveRewindOptions.MaxConcurrentRepairRewinds"/>
+  /// already ran on the instance (#3256). Tags: perspective_name.
+  /// </summary>
+  /// <remarks>
+  /// A repair rewind is one a writer flagged on a stream with no new event for the perspective, such as the received-stream
+  /// re-sequence's. A steady rate while live lag stays flat is the budget doing its work: a sweep is draining one rewind at a
+  /// time behind live traffic.
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/rewind#repair-rewinds-yield-to-live-work</docs>
+  public PassiveCounter<long> RepairRewindsDeferred { get; }
+
+  /// <summary>
   /// Fetched work whose cursor generation was newer than the cursor the worker held (#2788). Tags: perspective_name.
   /// </summary>
   /// <remarks>
@@ -522,6 +534,8 @@ public sealed class PerspectiveMetrics {
       description: "Cursors the replay-order catch-up's walk has still to read");
     RewindRepeats = meter.CreatePassiveCounter<long>("whizbang.perspective.rewind_repeats",
       description: "Rewinds asked for again with the same trigger on an unchanged stream, settled without running");
+    RepairRewindsDeferred = meter.CreatePassiveCounter<long>("whizbang.perspective.repair_rewinds_deferred",
+      description: "Repair rewinds left pending for a later claim while the instance's budget of repair rewinds ran");
     StragglersDropped = meter.CreatePassiveCounter<long>("whizbang.perspective.stragglers_dropped",
       description: "Late events an ephemeral perspective dropped instead of rewinding for them");
     RowsLeasedWithoutFailure = meter.CreatePassiveCounter<long>("whizbang.perspective.rows_leased_without_failure",

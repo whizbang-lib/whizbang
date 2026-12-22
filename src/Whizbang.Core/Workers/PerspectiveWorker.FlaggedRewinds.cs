@@ -93,9 +93,27 @@ public partial class PerspectiveWorker {
     if (runner is null) {
       return;
     }
+    // #3256: nothing here waits on this rewind (the perspective applies none of the rows), so it is a repair: it runs within
+    // the instance's budget of them, and past it the rows are left for a later claim.
+    if (!_tryTakeRepairRewindSlot()) {
+      _deferRepairRewind(streamId, perspectiveName, trigger);
+      return;
+    }
     var workCoordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
     Guid[] workIds = [.. rows.Select(r => r.EventWorkId)];
     LogFlaggedRewindWithNothingToApply(_logger, streamId, perspectiveName, trigger, workIds.Length);
+    try {
+      await _rewindFlaggedPairUnderGateAsync(scope, runner, workCoordinator, (streamId, perspectiveName, trigger, generation), workIds, ct)
+        .ConfigureAwait(false);
+    } finally {
+      _releaseRepairRewindSlot();
+    }
+  }
+
+  /// <summary>One flagged pair's rewind under its affinity gate, holding a repair rewind slot.</summary>
+  private async Task _rewindFlaggedPairUnderGateAsync(AsyncServiceScope scope, IPerspectiveRunner runner, IWorkCoordinator workCoordinator,
+      (Guid StreamId, string PerspectiveName, Guid Trigger, long? Generation) flag, Guid[] workIds, CancellationToken ct) {
+    var (streamId, perspectiveName, trigger, generation) = flag;
     await WithStreamAffinityGateAsync(streamId, perspectiveName, async _ => {
       _cursorCache.Invalidate(streamId, perspectiveName);
       PerspectiveCursorCompletion result;
