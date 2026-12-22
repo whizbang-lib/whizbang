@@ -308,7 +308,7 @@ public sealed partial class OriginPositionsAnswerReceptor(
     return message with { Unknown = [.. message.Unknown.Where(id => !byRule.Contains(id))] };
   }
 
-  [LoggerMessage(EventId = 12, Level = LogLevel.Warning,
+  [LoggerMessage(EventId = 13, Level = LogLevel.Warning,
     Message = "{Count} event(s) this service holds at positions inside a sealed epoch were answered unknown by " +
               "'{OriginServiceName}' ({OriginServiceId}): the origin no longer holds them, in its store, its archive or any " +
               "record of a purge, so the epoch cannot match and the seal stays below it. Nothing excludes them on its own: " +
