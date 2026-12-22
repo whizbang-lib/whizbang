@@ -67,8 +67,9 @@ public class IntegrityLevelHeartbeatSqlTests : EFCoreTestBase {
     _ = await scope.ServiceProvider.GetRequiredService<IWorkCoordinator>()
       .RecordHeartbeatAsync(new HeartbeatRequest(instance, "svc", "host", 1), cancellationToken);
 
-    await Assert.That(await _announcedAsync(instance)).IsEqualTo("1")
-      .Because("the driver's announcement, read through IntegrityCapability.LevelOf as the hello reads it, is the level beaten");
+    await Assert.That(await _announcedAsync(instance)).IsEqualTo("2")
+      .Because("the driver's announcement, read through IntegrityCapability.LevelOf as the hello reads it, is the level beaten: "
+               + "its receptors set a legacy twin aside (#3242, #3264)");
     await Assert.That(scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<IntegrityLevelReportStep>().Count()).IsEqualTo(1)
       .Because("the gauge is fed every maintenance cycle, turnkey");
   }
