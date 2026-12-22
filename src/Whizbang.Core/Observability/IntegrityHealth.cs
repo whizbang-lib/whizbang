@@ -93,6 +93,16 @@ public static class IntegrityHealthFacts {
   /// origin, and back to zero once a wider bound, a position or an exclusion settles them.
   /// </summary>
   public const string HELD_SUBSET_SEARCH_OVER_BOUND = "held_subset_search_over_bound";
+
+  /// <summary>
+  /// Per origin, the events this service holds at positions inside sealed epochs its seal has not passed that the origin
+  /// answered it does not hold, in its store, its archive or any record of a purge (#3266): data the origin lost after
+  /// delivering it, so those epochs cannot match and the seal stays below them. <c>wh_origin_surplus_checks</c> names each
+  /// event (answer 2) with its epoch. Nothing excludes them on its own: an operator who accepts the loss excludes them
+  /// through the reversible exclusion path (<c>resilience/stream-integrity#an-event-the-origin-lost</c>), and the fact falls
+  /// back to zero once they are excluded, the origin holds them again, or the seal passes their epoch.
+  /// </summary>
+  public const string ORIGIN_LOST_POSITIONED_EVENTS = "origin_lost_positioned_events";
 }
 
 /// <summary>One recorded health fact (#3164).</summary>

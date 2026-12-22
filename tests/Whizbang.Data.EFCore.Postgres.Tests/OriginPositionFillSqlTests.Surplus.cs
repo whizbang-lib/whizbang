@@ -47,6 +47,7 @@ public partial class OriginPositionFillSqlTests {
     var again = await _recordSurplusAsync(conn, origin, 20, 30, originCount: 1, heldCount: 3, maxEvents: 100);
     var wide = await _recordSurplusAsync(conn, origin, 20, 40, originCount: 1, heldCount: 3, maxEvents: 100);
     var even = await _recordSurplusAsync(conn, origin, 20, 30, originCount: 3, heldCount: 3, maxEvents: 100);
+    var notInEvents = await _recordSurplusAsync(conn, origin, 20, 30, originCount: 3, heldCount: 4, maxEvents: 100);
 
     await Assert.That(first).IsEqualTo(("asked", 3))
       .Because("the bucket's positioned events in the epoch that the fold counts, none of another type, epoch, an excluded or "
@@ -55,6 +56,9 @@ public partial class OriginPositionFillSqlTests {
     await Assert.That(again).IsEqualTo(("unchanged", 0)).Because("a bucket whose counts hold is not read again");
     await Assert.That(wide).IsEqualTo(("not-one-epoch", 0)).Because("only a window that is one sealed epoch is a surplus to ask about");
     await Assert.That(even).IsEqualTo(("no-surplus", 0));
+    await Assert.That(notInEvents).IsEqualTo(("not-positioned", 0))
+      .Because("three positioned events against the origin's three: the surplus is in no positioned event (a removal booked "
+               + "here), so asking the origin about its events would settle nothing");
   }
 
   [Test]

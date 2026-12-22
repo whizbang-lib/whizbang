@@ -4348,6 +4348,28 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>([]);
 
   /// <summary>
+  /// #3266: for a window that is one sealed epoch, records the positioned events of each bucket this service holds more of
+  /// than the origin folded, so the position fill asks the origin about them by id: an origin can lose events it delivered
+  /// with positions, with no purge or position record, and the seal then stays at the epoch. A bucket recorded before at the
+  /// same counts is not read again; one holding more than <paramref name="maxEventsPerBucket"/> events in the epoch records
+  /// none, and its outcome says so. Nothing is excluded: an event the origin answers it does not hold is reported to an
+  /// operator. The default records nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="buckets">The buckets of the window this service holds more of than the origin.</param>
+  /// <param name="maxEventsPerBucket">The most events of one bucket recorded (<see cref="OriginPositionFillOptions.SurplusAskMaxEventsPerBucket"/>).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One outcome per bucket; empty when nothing was recorded.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordSurplusAsync_WithoutProviderSupport_RecordsNothingAsync</tests>
+  Task<IReadOnlyList<SurplusAskOutcome>> IntegrityRecordSurplusAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<SurplusBucket> buckets, int maxEventsPerBucket,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<SurplusAskOutcome>>([]);
+
+  /// <summary>
   /// The consumer's verified watermark for an origin (#80-C): every sequence below it proved
   /// clean in a past complete-window audit, so steady-state audits start here instead of zero —
   /// what stops verified history from being re-shipped and re-verified forever. Default 0 =

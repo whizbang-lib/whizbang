@@ -194,6 +194,25 @@ public class IntegrityHealthLogTests {
       .And.DoesNotContain("; and ").Because("the loss named as the reason is not named twice");
   }
 
+  /// <summary>#3266: an origin-lost fact recorded at zero says nothing was lost, so the line names no loss.</summary>
+  [Test]
+  public async Task AnOriginLostFactAtZero_NamesNoLossAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") {
+        StopReason = IntegritySealStops.SEALED_EPOCH,
+        Facts = [new IntegrityHealthFact("origin_lost_positioned_events", 0, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("(sealed_epoch)").And.DoesNotContain("no longer holds");
+  }
+
   /// <summary>#3244: legacy children escalated to an operator are named as such, with what to read next.</summary>
   [Test]
   public async Task LegacyChildrenAwaitingAnOperator_AreNamedAsSuch_AndPointAtTheLegacyChildrenPageAsync() {

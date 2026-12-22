@@ -5079,6 +5079,41 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
   }
 
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_origin_surplus_record</c> (migration 1578), which records each surplus bucket's events in the
+  /// epoch to ask the origin about, in one transaction.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.SurplusCoordinator.cs:Coordinator_RecordsEachSurplusBucket_AndReadsItsOutcomeAsync</tests>
+  public Task<IReadOnlyList<SurplusAskOutcome>> IntegrityRecordSurplusAsync(
+      Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<SurplusBucket> buckets, int maxEventsPerBucket,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(buckets);
+    return _withCoordinatorCommandAsync<IReadOnlyList<SurplusAskOutcome>>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, recorded FROM {BuildSchemaQualifiedName(schema, "wh_origin_surplus_record")}" +
+        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_origin_counts, @p_held_counts, @p_max_events, NOW())";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANTS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.EventType).ToArray()
+      });
+      // The counts of one epoch of one bucket: well within an integer.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_counts", buckets.Select(b => (int)b.OriginCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held_counts", buckets.Select(b => (int)b.HeldCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_events", maxEventsPerBucket));
+      var outcomes = new List<SurplusAskOutcome>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        outcomes.Add(new SurplusAskOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+      }
+      return outcomes;
+    }, cancellationToken);
+  }
+
   /// <summary>
   /// #2102: the fold of the named streams' events held from the origin without its commit sequence, one row per
   /// (tenant, type, stream). Bounded by the chunk: the named streams' rows, found through the stream index.
