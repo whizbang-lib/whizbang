@@ -29,6 +29,9 @@ namespace Whizbang.Data.EFCore.Postgres.Generators;
 /// <param name="BuildsDataIndex">Whether the model's [PerspectiveQueries] asks for the index over its whole document</param>
 /// <param name="ModelLocation">The model's declaration; the identifier-limit errors are reported there so they can be suppressed there (#1429)</param>
 /// <param name="IsManualTableName">Whether <c>[PerspectiveTable]</c> on the model set <paramref name="TableName"/> (#1719)</param>
+/// <param name="RowKeyColumns">A keyed model's row-key columns, in key order (#3013); null for an ordinary row</param>
+/// <param name="PropertyAccessPaths">The document's collections Entity Framework fills through their properties (#3176)</param>
+// upstream-workaround: dotnet/efcore#40023 (PropertyAccessPaths)
 internal sealed record PerspectiveInfo(
     string ModelTypeName,
     string TableName,
@@ -37,7 +40,8 @@ internal sealed record PerspectiveInfo(
     bool BuildsDataIndex = false,
     Location? ModelLocation = null,
     bool IsManualTableName = false,
-    EquatableArray<string>? RowKeyColumns = null
+    EquatableArray<string>? RowKeyColumns = null,
+    EquatableArray<string>? PropertyAccessPaths = null
 );
 
 /// <summary>
@@ -50,6 +54,8 @@ internal sealed record PerspectiveInfo(
 /// <param name="HasPolymorphicProperties">Whether the model contains abstract/polymorphic type properties</param>
 /// <param name="BuildsDataIndex">Whether the model's [PerspectiveQueries] asks for the index over its whole document</param>
 /// <param name="ModelLocation">The model's declaration; the identifier-limit errors are reported there so they can be suppressed there (#1429)</param>
+/// <param name="RowKeyColumns">A keyed model's row-key columns, in key order (#3013); null for an ordinary row</param>
+/// <param name="PropertyAccessPaths">The document's collections Entity Framework fills through their properties (#3176)</param>
 internal sealed record PerspectiveCandidate(
     string ModelTypeName,
     PerspectiveTableSource TableSource,
@@ -57,5 +63,6 @@ internal sealed record PerspectiveCandidate(
     bool HasPolymorphicProperties,
     bool BuildsDataIndex = false,
     Location? ModelLocation = null,
-    EquatableArray<string>? RowKeyColumns = null
+    EquatableArray<string>? RowKeyColumns = null,
+    EquatableArray<string>? PropertyAccessPaths = null
 );
