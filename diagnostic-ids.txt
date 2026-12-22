@@ -189,6 +189,7 @@ WHIZ202 | active | Whizbang.Generators | A recursive type stores the perspective
 WHIZ203 | active | Whizbang.Generators | Keyed perspective routes a superseding or ephemeral event to many rows
 WHIZ204 | active | Whizbang.Generators | Many-row change reads every row of its stream
 WHIZ205 | active | Whizbang.Generators | Keyed perspective needs the EF Core PostgreSQL driver
+WHIZ206 | active | Whizbang.Generators | A collection in a perspective model has no setter a native AOT build can use
 WHIZ300 | active | Whizbang.Generators | Perspective interfaces must use the same model type
 WHIZ301 | active | Whizbang.Generators | A perspective that never shows a stale order has a collective event applied to its model
 WHIZ302 | active | Whizbang.Generators | Filtered perspective field has no index
