@@ -160,6 +160,59 @@ public class IntegrityHealthLogTests {
   }
 
 
+  /// <summary>
+  /// #3266: a seal stopped at a sealed epoch whose surplus the origin answered it lost names the loss and the operator's
+  /// reversible remedy, with the count from the fact's reading; and the fact alone is a reason of its own.
+  /// </summary>
+  [Test]
+  public async Task EventsTheOriginLost_AreNamedWithTheOperatorsReversibleRemedy_WhateverStopsTheSealAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [
+        new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") {
+          StopReason = IntegritySealStops.SEALED_EPOCH,
+          Facts = [new IntegrityHealthFact("origin_lost_positioned_events", 502, IntegrityHealthReportTests.RecordedAt)],
+        },
+        new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+          Facts = [new IntegrityHealthFact("origin_lost_positioned_events", 3, IntegrityHealthReportTests.RecordedAt)],
+        },
+      ],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var lines = logger.Entries.Where(e => e.EventId == UNHEALTHY_PAIR).Select(e => e.Message).ToList();
+    var stopped = lines.Single(l => l.Contains("'billing'", StringComparison.Ordinal));
+    var alone = lines.Single(l => l.Contains("'orders'", StringComparison.Ordinal));
+    await Assert.That(stopped).Contains("(sealed_epoch)").And.Contains("the origin answered it no longer holds")
+      .And.Contains("reversible exclusion path").And.Contains("stream-integrity#an-event-the-origin-lost")
+      .And.Contains("facts: origin_lost_positioned_events=502")
+      .Because("the stop says where the seal stands, the loss says why the epoch cannot match and what an operator does");
+    await Assert.That(alone).Contains("reversible exclusion path").And.Contains("(origin_lost_positioned_events)")
+      .And.DoesNotContain("; and ").Because("the loss named as the reason is not named twice");
+  }
+
+  /// <summary>#3266: an origin-lost fact recorded at zero says nothing was lost, so the line names no loss.</summary>
+  [Test]
+  public async Task AnOriginLostFactAtZero_NamesNoLossAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") {
+        StopReason = IntegritySealStops.SEALED_EPOCH,
+        Facts = [new IntegrityHealthFact("origin_lost_positioned_events", 0, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("(sealed_epoch)").And.DoesNotContain("no longer holds");
+  }
+
   /// <summary>#3244: legacy children escalated to an operator are named as such, with what to read next.</summary>
   [Test]
   public async Task LegacyChildrenAwaitingAnOperator_AreNamedAsSuch_AndPointAtTheLegacyChildrenPageAsync() {

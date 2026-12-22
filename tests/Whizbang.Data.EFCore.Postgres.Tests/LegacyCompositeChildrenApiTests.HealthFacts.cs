@@ -113,6 +113,12 @@ public partial class LegacyCompositeChildrenApiTests {
       .Because("a recorded zero says nothing needs attention, so the pair is healthy again");
   }
 
+  /// <summary>
+  /// A finder whose read stopped at its bound (<c>wh_integrity_replace_health_fact</c> with <c>p_complete</c> false) records the
+  /// origins it counted and leaves every other origin's count as it was: a stale count beats a false zero. #3267: the legacy
+  /// children's identification reads every origin to its own bound, so its read is always complete across origins; this is
+  /// the extension point's own contract, for a finder that cannot say so.
+  /// </summary>
   [Test]
   public async Task HealthStep_AfterAReadThatStoppedAtItsBound_LeavesTheOriginsItDidNotReachAsTheyWereAsync() {
     await using var conn = await _openAsync();
@@ -120,34 +126,83 @@ public partial class LegacyCompositeChildrenApiTests {
     var unreached = TrackedGuid.New().Value;
     await _auditedAsync(conn, origin);
     await _auditedAsync(conn, unreached);
-    _ = await _legacyAsync(conn, origin, 0);
-    _ = await _legacyAsync(conn, origin, 1);
     await _executeAsync(conn, "SELECT wh_integrity_record_health_fact($1, $2, 3, $3)",
       unreached, IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, _now.AddDays(-1));
-    var options = new StreamIntegrityOptions { LegacyCompositeChildren = { MaxRowsRead = 1 } };
-    var searchPath = new PostgresArchiveConnection(async ct => {
-      var connection = new NpgsqlConnection(ConnectionString);
-      await connection.OpenAsync(ct);
-      return connection;
-    }, null);
-    await using var services = _healthServices(options, searchPath);
 
-    var report = await LegacyCompositeChildHealthStep.RecordAsync(services, _now, CancellationToken.None);
+    await _executeAsync(conn, "SELECT wh_integrity_replace_health_fact($1, $2, $3, false, $4)",
+      IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, new[] { origin }, _zero, _now);
     var reached = await _healthRowAsync(conn, origin);
     var kept = await _healthRowAsync(conn, unreached);
 
-    await Assert.That(report.Truncated).IsTrue().Because("one of the origin's two held children was read");
-    await Assert.That((reached.Eligible, reached.Waiting, reached.Healthy))
-      .IsEqualTo(((long?)0L, (long?)null, true))
-      .Because("an origin the read reached is recorded at the read's count, a floor, and its waiting child is no health fact");
+    await Assert.That((reached.Eligible, reached.Healthy)).IsEqualTo(((long?)0L, true))
+      .Because("an origin the read reached is recorded at the read's count");
     await Assert.That((kept.Eligible, kept.Healthy)).IsEqualTo(((long?)3L, false))
       .Because("a read that stopped at its bound cannot say an origin it did not reach has none: a stale count beats a false zero");
   }
 
   /// <summary>
+  /// #3267: each origin is read to its own bound, so a read that stopped at one origin's bound still reaches every other origin:
+  /// one holding no legacy children any more is recorded at zero, and each origin's own truncation is stated for it.
+  /// </summary>
+  [Test]
+  public async Task HealthStep_AReadThatStoppedAtOneOriginsBound_StillRecordsEveryOtherOriginAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var emptied = TrackedGuid.New().Value;
+    await _auditedAsync(conn, origin);
+    await _auditedAsync(conn, emptied);
+    _ = await _legacyAsync(conn, origin, 0);
+    _ = await _legacyAsync(conn, origin, 1);
+    await _executeAsync(conn, "SELECT wh_integrity_record_health_fact($1, $2, 3, $3)",
+      emptied, IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, _now.AddDays(-1));
+    var options = new StreamIntegrityOptions { LegacyCompositeChildren = { MaxRowsRead = 1 } };
+    await using var services = _healthServices(options, _connection());
+
+    _ = await LegacyCompositeChildHealthStep.RecordAsync(services, _now, CancellationToken.None);
+    var emptiedRow = await _healthRowAsync(conn, emptied);
+
+    await Assert.That((emptiedRow.Eligible, emptiedRow.Healthy)).IsEqualTo(((long?)0L, true))
+      .Because("every origin is read to its own bound, so one with nothing left holds none: zero, not an earlier count");
+    await Assert.That(await _factAsync(conn, origin, TRUNCATED_FACT)).IsEqualTo(1L)
+      .Because("the origin whose read stopped at its bound says so for itself");
+    await Assert.That(await _factAsync(conn, emptied, TRUNCATED_FACT) ?? 0L).IsEqualTo(0L)
+      .Because("an origin holding nothing is read completely: no truncation is stated for it");
+  }
+
+  /// <summary>
+  /// #3267: one origin's escalated children never hide another's. Two origins each holding more than the bound both state
+  /// their children awaiting an operator, each as many as its own read reached.
+  /// </summary>
+  [Test]
+  public async Task HealthStep_TwoOriginsEachPastTheBound_BothStateTheirChildrenAwaitingAnOperatorAsync() {
+    await using var conn = await _openAsync();
+    var first = new Guid("00000000-0000-7000-8000-000000000001");
+    var second = new Guid("00000000-0000-7000-8000-000000000002");
+    foreach (var (origin, from) in new[] { (first, 0), (second, 10) }) {
+      await _auditedAsync(conn, origin);
+      for (var k = 0; k < 3; k++) {
+        var child = await _legacyAsync(conn, origin, from + k);
+        await _executeAsync(conn, """
+          INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers, escalated_at) VALUES ($1, $2, $3, 3, $3)
+          """, child.Id, origin, _now);
+      }
+    }
+    var options = new StreamIntegrityOptions { LegacyCompositeChildren = { MaxRowsRead = 2 } };
+    await using var services = _healthServices(options, _connection());
+
+    _ = await LegacyCompositeChildHealthStep.RecordAsync(services, _now, CancellationToken.None);
+
+    await Assert.That(await _factAsync(conn, first, AWAITING_FACT)).IsEqualTo(2L);
+    await Assert.That(await _factAsync(conn, second, AWAITING_FACT)).IsEqualTo(2L)
+      .Because("the second origin's read has a bound of its own: the first origin's rows never use it up");
+    await Assert.That((await _factAsync(conn, first, TRUNCATED_FACT), await _factAsync(conn, second, TRUNCATED_FACT)))
+      .IsEqualTo(((long?)1L, (long?)1L)).Because("each origin says its own read stopped at its bound, so its count is a floor");
+  }
+
+  /// <summary>
   /// #3244: the report carries what an operator must act on, not only what a bounded SQL read shows: per origin the legacy
-  /// children escalated to an operator (<c>legacy_child_awaiting_operator</c>), and, service-wide, whether the
-  /// identification's read stopped at its bound (<c>legacy_child_report_truncated</c>), so its counts are floors.
+  /// children escalated to an operator (<c>legacy_child_awaiting_operator</c>), and whether the identification's read stopped
+  /// at its bound (<c>legacy_child_report_truncated</c>), so its counts are floors; #3267: per origin, for each origin's own read.
   /// </summary>
   [Test]
   public async Task HealthStep_RecordsEachOriginsChildrenAwaitingAnOperator_AndWhetherTheReadStoppedAtItsBoundAsync() {
@@ -166,12 +221,12 @@ public partial class LegacyCompositeChildrenApiTests {
       _ = await LegacyCompositeChildHealthStep.RecordAsync(services, _now, CancellationToken.None);
     }
     var awaiting = await _factAsync(conn, origin, AWAITING_FACT);
-    var completeRead = await _factAsync(conn, Guid.Empty, TRUNCATED_FACT);
+    var completeRead = await _factAsync(conn, origin, TRUNCATED_FACT);
     var bounded = new StreamIntegrityOptions { LegacyCompositeChildren = { MaxRowsRead = 1 } };
     await using (var services = _healthServices(bounded, _connection())) {
       _ = await LegacyCompositeChildHealthStep.RecordAsync(services, _now, CancellationToken.None);
     }
-    var stoppedRead = await _factAsync(conn, Guid.Empty, TRUNCATED_FACT);
+    var stoppedRead = await _factAsync(conn, origin, TRUNCATED_FACT);
 
     await Assert.That(awaiting).IsEqualTo(1L).Because("the escalated child awaits an operator; the other two wait on the origin");
     await Assert.That(completeRead).IsEqualTo(0L).Because("a complete read records that it was complete");
@@ -180,6 +235,7 @@ public partial class LegacyCompositeChildrenApiTests {
   }
 
   private const string AWAITING_FACT = "legacy_child_awaiting_operator";
+  private static readonly long[] _zero = [0L];
   private const string TRUNCATED_FACT = "legacy_child_report_truncated";
 
   private static async Task<long?> _factAsync(NpgsqlConnection conn, Guid origin, string fact) {

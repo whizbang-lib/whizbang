@@ -170,9 +170,9 @@ public partial class LegacyCompositeChildSqlTests : EFCoreTestBase {
     await Assert.That(stopped.Truncated).IsTrue().Because("the read stopped at its bound, so the count is a floor");
     await Assert.That(whole.Count).IsEqualTo(4L);
     await Assert.That(whole.Truncated).IsFalse();
-    await Assert.That(nothingClassified.ConvertAll(r => r.Key)).IsEquivalentTo(["||||0||True"])
-      .Because("a read that stopped at its bound with nothing to classify still says so, so an empty answer is never taken "
-               + "for a complete one");
+    await Assert.That(nothingClassified.ConvertAll(r => r.Key)).IsEquivalentTo([$"{currentOrigin}||||0||True"])
+      .Because("a read that stopped at its bound with nothing to classify still says so, naming the origin whose read it was "
+               + "(#3267), so an empty answer is never taken for a complete one");
     await Assert.That(nothingAtAll).IsEmpty();
   }
 
@@ -200,9 +200,10 @@ public partial class LegacyCompositeChildSqlTests : EFCoreTestBase {
     var reads = nodes.Where(n => n.Relation == "wh_event_store").ToList();
     Console.WriteLine($"#3184 identify: wh_event_store rows read {reads.Sum(n => n.RowsRead)} over {HELD} held rows");
     await Assert.That(reads.Any(n => n.Type == "Seq Scan")).IsFalse().Because("every read goes through an index");
-    await Assert.That(reads.Sum(n => n.RowsRead)).IsLessThanOrEqualTo((BOUND + 1) * 4)
+    await Assert.That(reads.Sum(n => n.RowsRead)).IsLessThanOrEqualTo((BOUND + 1) * 8)
       .Because($"the held read takes its {BOUND} rows (and one to know it stopped) by the held index, and each held child "
-               + "probes its own row and its stream, never the store's whole history");
+               + "probes its own row and its stream (measured at four rows) and (#3267) its composite prefix for another "
+               + "event (at most two rows), never the store's whole history");
   }
 
   // ── the selection the cleanup queues ──
@@ -339,9 +340,15 @@ public partial class LegacyCompositeChildSqlTests : EFCoreTestBase {
     var composite = Guid.CreateVersion7(_legacyAt.AddSeconds(ordinal));
     var id = EraFixtures.LegacyChildId(composite, ordinal, OLDER_RENDERING);
     var stream = TrackedGuid.New().Value;
-    _ = await _storeAsync(conn, id, origin, stream, 1, null, tenant, type, flags: COMPOSITE_CHILD);
+    _ = await _storeAsync(conn, id, origin, stream, 1, null, tenant, type, flags: COMPOSITE_CHILD, metadata: LineageHop(composite));
     return (id, stream);
   }
+
+  /// <summary>
+  /// The metadata a fan-out child carries: a first hop whose cause is the composite it was expanded from
+  /// (<c>CompositeInboxFanout</c>'s lineage hop), the structure that names it a composite's child (#3267).
+  /// </summary>
+  internal static string LineageHop(Guid composite) => $$"""{"Hops": [{"CausationId": "{{composite}}"}]}""";
 
   /// <summary>A legacy composite child placed by correspondence: positioned, with the origin's id recorded.</summary>
   private static async Task<Guid> _placedAsync(NpgsqlConnection conn, Guid origin, string? tenant) {
@@ -362,7 +369,8 @@ public partial class LegacyCompositeChildSqlTests : EFCoreTestBase {
     _storeAsync(conn, Guid.CreateVersion7(_currentAt), origin, stream, 2, sequence, tenant, type, body);
 
   private static async Task<Guid> _storeAsync(NpgsqlConnection conn, Guid id, Guid? origin, Guid stream, int version,
-      long? originSequence, string? tenant, string type = TYPE, string body = BODY, int flags = 0, DateTimeOffset? createdAt = null) {
+      long? originSequence, string? tenant, string type = TYPE, string body = BODY, int flags = 0, DateTimeOffset? createdAt = null,
+      string metadata = "{}") {
     await _executeAsync(conn, """
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope,
                                   commit_sequence, created_at, origin_service_id, origin_commit_sequence, flags)
@@ -371,8 +379,8 @@ public partial class LegacyCompositeChildSqlTests : EFCoreTestBase {
       new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = tenant is null ? DBNull.Value : $$"""{"t": "{{tenant}}"}""" },
       createdAt ?? _legacyAt, new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)origin ?? DBNull.Value },
       new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)originSequence ?? DBNull.Value }, flags);
-    await _executeAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, $2::jsonb, '{}'::jsonb)",
-      id, body);
+    await _executeAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, $2::jsonb, $3::jsonb)",
+      id, body, metadata);
     return id;
   }
 

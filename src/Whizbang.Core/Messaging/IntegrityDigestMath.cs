@@ -226,3 +226,28 @@ public readonly record struct HeldSubsetOutcome(string TenantScope, string Event
   /// <summary>The outcome of a search by digest that stopped at <see cref="OriginPositionFillOptions.HeldSubsetMaxPairs"/> (#3243).</summary>
   public const string SEARCH_OVER_BOUND = "search-over-bound";
 }
+
+/// <summary>
+/// #3266: one (tenant, type) bucket of a one-epoch window that this service holds more of than the origin folded: positioned
+/// events the origin may have lost, which the audit asks it about (<see cref="IWorkCoordinator.IntegrityRecordSurplusAsync"/>).
+/// </summary>
+/// <param name="TenantScope">The bucket's tenant; null or '' when none.</param>
+/// <param name="EventType">The bucket's type.</param>
+/// <param name="OriginCount">The events the origin folded in the epoch.</param>
+/// <param name="HeldCount">The events this service folds there.</param>
+/// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+public readonly record struct SurplusBucket(string? TenantScope, string EventType, long OriginCount, long HeldCount);
+
+/// <summary>#3266: what recording one surplus bucket's events to ask the origin about did.</summary>
+/// <param name="TenantScope">The bucket's tenant ('' when none).</param>
+/// <param name="EventType">The bucket's type.</param>
+/// <param name="Outcome"><c>asked</c> (its events are recorded to ask about), <c>unchanged</c> (recorded before at the same
+/// counts), <see cref="OVER_BOUND"/>, <c>not-positioned</c> (its positioned events in the epoch are no more than the origin
+/// folded, so the surplus is in none of them), <c>no-surplus</c> or <c>not-one-epoch</c>.</param>
+/// <param name="Recorded">The events this call recorded to ask about.</param>
+/// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+public readonly record struct SurplusAskOutcome(string TenantScope, string EventType, string Outcome, int Recorded) {
+  /// <summary>The outcome of a bucket holding more events in the epoch than
+  /// <see cref="OriginPositionFillOptions.SurplusAskMaxEventsPerBucket"/>: none is recorded.</summary>
+  public const string OVER_BOUND = "over-bound";
+}

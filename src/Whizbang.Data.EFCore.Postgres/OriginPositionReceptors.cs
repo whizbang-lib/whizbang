@@ -150,6 +150,9 @@ public sealed partial class OriginPositionsAnswerReceptor(
     if (result.PlacedChildReasksGivenBack > 0) {
       _countIncompatible(services, INCOMPATIBLE_PLACED_CHILD_IDS);
     }
+    if (result.OriginLost > 0) {
+      LogOriginLost(logger, result.OriginLost, message.OriginServiceName, message.OriginServiceId);
+    }
     // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
     if (message.Unknown.Count > 0) {
       var returned = await store.ReturnDisownedAsync(message.OriginServiceId, message.Unknown, cancellationToken).ConfigureAwait(false);
@@ -304,6 +307,14 @@ public sealed partial class OriginPositionsAnswerReceptor(
     LogUnknownExcludedByRule(logger, byRule.Count, message.OriginServiceName, message.OriginServiceId);
     return message with { Unknown = [.. message.Unknown.Where(id => !byRule.Contains(id))] };
   }
+
+  [LoggerMessage(EventId = 12, Level = LogLevel.Warning,
+    Message = "{Count} event(s) this service holds at positions inside a sealed epoch were answered unknown by " +
+              "'{OriginServiceName}' ({OriginServiceId}): the origin no longer holds them, in its store, its archive or any " +
+              "record of a purge, so the epoch cannot match and the seal stays below it. Nothing excludes them on its own: " +
+              "wh_origin_surplus_checks names each one (answer 2), and an operator who accepts the loss excludes them through " +
+              "the reversible exclusion path (origin_lost_positioned_events, #3266)")]
+  static partial void LogOriginLost(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "{Count} event(s) '{OriginServiceName}' ({OriginServiceId}) answered unknown went to the known origin their first " +

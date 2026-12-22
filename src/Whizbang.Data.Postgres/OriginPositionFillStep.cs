@@ -72,7 +72,7 @@ public readonly record struct OriginPositionWalkTick(int Batches, long Requested
 /// <see cref="OriginPositionFillOptions.BatchSize"/> held rows (<see cref="OriginPositionStore.AskAsync"/>), each one
 /// origin's next rows after its durable cursor, and sends each as a <see cref="RequestOriginPositions"/> directed at that
 /// origin's announced request address, the way the audit sends a manifest request. The re-ask sources (pending
-/// exclusions, place checks, placed children) send up to <see cref="OriginPositionFillOptions.MaxBatchesPerCycle"/>
+/// exclusions, place checks, placed children, and #3266 the surplus checks of sealed epochs) send up to <see cref="OriginPositionFillOptions.MaxBatchesPerCycle"/>
 /// batches of their own first; they never spend the walk's batches (#3217). A batch asks only about events an
 /// integrity digest counts and not answered unknown within the recheck interval; it reads past the rest, up to
 /// <see cref="OriginPositionFillOptions.MaxRowsReadPerBatch"/> rows, and the cycle logs what it passed (#2862). Once one
@@ -559,6 +559,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     private bool _exclusionsCaughtUp;
     private bool _placesCaughtUp;
     private bool _placedChildrenCaughtUp;
+    private bool _surplusCaughtUp;
     private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
 
     /// <summary>The batches this cycle dropped as repeats of one it had already taken.</summary>
@@ -619,6 +620,16 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
         }
         _placedChildrenCaughtUp = true;
       }
+      if (!_surplusCaughtUp) {
+        // #3266: positioned events of a sealed epoch this service holds more of than the origin folded, asked by id.
+        var surplus = await failures.TryAsync(SURPLUS, () =>
+            store.AskSurplusAsync(options.BatchSize, options.UnknownRecheckAfter, clock.GetUtcNow(), cancellationToken))
+          .ConfigureAwait(false);
+        if (surplus is not null) {
+          return surplus;
+        }
+        _surplusCaughtUp = true;
+      }
       return null;
     }
 
@@ -636,6 +647,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
   private const string EXCLUSIONS = "exclusions";
   private const string PLACES = "places";
   private const string PLACED_CHILDREN = "placed-children";
+  private const string SURPLUS = "surplus";
   private const string WALK = "walk";
   private const string REASK = "reask";
   private const string STREAM_VERSIONS = "stream-versions";

@@ -114,7 +114,7 @@ public sealed partial class IntegrityHealthLog {
     if (!_logger.IsEnabled(_options.Level)) {
       return;
     }
-    var why = _why(pair.Reason!);
+    var why = _why(pair);
     var facts = _facts(pair.Facts);
     var coverageGaps = report.CoverageGapStreams;
     LogPairUnhealthy(_logger, _options.Level, pair.OriginServiceName, pair.OriginServiceId, pair.SealedThrough,
@@ -155,12 +155,28 @@ public sealed partial class IntegrityHealthLog {
     [IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR] =
       "legacy composite children held without the origin's position were escalated to an operator, and no answer from the " +
       "origin will change them (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_awaiting_operator)",
+    [IntegrityHealthFacts.ORIGIN_LOST_POSITIONED_EVENTS] = ORIGIN_LOST,
   }.ToFrozenDictionary(StringComparer.Ordinal);
 
-  private static string _why(string reason) =>
-    _reasons.TryGetValue(reason, out var why)
-      ? why
+  // #3266: why a sealed epoch cannot match when the origin lost what it delivered, and the operator's remedy.
+  private const string ORIGIN_LOST =
+    "this service holds events at positions inside sealed epochs that the origin answered it no longer holds, in its store, " +
+    "its archive or any record of a purge, so those epochs cannot match; wh_origin_surplus_checks names each one lost with its " +
+    "epoch, nothing excludes them on its own, and an operator who accepts the loss excludes them through the " +
+    "reversible exclusion path (" + IntegrityHealthReport.ORIGIN_LOST_DOCS_LINK + ") (origin_lost_positioned_events)";
+
+  // Why the pair is not healthy, in words. #3266: an origin's lost events explain a seal that stops for another reason too
+  // (a sealed epoch they sit in), so their remedy is named whatever the first reason is.
+  private static string _why(IntegrityPairReport pair) {
+    var reason = pair.Reason!;
+    var why = _reasons.TryGetValue(reason, out var known)
+      ? known
       : string.Create(CultureInfo.InvariantCulture, $"the health fact '{reason}' is above zero");
+    return reason != IntegrityHealthFacts.ORIGIN_LOST_POSITIONED_EVENTS
+           && pair.Facts.Any(f => f.Name == IntegrityHealthFacts.ORIGIN_LOST_POSITIONED_EVENTS && f.Value > 0)
+      ? why + "; and " + ORIGIN_LOST
+      : why;
+  }
 
   // The facts as name=value, in the order recorded; "none" when there are none.
   private static string _facts(IReadOnlyList<IntegrityHealthFact> facts) =>

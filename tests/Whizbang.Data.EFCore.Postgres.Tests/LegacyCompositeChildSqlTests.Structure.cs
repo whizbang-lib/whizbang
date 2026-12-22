@@ -197,7 +197,8 @@ public partial class LegacyCompositeChildSqlTests {
       long? sequence, string body) {
     await _boundaryAsync(conn);
     var id = EraFixtures.LegacyChildId(composite, ordinal, OLDER_RENDERING);
-    return await _storeAsync(conn, id, origin, stream, ordinal + 1, sequence, TENANT, TYPE, body, COMPOSITE_CHILD);
+    return await _storeAsync(conn, id, origin, stream, ordinal + 1, sequence, TENANT, TYPE, body, COMPOSITE_CHILD,
+      metadata: LineageHop(composite));
   }
 
   /// <summary>The origin's copy of a composite's child under the id it derived, in <paramref name="stream"/>.</summary>

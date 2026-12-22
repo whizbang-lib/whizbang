@@ -363,6 +363,18 @@ public sealed class OriginPositionFillOptions {
   public int HeldSubsetMaxPairs { get; set; } = DEFAULT_HELD_SUBSET_MAX_PAIRS;
 
   /// <summary>
+  /// The most events of one (tenant, type) bucket of a sealed epoch the audit asks the origin about when this service holds
+  /// more of the bucket than the origin folded (<c>...:OriginPositionFill:SurplusAskMaxEventsPerBucket</c>, default 5,000,
+  /// #3266). The bucket's positioned events in the epoch are recorded once while its counts hold and asked as a re-ask of
+  /// the fill; an event the origin answers it does not hold is stated as the <c>origin_lost_positioned_events</c> health
+  /// fact, for an operator to exclude. A bucket holding more than this records none, and the audit logs that it did not ask.
+  /// At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public int SurplusAskMaxEventsPerBucket { get; set; } = DEFAULT_SURPLUS_ASK_MAX_EVENTS_PER_BUCKET;
+
+  /// <summary>
   /// The share of unknown answers from which an origin is judged to answer unknown for nearly everything
   /// (<c>...:OriginPositionFill:UnknownHeavyRatio</c>, default 0.9, #3086), over at least <see cref="UnknownHeavyMinAnswers"/>
   /// recent answers. Such an origin is not caught up with (its asks keep to <see cref="MaxBatchesPerCycle"/>), one alert
@@ -419,6 +431,9 @@ public sealed class OriginPositionFillOptions {
 
   /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
   public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;
+
+  /// <summary>The default of <see cref="SurplusAskMaxEventsPerBucket"/>.</summary>
+  public const int DEFAULT_SURPLUS_ASK_MAX_EVENTS_PER_BUCKET = 5_000;
 
   /// <summary>The default of <see cref="HeldSubsetMaxPairs"/>, which is also the database's default when a call names none.</summary>
   public const int DEFAULT_HELD_SUBSET_MAX_PAIRS = 100_000;

@@ -1255,6 +1255,16 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityRecordSurplusAsync_WithoutProviderSupport_RecordsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var outcomes = await coordinator.IntegrityRecordSurplusAsync(Guid.Empty, 0, 10, [new SurplusBucket(null, "Contracts.T", 1, 3)], 5_000);
+
+    await Assert.That(outcomes).IsEmpty()
+      .Because("a store that cannot record a surplus asks the origin about nothing, and nothing is reported (#3266)");
+  }
+
+  [Test]
   public async Task IntegrityPlaceHeldInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
