@@ -36,7 +36,6 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.DataProtection;
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedFormsWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedFormsRegistration.cs</code-under-test>
 [Category("Shard3")]
-[NotInParallel("ProtectedTypes and PerspectiveDocumentModels are process-wide")]
 public class PerspectiveProtectedFormsTests : EFCoreTestBase {
   private const string TABLE = "wh_per_protected_forms_model";
   private const string PERSPECTIVE = "Test.ProtectedFormsPerspective";
