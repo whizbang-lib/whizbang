@@ -5003,6 +5003,29 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call of <c>wh_carried_unplaced_type_digests</c> (migration 1574) on the database clock, as the held-subset
+  /// search it routes to reads it.</remarks>
+  public async Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    if (eventTypes.Count == 0) {
+      return [];
+    }
+    return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT scope_tenant, event_type, digest_lo, digest_hi, event_count FROM " +
+        $"{BuildSchemaQualifiedName(schema, "wh_carried_unplaced_type_digests")}(@p_origin, @p_types, NOW(), @p_settle)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = eventTypes.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
+      return await _readStreamDigestsAsync(cmd, hasUpdatedAt: false, typeLevel: true, cancellationToken).ConfigureAwait(false);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   /// <remarks>One call of <c>wh_verified_placement_place_window</c> (migration 1220), which checks the window, the held
   /// set and the origin's digests in one transaction.</remarks>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldInWindowAsync, whose parameters are the window, the origin's digests, the bound and the settle horizon.")]

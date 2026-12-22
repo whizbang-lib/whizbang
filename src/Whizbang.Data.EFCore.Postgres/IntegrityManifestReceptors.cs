@@ -2034,6 +2034,11 @@ public sealed partial class IntegrityManifestReceptor(
       ? await _unsequencedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false)
       : [];
     _leaveOut(heldByBucket, cutPrefix?.Unplaced, typeLevel: true);
+    // #3265: the events this service cut before it knew their origin positions are carried unplaced, counted by no window
+    // and no longer held in the store; read for the buckets that disagree, so a short one they could complete is searched.
+    var carriedByBucket = windowed
+      ? await _carriedUnplacedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false)
+      : [];
 
     var mismatched = new List<string>();
     var matched = new List<StreamDigest>();
@@ -2065,6 +2070,14 @@ public sealed partial class IntegrityManifestReceptor(
         continue;
       }
       var mine = placement.Held;
+      if (carriedByBucket.TryGetValue(bucket, out var carried) && (placed?.EventCount ?? 0) < origin.EventCount
+          && IntegrityDigestMath.PlaceHeld(origin, placed, _withCarried(sequenceless, carried)).Verdict
+            is HeldWindowVerdict.Matches or HeldWindowVerdict.Undecided) {
+        // #3265: the held and carried events together cover the deficit: the search finds the subset of them the epoch
+        // lacks, carried ones included, and places it by verification; a mismatch if it finds none.
+        heldSubsets.Add((origin, mine));
+        continue;
+      }
       if (windowed && placement.Verdict == HeldWindowVerdict.Undecided && (placed?.EventCount ?? 0) < origin.EventCount) {
         // #3071, #3075: a subset of the held events may be what the window lacks; searched below, and a mismatch if not.
         heldSubsets.Add((origin, mine));
@@ -3319,6 +3332,34 @@ public sealed partial class IntegrityManifestReceptor(
       IdLo = g.Aggregate((long?)0L, (x, p) => x ^ p.IdLo),
       IdHi = g.Aggregate((long?)0L, (x, p) => x ^ p.IdHi),
     });
+
+  /// <summary>
+  /// #3265: the folds, per (tenant, type), of the events this service carries unplaced from the manifest's origin (cut
+  /// before their positions were known), keyed like the local fold, for the types whose placed fold disagrees with the
+  /// origin's. Nothing is read when every bucket agrees.
+  /// </summary>
+  private static async Task<Dictionary<(string? TenantScope, string EventType, Guid StreamId), StreamDigest>> _carriedUnplacedByBucketAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message,
+      Dictionary<(string? TenantScope, string EventType, Guid StreamId), StreamDigest> localByBucket,
+      TimeSpan settle, CancellationToken cancellationToken) {
+    var types = message.Digests
+      .Where(o => !localByBucket.TryGetValue((o.TenantScope, o.EventType, o.StreamId), out var mine)
+        || mine.DigestLo != o.DigestLo || mine.DigestHi != o.DigestHi)
+      .Select(o => o.EventType).Distinct(StringComparer.Ordinal).ToList();
+    if (types.Count == 0) {
+      return [];
+    }
+    var carried = await coordinator.ComputeCarriedUnplacedDigestsAsync(message.OriginServiceId, types, settle, cancellationToken)
+      .ConfigureAwait(false);
+    return carried.ToDictionary(d => (d.TenantScope, d.EventType, d.StreamId));
+  }
+
+  /// <summary>#3265: a bucket's held fold with its carried, unplaced events folded in, as the held-subset search reads them.</summary>
+  private static StreamDigest _withCarried(StreamDigest? held, StreamDigest carried) => carried with {
+    DigestLo = (held?.DigestLo ?? 0) ^ carried.DigestLo,
+    DigestHi = (held?.DigestHi ?? 0) ^ carried.DigestHi,
+    EventCount = (held?.EventCount ?? 0) + carried.EventCount,
+  };
 
   /// <summary>
   /// #2102: the folds of the events this service holds from the manifest's origin without the origin's commit

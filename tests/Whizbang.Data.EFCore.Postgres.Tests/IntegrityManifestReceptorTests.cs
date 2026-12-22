@@ -3869,6 +3869,16 @@ public partial class IntegrityManifestReceptorTests {
         eventTypes.Contains(d.EventType) && (streamIds is null ? d.StreamId == Guid.Empty : streamIds.Contains(d.StreamId)))]);
     }
 
+    /// <summary>#3265: the folds of events carried, unplaced, from the origin, and the types each read asked.</summary>
+    public IReadOnlyList<StreamDigest> CarriedDigests { get; set; } = [];
+    public List<IReadOnlyList<string>> CarriedAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+        Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      CarriedAsks.Add(eventTypes);
+      return Task.FromResult<IReadOnlyList<StreamDigest>>([.. CarriedDigests.Where(d => eventTypes.Contains(d.EventType))]);
+    }
+
     public Task<IReadOnlyList<StreamDigest>> GetStreamDigestsAsync(
       Guid? originServiceId, IReadOnlyList<string>? eventTypes, CancellationToken cancellationToken = default) =>
       Task.FromResult(originServiceId is null ? OwnTableDigests : ReceivedTableDigests);

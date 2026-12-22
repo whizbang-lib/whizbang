@@ -4292,6 +4292,27 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamDigest>>([]);
 
   /// <summary>
+  /// #3265: the digests of the events this store received from <paramref name="originServiceId"/> without the origin's
+  /// position and then cut before the position was known: carried, unplaced, their removal parked outside every epoch. No
+  /// window counts them, and the store no longer holds them, so a windowed comparison asks whether they could be what a
+  /// short bucket lacks, and sends that bucket to the held-subset search, which places them by verification. One row per
+  /// (tenant, type) with <see cref="StreamDigest.StreamId"/> = <see cref="Guid.Empty"/>; only events received before the
+  /// settle window count, as in every digest fold. The default returns nothing: a store that cannot tell carries no such
+  /// events as far as a comparison knows, and compares as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="eventTypes">The event types to fold.</param>
+  /// <param name="settleWindow">Only events received before this window count, matching the windowed folds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The folds; empty when there are none, or the store cannot tell.</returns>
+  /// <docs>resilience/stream-integrity#a-carried-event-the-origin-cannot-position-is-placed-by-its-digest</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Carried.cs:CarriedUnplacedTypeDigests_FoldEachTenantAndTypesSettledUnplacedCarriedEvents_AndNothingElseAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeCarriedUnplacedDigestsAsync_WithoutProviderSupport_ReturnsNothingAsync</tests>
+  Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamDigest>>([]);
+
+  /// <summary>
   /// #3014: places, by verification, the events this store holds from <paramref name="originServiceId"/> without the
   /// origin's commit sequence in the one epoch the window <c>[sinceSequence, untilSequence)</c> is, when that window's fold
   /// here with them placed equals the origin's digest of each bucket in <paramref name="originBuckets"/> exactly. Only
