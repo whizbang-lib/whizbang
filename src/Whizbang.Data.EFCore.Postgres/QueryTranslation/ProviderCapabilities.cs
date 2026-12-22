@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
 using Whizbang.Core;
+using Whizbang.Data.EFCore.Postgres.EntityFrameworkCoreLines;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
@@ -37,16 +38,17 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/ProviderCapabilitiesTests.cs</tests>
 public static class ProviderCapabilities {
   /// <summary>The lowest Entity Framework Core version the containment rewrite was verified against.</summary>
-  public static Version ValidatedEfCoreMinimum { get; } = new(10, 0, 0);
+  /// <remarks>Each supported Entity Framework Core line has its own range (#3167): this is the running line's.</remarks>
+  public static Version ValidatedEfCoreMinimum => EntityFrameworkCoreLine.Current.ValidatedEfCoreMinimum;
 
   /// <summary>The first Entity Framework Core version the rewrite has NOT been verified against.</summary>
-  public static Version ValidatedEfCoreExclusiveMaximum { get; } = new(11, 0, 0);
+  public static Version ValidatedEfCoreExclusiveMaximum => EntityFrameworkCoreLine.Current.ValidatedEfCoreExclusiveMaximum;
 
   /// <summary>The lowest Npgsql provider version the containment rewrite was verified against.</summary>
-  public static Version ValidatedNpgsqlMinimum { get; } = new(10, 0, 0);
+  public static Version ValidatedNpgsqlMinimum => EntityFrameworkCoreLine.Current.ValidatedNpgsqlMinimum;
 
   /// <summary>The first Npgsql provider version the rewrite has NOT been verified against.</summary>
-  public static Version ValidatedNpgsqlExclusiveMaximum { get; } = new(11, 0, 0);
+  public static Version ValidatedNpgsqlExclusiveMaximum => EntityFrameworkCoreLine.Current.ValidatedNpgsqlExclusiveMaximum;
 
   /// <summary>A human-readable form of the verified Entity Framework Core range.</summary>
   public static string ValidatedEfCoreRange =>

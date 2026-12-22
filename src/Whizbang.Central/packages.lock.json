@@ -164,9 +164,9 @@
       },
       "Npgsql": {
         "type": "Direct",
-        "requested": "[10.0.1, )",
-        "resolved": "10.0.1",
-        "contentHash": "XyUcxEfqlFomhNTG/ZdGlec+uSOQArKz0Mzz8jYKP/Jj9GM2YabU5CVZtp0yiC4f9hRp+tRZTnHMatJeJ3rwgw=="
+        "requested": "[11.0.0, )",
+        "resolved": "11.0.0",
+        "contentHash": "ozQ8GJcEAiW6XSKz2RUpdJDvM4l380BdHx/MRB7QJHL2cTH/0js7f/cisCaYMrZvVUj4/HIW80UjXxI+ikQQzQ=="
       },
       "Roslynator.Analyzers": {
         "type": "Direct",
@@ -253,7 +253,7 @@
       "SoftwareExtravaganza.Whizbang.Data.Postgres": {
         "type": "Project",
         "dependencies": {
-          "Npgsql": "[10.0.1, )",
+          "Npgsql": "[11.0.0, )",
           "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )",
           "SoftwareExtravaganza.Whizbang.Data.Schema": "[0.100.0-local.111, )"
         }

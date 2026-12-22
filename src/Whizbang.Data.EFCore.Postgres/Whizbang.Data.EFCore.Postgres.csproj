@@ -13,9 +13,10 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <!-- #3139: referenced directly so every consumer resolves the pinned patch (Directory.Packages.props), not the
-         provider's floor (10.0.0). Both patches store a renamed nested complex property under its declared JSON name,
+         provider's floor. Both EF Core 10 patches store a renamed nested complex property under its declared JSON name,
          but 10.0.0 read it back and built containment queries under its C# name, so what a query named depended on
-         the consumer's resolved patch. -->
+         the consumer's resolved patch. The pin is per framework (#3167): net10.0 pins the EF Core 10 patch, net11.0 the
+         EF Core 11 one, and the renamed-member key tests run on both (Whizbang.Data.EFCore.Postgres.Tests). -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Pgvector.EntityFrameworkCore" />

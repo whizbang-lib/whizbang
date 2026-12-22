@@ -63,6 +63,10 @@
     <!-- HotChocolate.AspNetCore adds global usings (HotChocolate, GreenDonut) to a project that references it directly,
          which make System.IO.Path and KeyNotFoundException ambiguous here. -->
     <HotChocolateImplicitUsings>disable</HotChocolateImplicitUsings>
+    <!-- #3167: every release framework on every branch, not the development framework alone. net10.0 resolves EF Core 10
+         and net11.0 EF Core 11 (Directory.Packages.props), so the suite runs once per EF Core line; CI gives each
+         framework its own leg (release-test-frameworks, ci.yml). Its fixture projects target the same. -->
+    <TargetFrameworks>$(WhizbangReleaseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
