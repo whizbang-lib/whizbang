@@ -56,7 +56,9 @@ public sealed class EFCorePerspectiveQuerySource<TModel, TContext>(
     // #2918: the rows this read materializes open their sealed members with the service's keys.
     ProtectedDocumentMembers.UseKeysOf(context);
     // The protected-member guard, against the service's default storage now that its keys are named (#2918).
-    query = PerspectiveProtectedQuery.Guard(typeof(TModel), query, EFCorePerspectiveQuerySourceParts.DefaultStorage(ProtectedDocuments.Current));
+    // #3186: a member whose rows are not settled in the form the service writes is guarded as sealed.
+    query = PerspectiveProtectedQuery.Guard(typeof(TModel), query, EFCorePerspectiveQuerySourceParts.DefaultStorage(ProtectedDocuments.Current),
+      conversions: ProtectedDocuments.Current?.Conversions);
     var connection = (NpgsqlConnection)context.Database.GetDbConnection();
     var opened = connection.State != ConnectionState.Open;
     if (opened) {

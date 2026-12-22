@@ -49,7 +49,8 @@ public sealed class ProtectedQueryCompiler(
     // takes a lens's query in its resolver and runs it in the middleware around it, whose flow the resolver's never reaches.
     ProtectedDocumentMembers.UseKeysOf(_context.Context);
     return base.ExtractParameters(
-      ProtectedQueryRewriter.Rewrite(query, ProtectedDocuments.Current?.DefaultProjectionStorage ?? ProtectedStorage.Ciphertext),
+      ProtectedQueryRewriter.Rewrite(query, ProtectedDocuments.Current?.DefaultProjectionStorage ?? ProtectedStorage.Ciphertext,
+        ProtectedDocuments.Current?.Conversions),
       parameters, logger, compiledQuery, generateContextAccessors);
   }
 }

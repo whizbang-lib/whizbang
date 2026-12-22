@@ -92,6 +92,29 @@ public class ProtectedQueryRewriterTests {
   }
 
   [Test]
+  public async Task AMemberConvertingToPlaintext_IsOpenedOnTheClient_AndRefusedForFilterAndSort_UntilItsRowsAreRewrittenAsync() {
+    // #3186: Nickname is stored as plaintext now, but its rows may still hold the envelope an earlier storage wrote.
+    var conversions = new ProtectedStorageConversions();
+    conversions.Replace([(typeof(ProtectedAccountModel), nameof(ProtectedAccountModel.Nickname))]);
+    var projected = _rows.Select(r => r.Data.Nickname);
+
+    var opened = _text(ProtectedQueryRewriter.Rewrite(projected.Expression, ProtectedStorage.Ciphertext, conversions));
+
+    await Assert.That(opened).Contains("Convert(Opened(Convert(r.Data, Object)), ProtectedAccountModel).Nickname");
+    await Assert.That(() => ProtectedQueryRewriter.Rewrite(
+        _rows.Where(r => r.Data.Nickname == "Ada").Expression, ProtectedStorage.Ciphertext, conversions))
+      .Throws<ProtectedDataException>();
+    await Assert.That(() => ProtectedQueryRewriter.Rewrite(
+        _rows.OrderBy(r => r.Data.Nickname).Expression, ProtectedStorage.Ciphertext, conversions))
+      .Throws<ProtectedDataException>();
+
+    conversions.Replace([]);
+
+    await Assert.That(_text(ProtectedQueryRewriter.Rewrite(projected.Expression, ProtectedStorage.Ciphertext, conversions)))
+      .IsEqualTo(_text(projected.Expression)).Because("once its rows are rewritten the database projects it as stored");
+  }
+
+  [Test]
   public async Task AProjectionRewrittenOnce_IsLeftAsItIs_WhenRewrittenAgainAsync() {
     var once = ProtectedQueryRewriter.Rewrite(_rows.Select(r => r.Data.Email).Expression, ProtectedStorage.Ciphertext);
 
