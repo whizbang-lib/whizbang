@@ -200,9 +200,10 @@ public partial class LegacyCompositeChildSqlTests : EFCoreTestBase {
     var reads = nodes.Where(n => n.Relation == "wh_event_store").ToList();
     Console.WriteLine($"#3184 identify: wh_event_store rows read {reads.Sum(n => n.RowsRead)} over {HELD} held rows");
     await Assert.That(reads.Any(n => n.Type == "Seq Scan")).IsFalse().Because("every read goes through an index");
-    await Assert.That(reads.Sum(n => n.RowsRead)).IsLessThanOrEqualTo((BOUND + 1) * 4)
+    await Assert.That(reads.Sum(n => n.RowsRead)).IsLessThanOrEqualTo((BOUND + 1) * 8)
       .Because($"the held read takes its {BOUND} rows (and one to know it stopped) by the held index, and each held child "
-               + "probes its own row and its stream, never the store's whole history");
+               + "probes its own row and its stream (measured at four rows) and (#3267) its composite prefix for another "
+               + "event (at most two rows), never the store's whole history");
   }
 
   // ── the selection the cleanup queues ──

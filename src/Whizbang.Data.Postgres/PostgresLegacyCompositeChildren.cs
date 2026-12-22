@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Frozen;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -78,10 +79,18 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
     command.Parameters.AddWithValue(_fill.UnknownAnswersBeforeResolution);
     command.Parameters.AddWithValue(_fill.UnknownRecheckBackoffFactor);
     List<LegacyCompositeChildCount> counts = [];
+    // #3267: each origin is read to its own bound, and every row says whether its origin's read stopped there.
     var truncated = false;
+    var truncatedOrigins = new SortedSet<Guid>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      truncated |= reader.GetBoolean(6);
+      // An earlier definition's row that says only that a read stopped names no origin.
+      if (reader.GetBoolean(6)) {
+        truncated = true;
+        if (!reader.IsDBNull(0)) {
+          _ = truncatedOrigins.Add(reader.GetGuid(0));
+        }
+      }
       // A row with no state only says a read stopped at its bound; a state a newer release names is left out (#3184).
       if (reader.IsDBNull(3) || !TryParseState(reader.GetString(3), out var state)) {
         continue;
@@ -91,7 +100,7 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
         NextAskAt = reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
       });
     }
-    return new LegacyCompositeChildReport { Counts = counts, Truncated = truncated };
+    return new LegacyCompositeChildReport { Counts = counts, Truncated = truncated, TruncatedOrigins = [.. truncatedOrigins] };
   }
 
   /// <inheritdoc />
@@ -125,17 +134,20 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
   /// <param name="name">The state as the SQL names it.</param>
   /// <param name="state">The state.</param>
   /// <returns>Whether the name is a state this release knows.</returns>
-  internal static bool TryParseState(string name, out LegacyCompositeChildState state) {
-    (var known, state) = name switch {
-      "placed" => (true, LegacyCompositeChildState.Placed),
-      "excluded" => (true, LegacyCompositeChildState.Excluded),
-      "eligible_duplicate" => (true, LegacyCompositeChildState.EligibleDuplicate),
-      "waiting" => (true, LegacyCompositeChildState.Waiting),
-      "awaiting_operator" => (true, LegacyCompositeChildState.AwaitingOperator),
-      _ => (false, default),
-    };
-    return known;
-  }
+  internal static bool TryParseState(string name, out LegacyCompositeChildState state) => _states.TryGetValue(name, out state);
+
+  // The states the SQL names. A table, not a string switch: a switch of many string cases compiles to length and character
+  // dispatch whose fall-through outcomes no name can take, so the one decision left is whether the name is known.
+  private static readonly FrozenDictionary<string, LegacyCompositeChildState> _states =
+    new Dictionary<string, LegacyCompositeChildState>(StringComparer.Ordinal) {
+      ["placed"] = LegacyCompositeChildState.Placed,
+      ["excluded"] = LegacyCompositeChildState.Excluded,
+      ["eligible_duplicate"] = LegacyCompositeChildState.EligibleDuplicate,
+      ["waiting"] = LegacyCompositeChildState.Waiting,
+      ["awaiting_operator"] = LegacyCompositeChildState.AwaitingOperator,
+      // #3267: held under an older id with no composite's structure, and answered unknown by the origin.
+      ["unknown_to_origin"] = LegacyCompositeChildState.UnknownToOrigin,
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
     Message = "Legacy duplicate cleanup queued as integrity exclusion request {RequestId} (origin {OriginServiceId}), asked by " +

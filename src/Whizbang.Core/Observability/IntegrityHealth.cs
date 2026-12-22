@@ -63,9 +63,10 @@ public static class IntegrityHealthFacts {
   public const string LEGACY_CHILD_AWAITING_OPERATOR = "legacy_child_awaiting_operator";
 
   /// <summary>
-  /// Service-wide, 1 when the last identification of the legacy composite children (#3244) stopped at its bound
-  /// (<see cref="Whizbang.Core.Messaging.LegacyCompositeChildOptions.MaxRowsRead"/>), so its counts are floors and the
-  /// origins it did not reach keep their earlier counts; 0 after a complete read. Raise the bound until it reads 0.
+  /// Per origin (#3267; service-wide before it), 1 when the last identification of the legacy composite children (#3244)
+  /// read that origin to its bound (<see cref="Whizbang.Core.Messaging.LegacyCompositeChildOptions.MaxRowsRead"/>, a bound
+  /// of each origin's own), so that origin's counts are floors; 0 after a complete read of it. Raise the bound until it
+  /// reads 0.
   /// </summary>
   public const string LEGACY_CHILD_REPORT_TRUNCATED = "legacy_child_report_truncated";
 

@@ -165,7 +165,8 @@ public partial class LegacyCompositeChildrenApiTests {
       .Because("every origin is read to its own bound, so one with nothing left holds none: zero, not an earlier count");
     await Assert.That(await _factAsync(conn, origin, TRUNCATED_FACT)).IsEqualTo(1L)
       .Because("the origin whose read stopped at its bound says so for itself");
-    await Assert.That(await _factAsync(conn, emptied, TRUNCATED_FACT)).IsEqualTo(0L);
+    await Assert.That(await _factAsync(conn, emptied, TRUNCATED_FACT) ?? 0L).IsEqualTo(0L)
+      .Because("an origin holding nothing is read completely: no truncation is stated for it");
   }
 
   /// <summary>

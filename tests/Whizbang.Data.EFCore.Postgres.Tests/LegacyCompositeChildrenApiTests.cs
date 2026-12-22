@@ -94,6 +94,31 @@ public partial class LegacyCompositeChildrenApiTests : EFCoreTestBase {
 
     await Assert.That(report.Counts).IsEmpty();
     await Assert.That(report.Truncated).IsTrue().Because("an empty answer from a read that stopped at its bound is not complete");
+    await Assert.That(report.TruncatedOrigins).IsEquivalentTo([origin]).Because("#3267: the origin whose own read stopped is named");
+  }
+
+  /// <summary>
+  /// #3267: the row an earlier definition writes to say only that a read stopped names no origin; the report still says it
+  /// stopped, and names no origin for it.
+  /// </summary>
+  [Test]
+  public async Task Identify_AnEarlierDefinitionsTruncatedRowWithNoOrigin_StillSaysTheReadStoppedAsync() {
+    await using var conn = await _openAsync();
+    await _executeAsync(conn, """
+      SELECT drop_all_overloads('wh_legacy_composite_children');
+      CREATE OR REPLACE FUNCTION wh_legacy_composite_children(p_origin UUID DEFAULT NULL, p_max_rows INTEGER DEFAULT 10000,
+                                                              p_sample INTEGER DEFAULT 5, p_unknown_recheck INTERVAL DEFAULT NULL,
+                                                              p_unknown_bound INTEGER DEFAULT NULL,
+                                                              p_backoff_factor DOUBLE PRECISION DEFAULT NULL)
+      RETURNS TABLE(origin_service_id UUID, tenant_scope TEXT, event_type TEXT, state TEXT, event_count BIGINT,
+                    sample_event_ids UUID[], truncated BOOLEAN, next_ask_at TIMESTAMPTZ) AS $$
+        VALUES (NULL::uuid, NULL::text, NULL::text, NULL::text, 0::bigint, ARRAY[]::uuid[], true, NULL::timestamptz)
+      $$ LANGUAGE sql;
+      """);
+
+    var report = await _children(new StreamIntegrityOptions()).IdentifyAsync();
+
+    await Assert.That((report.Truncated, report.TruncatedOrigins.Count, report.Counts.Count)).IsEqualTo((true, 0, 0));
   }
 
   [Test]
