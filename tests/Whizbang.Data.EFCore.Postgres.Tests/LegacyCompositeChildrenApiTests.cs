@@ -149,6 +149,29 @@ public partial class LegacyCompositeChildrenApiTests : EFCoreTestBase {
     await Assert.That(state).IsEqualTo(LegacyCompositeChildState.AwaitingOperator);
   }
 
+  /// <summary>
+  /// #3267: an event held under an id older than the boundary with no composite structure (nothing else under its prefix, a
+  /// first hop naming no composite) is no legacy child; once its origin answered it unknown it is reported in a state of its
+  /// own, never as a child awaiting an operator.
+  /// </summary>
+  [Test]
+  public async Task Identify_MapsAnEventTheOriginAnsweredUnknownThatIsNoChild_ToItsOwnStateAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    await _boundaryAsync(conn);
+    var lone = await _storeAsync(conn, Guid.CreateVersion7(_legacyAt.AddMinutes(1)), origin, TrackedGuid.New().Value, null);
+    await _executeAsync(conn, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers, escalated_at) VALUES ($1, $2, $3, 3, $3)
+      """, lone, origin, _now);
+
+    var report = await _children(new StreamIntegrityOptions()).IdentifyAsync(origin);
+    var parsed = PostgresLegacyCompositeChildren.TryParseState("unknown_to_origin", out var state);
+
+    await Assert.That(report.Counts.Select(c => $"{c.State}|{c.Count}|{c.SampleEventIds.Single()}").ToList())
+      .IsEquivalentTo([$"UnknownToOrigin|1|{lone}"]).Because("held, answered unknown, and no composite's child");
+    await Assert.That((parsed, state.ToString())).IsEqualTo((true, "UnknownToOrigin"));
+  }
+
   [Test]
   public async Task Identify_ReachesItsFunctionThroughTheSearchPath_WhenNoSchemaIsNamedAsync() {
     await using var conn = await _openAsync();
@@ -370,7 +393,7 @@ public partial class LegacyCompositeChildrenApiTests : EFCoreTestBase {
     var composite = Guid.CreateVersion7(_legacyAt.AddSeconds(ordinal));
     var id = EraFixtures.LegacyChildId(composite, ordinal, OLDER_RENDERING);
     var stream = TrackedGuid.New().Value;
-    _ = await _storeAsync(conn, id, origin, stream, null);
+    _ = await _storeAsync(conn, id, origin, stream, null, metadata: LegacyCompositeChildSqlTests.LineageHop(composite));
     return (id, stream);
   }
 
@@ -388,14 +411,15 @@ public partial class LegacyCompositeChildrenApiTests : EFCoreTestBase {
 
   // Every row is a composite child, stamped EventFlags.NoRebroadcast as composite fan-out stamps each child (#3244).
   private static async Task<Guid> _storeAsync(NpgsqlConnection conn, Guid id, Guid origin, Guid stream, long? originSequence,
-      int version = 1) {
+      int version = 1, string metadata = "{}") {
     await _executeAsync(conn, """
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope,
                                   commit_sequence, created_at, origin_service_id, origin_commit_sequence, flags)
       VALUES ($1, $2, $2, 'TestAggregate', $3, $4, $5::jsonb, nextval('wh_commit_seq'), $6, $7, $8, 4)
       """, id, stream, version, TYPE, $$"""{"t": "{{TENANT}}"}""", _legacyAt, origin,
       new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)originSequence ?? DBNull.Value });
-    await _executeAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, $2::jsonb, '{}'::jsonb)", id, BODY);
+    await _executeAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, $2::jsonb, $3::jsonb)", id, BODY,
+      metadata);
     return id;
   }
 
