@@ -61,7 +61,7 @@ public partial class IntegrityManifestReceptorTests {
     var (coordinator, _, _, receptor) = _heldFixture();
     coordinator.Seal = 100;
     coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)], ComputedThrough = 300 };
-    coordinator.CarriedDigests = [_typeDigest("Contracts.TypeX", 0x6, 0x6, 1), _typeDigest("Contracts.TypeY", 0x6, 0x6, 1)];
+    coordinator.CarriedDigests = [_typeDigest("Contracts.TypeX", 0x2, 0x2, 1), _typeDigest("Contracts.TypeY", 0x6, 0x6, 1)];
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 

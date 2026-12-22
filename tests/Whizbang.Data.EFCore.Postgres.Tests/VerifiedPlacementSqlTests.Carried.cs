@@ -30,6 +30,12 @@ public partial class VerifiedPlacementSqlTests {
     foreach (var id in carried) {
       var stream = await _textAsync(conn, $"SELECT stream_id::text FROM wh_event_store WHERE event_id = '{id}'");
       _ = await _textAsync(conn, $"SELECT archive_status FROM wh_archive_stream('{stream}'::uuid, NULL, 'test://archive')");
+      // The walk asks for a carried event as for a held one; the origin, which purged it without its position, answers
+      // unknown to the bound again.
+      await _execAsync(conn, $"""
+        INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers) VALUES ('{id}', '{origin}', NOW(), {BOUND})
+        ON CONFLICT (event_id) DO UPDATE SET answers = EXCLUDED.answers
+        """);
     }
     var recorded = await _scalarAsync(conn,
       $"SELECT count(*) FROM wh_unplaced_carried_events WHERE origin_service_id = '{origin}' AND placed_position IS NULL");
@@ -46,12 +52,12 @@ public partial class VerifiedPlacementSqlTests {
   private static Task<long> _carriedPlacedInEpochTwoAsync(NpgsqlConnection conn, params Guid[] ids) => _scalarAsync(conn, $"""
     SELECT count(*) FROM wh_unplaced_carried_events
     WHERE placed_verified AND placed_position = 20 AND placed_at IS NOT NULL
-      AND event_id = ANY(ARRAY[{string.Join(",", ids.Select(i => $"'{i}'::uuid"))}])
+      AND event_id = ANY(ARRAY[{string.Join(",", ids.Select(i => $"'{i}'::uuid"))}]::uuid[])
     """);
 
   private static Task<long> _carriedUnplacedOfAsync(NpgsqlConnection conn, params Guid[] ids) => _scalarAsync(conn, $"""
     SELECT count(*) FROM wh_unplaced_carried_events
-    WHERE placed_position IS NULL AND NOT placed_verified AND event_id = ANY(ARRAY[{string.Join(",", ids.Select(i => $"'{i}'::uuid"))}])
+    WHERE placed_position IS NULL AND NOT placed_verified AND event_id = ANY(ARRAY[{string.Join(",", ids.Select(i => $"'{i}'::uuid"))}]::uuid[])
     """);
 
   /// <summary>The origin's removed rows, epoch by epoch: count and both lanes, with the positions each says it covers.</summary>
@@ -253,5 +259,45 @@ public partial class VerifiedPlacementSqlTests {
     await Assert.That(settled.Single().EventCount).IsEqualTo(1).Because("one received inside the settle window waits, as a held one does");
     await Assert.That(await coordinator.ComputeCarriedUnplacedDigestsAsync(origin, [], TimeSpan.Zero)).IsEmpty()
       .Because("no type asked, nothing read");
+  }
+
+  /// <summary>
+  /// #3265: an origin can carry many unplaced events of other types; the search reads a bucket's carried candidates, and the
+  /// audit the carried fold of the types it asks, through idx_unplaced_carried_events_bucket, never by scanning the origin's
+  /// carried events. Read from the table's own scan counters around both calls.
+  /// </summary>
+  [Test]
+  public async Task TheCarriedReads_ReadTheBucketsCarriedRowsThroughTheirIndex_NotEveryCarriedEventOfTheOriginAsync() {
+    await using var conn = await _openAsync();
+    var (origin, _, carried) = await _carriedLaneAsync(conn, 3, 0, 1, 2);
+    const int OTHERS = 5_000;
+    await _execAsync(conn, $"""
+      INSERT INTO wh_unplaced_carried_events (event_id, digest_id, origin_service_id, scope_tenant, event_type, stream_id, created_at, carried_at)
+      SELECT x.id, x.id, '{origin}', '{TENANT}', 'Other.Type' || (x.g % 7), gen_random_uuid(), TIMESTAMPTZ '2026-10-01 00:00:00+00', NOW()
+      FROM (SELECT g, gen_random_uuid() AS id FROM generate_series(1, {OTHERS}) g) x;
+      ANALYZE wh_unplaced_carried_events;
+      """);
+    var answer = await _originEpochWithAsync(conn, origin, carried[1]);
+    var before = await _carriedScansAsync(conn);
+
+    var result = await _placeSubsetBoundedAsync(conn, origin, answer, maxPairs: 100_000);
+    _ = await _textAsync(conn, $"SELECT count(*) FROM wh_carried_unplaced_type_digests('{origin}', ARRAY['{TYPE}'], NOW(), 0)");
+    var after = await _carriedScansAsync(conn);
+
+    await Assert.That(result).IsEqualTo(("placed", 1, 3, (int?)1));
+    await Assert.That(after.SeqScans - before.SeqScans).IsEqualTo(0L)
+      .Because($"neither read scans the origin's {OTHERS + 3} carried events");
+    await Assert.That(after.IndexRows - before.IndexRows).IsLessThanOrEqualTo(12L)
+      .Because("each read reads the bucket's three carried events through the bucket index, and the placement its three rows by key");
+  }
+
+  /// <summary>The scans of wh_unplaced_carried_events so far, flushed from this session first.</summary>
+  private static async Task<(long SeqScans, long IndexRows)> _carriedScansAsync(NpgsqlConnection conn) {
+    await _execAsync(conn, "SELECT pg_stat_force_next_flush()");
+    await _execAsync(conn, "SELECT 1");
+    await _execAsync(conn, "SELECT pg_stat_clear_snapshot()");
+    var seq = await _scalarAsync(conn, "SELECT COALESCE(seq_scan, 0) FROM pg_stat_user_tables WHERE relname = 'wh_unplaced_carried_events' AND schemaname = current_schema()");
+    var idx = await _scalarAsync(conn, "SELECT COALESCE(idx_tup_fetch, 0) FROM pg_stat_user_tables WHERE relname = 'wh_unplaced_carried_events' AND schemaname = current_schema()");
+    return (seq, idx);
   }
 }
