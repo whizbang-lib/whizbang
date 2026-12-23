@@ -449,10 +449,11 @@ public partial class PerspectiveRebuilderBlueGreenTests {
         FakeSwapper? swapper, BlueGreenRebuildOptions? options = null, FakeCollectives? collectives = null, bool withInfo = true,
         IDutyElector? elector = null, TimeProvider? time = null,
         Microsoft.Extensions.Logging.ILogger<PerspectiveRebuilder>? logger = null, IPerspectiveCheckpointCompleter? completer = null,
-        IPerspectiveRebuildRequestHandler? requests = null) {
+        IPerspectiveRebuildRequestHandler? requests = null, IMessageTypeCatalog? catalog = null,
+        string registeredEventType = EVENT_TYPE) {
       Runner = new RecordingRunner();
       var services = new ServiceCollection();
-      services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(Runner, withInfo));
+      services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(Runner, withInfo, registeredEventType));
       services.AddSingleton<IEventStoreQuery>(new ListEventStoreQuery(_records));
       if (swapper is not null) {
         services.AddSingleton<IPerspectiveTableSwapper>(swapper);
@@ -474,6 +475,9 @@ public partial class PerspectiveRebuilderBlueGreenTests {
       }
       if (requests is not null) {
         services.AddSingleton(requests);
+      }
+      if (catalog is not null) {
+        services.AddSingleton(catalog);
       }
       var provider = services.BuildServiceProvider();
       Rebuilder = new PerspectiveRebuilder(provider.GetRequiredService<IServiceScopeFactory>(),
@@ -578,10 +582,10 @@ public partial class PerspectiveRebuilderBlueGreenTests {
     public override string? SqlState => sqlState;
   }
 
-  private sealed class Registry(IPerspectiveRunner runner, bool withInfo) : IPerspectiveRunnerRegistry {
+  private sealed class Registry(IPerspectiveRunner runner, bool withInfo, string eventType) : IPerspectiveRunnerRegistry {
     public IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) => runner;
     public IReadOnlyList<PerspectiveRegistrationInfo> GetRegisteredPerspectives() =>
-      withInfo ? [new PerspectiveRegistrationInfo(PERSPECTIVE, "Test.TestPerspective", MODEL, [EVENT_TYPE])] : [];
+      withInfo ? [new PerspectiveRegistrationInfo(PERSPECTIVE, "Test.TestPerspective", MODEL, [eventType])] : [];
     public IReadOnlyList<Type> GetEventTypes() => [];
     public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors { get; } = new HashSet<LifecycleStage>();
   }
