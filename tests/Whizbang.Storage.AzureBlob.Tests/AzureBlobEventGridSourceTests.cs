@@ -183,6 +183,21 @@ public class AzureBlobEventGridSourceTests {
   }
 
   [Test]
+  public async Task AStorageEventThatIsNoWatchedKind_IsPassedOver_AndCompletedAsync() {
+    const string tier = "{\"topic\":\"/providers/Microsoft.Storage/storageAccounts/acct1\",\"eventType\":\"Microsoft.Storage.BlobTierChanged\","
+      + "\"eventTime\":\"2026-12-20T09:00:00Z\",\"subject\":\"/blobServices/default/containers/c/blobs/x\",\"id\":\"t1\",\"data\":{}}";
+    var queue = new RecordedQueueReceiver(QUEUE, AzureChangeFixtures.Delivery(BinaryData.FromString(tier), "tier"));
+    var source = _source(queue);
+
+    var batch = await source.ReadAsync(null, 10, default);
+    await source.AcknowledgeAsync(batch, default);
+
+    await Assert.That(batch.Changes.Count).IsEqualTo(0);
+    await Assert.That(queue.DeadLettered.Count).IsEqualTo(0).Because("it is a storage event, only not one this source reports");
+    await Assert.That(queue.Completed.Select(m => m.MessageId)).IsEquivalentTo(["tier"]).Because("otherwise it would be delivered again forever");
+  }
+
+  [Test]
   public async Task AcknowledgingABatchWithNothingHeld_DoesNothingAsync() {
     var queue = RecordedQueue();
     var source = _source(queue);

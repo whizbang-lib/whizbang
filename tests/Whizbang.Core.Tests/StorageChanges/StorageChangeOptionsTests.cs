@@ -80,6 +80,16 @@ public class StorageChangeOptionsTests {
   }
 
   [Test]
+  public async Task Bind_ReadsWritesSpecific_OverWhatCodeSetAsync() {
+    var options = new StorageChangeOptions();
+    options.Watches["w"] = new StorageChangeWatch { Writes = StorageWriteEvents.Written };
+
+    options.Bind(_config(("Whizbang:StorageChanges:Watches:w:Writes", "specific")));
+
+    await Assert.That(options.Watches["w"].Writes).IsEqualTo(StorageWriteEvents.Specific);
+  }
+
+  [Test]
   [Arguments("Whizbang:StorageChanges:BatchSize", "0", "not a positive count")]
   [Arguments("Whizbang:StorageChanges:BatchSize", "many", "not a positive count")]
   [Arguments("Whizbang:StorageChanges:PollInterval", "-00:00:01", "not a positive time span")]
