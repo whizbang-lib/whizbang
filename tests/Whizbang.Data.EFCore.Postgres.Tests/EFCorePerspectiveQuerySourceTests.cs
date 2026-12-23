@@ -37,6 +37,15 @@ public class EFCorePerspectiveQuerySourceTests {
   }
 
   [Test]
+  public async Task TheUnsettledMembers_AreTheServicesConversions_ElseNoneAsync() {
+    // #3186: the guard learns which members are still converting from the service; a read outside one guards none extra.
+    var leases = new ProtectedPayloadLeases(null, new AesGcmFieldCipher());
+
+    await Assert.That(EFCorePerspectiveQuerySourceParts.Conversions(null)).IsNull();
+    await Assert.That(EFCorePerspectiveQuerySourceParts.Conversions(leases)).IsSameReferenceAs(leases.Conversions);
+  }
+
+  [Test]
   public async Task ATimeToLive_IsAppliedOnlyWhenTheModelHasOneAsync() {
     await Assert.That(EFCorePerspectiveQuerySourceParts.ExpiresAfter(-1)).IsNull();
     await Assert.That(EFCorePerspectiveQuerySourceParts.ExpiresAfter(0)).IsEqualTo(0);
