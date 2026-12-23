@@ -39,7 +39,7 @@ public class SagaRecoveryReceptorDiscoveryTests {
   /// Minimal container holding what the generated receptors need to be constructed: the saga
   /// <c>Service</c> they take as a dependency, plus that service's own dependencies.
   /// </summary>
-  private static ServiceProvider _buildProvider() {
+  internal static ServiceProvider BuildProvider() {
     var services = new ServiceCollection();
     services.AddLogging();
     services.AddSingleton<ISagaEventEmitter, NoOpSagaEventEmitter>();
@@ -53,7 +53,7 @@ public class SagaRecoveryReceptorDiscoveryTests {
 
   [Test]
   public async Task ItemCompletedRecoveryHandler_IsRoutedForItsSagaEventAsync() {
-    await using var provider = _buildProvider();
+    await using var provider = BuildProvider();
     var registry = provider.GetRequiredService<IReceptorRegistry>();
 
     var receptors = registry.GetReceptorsFor(
@@ -66,7 +66,7 @@ public class SagaRecoveryReceptorDiscoveryTests {
 
   [Test]
   public async Task ItemFailedRecoveryHandler_IsRoutedForItsSagaEventAsync() {
-    await using var provider = _buildProvider();
+    await using var provider = BuildProvider();
     var registry = provider.GetRequiredService<IReceptorRegistry>();
 
     var receptors = registry.GetReceptorsFor(
@@ -79,7 +79,7 @@ public class SagaRecoveryReceptorDiscoveryTests {
 
   [Test]
   public async Task WatchdogTickHandler_IsRoutedForTheFrameworkTickEventAsync() {
-    await using var provider = _buildProvider();
+    await using var provider = BuildProvider();
     var registry = provider.GetRequiredService<IReceptorRegistry>();
 
     // The watchdog handler is received at the pre-inbox stage, and only there (#942).
@@ -93,7 +93,7 @@ public class SagaRecoveryReceptorDiscoveryTests {
 
   [Test]
   public async Task RecoveryHandlers_AreResolvableFromTheContainerAsync() {
-    await using var provider = _buildProvider();
+    await using var provider = BuildProvider();
 
     var handler = provider.GetService<IReceptor<GeneratorTestDefaultSaga.ItemCompletedEvent>>();
 
@@ -103,7 +103,7 @@ public class SagaRecoveryReceptorDiscoveryTests {
 
   [Test]
   public async Task EverySagaInTheAssembly_GetsItsOwnRoutedHandlersAsync() {
-    await using var provider = _buildProvider();
+    await using var provider = BuildProvider();
     var registry = provider.GetRequiredService<IReceptorRegistry>();
 
     var defaultSaga = registry.GetReceptorsFor(
@@ -126,7 +126,7 @@ public class SagaRecoveryReceptorDiscoveryTests {
   /// </summary>
   [Test]
   public async Task RoutedHandlers_MatchTheEmittedRecoveryReceptorsAsync() {
-    await using var provider = _buildProvider();
+    await using var provider = BuildProvider();
     var registry = provider.GetRequiredService<IReceptorRegistry>();
 
     // What the saga generator actually emitted, discovered by reflection.
