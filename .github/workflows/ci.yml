@@ -1463,7 +1463,9 @@ jobs:
     uses: ./.github/workflows/reusable-test-postgres.yml
     with:
       artifact-name: build-postgres-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
-      frameworks: ${{ needs.build.outputs.test-frameworks }}  # one leg per framework (#2427)
+      # One leg per framework (#2427). The EF Core suite targets every release framework on every branch, one EF Core
+      # line each (#3167), so its shards run net10.0 and net11.0 on a development build too.
+      frameworks: ${{ startsWith(matrix.shard, 'efcore-') && needs.build.outputs.release-test-frameworks || needs.build.outputs.test-frameworks }}
       coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.linux-docker }}
       runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}

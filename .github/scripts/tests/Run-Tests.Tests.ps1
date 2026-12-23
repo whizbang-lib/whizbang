@@ -109,6 +109,9 @@ case "$1" in
       echo "{\"Properties\":{\"TargetFramework\":\"\",\"TargetFrameworks\":\"$t\"}}"
       exit 0;;
     esac
+    # The release frameworks (#3167): a project that always targets them may be tested on one the development build
+    # does not target. The build's own frameworks unless a test names others.
+    case "$*" in *-getProperty:WhizbangReleaseTargetFrameworks*) echo "${FAKE_RELEASE_FRAMEWORKS:-${FAKE_FRAMEWORKS:-net10.0}}"; exit 0;; esac
     # The runner reads the frameworks to test from Directory.Build.props (#2135); this repository builds one
     # unless a test names more, as a release build does.
     case "$*" in *TargetFrameworks*) echo "${FAKE_FRAMEWORKS:-net10.0}";; esac
@@ -150,12 +153,12 @@ esac
   # $TestOutput and exits $TestExitCode. $Frameworks is what the build targets, ';'-separated as MSBuild
   # prints it (net10.0 when empty). Returns the exit code, the combined output and the fake's call log.
   function Invoke-RunTests {
-    param([string]$Repo, [string[]]$Arguments, [string]$TestOutput = '', [int]$TestExitCode = 0, [switch]$BuildWritesNothing, [string]$Frameworks = '', [string]$StallReport = '')
+    param([string]$Repo, [string[]]$Arguments, [string]$TestOutput = '', [int]$TestExitCode = 0, [switch]$BuildWritesNothing, [string]$Frameworks = '', [string]$StallReport = '', [string]$ReleaseFrameworks = '')
     $outputFile = Join-Path $Repo '.fake' 'test-output.txt'
     $log = Join-Path $Repo '.fake' 'calls.log'
     Set-Content -LiteralPath $outputFile -Value $TestOutput
     Set-Content -LiteralPath $log -Value ''
-    $saved = @{ PATH = $env:PATH; FAKE_LOG = $env:FAKE_LOG; FAKE_REPO = $env:FAKE_REPO; FAKE_TEST_OUTPUT = $env:FAKE_TEST_OUTPUT; FAKE_TEST_EXIT = $env:FAKE_TEST_EXIT; FAKE_BUILD_NO_OUTPUT = $env:FAKE_BUILD_NO_OUTPUT; FAKE_FRAMEWORKS = $env:FAKE_FRAMEWORKS; GITHUB_ACTIONS = $env:GITHUB_ACTIONS; FAKE_STALL_REPORT = $env:FAKE_STALL_REPORT; WHIZBANG_STALLED_TEST_REPORT_AFTER = $env:WHIZBANG_STALLED_TEST_REPORT_AFTER; WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY }
+    $saved = @{ PATH = $env:PATH; FAKE_LOG = $env:FAKE_LOG; FAKE_REPO = $env:FAKE_REPO; FAKE_TEST_OUTPUT = $env:FAKE_TEST_OUTPUT; FAKE_TEST_EXIT = $env:FAKE_TEST_EXIT; FAKE_BUILD_NO_OUTPUT = $env:FAKE_BUILD_NO_OUTPUT; FAKE_FRAMEWORKS = $env:FAKE_FRAMEWORKS; FAKE_RELEASE_FRAMEWORKS = $env:FAKE_RELEASE_FRAMEWORKS; GITHUB_ACTIONS = $env:GITHUB_ACTIONS; FAKE_STALL_REPORT = $env:FAKE_STALL_REPORT; WHIZBANG_STALLED_TEST_REPORT_AFTER = $env:WHIZBANG_STALLED_TEST_REPORT_AFTER; WHIZBANG_STALLED_TEST_REPORT_DIRECTORY = $env:WHIZBANG_STALLED_TEST_REPORT_DIRECTORY }
     try {
       $env:PATH = "$(Join-Path $Repo '.fake' 'bin')$([IO.Path]::PathSeparator)$($saved.PATH)"
       $env:FAKE_LOG = $log
@@ -164,6 +167,7 @@ esac
       $env:FAKE_TEST_EXIT = "$TestExitCode"
       $env:FAKE_BUILD_NO_OUTPUT = if ($BuildWritesNothing) { '1' } else { $null }
       $env:FAKE_FRAMEWORKS = if ($Frameworks) { $Frameworks } else { $null }
+      $env:FAKE_RELEASE_FRAMEWORKS = if ($ReleaseFrameworks) { $ReleaseFrameworks } else { $null }
       $env:GITHUB_ACTIONS = $null
       $env:FAKE_STALL_REPORT = if ($StallReport) { $StallReport } else { $null }
       Push-Location $Repo
@@ -568,13 +572,35 @@ Test run summary: Passed! - A.Tests.dll (net11.0|arm64)
     $r.Output | Should -Match '-NoBuild: this run selects 1 test project\(s\) with no Release build output.*B\.Tests'
   }
 
+  # The EF Core suite targets every release framework on every branch (#3167), so its net10.0 leg runs on a development
+  # build, which targets net11.0 alone; a project on the development framework is left out of that leg.
+  It 'runs a project that targets a release framework the development build does not, and skips the rest' {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release' -Frameworks @('net11.0')
+    Add-ProjectB $repo 'net10.0;net11.0' -Built @('net10.0', 'net11.0')
+    $r = Invoke-RunTests -Repo $repo -Frameworks 'net11.0' -ReleaseFrameworks 'net10.0;net11.0' -Arguments @('-Mode', 'Unit', '-Configuration', 'Release', '-NoBuild', '-Framework', 'net10.0') -TestOutput $Passing
+    $test = (($r.Calls | Where-Object { $_ -match '^dotnet test ' }) -join "`n")
+    $test | Should -Match 'tests/B\.Tests/bin/Release/net10\.0/B\.Tests\.dll'
+    $test | Should -Not -Match 'A\.Tests'
+    $r.ExitCode | Should -Be 0
+  }
+
+  It 'refuses a framework neither the build nor a release targets' {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release' -Frameworks @('net11.0')
+    $r = Invoke-RunTests -Repo $repo -Frameworks 'net11.0' -ReleaseFrameworks 'net10.0;net11.0' -Arguments @('-Mode', 'Unit', '-Configuration', 'Release', '-NoBuild', '-Framework', 'net9.0') -TestOutput $Passing
+    ($r.Calls -join "`n") | Should -Not -Match '(?m)^dotnet test '
+    $r.ExitCode | Should -Not -Be 0
+    $r.Output | Should -Match '-Framework net9\.0 is not one this build or a release targets \(net11\.0;net10\.0\)'
+  }
+
   It 'refuses a framework the build does not target' {
     $repo = New-FakeRepo
     Set-Built $repo 'Release' -Frameworks @('net10.0', 'net11.0')
     $r = Invoke-RunTests -Repo $repo -Frameworks 'net10.0;net11.0' -Arguments @('-Mode', 'Unit', '-Configuration', 'Release', '-NoBuild', '-Framework', 'net9.0') -TestOutput $Passing
     ($r.Calls -join "`n") | Should -Not -Match '(?m)^dotnet test '
     $r.ExitCode | Should -Not -Be 0
-    $r.Output | Should -Match '-Framework net9\.0 is not one this build targets \(net10\.0;net11\.0\)'
+    $r.Output | Should -Match '-Framework net9\.0 is not one this build or a release targets \(net10\.0;net11\.0\)'
   }
 }
 

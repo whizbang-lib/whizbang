@@ -25,7 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// </summary>
 /// <docs>fundamentals/security/subject-data-protection#refused-queries</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryRewriterTests.cs</tests>
-public sealed class ProtectedQueryCompiler(
+public sealed partial class ProtectedQueryCompiler(
     IQueryContextFactory queryContextFactory,
     ICompiledQueryCache compiledQueryCache,
     ICompiledQueryCacheKeyGenerator compiledQueryCacheKeyGenerator,
@@ -38,19 +38,17 @@ public sealed class ProtectedQueryCompiler(
       evaluatableExpressionFilter, model) {
   private readonly ICurrentDbContext _context = currentContext;
 
-  /// <inheritdoc/>
-  public override Expression ExtractParameters(
-      Expression query,
-      Dictionary<string, object?> parameters,
-      IDiagnosticsLogger<DbLoggerCategory.Query> logger,
-      bool compiledQuery = false,
-      bool generateContextAccessors = false) {
+  /// <summary>
+  /// The query as parameter extraction must see it: the service's keys named for the flow that runs it, and the protected
+  /// query guard and hashed-lookup rewrite applied. Each Entity Framework Core line's <c>ExtractParameters</c> override
+  /// calls this (EntityFrameworkCoreLines/EFCore10 and EFCore11, #3167): EF Core 11 dropped its
+  /// <c>generateContextAccessors</c> parameter, so the override's signature is the line's own.
+  /// </summary>
+  private Expression _protect(Expression query) {
     // The flow that runs a query names the service's keys, not only the flow that took it from a lens: a GraphQL server
     // takes a lens's query in its resolver and runs it in the middleware around it, whose flow the resolver's never reaches.
     ProtectedDocumentMembers.UseKeysOf(_context.Context);
-    return base.ExtractParameters(
-      ProtectedQueryRewriter.Rewrite(query, ProtectedDocuments.Current?.DefaultProjectionStorage ?? ProtectedStorage.Ciphertext,
-        ProtectedDocuments.Current?.Conversions),
-      parameters, logger, compiledQuery, generateContextAccessors);
+    return ProtectedQueryRewriter.Rewrite(query, ProtectedDocuments.Current?.DefaultProjectionStorage ?? ProtectedStorage.Ciphertext,
+      ProtectedDocuments.Current?.Conversions);
   }
 }

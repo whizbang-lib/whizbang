@@ -95,6 +95,16 @@
     </ItemGroup>
   </Target>
 
+  <!-- One implementation per Entity Framework Core line (#3167). A project keeps what differs between the lines in an
+       EntityFrameworkCoreLines folder, one EFCore<line> subfolder each, and compiles only the subfolder of the line its
+       target framework resolves (WhizbangEntityFrameworkCoreLine, Directory.Packages.props): net10.0 EFCore10, net11.0
+       EFCore11. The code then names no compiler symbol for EF Core, and each implementation builds against its own
+       packages. -->
+  <ItemGroup Condition="'$(TargetFramework)' != '' and '$(WhizbangEntityFrameworkCoreLine)' != '' and Exists('$(MSBuildProjectDirectory)/EntityFrameworkCoreLines')">
+    <Compile Remove="EntityFrameworkCoreLines/EFCore*/**" />
+    <Compile Include="EntityFrameworkCoreLines/EFCore$(WhizbangEntityFrameworkCoreLine)/**/*.cs" />
+  </ItemGroup>
+
   <!-- Custom task to add retry logic with exponential backoff for file locking issues -->
   <UsingTask TaskName="RetryFileOperation" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
