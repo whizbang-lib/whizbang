@@ -230,10 +230,10 @@ public class PerspectiveProtectedFormsTests : EFCoreTestBase {
     var leases = new ProtectedPayloadLeases(null, new AesGcmFieldCipher()) { DefaultProjectionStorage = defaultStorage };
     var queued = new List<OperationRequest>();
     var logger = new ListLogger<PerspectiveProtectedForms>();
-    Func<OperationRequest, CancellationToken, Task<bool>> enqueue = (request, _) => {
+    Task<bool> enqueue(OperationRequest request, CancellationToken _) {
       queued.Add(request);
       return Task.FromResult(accepted);
-    };
+    }
     var forms = new PerspectiveProtectedForms(new PerspectiveProtectedForms.Setup(
       async ct => await _openAsync(ct), null, instance, leases,
       () => perspective is null ? [] : [(perspective, TABLE, typeof(FormsModel))],

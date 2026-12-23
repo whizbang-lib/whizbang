@@ -12,8 +12,8 @@ using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
-using Whizbang.Testing.Containers;
 using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 

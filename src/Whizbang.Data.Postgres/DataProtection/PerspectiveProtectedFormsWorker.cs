@@ -20,31 +20,22 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// <see cref="DbMechanism.Rebuild"/>, the work it starts.
 /// </remarks>
 /// <docs>fundamentals/security/subject-data-protection#changing-a-members-storage</docs>
+/// <param name="reconcile">One reconcile pass.</param>
+/// <param name="interval">How long the worker waits between passes.</param>
+/// <param name="time">The clock the interval is kept by.</param>
+/// <param name="logger">Where a failed pass is said.</param>
+/// <param name="runPermit">The instance's run permit; a worker given none is under no run control.</param>
 /// <tests>tests/Whizbang.Core.Component.Tests/DataProtection/PerspectiveProtectedFormsWorkerTests.cs</tests>
-internal sealed partial class PerspectiveProtectedFormsWorker : BackgroundService, IObeysRunPermit, IDbMechanismOwner {
-  private readonly Func<CancellationToken, Task> _reconcile;
-  private readonly TimeSpan _interval;
-  private readonly TimeProvider _time;
-  private readonly ILogger<PerspectiveProtectedFormsWorker> _logger;
-
-  /// <summary>Creates the worker.</summary>
-  /// <param name="reconcile">One reconcile pass.</param>
-  /// <param name="interval">How long the worker waits between passes.</param>
-  /// <param name="time">The clock the interval is kept by.</param>
-  /// <param name="logger">Where a failed pass is said.</param>
-  /// <param name="runPermit">The instance's run permit; a worker given none is under no run control.</param>
-  public PerspectiveProtectedFormsWorker(
-      Func<CancellationToken, Task> reconcile, TimeSpan interval, TimeProvider time, ILogger<PerspectiveProtectedFormsWorker> logger,
-      WhizbangRunPermit? runPermit = null) {
-    _reconcile = reconcile;
-    _interval = interval;
-    _time = time;
-    _logger = logger;
-    RunPermit = runPermit ?? new WhizbangRunPermit();
-  }
+internal sealed partial class PerspectiveProtectedFormsWorker(
+    Func<CancellationToken, Task> reconcile, TimeSpan interval, TimeProvider time, ILogger<PerspectiveProtectedFormsWorker> logger,
+    WhizbangRunPermit? runPermit = null) : BackgroundService, IObeysRunPermit, IDbMechanismOwner {
+  private readonly Func<CancellationToken, Task> _reconcile = reconcile;
+  private readonly TimeSpan _interval = interval;
+  private readonly TimeProvider _time = time;
+  private readonly ILogger<PerspectiveProtectedFormsWorker> _logger = logger;
 
   /// <summary>The run permit every pass holds while it writes (#2045).</summary>
-  public WhizbangRunPermit RunPermit { get; }
+  public WhizbangRunPermit RunPermit { get; } = runPermit ?? new WhizbangRunPermit();
 
   /// <summary>The mechanism this worker's statements are attributed to: <see cref="DbMechanism.Rebuild"/>.</summary>
   public DbMechanism DbMechanism => DbMechanism.Rebuild;

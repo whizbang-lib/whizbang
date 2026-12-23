@@ -22,7 +22,7 @@ namespace Whizbang.Core.DataProtection;
 /// <docs>fundamentals/security/subject-data-protection#changing-a-members-storage</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageConversionsTests.cs</tests>
 public sealed class ProtectedStorageConversions {
-  private volatile FrozenSet<(Type Model, string Member)> _unsettled = FrozenSet<(Type Model, string Member)>.Empty;
+  private volatile FrozenSet<(Type Model, string Member)> _unsettled = [];
 
   /// <summary>The members not settled, as last replaced.</summary>
   public IReadOnlyCollection<(Type Model, string Member)> Unsettled => _unsettled;

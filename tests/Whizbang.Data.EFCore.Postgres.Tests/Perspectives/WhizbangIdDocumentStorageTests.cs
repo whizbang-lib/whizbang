@@ -11,9 +11,9 @@ using TUnit.Core;
 using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
+using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 using Whizbang.Data.Postgres;
 using Whizbang.Testing.Containers;
-using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 

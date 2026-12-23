@@ -34,15 +34,15 @@ public class PerspectiveRowSettableMembersTests {
   }
 
   private static readonly string[] _members = [
-    nameof(PerspectiveRow<Model>.Id),
-    nameof(PerspectiveRow<Model>.Data),
-    nameof(PerspectiveRow<Model>.Metadata),
-    nameof(PerspectiveRow<Model>.Scope),
-    nameof(PerspectiveRow<Model>.CreatedAt),
-    nameof(PerspectiveRow<Model>.UpdatedAt),
-    nameof(PerspectiveRow<Model>.Version),
-    nameof(PerspectiveRow<Model>.DeletedId),
-    nameof(PerspectiveRow<Model>.DeletedAt),
+    nameof(PerspectiveRow<>.Id),
+    nameof(PerspectiveRow<>.Data),
+    nameof(PerspectiveRow<>.Metadata),
+    nameof(PerspectiveRow<>.Scope),
+    nameof(PerspectiveRow<>.CreatedAt),
+    nameof(PerspectiveRow<>.UpdatedAt),
+    nameof(PerspectiveRow<>.Version),
+    nameof(PerspectiveRow<>.DeletedId),
+    nameof(PerspectiveRow<>.DeletedAt),
   ];
 
   [Test]
@@ -74,6 +74,8 @@ public class PerspectiveRowSettableMembersTests {
     var id = Guid.CreateVersion7();
     var deleting = Guid.CreateVersion7();
     var at = new DateTimeOffset(2026, 12, 22, 9, 0, 0, TimeSpan.Zero);
+    // Assigned one by one after construction, as the precompiled code does; an object initializer would not prove it.
+#pragma warning disable IDE0017
     var row = new PerspectiveRow<Model>();
 
     row.Id = id;
@@ -85,6 +87,7 @@ public class PerspectiveRowSettableMembersTests {
     row.Version = 2;
     row.DeletedId = deleting;
     row.DeletedAt = at;
+#pragma warning restore IDE0017
 
     await Assert.That(row.Id).IsEqualTo(id);
     await Assert.That(row.Data.Name).IsEqualTo("row");
