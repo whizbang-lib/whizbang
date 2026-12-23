@@ -29,6 +29,7 @@
   <ItemGroup>
     <!-- One Azurite container helper for both Azure Blob integration projects. -->
     <Compile Include="../Whizbang.Storage.AzureBlob.Integration.Tests/AzuriteFixture.cs" Link="AzuriteFixture.cs" />
+    <Compile Include="../Whizbang.Storage.AzureBlob.Integration.Tests/StartedOnce.cs" Link="StartedOnce.cs" />
   </ItemGroup>
 
   <ItemGroup>

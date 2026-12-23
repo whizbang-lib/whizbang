@@ -11,25 +11,14 @@ namespace Whizbang.Storage.AzureBlob.Integration.Tests;
 /// never see each other's objects.
 /// </summary>
 public static class AzuriteFixture {
-  private static AzuriteContainer? _container;
-  private static readonly SemaphoreSlim _initLock = new(1, 1);
+  // The Azure SDK sends service API versions ahead of the emulator; the tests exercise the store, not the version.
+  private static readonly StartedOnce<AzuriteContainer> _azurite = new(
+    static () => new AzuriteBuilder("mcr.microsoft.com/azure-storage/azurite:latest").WithCommand("--skipApiVersionCheck").Build(),
+    static (container, cancellationToken) => container.StartAsync(cancellationToken));
 
   /// <summary>Starts Azurite once and returns its connection string.</summary>
-  public static async Task<string> EnsureStartedAsync(CancellationToken cancellationToken = default) {
-    await _initLock.WaitAsync(cancellationToken);
-    try {
-      if (_container is null) {
-        // The Azure SDK sends service API versions ahead of the emulator; the tests exercise the store, not the version.
-        _container = new AzuriteBuilder("mcr.microsoft.com/azure-storage/azurite:latest")
-          .WithCommand("--skipApiVersionCheck")
-          .Build();
-        await _container.StartAsync(cancellationToken);
-      }
-      return _container.GetConnectionString();
-    } finally {
-      _initLock.Release();
-    }
-  }
+  public static async Task<string> EnsureStartedAsync(CancellationToken cancellationToken = default) =>
+    (await _azurite.GetAsync(cancellationToken)).GetConnectionString();
 }
 
 /// <summary>Registers a body store the way a host configures one (#2502): through the package's own registration.</summary>

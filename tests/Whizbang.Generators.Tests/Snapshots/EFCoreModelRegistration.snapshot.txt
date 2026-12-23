@@ -210,7 +210,7 @@ public static class GeneratedModelRegistration {
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.ItemModel)] = "wh_per_item__store"
           };
-          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.ItemModel>(lensFactory);
         });
 
@@ -252,7 +252,7 @@ public static class GeneratedModelRegistration {
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.TicketModel)] = "wh_per_ticket__store"
           };
-          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.TicketModel>(lensFactory);
         });
 
@@ -294,7 +294,7 @@ public static class GeneratedModelRegistration {
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.CaseModel)] = "wh_per_case__store"
           };
-          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.CaseModel>(lensFactory);
         });
 
@@ -336,7 +336,7 @@ public static class GeneratedModelRegistration {
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.OrderModel)] = "wh_per_order__store"
           };
-          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.OrderModel>(lensFactory);
         });
 
@@ -537,7 +537,7 @@ public static class GeneratedModelRegistration {
           };
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
-          return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<global::TestApp.OrderModel, global::TestApp.ItemModel>(context, tableNames, scopeContextAccessor, whizbangOptions);
+          return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<global::TestApp.OrderModel, global::TestApp.ItemModel>(context, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
         });
 
         services.TryAddKeyedSingleton<global::Whizbang.Core.Capabilities.ICapabilityRequirementSource>(typeof(global::TestApp.TestDbContext), new global::Whizbang.Core.Capabilities.FixedCapabilityRequirementSource(global::TestApp.Generated.TestDbContextSchemaExtensions.GetCapabilityRequirements()));
@@ -636,7 +636,7 @@ public static class GeneratedModelRegistration {
           npgsqlOptions.UseVector();
           // Whizbang custom function translators (JsonbSet, etc.), required for collective-apply ExecuteUpdate.
           npgsqlOptions.UseWhizbangFunctions();
-          npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: new[] { global::Whizbang.Data.Postgres.ReadOnlySessionHeal.READ_ONLY_SQL_STATE });
+          npgsqlOptions.ExecutionStrategy(dependencies => new global::Whizbang.Data.EFCore.Postgres.WhizbangRetryingExecutionStrategy(dependencies));
         });
         options.UseWhizbangPhysicalFields();
       });
@@ -698,7 +698,7 @@ public static class GeneratedModelRegistration {
           npgsqlOptions.UseVector();
           // Whizbang custom function translators (JsonbSet, etc.), required for collective-apply ExecuteUpdate.
           npgsqlOptions.UseWhizbangFunctions();
-          npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: new[] { global::Whizbang.Data.Postgres.ReadOnlySessionHeal.READ_ONLY_SQL_STATE });
+          npgsqlOptions.ExecutionStrategy(dependencies => new global::Whizbang.Data.EFCore.Postgres.WhizbangRetryingExecutionStrategy(dependencies));
         });
         initOptionsBuilder.UseWhizbangPhysicalFields();
         var initOptions = initOptionsBuilder.Options;
