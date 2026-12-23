@@ -45,6 +45,14 @@ public sealed record ScheduleUpdate {
   /// <summary>Per-schedule delivery guarantee.</summary>
   public ScheduleDeliveryGuarantee DeliveryGuarantee { get; init; } = ScheduleDeliveryGuarantee.AtLeastOnce;
 
+  /// <summary>
+  /// Whether to skip a fire while the previous occurrence is pending (<see cref="ScheduleDefinition.SkipWhilePending"/>);
+  /// <c>null</c> leaves the schedule's setting as it is.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:AnUpdate_TurnsItOnOrOff_AndLeavesItAloneWhenNotNamedAsync</tests>
+  public bool? SkipWhilePending { get; init; }
+
   /// <summary>JSON payload carried by each occurrence (null =&gt; none).</summary>
   public string? EventDataJson { get; init; }
 

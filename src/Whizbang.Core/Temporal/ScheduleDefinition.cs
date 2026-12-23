@@ -81,6 +81,18 @@ public sealed record ScheduleDefinition {
   /// <summary>Per-schedule delivery guarantee (default at-least-once).</summary>
   public ScheduleDeliveryGuarantee DeliveryGuarantee { get; init; } = ScheduleDeliveryGuarantee.AtLeastOnce;
 
+  /// <summary>
+  /// Whether a recurring schedule skips a fire that comes due while its previous occurrence is still pending, so a slow
+  /// receptor does not leave a queue of ticks (default <c>false</c>: every due fire is stored). Pending means the
+  /// occurrence is neither completed nor dead-lettered. A skipped fire is recorded in the run history, does not count
+  /// toward <see cref="MaxOccurrences"/>, and is not made up for: the next one is the first still to come. An occurrence
+  /// fired by <see cref="IScheduleManager.TriggerNowAsync"/> is extra and is not waited for. A one-shot has no previous
+  /// occurrence, so it ignores this.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs</tests>
+  public bool SkipWhilePending { get; init; }
+
   /// <summary>JSON payload carried by each occurrence (null =&gt; none).</summary>
   public string? EventDataJson { get; init; }
 
