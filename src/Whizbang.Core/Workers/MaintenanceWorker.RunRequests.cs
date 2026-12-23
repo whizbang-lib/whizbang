@@ -107,7 +107,7 @@ public sealed partial class MaintenanceWorker {
     try {
       await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
       var sp = scope.ServiceProvider;
-      if (!_isThisInstancesTurn(sp)) {
+      if (!Startup.MaintainerDuty.IsThisInstancesTurn(sp)) {
         LogSkippedNotMaintainer(_logger);
         return;
       }

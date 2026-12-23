@@ -264,6 +264,25 @@ public sealed class RunRequestExecutorTests {
   }
 
   [Test]
+  public async Task WhileTheRunPermitIsClosed_TheExecutorClaimsNothing_EvenCalledDirectlyAsync() {
+    var permit = new Whizbang.Core.RunControl.WhizbangRunPermit();
+    var ran = new List<string>();
+    await using var host = new RunRequestHost(s => {
+      _actions(ran)(s);
+      s.AddSingleton(permit);
+    });
+    await host.SubmitAsync(RunRequestHost.Integrity(_request, "first"));
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Paused, CancellationToken.None);
+
+    await Assert.That(await host.RunPendingAsync()).IsEqualTo(0);
+    await using var scope = host.Provider.CreateAsyncScope();
+    await Assert.That(await host.Executor.ClaimWaitingForIdleGateAsync(scope.ServiceProvider, CancellationToken.None)).IsEmpty();
+
+    await Assert.That(ran).IsEmpty().Because("a paused, stood-down or stopping instance takes no work, whoever calls the claim");
+    await Assert.That(host.Store.Row(_request).Status).IsEqualTo(RunRequestStatus.Pending);
+  }
+
+  [Test]
   public async Task WithNoStoreOrNoInstance_NothingIsClaimedAsync() {
     var services = new ServiceCollection();
     services.AddWhizbangRunRequests();

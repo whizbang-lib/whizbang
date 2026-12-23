@@ -102,7 +102,10 @@ internal sealed partial class RunRequestExecutor(IOptions<RunRequestOptions> opt
   }
 
   private async Task<IReadOnlyList<RunRequest>> _claimAsync(IServiceProvider services, bool waitingForIdleGate, CancellationToken ct) {
-    if (services.GetService<IRunRequestStore>() is not { } store
+    // A claim is the duty holder's, and never taken while the run permit is closed (#2045): asked here, so a caller that
+    // forgot to ask cannot claim through a stand-down, a pause or a stop.
+    if (!MaintainerDuty.IsThisInstancesTurn(services)
+        || services.GetService<IRunRequestStore>() is not { } store
         || services.GetService<IServiceInstanceProvider>() is not { } instance) {
       return [];
     }
