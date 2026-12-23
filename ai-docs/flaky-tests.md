@@ -476,6 +476,14 @@ public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSp
 The same order applies to a wrapped `Change`: call `inner.Change` first, then report. The shared
 `tests/Whizbang.Core.Component.Tests/Workers/ArmingClock.cs` already does this; prefer it to a private copy.
 
+### The same loss with a correct clock: an advance that meets the loop's re-arm
+A worker loop that re-arms its timer at the end of each tick (`PeriodicTimer.Period = ...`, an idle backoff) loses an
+advance that lands meanwhile, with no fault in the clock. `Advance` moves the time first and looks for due timers second;
+a re-arm between the two is due one period after the **new** time, so nothing fires. A test that is signaled from inside a
+tick (a publish, a callback) and advances at once races the end of that same tick, and hangs once in many loaded runs
+(#3260, `PacedBackfillEndToEndTests`). Either wait for the re-arm to be reported before advancing (`ArmingClock`), or fire the
+loop's timer by hand and wait for its re-arm as the tick's end (that test's `TickedClock`).
+
 ### Rule
 A clock double reports a wait only once an advance would end it. To prove the order, advance the clock from inside
 the report itself (the earliest any test could) and assert the timer fired; with the wrong order that test fails every
