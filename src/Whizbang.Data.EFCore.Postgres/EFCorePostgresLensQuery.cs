@@ -4,6 +4,7 @@
 #pragma warning disable CS0618
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Lenses;
@@ -224,7 +225,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2> : ILensQuery<T1, T2>
   internal DbContext Context { get; }
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext,
@@ -237,6 +241,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2> : ILensQuery<T1, T2>
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -256,19 +261,9 @@ public sealed class EFCorePostgresLensQuery<T1, T2> : ILensQuery<T1, T2>
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() {
-    if (!_disposed) {
-      Context.Dispose();
-      _disposed = true;
-    }
-  }
+  public void Dispose() => _owned.Dispose();
 
-  public async ValueTask DisposeAsync() {
-    if (!_disposed) {
-      await Context.DisposeAsync();
-      _disposed = true;
-    }
-  }
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }
 
 /// <summary>
@@ -284,7 +279,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3> : ILensQuery<T1, T2, T3>
   private readonly DbContext _context;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext,
@@ -297,6 +295,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3> : ILensQuery<T1, T2, T3>
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2, T3>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -316,13 +315,9 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3> : ILensQuery<T1, T2, T3>
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() {
-    if (!_disposed) { _context.Dispose(); _disposed = true; }
-  }
+  public void Dispose() => _owned.Dispose();
 
-  public async ValueTask DisposeAsync() {
-    if (!_disposed) { await _context.DisposeAsync(); _disposed = true; }
-  }
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }
 
 public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4> : ILensQuery<T1, T2, T3, T4>
@@ -331,7 +326,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4> : ILensQuery<T1, T2,
   private readonly DbContext _context;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames,
@@ -341,6 +339,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4> : ILensQuery<T1, T2,
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2, T3, T4>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -357,8 +356,8 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4> : ILensQuery<T1, T2,
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() { if (!_disposed) { _context.Dispose(); _disposed = true; } }
-  public async ValueTask DisposeAsync() { if (!_disposed) { await _context.DisposeAsync(); _disposed = true; } }
+  public void Dispose() => _owned.Dispose();
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }
 
 public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5> : ILensQuery<T1, T2, T3, T4, T5>
@@ -367,7 +366,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5> : ILensQuery<T1,
   private readonly DbContext _context;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames,
@@ -377,6 +379,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5> : ILensQuery<T1,
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2, T3, T4, T5>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -393,8 +396,8 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5> : ILensQuery<T1,
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() { if (!_disposed) { _context.Dispose(); _disposed = true; } }
-  public async ValueTask DisposeAsync() { if (!_disposed) { await _context.DisposeAsync(); _disposed = true; } }
+  public void Dispose() => _owned.Dispose();
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }
 
 public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6> : ILensQuery<T1, T2, T3, T4, T5, T6>
@@ -403,7 +406,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6> : ILensQuery
   private readonly DbContext _context;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames,
@@ -413,6 +419,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6> : ILensQuery
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -429,8 +436,8 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6> : ILensQuery
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() { if (!_disposed) { _context.Dispose(); _disposed = true; } }
-  public async ValueTask DisposeAsync() { if (!_disposed) { await _context.DisposeAsync(); _disposed = true; } }
+  public void Dispose() => _owned.Dispose();
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }
 
 public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7> : ILensQuery<T1, T2, T3, T4, T5, T6, T7>
@@ -439,7 +446,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7> : ILensQ
   private readonly DbContext _context;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames,
@@ -449,6 +459,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7> : ILensQ
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -465,8 +476,8 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7> : ILensQ
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() { if (!_disposed) { _context.Dispose(); _disposed = true; } }
-  public async ValueTask DisposeAsync() { if (!_disposed) { await _context.DisposeAsync(); _disposed = true; } }
+  public void Dispose() => _owned.Dispose();
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }
 
 public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8> : ILensQuery<T1, T2, T3, T4, T5, T6, T7, T8>
@@ -475,7 +486,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8> : IL
   private readonly DbContext _context;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames,
@@ -485,6 +499,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8> : IL
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -501,8 +516,8 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8> : IL
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() { if (!_disposed) { _context.Dispose(); _disposed = true; } }
-  public async ValueTask DisposeAsync() { if (!_disposed) { await _context.DisposeAsync(); _disposed = true; } }
+  public void Dispose() => _owned.Dispose();
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }
 
 public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9> : ILensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9>
@@ -511,7 +526,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9> 
   private readonly DbContext _context;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames,
@@ -521,6 +539,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9> 
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -537,8 +556,8 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9> 
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() { if (!_disposed) { _context.Dispose(); _disposed = true; } }
-  public async ValueTask DisposeAsync() { if (!_disposed) { await _context.DisposeAsync(); _disposed = true; } }
+  public void Dispose() => _owned.Dispose();
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }
 
 public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> : ILensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>
@@ -547,7 +566,10 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9, 
   private readonly DbContext _context;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly QueryScope _defaultQueryScope;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>Where a failure to release the context is reported (#3271); a query with none throws it.</summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   public EFCorePostgresLensQuery(
       DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames,
@@ -557,6 +579,7 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9, 
     ArgumentNullException.ThrowIfNull(scopeContextAccessor);
     _scopeContextAccessor = scopeContextAccessor;
     _defaultQueryScope = options?.Value.DefaultQueryScope ?? QueryScope.Tenant;
+    _owned = new OwnedLensContext(dbContext, typeof(EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>));
   }
 
   internal EFCorePostgresLensQuery(DbContext dbContext, IReadOnlyDictionary<Type, string> tableNames)
@@ -573,6 +596,6 @@ public sealed class EFCorePostgresLensQuery<T1, T2, T3, T4, T5, T6, T7, T8, T9, 
   public async Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class =>
       await DefaultScope.GetByIdAsync<T>(id, cancellationToken);
 
-  public void Dispose() { if (!_disposed) { _context.Dispose(); _disposed = true; } }
-  public async ValueTask DisposeAsync() { if (!_disposed) { await _context.DisposeAsync(); _disposed = true; } }
+  public void Dispose() => _owned.Dispose();
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }

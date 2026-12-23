@@ -352,7 +352,7 @@ __PHYSICAL_FIELD_CONFIGS__
       var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
         [typeof(__MODEL_TYPE__)] = "__TABLE_NAME__"
       };
-      var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<__DBCONTEXT_FQN__>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+      var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<__DBCONTEXT_FQN__>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
       return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<__MODEL_TYPE__>(lensFactory);
     });
 
@@ -466,7 +466,7 @@ __PHYSICAL_FIELD_CONFIGS__
       };
       var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
       var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
-      return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<__TYPE_ARGS__>(context, tableNames, scopeContextAccessor, whizbangOptions);
+      return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<__TYPE_ARGS__>(context, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
     });
     #endregion
 

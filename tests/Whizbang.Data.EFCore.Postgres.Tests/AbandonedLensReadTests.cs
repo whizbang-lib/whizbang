@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// and the request's scope, disposed while the read is still going on, does not throw out of the disposal: what failed is
 /// a warning. Both through the production registration.
 /// </summary>
-/// <docs>fundamentals/lenses/lens-query-factory#a-read-its-caller-abandoned</docs>
+/// <docs>fundamentals/lenses/lens-query-factory#efcorelensqueryfactory</docs>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres.Generators/EFCoreServiceRegistrationGenerator.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreLensQueryFactory.cs</code-under-test>
 [Category("Integration")]
