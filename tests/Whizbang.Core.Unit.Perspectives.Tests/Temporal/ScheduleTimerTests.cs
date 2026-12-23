@@ -71,8 +71,10 @@ public class ScheduleTimerTests {
   /// <summary>The system clock's timer accepts the arming of a fire ten years away (it threw on .NET 10, #3167).</summary>
   [Test]
   public async Task ArmFor_TenYearsAway_OnTheSystemClock_DoesNotThrowAsync() {
-    using var timer = new ScheduleTimer(TimeProvider.System, () => ValueTask.CompletedTask, logger: NullLogger<ScheduleTimer>.Instance);
-    var farFire = TimeProvider.System.GetUtcNow().AddDays(3650);
+    // The system clock on purpose: a fake clock's timer takes any due time, so only the real timer shows the limit. Nothing
+    // waits on real time; the test arms and returns.
+    using var timer = new ScheduleTimer(TimeProvider.System, () => ValueTask.CompletedTask, logger: NullLogger<ScheduleTimer>.Instance); // review-checks:allow the real timer's due-time limit is what is tested; no wait on real time
+    var farFire = TimeProvider.System.GetUtcNow().AddDays(3650); // review-checks:allow the arming time is read from the same real clock; no wait on real time
 
     await Assert.That(() => timer.ArmFor(farFire)).ThrowsNothing();
     await Assert.That(timer.ArmedFor).IsEqualTo(farFire);

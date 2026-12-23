@@ -19,7 +19,7 @@ namespace Whizbang.Core.Component.Tests.DataProtection;
 /// #3186: the worker that reconciles the stored forms of protected perspective members on an interval. Each pass runs
 /// under the run permit (#2045), a failed pass is logged and the next one runs, a stop during a pass ends the loop
 /// without reporting it, and a stopped permit ends the loop before anything is written. Waits are on the worker's own
-/// pass signal, with the interval advanced on a fake clock.
+/// pass signal, with the interval advanced on a fake clock only once the worker has armed its wait.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedFormsWorker.cs</code-under-test>
 [Category("Component")]
@@ -29,7 +29,7 @@ public class PerspectiveProtectedFormsWorkerTests {
 
   [Test]
   public async Task TheWorker_ReconcilesEachInterval_UnderThePermit_LogsAFailedPass_AndStopsWithTheHostAsync() {
-    var time = new FakeTimeProvider();
+    var time = new ArmSignalingTimeProvider();
     var calls = 0;
     var heldDuringPass = new List<int>();
     var permit = new WhizbangRunPermit();
@@ -59,19 +59,20 @@ public class PerspectiveProtectedFormsWorkerTests {
 
   [Test]
   public async Task TheWorker_StoppedDuringAPass_EndsWithoutReportingItAsync() {
-    var time = new FakeTimeProvider();
+    var time = new ArmSignalingTimeProvider();
     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var worker = new PerspectiveProtectedFormsWorker(async ct => {
       entered.TrySetResult();
-      await Task.Delay(Timeout.Infinite, ct);
+      // A pass that never finishes on its own: only the stop ends it.
+      await new TaskCompletionSource().Task.WaitAsync(ct);
     }, _interval, time, NullLogger<PerspectiveProtectedFormsWorker>.Instance);
     var reported = false;
     worker.OnPassCompleted += _ => reported = true;
 
     await worker.StartAsync(CancellationToken.None);
-    while (!entered.Task.IsCompleted) {
-      time.Advance(_interval);
-      await Task.WhenAny(entered.Task, Task.Delay(10));
+    using (var deadline = new CancellationTokenSource(_deadline)) {
+      await time.AdvanceOnceArmedAsync(_interval, deadline.Token);
+      await entered.Task.WaitAsync(deadline.Token);
     }
     await worker.StopAsync(CancellationToken.None);
 
@@ -82,7 +83,7 @@ public class PerspectiveProtectedFormsWorkerTests {
   [Test]
   public async Task AStoppedRunPermit_EndsTheLoop_WithoutReconcilingAsync() {
     // #2045: a stop is final. The loop ends on the stopped permit, with the host's stopping token still uncanceled.
-    var time = new FakeTimeProvider();
+    var time = new ArmSignalingTimeProvider();
     var permit = new WhizbangRunPermit();
     await permit.ChangeAsync(RunState.Stopped, CancellationToken.None);
     var reconciled = 0;
@@ -92,13 +93,12 @@ public class PerspectiveProtectedFormsWorkerTests {
     }, _interval, time, NullLogger<PerspectiveProtectedFormsWorker>.Instance, permit);
 
     await worker.StartAsync(CancellationToken.None);
-    // The interval is advanced until the loop ends; the deadline only bounds a loop that never would.
-    var ended = false;
+    // One interval passes; the loop then ends on the stopped permit. The deadline only bounds a loop that never would.
+    bool ended;
     using (var deadline = new CancellationTokenSource(_deadline)) {
-      while (!ended && !deadline.IsCancellationRequested) {
-        time.Advance(_interval);
-        ended = await Task.WhenAny(worker.ExecuteTask!, Task.Delay(10, CancellationToken.None)) == worker.ExecuteTask;
-      }
+      await time.AdvanceOnceArmedAsync(_interval, deadline.Token);
+      await worker.ExecuteTask!.WaitAsync(deadline.Token);
+      ended = worker.ExecuteTask.IsCompleted;
     }
     var reconciledBeforeStop = reconciled;
     await worker.StopAsync(CancellationToken.None);
@@ -108,15 +108,27 @@ public class PerspectiveProtectedFormsWorkerTests {
     await Assert.That(reconciledBeforeStop).IsEqualTo(0);
   }
 
-  // Advances the clock an interval at a time until the worker reports a pass, and returns it.
-  private static async Task<bool> _nextPassAsync(FakeTimeProvider time, ChannelReader<bool> passes) {
+  // Advances the clock one interval once the worker has armed its wait, and returns the pass that interval runs.
+  private static async Task<bool> _nextPassAsync(ArmSignalingTimeProvider time, ChannelReader<bool> passes) {
     using var deadline = new CancellationTokenSource(_deadline);
-    bool result;
-    while (!passes.TryRead(out result)) {
-      time.Advance(_interval);
-      await Task.WhenAny(passes.WaitToReadAsync(deadline.Token).AsTask(), Task.Delay(10, deadline.Token));
-      deadline.Token.ThrowIfCancellationRequested();
+    await time.AdvanceOnceArmedAsync(_interval, deadline.Token);
+    return await passes.ReadAsync(deadline.Token);
+  }
+
+  // A fake clock that signals each timer the worker creates, so the test advances time only after the worker's wait is
+  // armed: advancing before it would be lost, and the pass would never come.
+  private sealed class ArmSignalingTimeProvider : FakeTimeProvider {
+    private readonly Channel<bool> _armed = Channel.CreateUnbounded<bool>();
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+      var timer = base.CreateTimer(callback, state, dueTime, period);
+      _armed.Writer.TryWrite(true);
+      return timer;
     }
-    return result;
+
+    public async Task AdvanceOnceArmedAsync(TimeSpan by, CancellationToken cancellationToken) {
+      await _armed.Reader.ReadAsync(cancellationToken);
+      Advance(by);
+    }
   }
 }
