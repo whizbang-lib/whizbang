@@ -230,7 +230,8 @@ public class PerspectiveProtectedFormsTests : EFCoreTestBase {
     var leases = new ProtectedPayloadLeases(null, new AesGcmFieldCipher()) { DefaultProjectionStorage = defaultStorage };
     var queued = new List<OperationRequest>();
     var logger = new ListLogger<PerspectiveProtectedForms>();
-    Task<bool> enqueue(OperationRequest request, CancellationToken _) {
+    Task<bool> enqueue(OperationRequest request, CancellationToken cancellationToken) {
+      cancellationToken.ThrowIfCancellationRequested();
       queued.Add(request);
       return Task.FromResult(accepted);
     }

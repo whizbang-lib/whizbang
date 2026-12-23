@@ -159,10 +159,15 @@ public class WhizbangIdFilterTranslationTests {
     var inSql = await _sqlAsync($"{{ orderRows(where: {{ data: {{ id: {{ in: {ids} }} }} }}) {{ version }} }}");
     var ninSql = await _sqlAsync($"{{ orderRows(where: {{ data: {{ id: {{ nin: {ids} }} }} }}) {{ version }} }}");
 
-    await Assert.That(inSql).Contains($"@p='{_first.Value}'");
-    await Assert.That(inSql).Contains($"@p0='{_second.Value}'");
-    await Assert.That(inSql).Contains("WHERE (CAST(w.data ->> 'Id' AS uuid)) = @p OR (CAST(w.data ->> 'Id' AS uuid)) = @p0");
-    await Assert.That(ninSql).Contains("WHERE (CAST(w.data ->> 'Id' AS uuid)) <> @p AND (CAST(w.data ->> 'Id' AS uuid)) <> @p0");
+    // EF Core names the second parameter by its line (@p0 on EF Core 10, @p1 on EF Core 11), so each id's parameter is
+    // read from the logged values and the comparison is matched against that name.
+    var first = _parameterNamed(inSql, _first.Value);
+    var second = _parameterNamed(inSql, _second.Value);
+    await Assert.That(first).IsNotEqualTo(second);
+    await Assert.That(inSql).Contains($"WHERE (CAST(w.data ->> 'Id' AS uuid)) = {first} OR (CAST(w.data ->> 'Id' AS uuid)) = {second}");
+    var ninFirst = _parameterNamed(ninSql, _first.Value);
+    var ninSecond = _parameterNamed(ninSql, _second.Value);
+    await Assert.That(ninSql).Contains($"WHERE (CAST(w.data ->> 'Id' AS uuid)) <> {ninFirst} AND (CAST(w.data ->> 'Id' AS uuid)) <> {ninSecond}");
   }
 
   [Test]
@@ -188,5 +193,12 @@ public class WhizbangIdFilterTranslationTests {
     await Assert.That(rowSql).Contains(" OR ");
     await Assert.That(ninRowSql).Contains(" AND ");
     await Assert.That(columnSql).Contains("WHERE o.id");
+  }
+
+  // The name of the parameter whose logged value is the id, e.g. "@p1" for "-- @p1='...'"; fails when none is.
+  private static string _parameterNamed(string sql, Guid id) {
+    var match = System.Text.RegularExpressions.Regex.Match(
+      sql, $"-- (@p\\d*)='{id}'", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1));
+    return match.Success ? match.Groups[1].Value : throw new InvalidOperationException($"No parameter holds {id} in:\n{sql}");
   }
 }
