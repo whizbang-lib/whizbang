@@ -102,6 +102,17 @@ public sealed record ScheduleDefinition {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs</tests>
   public TimeSpan? RunRetention { get; init; }
 
+  /// <summary>
+  /// Stores the schedule's occurrences as ephemeral events, removed once handled, although their type does not say so
+  /// (default <c>false</c>). It is for an occurrence type that is a command, which has no ephemeral mode of its own. An
+  /// event type declares <c>[Ephemeral]</c> instead, which a schedule honors with nothing set here, its time to live
+  /// included. An ephemeral occurrence is refused on a stream that holds permanent events (WHIZ133), so give the schedule
+  /// a stream of its own; on one that already holds them the occurrences stay permanent and a warning says so.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#ephemeral-occurrences</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralScheduleTests.cs</tests>
+  public bool Ephemeral { get; init; }
+
   /// <summary>JSON payload carried by each occurrence (null =&gt; none).</summary>
   public string? EventDataJson { get; init; }
 

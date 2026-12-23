@@ -78,6 +78,8 @@ public class HostedScheduleOccurrenceTests {
         StreamId = (Guid)TrackedGuid.New(),
         Kind = RecurrenceKind.OneShot,
         StartAt = _alreadyDue,
+        // #3282: as the framework registers its checks; an ephemeral occurrence is delivered like any other.
+        Ephemeral = true,
         EventType = TypeNameFormatter.Format(typeof(ScheduledIntegritySweep)),
         EventDataJson = JsonSerializer.Serialize(new ScheduledIntegritySweep { Check = IntegrityCheck.SealRecheck },
           JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(ScheduledIntegritySweep))),
