@@ -198,6 +198,20 @@ public sealed class WhizbangCoreOptions {
   public QueryScope DefaultQueryScope { get; set; } = QueryScope.Tenant;
 
   /// <summary>
+  /// The engine that runs request-composed queries over perspective rows (#3166, #3177). One setting for every feature it
+  /// governs; there are no per-feature switches. Default: <see cref="Querying.QueryEngine.WhizbangSql"/>.
+  /// </summary>
+  /// <remarks>
+  /// Today it governs GraphQL filtering, sorting, paging and projection on generated lens fields:
+  /// <see cref="Querying.QueryEngine.WhizbangSql"/> translates them to SQL and runs them on the connection directly, which
+  /// runs under native AOT; <see cref="Querying.QueryEngine.EFCore"/> composes them as LINQ for Entity Framework Core, as
+  /// before. Read once, when the GraphQL schema is built. Bound from <c>Whizbang:Core:QueryEngine</c>.
+  /// </remarks>
+  /// <docs>apis/graphql/query-engines</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Querying/PerspectiveScopePredicateTests.cs:TheEngineSwitch_DefaultsToTheWhizbangSqlEngineAsync</tests>
+  public Querying.QueryEngine QueryEngine { get; set; } = Querying.QueryEngine.WhizbangSql;
+
+  /// <summary>
   /// Gets or sets whether the Whizbang ASCII art banner is printed to console on startup.
   /// The version log line ("Whizbang v{Version} initialized") always prints regardless.
   /// Default: true.

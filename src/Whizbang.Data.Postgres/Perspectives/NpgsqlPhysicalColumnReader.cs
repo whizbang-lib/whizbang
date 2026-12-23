@@ -18,12 +18,24 @@ namespace Whizbang.Data.Postgres.Perspectives;
 /// <c>numeric</c>), which is converted back to the member, and a column still holding names is parsed from them.
 /// Shared by the Dapper store and the EF Core store's read of a shadow table during a blue-green rebuild, which
 /// reads the row with SQL because EF Core cannot map a JSON complex property over raw SQL.
+/// <para>
+/// The promoted columns are read in their listed order from <c>firstOrdinal</c>: column 1 when the row's document is
+/// column 0, as the stores read it; the SQL query engine reads them after the row's own columns (#3166).
+/// </para>
 /// </remarks>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSplitPhysicalFieldReloadTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/BlueGreenRebuildIntegrationTests.cs</tests>
 public sealed class NpgsqlPhysicalColumnReader(
-    NpgsqlDataReader reader, IReadOnlyList<SplitPhysicalColumn> columns, JsonSerializerOptions jsonOptions)
+    NpgsqlDataReader reader, IReadOnlyList<SplitPhysicalColumn> columns, JsonSerializerOptions jsonOptions, int firstOrdinal)
     : IPhysicalColumnReader {
+
+  /// <summary>Reads the promoted columns from column 1, after the row's document in column 0, as the stores read them.</summary>
+  /// <param name="reader">The reader positioned on the row.</param>
+  /// <param name="columns">The promoted columns, in the order they were selected.</param>
+  /// <param name="jsonOptions">The options a <c>jsonb</c> column was written with.</param>
+  public NpgsqlPhysicalColumnReader(
+      NpgsqlDataReader reader, IReadOnlyList<SplitPhysicalColumn> columns, JsonSerializerOptions jsonOptions)
+      : this(reader, columns, jsonOptions, firstOrdinal: 1) { }
 
   /// <inheritdoc/>
   public T Read<T>(string column) {
@@ -58,7 +70,7 @@ public sealed class NpgsqlPhysicalColumnReader(
   private int _ordinal(string column) {
     for (var i = 0; i < columns.Count; i++) {
       if (columns[i].Name == column) {
-        return i + 1;
+        return i + firstOrdinal;
       }
     }
     throw new InvalidOperationException($"'{column}' is not one of the promoted columns this row was read with.");

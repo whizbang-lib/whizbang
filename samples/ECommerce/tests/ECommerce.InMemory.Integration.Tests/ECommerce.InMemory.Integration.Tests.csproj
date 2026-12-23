@@ -18,6 +18,9 @@
     <!-- Security pin: Microsoft.Bcl.Cryptography arrives transitively via Aspire.Hosting. 10.0.15 carries
          GHSA-jhxf-6qff-p2jg (high); pin the patched release. Remove once Aspire.Hosting flows it. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
+    <!-- Security pin: YamlDotNet arrives transitively via Aspire.Hosting -> KubernetesClient. 18.1.0 carries
+         GHSA-r5w3-c3gf-w53h (high); pin the patched 18.1.2. Remove once Aspire.Hosting/KubernetesClient asks for it. -->
+    <PackageReference Include="YamlDotNet" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="Microsoft.Testing.Extensions.Retry" />
     <PackageReference Include="TUnit" />

@@ -314,7 +314,7 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   /// holds it.
   /// </summary>
   internal SubjectKey? KeyForRead(SubjectKeyRef reference) {
-    using var lease = _waitFor(_documentCache().AcquireAsync([reference]));
+    using var lease = _resolve([reference], create: false);
     return lease[reference];
   }
 
@@ -324,31 +324,37 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   /// holds it, or holds the key anew under another id.
   /// </summary>
   internal SubjectKey? KeyForRead(SubjectKeyRef reference, Guid dekId, int version) {
-    using var lease = _waitFor(_documentCache().AcquireAsync([reference]));
+    using var lease = _resolve([reference], create: false);
     // #3089: the exact version the value pins; a key held anew under another id was destroyed, so it reads as erased.
     return lease.FindKey(dekId, version);
   }
 
   /// <summary>The key <paramref name="reference"/> names, created on first use, for a document writer.</summary>
   internal SubjectKey KeyForWrite(SubjectKeyRef reference) {
-    using var lease = _waitFor(_documentCache().AcquireOrCreateAsync([reference]));
+    using var lease = _resolve([reference], create: true);
     return lease[reference]!;
   }
 
-  // A document reader or writer is synchronous: a cache hit has completed already; a miss is counted and waits for the key
-  // store, at most the timeout.
-  private IKeyLease _waitFor(ValueTask<IKeyLease> pending) {
-    if (pending.IsCompletedSuccessfully) {
-      return pending.Result;
+  // A document reader or writer is synchronous: keys the cache holds are taken at once; any other is fetched from the key
+  // store on this thread, counted, and waited for, at most the timeout. Whether the cache holds them is the cache's answer,
+  // never whether its acquire has completed: a store whose reply was already waiting completes the acquire of a key that
+  // was not cached before anyone looks (#3262).
+  private IKeyLease _resolve(SubjectKeyRef[] refs, bool create) {
+    var keys = _documentCache();
+    if (keys.TryAcquireResident(refs, out var resident)) {
+      return resident;
     }
-    var task = pending.AsTask();
+    return create ? _waited(keys.AcquireOrCreateAsync(refs)) : _waited(keys.AcquireAsync(refs));
+  }
+
+  private IKeyLease _waited(ValueTask<IKeyLease> fetch) {
+    var task = fetch.AsTask();
     _wait(task);
     return task.Result;
   }
 
   private void _wait(Task task) {
-    // Count every uncached fetch that entered the wait path before polling IsCompleted: an async store read can
-    // finish between pending.IsCompletedSuccessfully == false and here under scheduler contention.
+    // Counted before IsCompleted is looked at: a fetch from the key store is a wait however soon it completes (#3262).
     Interlocked.Increment(ref _blockingFetches);
     if (task.IsCompleted) {
 #pragma warning disable VSTHRD002 // completed: observes the result or its exception without blocking

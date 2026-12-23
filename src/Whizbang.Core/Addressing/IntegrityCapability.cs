@@ -23,8 +23,18 @@ public static class IntegrityCapability {
   /// </summary>
   public const int NAMES_COMPOSITE_CHILD_IDS = 1;
 
+  /// <summary>
+  /// #3264: the service also sets aside, in that correspondence, a legacy child the consumer holds beside the service's own
+  /// positioned copy of the same child (a twin, #3242), so the twin's siblings can be placed. An answer below this level
+  /// about such a sibling says only that the service could not try: the consumer does not count it toward the unknown-answer
+  /// bound, and asks the composite again at once when the service first answers at this level.
+  /// </summary>
+  /// <docs>resilience/legacy-composite-children#an-earlier-origin-cannot-set-a-twin-aside</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Addressing/AddressedDeliveryHandshakeTests.cs:IntegrityCapability_KnowsTheLevelThatSetsALegacyTwinAside_AboveTheOneThatNamesIdsAsync</tests>
+  public const int SETS_ASIDE_LEGACY_TWINS = 2;
+
   /// <summary>The highest level this release knows.</summary>
-  public const int MAX = NAMES_COMPOSITE_CHILD_IDS;
+  public const int MAX = SETS_ASIDE_LEGACY_TWINS;
 #pragma warning restore CA1707
 
   /// <summary>The level a sender announced, as this release reads it: never below <see cref="NONE"/>, never above
@@ -45,8 +55,9 @@ public static class IntegrityCapability {
 
 /// <summary>
 /// The integrity capability a service's driver registers for the handshake to announce (#3067). The Postgres driver, whose
-/// receptors answer position asks with the ids of children placed by correspondence, registers
-/// <see cref="IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS"/>; a host without one announces <see cref="IntegrityCapability.NONE"/>.
+/// receptors answer position asks with the ids of children placed by correspondence and set a legacy twin aside in it,
+/// registers <see cref="IntegrityCapability.SETS_ASIDE_LEGACY_TWINS"/> (#3264); a host without one announces
+/// <see cref="IntegrityCapability.NONE"/>.
 /// </summary>
 /// <param name="Level">The level announced.</param>
 /// <docs>messaging/addressed-delivery#the-integrity-capability</docs>

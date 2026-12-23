@@ -135,6 +135,7 @@ Whizbang:Core:EmptyStreamIdPolicy
 Whizbang:Core:EnableTagProcessing
 Whizbang:Core:MaxMessagePayloadBytes
 Whizbang:Core:MessagePayloadWarningRatio
+Whizbang:Core:QueryEngine
 Whizbang:Core:SequenceGapWait
 Whizbang:Core:SequenceHoldSampleInterval
 Whizbang:Core:SequenceHoldTime
@@ -346,6 +347,7 @@ Whizbang:Perspectives:Rebuild:StrictHoldTimeout
 Whizbang:Perspectives:Rewind:DebounceWindow
 Whizbang:Perspectives:Rewind:Enabled
 Whizbang:Perspectives:Rewind:FlaggedRewindCarryRetryInterval
+Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds
 Whizbang:Perspectives:Rewind:MaxConcurrentRewinds
 Whizbang:Perspectives:Rewind:MaxDebounceWindow
 Whizbang:Perspectives:Rewind:MaxFlaggedRewindsCarriedPerPass
@@ -607,6 +609,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget
 Whizbang:StreamIntegrity:OriginPositionFill:Enabled
 Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates
 Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations
+Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause
 Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:MaxOutstandingWalkAsks
@@ -616,6 +619,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:OutstandingWalkAskExpiry
 Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead
 Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified
 Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle
+Whizbang:StreamIntegrity:OriginPositionFill:SurplusAskMaxEventsPerBucket
 Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers

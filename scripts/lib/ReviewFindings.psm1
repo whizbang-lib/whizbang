@@ -472,6 +472,34 @@ namespace WhizbangReview {
 }
 '@
 
+# Existing migrations that may be edited in place, each with the decision that allows it. Exact paths only: an
+# entry never covers another file, and every other check still runs on it. Add one only on an owner's recorded
+# decision, with its reason and issue.
+$script:MigrationEditExceptions = @(
+  [pscustomobject]@{
+    Path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql'
+    Reason = 'SQLite assumed unused before this change; owner decision, #3247. The SQLite tables took the wh_ names the other drivers use, in place, with no upgrade migration.'
+  }
+  [pscustomobject]@{
+    Path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.postgresql.sql'
+    Reason = 'A starter template, never shipped or applied: the package carries no SQL and no framework code runs it, so no database was created from it. Its tables took the wh_ names in place; owner decision, #3254.'
+  }
+  [pscustomobject]@{
+    Path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlserver.sql'
+    Reason = 'A starter template, never shipped or applied: the package carries no SQL and no framework code runs it, so no database was created from it. Its tables took the wh_ names in place; owner decision, #3254.'
+  }
+)
+
+function Get-MigrationEditException {
+  <#
+  .SYNOPSIS
+      The existing migrations the migrations.edited check allows to be edited in place, with the reason for each.
+  #>
+  [CmdletBinding()]
+  param()
+  $script:MigrationEditExceptions
+}
+
 function _isInertMigrationEdit($File, [scriptblock]$ReadMigrationVersions) {
   # True only when both sides were read and normalize to the same SQL; anything unreadable is flagged.
   if (-not $ReadMigrationVersions) { return $false }
@@ -500,7 +528,8 @@ function Find-DiffFindings {
       an object with Old and New (the file's text on each side), or $null when either cannot be read. An
       edit whose normalized SQL is unchanged (ConvertTo-NormalizedSql: comments, line-edge whitespace,
       blank lines and line endings only) changes nothing a database executes and is not flagged. Without
-      it, or when the text cannot be read, every edit to an existing migration is flagged.
+      it, or when the text cannot be read, every edit to an existing migration is flagged. The paths
+      Get-MigrationEditException lists (each an owner's recorded decision) are not flagged.
   #>
   [CmdletBinding()]
   param(
@@ -526,6 +555,7 @@ function Find-DiffFindings {
       })
 
     if ($path -match '^src/[^/]+/Migrations/[^/]+\.sql$' -and -not $file.IsNew -and $added.Count -gt 0 -and
+      $script:MigrationEditExceptions.Path -cnotcontains $path -and
       -not (_isInertMigrationEdit $file $ReadMigrationVersions)) {
       New-ReviewFinding -Id "migrations.edited:${path}:$($added[0].Line)" -Rule 'migrations.edited' -Severity blocking `
         -Path $path -Line $added[0].Line `
@@ -841,4 +871,4 @@ function _markerId([string]$Id) {
 Export-ModuleMember -Function New-ReviewFinding, Find-PullRequestTypeFindings, ConvertTo-ReviewBlock, ConvertFrom-ReviewBlock, Test-RepoRelativePath,
   Get-GateFindings, Read-UnifiedDiff, Get-DiffFiles, Get-AddedLines, Get-CommentableLines, ConvertTo-EnUsSpelling,
   Find-DiffFindings, Find-PullRequestFindings, ConvertTo-DcoFindings, Format-ReviewChecksComment,
-  Get-ReviewDraftPlan, Get-DraftedIds, Protect-ReviewText, ConvertTo-NormalizedSql
+  Get-ReviewDraftPlan, Get-DraftedIds, Protect-ReviewText, ConvertTo-NormalizedSql, Get-MigrationEditException

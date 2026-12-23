@@ -72,7 +72,7 @@ public readonly record struct OriginPositionWalkTick(int Batches, long Requested
 /// <see cref="OriginPositionFillOptions.BatchSize"/> held rows (<see cref="OriginPositionStore.AskAsync"/>), each one
 /// origin's next rows after its durable cursor, and sends each as a <see cref="RequestOriginPositions"/> directed at that
 /// origin's announced request address, the way the audit sends a manifest request. The re-ask sources (pending
-/// exclusions, place checks, placed children) send up to <see cref="OriginPositionFillOptions.MaxBatchesPerCycle"/>
+/// exclusions, place checks, placed children, and #3266 the surplus checks of sealed epochs) send up to <see cref="OriginPositionFillOptions.MaxBatchesPerCycle"/>
 /// batches of their own first; they never spend the walk's batches (#3217). A batch asks only about events an
 /// integrity digest counts and not answered unknown within the recheck interval; it reads past the rest, up to
 /// <see cref="OriginPositionFillOptions.MaxRowsReadPerBatch"/> rows, and the cycle logs what it passed (#2862). Once one
@@ -103,6 +103,28 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
 
   // #3070, #3084: the notices given in this step's life, when the host registered no OriginNotices to share.
   private readonly OriginNotices _notices = new();
+
+  // #3256: the fill's progress across cycles, when the host registered no OriginPositionFillProgress to share.
+  private readonly OriginPositionFillProgress _progress = new();
+
+  // #3256: each origin whose count of received events without a position has not moved is counted every cycle, and named in
+  // a warning the cycle it is first judged stalled.
+  private void _reportStalls(IServiceProvider services, IReadOnlyList<(Guid OriginServiceId, long Unfilled)> unfilled,
+      StreamIntegrityMetrics? metrics, DateTimeOffset now) {
+    foreach (var stall in (services.GetService<OriginPositionFillProgress>() ?? _progress).Observe(unfilled, now)) {
+      metrics?.OriginPositionFillNoProgress.Add(1, new KeyValuePair<string, object?>("origin", stall.OriginServiceId.ToString()));
+      if (stall.NewlyStalled) {
+        LogNoProgress(_logger, stall.OriginServiceId, stall.Unfilled, stall.Cycles, stall.Since);
+      }
+    }
+  }
+
+  [LoggerMessage(EventId = 18, Level = LogLevel.Warning,
+    Message = "Origin position fill is making no progress for origin {OriginServiceId}: it still holds {Unfilled} received " +
+              "event(s) without a position, the same count for {Cycles} cycles in a row, since {Since}. The fill keeps asking and " +
+              "nothing is filled; the per-cycle line says how many it passed as answered unknown or as read by no integrity " +
+              "comparison. Stream-version answers (\"Gave N received event(s) the origin stream version\") do not move this count (#3256)")]
+  private static partial void LogNoProgress(ILogger logger, Guid originServiceId, long unfilled, int cycles, DateTimeOffset since);
 
   /// <summary>Creates the step.</summary>
   /// <param name="logger">Logs each batch.</param>
@@ -246,13 +268,16 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var unfilled = await store.UnfilledAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateUnfilledOriginPositions(unfilled);
+    // The cycle reads the clock once before its sources; the stall report and the unannounced-origin check share it.
+    var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+    // #3256: a count that does not move is reported as no progress, not left to read as work under way.
+    _reportStalls(services, unfilled, metrics, now);
     // #3015: the operator's view of what was escalated to them and is still unsettled; read only when it is published.
     metrics?.UpdateOriginPositionsAwaitingOperator(await store.AwaitingOperatorAsync(cancellationToken).ConfigureAwait(false));
     // #3070: the unresolved identity rows per origin, and an origin that never announced it names ids, named once.
     var unresolved = await store.IdentityUnresolvedAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateIdentityUnresolved(unresolved);
-    _nameUnannouncedOrigins(unresolved, options.UnannouncedOriginWarnAfter,
-      (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(), services.GetService<OriginNotices>() ?? _notices);
+    _nameUnannouncedOrigins(unresolved, options.UnannouncedOriginWarnAfter, now, services.GetService<OriginNotices>() ?? _notices);
 
     if (await _wireAsync(services, integrity, store, cancellationToken).ConfigureAwait(false) is not { } wire) {
       return _skipped(NO_WIRE);
@@ -534,6 +559,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     private bool _exclusionsCaughtUp;
     private bool _placesCaughtUp;
     private bool _placedChildrenCaughtUp;
+    private bool _surplusCaughtUp;
     private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
 
     /// <summary>The batches this cycle dropped as repeats of one it had already taken.</summary>
@@ -594,6 +620,16 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
         }
         _placedChildrenCaughtUp = true;
       }
+      if (!_surplusCaughtUp) {
+        // #3266: positioned events of a sealed epoch this service holds more of than the origin folded, asked by id.
+        var surplus = await failures.TryAsync(SURPLUS, () =>
+            store.AskSurplusAsync(options.BatchSize, options.UnknownRecheckAfter, clock.GetUtcNow(), cancellationToken))
+          .ConfigureAwait(false);
+        if (surplus is not null) {
+          return surplus;
+        }
+        _surplusCaughtUp = true;
+      }
       return null;
     }
 
@@ -611,6 +647,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
   private const string EXCLUSIONS = "exclusions";
   private const string PLACES = "places";
   private const string PLACED_CHILDREN = "placed-children";
+  private const string SURPLUS = "surplus";
   private const string WALK = "walk";
   private const string REASK = "reask";
   private const string STREAM_VERSIONS = "stream-versions";

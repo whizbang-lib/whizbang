@@ -113,7 +113,7 @@ public sealed class FrameworkWireNameTests {
     await Assert.That(formerNames).Contains((typeof(Whizbang.Core.Archival.ScheduledPrefixTruncate),
       "Whizbang.Core.Archival.ScheduledStreamClose, Whizbang.Core")).Because("Whizbang.Core's ledger records it");
     await Assert.That(formerNames).Contains((typeof(Whizbang.Sagas.SagaCompletionStalledEvent),
-      "Whizbang.Sagas.SagaCompletionAbandonedEvent, Whizbang.Sagas")).Because("Whizbang.Sagas's catalog records it");
+      "Whizbang.Sagas.SagaCompletionAbandonedEvent, Whizbang.Sagas")).Because("Whizbang.Sagas's ledger and generated catalog record it");
     await Assert.That(failures).IsEmpty()
       .Because("a message sent under a former name must still resolve on receive; unresolved:\n" + string.Join("\n", failures));
   }

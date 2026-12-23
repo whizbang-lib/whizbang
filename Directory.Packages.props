@@ -91,6 +91,11 @@
          10.0.16 is the patched servicing release. Consumed via direct PackageReferences in the projects
          that resolve it. Remove once Aspire.Hosting asks for a patched version. -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <!-- Transitive via Aspire.Hosting -> KubernetesClient. Pinned to patch GHSA-r5w3-c3gf-w53h (high, recursive
+         node hashing can exhaust the stack): 18.1.0 and everything below 18.1.2 are vulnerable, 18.1.2 is the
+         patched release. Consumed via direct PackageReferences in the projects that reference Aspire hosting
+         packages. Remove once Aspire.Hosting/KubernetesClient asks for a patched version. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <!-- 5.9.0 is what Microsoft.CodeAnalysis.CSharp 5.12.0 asks for; lower would be a downgrade at restore (#2989). -->
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.9.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="4.14.0" />

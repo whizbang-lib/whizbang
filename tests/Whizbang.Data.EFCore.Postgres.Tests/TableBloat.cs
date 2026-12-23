@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 using Npgsql;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// Real bloat on a framework table (<c>wh_settings</c>), for the tests that prove a rewrite reclaims space.
 /// </summary>
+/// <remarks>
+/// Only on <see cref="CleanupHorizonServer"/> (#3257): a class whose tests use it overrides
+/// <see cref="EFCoreTestBase.UsesTheCleanupHorizonServer"/>, and the wait refuses any other server.
+/// </remarks>
 internal static class TableBloat {
   /// <summary>Real bloat: fill a framework table, delete most of it, keep it over the candidate
   /// floor — the heap stays sized for the dead rows until something rewrites it.</summary>
@@ -64,9 +69,14 @@ internal static class TableBloat {
   /// still have seen those rows has finished and they are removable by definition. This polls
   /// because a cleanup horizon is external state with nothing to subscribe to; it is a wait on a
   /// real condition rather than a sleep chosen by feel.</para>
+  ///
+  /// <para>Waiting on the shared container was still a wait on every other test: a full run held the
+  /// horizon past the minute below (#3257). So it runs only on <see cref="CleanupHorizonServer"/>,
+  /// whose horizon only the tests that wait for it move, and refuses any other server.</para>
   /// </remarks>
   internal static async Task WaitUntilTheDeletedRowsAreRemovableAsync(
       NpgsqlConnection conn, CancellationToken ct) {
+    await CleanupHorizonServer.RefuseAnyOtherServerAsync(conn, ct);
     long deletedThrough;
     await using (var mark = conn.CreateCommand()) {
       mark.CommandText = "SELECT pg_snapshot_xmax(pg_current_snapshot())::TEXT::BIGINT";

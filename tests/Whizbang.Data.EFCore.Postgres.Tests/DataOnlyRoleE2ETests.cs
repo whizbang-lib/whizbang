@@ -18,6 +18,7 @@ using Whizbang.Core.Startup;
 using Whizbang.Core.Transports;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Data.Postgres;
 using Whizbang.Testing.Containers;
 using Whizbang.Testing.Workers;
@@ -38,13 +39,16 @@ public class DataOnlyRoleE2ETests {
   private const string PASSWORD = "data-only";
 
   private PerTestDatabase _database;
+  private string _server = null!;
   private string _role = null!;
   private string _applicationConnection = null!;
 
   [Before(Test)]
   public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-    _database = await PerTestDatabaseFactory.CreateAsync("dataonly");
+    // The cleanup-horizon server: a test here manufactures bloat, which waits for deleted rows to become removable,
+    // and on the shared container any other test's transaction holds that back (#3257).
+    _server = await CleanupHorizonServer.ConnectionStringAsync(CancellationToken.None);
+    _database = await PerTestDatabaseFactory.CreateOnServerAsync(_server, "dataonly");
     _role = $"wh_app_{Guid.NewGuid():N}"[..30];
     var owner = new NpgsqlConnectionStringBuilder(_database.ConnectionString).Username;
     // Rights on what the owner creates later, granted up front: the role never gets them any other way.
@@ -65,8 +69,8 @@ public class DataOnlyRoleE2ETests {
   [After(Test)]
   public async Task TeardownAsync() {
     NpgsqlConnection.ClearAllPools();
-    await PerTestDatabaseFactory.DropAsync(_database.Name);
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
+    await PerTestDatabaseFactory.DropFromServerAsync(_server, _database.Name);
+    await using var admin = new NpgsqlConnection(_server);
     await admin.OpenAsync();
     await using var drop = new NpgsqlCommand($"DROP ROLE IF EXISTS {_role}", admin);
     await drop.ExecuteNonQueryAsync();

@@ -404,6 +404,7 @@ internal sealed class CoreConfigurationSection {
   public bool? EnableTagProcessing { get; set; }
   public TagProcessingMode? TagProcessingMode { get; set; }
   public Lenses.QueryScope? DefaultQueryScope { get; set; }
+  public Querying.QueryEngine? QueryEngine { get; set; }
   public EmptyStreamIdPolicy? EmptyStreamIdPolicy { get; set; }
   public long? MaxMessagePayloadBytes { get; set; }
   public double? MessagePayloadWarningRatio { get; set; }
@@ -418,6 +419,7 @@ internal sealed class CoreConfigurationSection {
     options.EnableTagProcessing = EnableTagProcessing ?? options.EnableTagProcessing;
     options.TagProcessingMode = TagProcessingMode ?? options.TagProcessingMode;
     options.DefaultQueryScope = DefaultQueryScope ?? options.DefaultQueryScope;
+    options.QueryEngine = QueryEngine ?? options.QueryEngine;
     options.EmptyStreamIdPolicy = EmptyStreamIdPolicy ?? options.EmptyStreamIdPolicy;
     options.MaxMessagePayloadBytes = MaxMessagePayloadBytes ?? options.MaxMessagePayloadBytes;
     options.MessagePayloadWarningRatio = MessagePayloadWarningRatio ?? options.MessagePayloadWarningRatio;

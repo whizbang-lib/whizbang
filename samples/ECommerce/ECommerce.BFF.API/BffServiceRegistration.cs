@@ -99,6 +99,9 @@ public static class BffServiceRegistration {
     services.AddScoped<IOrderLens, OrderLens>();
     services.AddScoped<IProductCatalogLens, ProductCatalogLens>();
     services.AddScoped<IInventoryLevelsLens, InventoryLevelsLens>();
+    // The GraphQL catalog lenses (#3180): on the EFCore engine their fields read through these.
+    services.AddScoped<GraphQL.IProductCatalogGraphQLLens, GraphQL.ProductCatalogGraphQLLens>();
+    services.AddScoped<GraphQL.IInventoryGraphQLLens, GraphQL.InventoryGraphQLLens>();
 
     // Configure PerspectiveWorkerOptions from appsettings.json
     services.AddOptions<PerspectiveWorkerOptions>()

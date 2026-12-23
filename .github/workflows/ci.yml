@@ -1391,7 +1391,7 @@ jobs:
     # matrix, one capability each, and efcore-14 and 15 the rest of the convergence harness, #3010: its runs hold the
     # manifest receptors' per-process gates, so they run one at a time in a process) while
     # Dapper and Soak ride their own runners, as do the protected-event drain project (#2918) and the central service's
-    # (#2852), whose names keep them out of the EFCore and Dapper filters. Every tagged project appears in exactly one shard;
+    # (#2852) and the GraphQL lens baseline (#3166), whose names keep them out of the EFCore and Dapper filters. Every tagged project appears in exactly one shard;
     # ShardCoverageGuardTests fails the build if a class carries no shard category, which would
     # otherwise mean it silently runs in no shard at all. Classes are placed by measured cost, not
     # test count: scripts/Measure-TestShards.ps1 (ai-docs/test-sharding.md) proposes the moves, and
@@ -1456,6 +1456,9 @@ jobs:
             testFilter: ''
           - shard: central
             projectFilter: 'Central\.Integration'
+            testFilter: ''
+          - shard: graphql
+            projectFilter: 'HotChocolate\.Postgres'
             testFilter: ''
     uses: ./.github/workflows/reusable-test-postgres.yml
     with:

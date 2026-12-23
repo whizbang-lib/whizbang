@@ -24,26 +24,26 @@ namespace Whizbang.Data.Dapper.Sqlite;
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:CancellationToken_WhenCanceled_ShouldThrowAsync</tests>
 public class DapperSqliteSequenceProvider(IDbConnectionFactory connectionFactory) : DapperSequenceProviderBase(connectionFactory) {
   protected override string GetUpdateSequenceSql() => @"
-    UPDATE whizbang_sequences
+    UPDATE wh_sequences
     SET current_value = current_value + 1, last_updated_at = @Now
     WHERE sequence_key = @SequenceKey
     RETURNING current_value";
 
   protected override string GetInsertOrUpdateSequenceSql() => @"
-    INSERT INTO whizbang_sequences (sequence_key, current_value, last_updated_at)
+    INSERT INTO wh_sequences (sequence_key, current_value, last_updated_at)
     VALUES (@SequenceKey, 0, @Now)
     ON CONFLICT (sequence_key) DO UPDATE
-    SET current_value = whizbang_sequences.current_value + 1,
+    SET current_value = wh_sequences.current_value + 1,
         last_updated_at = @Now
     RETURNING current_value";
 
   protected override string GetCurrentSequenceSql() => @"
     SELECT current_value
-    FROM whizbang_sequences
+    FROM wh_sequences
     WHERE sequence_key = @SequenceKey";
 
   protected override string GetResetSequenceSql() => @"
-    INSERT INTO whizbang_sequences (sequence_key, current_value, last_updated_at)
+    INSERT INTO wh_sequences (sequence_key, current_value, last_updated_at)
     VALUES (@SequenceKey, @NewValue - 1, @Now)
     ON CONFLICT (sequence_key) DO UPDATE
     SET current_value = @NewValue - 1,

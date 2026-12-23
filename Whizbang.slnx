@@ -66,6 +66,8 @@
     <Project Path="src/Whizbang.Data.Schema/Whizbang.Data.Schema.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.RoslynBaseline.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators/Whizbang.Generators.csproj" />
@@ -176,6 +178,7 @@
     <Project Path="tests/Whizbang.Transports.FastEndpoints.Tests/Whizbang.Transports.FastEndpoints.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.FastEndpoints.Integration.Tests/Whizbang.Transports.FastEndpoints.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.HotChocolate.Integration.Tests/Whizbang.Transports.HotChocolate.Integration.Tests.csproj" />
+    <Project Path="tests/Whizbang.Transports.HotChocolate.Postgres.Integration.Tests/Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.RabbitMQ.Integration.Tests/Whizbang.Transports.RabbitMQ.Integration.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">

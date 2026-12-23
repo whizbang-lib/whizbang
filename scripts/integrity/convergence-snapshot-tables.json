@@ -160,6 +160,8 @@
     { "name": "wh_placed_child_reasks", "order": "event_id", "churn": ["asks", "next_ask_at"] },
     { "name": "wh_origin_answers_ids", "order": "origin_service_id", "churn": ["recorded_at"] },
     { "name": "wh_place_checks", "order": "event_id", "churn": ["asked_at"] },
+    { "name": "wh_origin_surplus_buckets", "order": "origin_service_id, scope_tenant, event_type, epoch_id", "scrub": { "scope_tenant": "tenant", "event_type": "type", "outcome": "keep" }, "churn": ["recorded_at"] },
+    { "name": "wh_origin_surplus_checks", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["recorded_at", "asked_at", "answered_at"] },
     { "name": "wh_legacy_child_id_boundary", "order": "singleton" },
     {
       "name": "wh_verified_placements", "order": "event_id",

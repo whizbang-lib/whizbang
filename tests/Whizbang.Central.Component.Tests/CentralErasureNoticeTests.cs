@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -42,8 +43,9 @@ public class CentralErasureNoticeTests {
     public Func<IMessageEnvelope, TransportDestination, string?, Task>? OnPublish { get; set; }
     public Exception? FailPublish { get; set; }
     public Exception? FailSubscribe { get; set; }
-    public List<(TransportDestination Destination, SubjectErasureNotice? Notice)> Published { get; } = [];
-    public List<TransportDestination> Subscriptions { get; } = [];
+    // Thread-safe: a service's worker and the central service's own subscribe at once, and a List lost one of the two adds.
+    public ConcurrentQueue<(TransportDestination Destination, SubjectErasureNotice? Notice)> Published { get; } = new();
+    public ConcurrentQueue<TransportDestination> Subscriptions { get; } = new();
 
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => _inner.Capabilities;
@@ -58,7 +60,7 @@ public class CentralErasureNoticeTests {
       if (FailPublish is { } failure) {
         throw failure;
       }
-      Published.Add((destination, SubjectErasureTopic.Read(new TransportMessage(envelope, envelopeType))));
+      Published.Enqueue((destination, SubjectErasureTopic.Read(new TransportMessage(envelope, envelopeType))));
       await _inner.PublishAsync(envelope, destination, envelopeType, preSerializedBytes, cancellationToken);
     }
 
@@ -67,7 +69,7 @@ public class CentralErasureNoticeTests {
       if (FailSubscribe is { } failure) {
         throw failure;
       }
-      Subscriptions.Add(destination);
+      Subscriptions.Enqueue(destination);
       return _inner.SubscribeBatchAsync(batchHandler, destination, batchOptions, cancellationToken);
     }
 

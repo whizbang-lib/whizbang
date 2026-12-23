@@ -488,7 +488,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests {
     // identically (a raw SqliteCommand with streamId.ToString() stores a TEXT that
     // the store's Guid-parameterized WHERE clause never matches).
     const string sql = @"
-      INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
+      INSERT INTO wh_event_store (stream_id, sequence_number, envelope, created_at)
       VALUES (@StreamId, @SequenceNumber, @Envelope, @CreatedAt)";
     await _testBase.Connection.ExecuteAsync(sql,
       new {

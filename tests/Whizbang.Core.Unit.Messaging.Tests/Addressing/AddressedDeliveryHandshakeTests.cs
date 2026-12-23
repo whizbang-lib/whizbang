@@ -602,6 +602,20 @@ public class AddressedDeliveryHandshakeTests {
   }
 
   /// <summary>
+  /// #3264: level 2 is the origin that sets aside a legacy composite child the asker also holds under the origin's own id
+  /// (#3242), so the twin's siblings can be placed. A consumer tells its answers apart from a level 1 origin's by it, so this
+  /// release knows it, and every earlier level reads as before.
+  /// </summary>
+  [Test]
+  public async Task IntegrityCapability_KnowsTheLevelThatSetsALegacyTwinAside_AboveTheOneThatNamesIdsAsync() {
+    await Assert.That(IntegrityCapability.Negotiate(2)).IsEqualTo(2)
+      .Because("a level 2 announcement is read as level 2, not clamped to the level that names ids");
+    await Assert.That(IntegrityCapability.Negotiate(int.MaxValue)).IsEqualTo(2).Because("the highest level this release knows");
+    await Assert.That(IntegrityCapability.Negotiate(1)).IsEqualTo(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS)
+      .Because("an earlier level keeps its meaning");
+  }
+
+  /// <summary>
   /// #3087: the one source of this instance's level, read the same way by the hello, the answers it sends and its
   /// heartbeat: the level its driver registered, negotiated; none without a registration.
   /// </summary>

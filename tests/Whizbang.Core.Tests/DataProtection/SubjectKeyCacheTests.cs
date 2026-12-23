@@ -254,4 +254,54 @@ public class SubjectKeyCacheTests {
     await Assert.That(held[_personal]!.Version).IsEqualTo(1).Because("a lease keeps the keys it was given");
     await Assert.That(cache.Count).IsEqualTo(1);
   }
+
+  // #3262: what a synchronous document reader asks first, so a key it fetched is counted however fast the store answers.
+  [Test]
+  public async Task TryAcquireResident_HoldsKeysAlreadyResident_WithoutAskingTheStoreAsync() {
+    var (cache, store, clock) = _cache();
+    (await cache.AcquireOrCreateAsync([_personal])).Dispose();
+    var (hits, misses) = (cache.Hits, cache.Misses);
+
+    var taken = cache.TryAcquireResident([_personal], out var lease);
+    clock.Advance(_ttl);
+    (await cache.AcquireAsync([])).Dispose();   // sweeps idle keys: a held one stays
+
+    await Assert.That(taken).IsTrue();
+    await Assert.That(lease![_personal]).IsNotNull();
+    await Assert.That(cache.Count).IsEqualTo(1).Because("the lease holds the key");
+    await Assert.That(store.GetManyCalls + store.GetOrCreateManyCalls).IsEqualTo(1).Because("only the first acquire asked the store");
+    await Assert.That((cache.Hits, cache.Misses)).IsEqualTo((hits + 1, misses));
+    lease.Dispose();
+    await Assert.That(cache.TryAcquireResident([], out var empty)).IsTrue();
+    await Assert.That(empty).IsNotNull();
+  }
+
+  [Test]
+  public async Task TryAcquireResident_WhenAnyKeyIsNotResident_HoldsNothing_AndCountsNothingAsync() {
+    var (cache, store, _) = _cache();
+    (await cache.AcquireOrCreateAsync([_personal])).Dispose();
+    var (hits, misses) = (cache.Hits, cache.Misses);
+
+    var taken = cache.TryAcquireResident([_personal, _financial], out var lease);
+
+    await Assert.That(taken).IsFalse();
+    await Assert.That(lease).IsNull();
+    await Assert.That((cache.Hits, cache.Misses)).IsEqualTo((hits, misses)).Because("the acquire that follows counts the keys");
+    await Assert.That(store.GetManyCalls).IsEqualTo(0);
+    await Assert.That(() => cache.TryAcquireResident(null!, out _)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task TryAcquireResident_AKeyPastItsMaxAge_IsNotResident_HoweverHotAsync() {
+    var store = new FakeSubjectKeyStore();
+    var clock = new FakeTimeProvider();
+    var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions { Ttl = _ttl, MaxAge = TimeSpan.FromMinutes(10) }), clock);
+    await using var held = await cache.AcquireOrCreateAsync([_personal]);
+
+    clock.Advance(TimeSpan.FromMinutes(10));
+
+    await Assert.That(cache.TryAcquireResident([_personal], out var lease)).IsFalse()
+      .Because("an entry older than MaxAge is fetched again, so another process's rotation reaches it");
+    await Assert.That(lease).IsNull();
+  }
 }

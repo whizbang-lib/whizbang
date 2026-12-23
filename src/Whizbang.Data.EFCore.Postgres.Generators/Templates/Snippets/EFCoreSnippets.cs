@@ -356,6 +356,15 @@ __PHYSICAL_FIELD_CONFIGS__
       return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<__MODEL_TYPE__>(lensFactory);
     });
 
+    // Register IPerspectiveQuerySource<__MODEL_TYPE__> - TRANSIENT, the Whizbang SQL engine's reader (#3166): a context from
+    // the same pool as the lens, its connection used directly, so a read runs without Entity Framework's query pipeline.
+    services.AddTransient<global::Whizbang.Core.Querying.IPerspectiveQuerySource<__MODEL_TYPE__>>(sp =>
+      new global::Whizbang.Data.EFCore.Postgres.EFCorePerspectiveQuerySource<__MODEL_TYPE__, __DBCONTEXT_FQN__>(
+        sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<__DBCONTEXT_FQN__>>(),
+        "__TABLE_NAME__",
+        sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>(),
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>()));
+
     // Register IScopedLensQuery<__MODEL_TYPE__> - singleton (auto-scoping for background services)
     services.AddSingleton<global::Whizbang.Core.Lenses.IScopedLensQuery<__MODEL_TYPE__>>(sp => {
       var scopeFactory = sp.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>();

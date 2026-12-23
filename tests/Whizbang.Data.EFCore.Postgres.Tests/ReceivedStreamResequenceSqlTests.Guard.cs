@@ -150,6 +150,142 @@ public partial class ReceivedStreamResequenceSqlTests {
       .Because("the guard never writes a ledger row of its own");
   }
 
+  /// <summary>
+  /// #3250: the origin-position fill gives a stream's history its origin stream versions a batch at a time, in the origin's
+  /// commit order, so a stream spanning several batches gains versions across passes with no new received event. Each
+  /// batch can change the stream's order under rule 2, and each pass that follows is a first answer to new evidence, not a
+  /// repeat: the stream is stored in the order its versions give, never held, and once the fill is done it is no candidate.
+  /// </summary>
+  [Test]
+  public async Task Guard_VersionsFilledBetweenPasses_AreNewEvidence_SoTheStreamIsNotHeld_AndReachesItsVersionOrderAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var stream = _newId();
+    var (a, b, c) = _threeIds();
+    var d = _newId();
+    // Commit sequences 10, 20, 30, 40; the origin appended them at versions 2, 1, 4, 3 (stamps inverted within the
+    // stream). Stored b, a, c, d, received without versions.
+    await _seedAsync(conn, stream,
+      new Seed(b, 1, _originA, 20), new Seed(a, 2, _originA, 10), new Seed(c, 3, _originA, 30), new Seed(d, 4, _originA, 40));
+    await _ledgerRowAsync(conn, stream, 4);
+    await _cursorAsync(conn, stream, P1, a);
+    var bounded = _request() with { MaxRepeatsWithoutNewEvents = 1 };
+
+    // No versions yet: the commit order, a then b.
+    var first = await _resequencer().ResequenceAsync(bounded);
+    // The fill's first batch, the two lowest commit sequences: b before a.
+    await _fillVersionsAsync(conn, _originA, (a, 2), (b, 1));
+    var second = await _resequencer().ResequenceAsync(bounded);
+    // Its second batch: d before c.
+    await _fillVersionsAsync(conn, _originA, (c, 4), (d, 3));
+    var third = await _resequencer().ResequenceAsync(bounded);
+    var markedAfter = await _markedStreamsAsync(conn);
+
+    await Assert.That(first.Resequenced.Single().Repeats).IsEqualTo(0);
+    await Assert.That(second.Resequenced.Single().Repeats).IsEqualTo(0)
+      .Because("versions filled since the previous re-sequence are new evidence of the origin's order");
+    await Assert.That(third.Skipped.Where(s => s.Reason == ResequenceSkipReason.Held)).IsEmpty()
+      .Because("a stream whose evidence grew between passes is not looping");
+    await Assert.That(third.Resequenced.Select(s => s.Repeats)).IsEquivalentTo([0]);
+    await Assert.That(await _orderAsync(conn, stream)).IsEquivalentTo([b, a, d, c], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the stream is stored in its origin's version order once every version is filled");
+    await Assert.That(markedAfter).IsEmpty().Because("and is then no candidate");
+  }
+
+  /// <summary>
+  /// #3250: the guard still holds a stream that comes back with nothing new, versions included: a stream stored back out of
+  /// order with the same received events and the same origin positions is a repeat.
+  /// </summary>
+  [Test]
+  public async Task Guard_AStreamComingBackWithTheSameReceivedEventsAndPositions_IsStillARepeatAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var stream = _newId();
+    var (a, b, c) = _threeIds();
+    await _seedVersionedAsync(conn, stream, _originA,
+      new Versioned(b, 1, 20, 2), new Versioned(c, 2, 30, null), new Versioned(a, 3, 10, 1));
+    await _ledgerRowAsync(conn, stream, 3);
+    var bounded = _request() with { MaxRepeatsWithoutNewEvents = 0 };
+
+    _ = await _resequencer().ResequenceAsync(bounded);
+    await _storeInOrderAsync(conn, stream, [b, c, a]);
+    var again = await _resequencer().ResequenceAsync(bounded);
+
+    await Assert.That(again.Skipped.Single().Reason).IsEqualTo(ResequenceSkipReason.Held)
+      .Because("nothing the order reads changed between the passes");
+  }
+
+  /// <summary>
+  /// #3250: a stream an earlier guard held, recorded with its received events and no digest of its positions, is
+  /// re-sequenced once more as a first answer: the versions it was held for may have been filled since, and nothing
+  /// recorded says otherwise. The hold is released and the record carries the digest from then on.
+  /// </summary>
+  [Test]
+  public async Task Guard_AStreamRecordedBeforeTheDigest_IsAFirstAnswer_WhichReleasesItsHoldAsync() {
+    await using var conn = await _openAsync();
+    var (stream, _) = await _guardedStreamAsync(conn);
+    // As 1395's guard left it: re-sequenced twice with three received events, then held.
+    await _executeAsync(conn,
+      "UPDATE wh_stream_lifecycle SET resequenced_at = NOW(), resequence_moved = 3, resequence_received_events = 3, "
+      + "resequence_repeats = 1, resequence_held_at = NOW() WHERE stream_id = $1", stream);
+
+    var next = await _resequencer().ResequenceAsync(_request() with { MaxRepeatsWithoutNewEvents = 1 });
+
+    await Assert.That(next.Resequenced.Select(s => (s.StreamId, s.Repeats))).IsEquivalentTo([(stream, 0)])
+      .Because("with no digest recorded, nothing shows the evidence is unchanged");
+    await Assert.That(await _guardRowAsync(conn, stream)).IsEqualTo(new GuardRow(true, 3, 3, 0, false));
+    await Assert.That(await _scalarAsync<bool>(conn,
+      "SELECT resequence_positions_digest IS NOT NULL FROM wh_stream_lifecycle WHERE stream_id = $1", stream)).IsTrue();
+  }
+
+  /// <summary>
+  /// #3250, rolling deploys: an instance of an earlier release records its re-sequence through the call it knows, which
+  /// names no digest. The record reads the digest itself, so the next pass of either release judges the same evidence: a
+  /// stream back out of order with nothing new is a repeat.
+  /// </summary>
+  [Test]
+  public async Task Guard_AnEarlierReleasesRecord_KeepsTheDigestToo_SoTheNextPassJudgesTheSameEvidenceAsync() {
+    await using var conn = await _openAsync();
+    var (stream, _) = await _guardedStreamAsync(conn);
+    var (a, b, c) = await _inOriginOrderAsync(conn, stream);
+    var guardDigest = await _scalarAsync<long>(conn,
+      "SELECT positions_digest FROM wh_received_stream_resequence_guard_with_positions(ARRAY[$1]::uuid[])", stream);
+
+    // What an earlier release does: apply its plan, then record through the six-argument call.
+    await _storeInOrderAsync(conn, stream, [a, b, c]);
+    await _executeAsync(conn,
+      "SELECT wh_record_received_stream_resequences(ARRAY[$1]::uuid[], ARRAY[3], ARRAY[3::bigint], ARRAY[0], ARRAY[]::uuid[], NOW())", stream);
+    var recorded = await _scalarAsync<long>(conn,
+      "SELECT resequence_positions_digest FROM wh_stream_lifecycle WHERE stream_id = $1", stream);
+    await _storeInOrderAsync(conn, stream, [b, c, a]);
+    var next = await _resequencer().ResequenceAsync(_request() with { MaxRepeatsWithoutNewEvents = 0 });
+
+    await Assert.That(recorded).IsEqualTo(guardDigest).Because("the earlier release's record reads the digest the guard reads");
+    await Assert.That(next.Skipped.Single().Reason).IsEqualTo(ResequenceSkipReason.Held)
+      .Because("nothing the order reads changed since the earlier release's re-sequence");
+  }
+
+  /// <summary>
+  /// #3250, rolling deploys: an instance of an earlier release asks the guard through the call it knows, which returns no
+  /// digest. It decides by the same evidence: after a version is filled the stream's next re-sequence is a first answer,
+  /// and with nothing new it is a repeat.
+  /// </summary>
+  [Test]
+  public async Task Guard_AnEarlierReleasesGuard_JudgesTheSameEvidenceAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var (stream, stored) = await _guardedStreamAsync(conn);
+    _ = await _resequencer().ResequenceAsync(_request());
+    var earlierCall = "SELECT next_repeats FROM wh_received_stream_resequence_guard(ARRAY[$1]::uuid[])";
+
+    var withNothingNew = await _scalarAsync<int>(conn, earlierCall, stream);
+    await _fillVersionsAsync(conn, _originA, (stored[2], 1));
+    var afterAFill = await _scalarAsync<int>(conn, earlierCall, stream);
+
+    await Assert.That(withNothingNew).IsEqualTo(1).Because("nothing the order reads changed since the re-sequence");
+    await Assert.That(afterAFill).IsEqualTo(0).Because("a version filled since is new evidence, whichever release asks");
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------------------------
@@ -162,11 +298,38 @@ public partial class ReceivedStreamResequenceSqlTests {
     var stream = _newId();
     var (a, b, c) = _threeIds();
     await _seedAsync(conn, stream, new Seed(b, 1, _originA, 20), new Seed(c, 2, _originA, 30), new Seed(a, 3, _originA, 10));
-    await _executeAsync(conn,
-      "INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version) "
-      + "VALUES ($1, 'Test', NOW(), date_trunc('hour', NOW()), 3)", stream);
+    await _ledgerRowAsync(conn, stream, 3);
     await _cursorAsync(conn, stream, P1, a);
     return (stream, [b, c, a]);
+  }
+
+  /// <summary>The events of a stream in their origin's order (commit sequence), whatever their stored order.</summary>
+  private static async Task<(Guid, Guid, Guid)> _inOriginOrderAsync(NpgsqlConnection conn, Guid stream) {
+    var ids = new List<Guid>();
+    await using var command = new NpgsqlCommand("SELECT event_id FROM wh_event_store WHERE stream_id = $1 ORDER BY origin_commit_sequence", conn);
+    command.Parameters.AddWithValue(stream);
+    await using var reader = await command.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      ids.Add(reader.GetGuid(0));
+    }
+    return (ids[0], ids[1], ids[2]);
+  }
+
+  /// <summary>The stream's ledger row, which the guard keeps its record on.</summary>
+  private static Task _ledgerRowAsync(NpgsqlConnection conn, Guid stream, int lastVersion) => _executeAsync(conn,
+    "INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version) "
+    + "VALUES ($1, 'Test', NOW(), date_trunc('hour', NOW()), $2)", stream, lastVersion);
+
+  /// <summary>One batch of the origin-position fill's stream versions, written as the fill writes them.</summary>
+  private static async Task _fillVersionsAsync(NpgsqlConnection conn, Guid origin, params (Guid Id, long Version)[] versions) {
+    await using var fill = new NpgsqlCommand("SELECT wh_fill_origin_stream_versions($1, $2, $3)", conn);
+    fill.Parameters.AddWithValue(origin);
+    fill.Parameters.AddWithValue(versions.Select(v => v.Id).ToArray());
+    fill.Parameters.AddWithValue(versions.Select(v => v.Version).ToArray());
+    var filled = (int)(await fill.ExecuteScalarAsync())!;
+    if (filled != versions.Length) {
+      throw new InvalidOperationException($"the fill wrote {filled} of {versions.Length} versions");
+    }
   }
 
   /// <summary>Stores the events given in that order at versions 1 up, as a path outside the re-sequence might.</summary>

@@ -55,6 +55,22 @@ public static class IntegrityHealthFacts {
   public const string LEGACY_CHILD_ELIGIBLE_DUPLICATES = "legacy_child_eligible_duplicates";
 
   /// <summary>
+  /// Per origin, the legacy composite children (#3244) escalated to an operator and still unsettled: the origin answered each
+  /// unknown to the bound, and no further answer will change it (<c>resilience/legacy-composite-children#awaiting-an-operator</c>).
+  /// Recorded each maintenance cycle from the identification's counts, as
+  /// <see cref="LEGACY_CHILD_ELIGIBLE_DUPLICATES"/> is.
+  /// </summary>
+  public const string LEGACY_CHILD_AWAITING_OPERATOR = "legacy_child_awaiting_operator";
+
+  /// <summary>
+  /// Per origin (#3267; service-wide before it), 1 when the last identification of the legacy composite children (#3244)
+  /// read that origin to its bound (<see cref="Whizbang.Core.Messaging.LegacyCompositeChildOptions.MaxRowsRead"/>, a bound
+  /// of each origin's own), so that origin's counts are floors; 0 after a complete read of it. Raise the bound until it
+  /// reads 0.
+  /// </summary>
+  public const string LEGACY_CHILD_REPORT_TRUNCATED = "legacy_child_report_truncated";
+
+  /// <summary>
   /// The sealed digest epochs (service-wide) whose deferred refold (#3205) has waited in the refold queue longer than two
   /// maintenance intervals: a queue that is not draining, so those epochs' seals answer with folds that may be stale.
   /// Recorded by every drain (<see cref="Whizbang.Core.Messaging.IWorkCoordinator.DrainSealedEpochRefoldsAsync"/>, #3219),
@@ -68,6 +84,25 @@ public static class IntegrityHealthFacts {
   /// sent (<see cref="Whizbang.Core.Messaging.IntegrityWire"/>). Recorded by the sending instance when the count changes.
   /// </summary>
   public const string OVERSIZED_INTEGRITY_MESSAGES = "oversized_integrity_messages";
+
+  /// <summary>
+  /// Per origin, the sealed epochs its seal has not passed whose held-subset search by digest stopped at its work bound
+  /// (<c>OriginPositionFill:HeldSubsetMaxPairs</c>, #3243): more held events could hold what the epoch lacks than the bound
+  /// lets one search read, so nothing is placed and the seal stays at the epoch. Each such epoch is recorded with its
+  /// deficit and candidates in <c>wh_verified_placement_subset_outcomes</c>. Recorded by every held-subset search of the
+  /// origin, and back to zero once a wider bound, a position or an exclusion settles them.
+  /// </summary>
+  public const string HELD_SUBSET_SEARCH_OVER_BOUND = "held_subset_search_over_bound";
+
+  /// <summary>
+  /// Per origin, the events this service holds at positions inside sealed epochs its seal has not passed that the origin
+  /// answered it does not hold, in its store, its archive or any record of a purge (#3266): data the origin lost after
+  /// delivering it, so those epochs cannot match and the seal stays below them. <c>wh_origin_surplus_checks</c> names each
+  /// event (answer 2) with its epoch. Nothing excludes them on its own: an operator who accepts the loss excludes them
+  /// through the reversible exclusion path (<c>resilience/stream-integrity#an-event-the-origin-lost</c>), and the fact falls
+  /// back to zero once they are excluded, the origin holds them again, or the seal passes their epoch.
+  /// </summary>
+  public const string ORIGIN_LOST_POSITIONED_EVENTS = "origin_lost_positioned_events";
 }
 
 /// <summary>One recorded health fact (#3164).</summary>
@@ -121,4 +156,17 @@ public sealed record IntegrityHealthReading {
 
   /// <summary>The facts recorded for the whole service, such as <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/>.</summary>
   public IReadOnlyList<IntegrityHealthFact> ServiceFacts { get; init; } = [];
+
+  /// <summary>
+  /// Per origin, the events held without its position (<c>wh_origin_positions_unfilled</c>), read with the findings on the
+  /// same tick (#3245); null when the reading did not read them. Published to the <c>origin_positions_unfilled</c> gauge, so
+  /// an instance that has just taken the maintainer duty reports the count before its first position fill.
+  /// </summary>
+  public IReadOnlyList<(Guid OriginServiceId, long Unfilled)>? UnfilledOriginPositions { get; init; }
+
+  /// <summary>
+  /// Per origin, the held events escalated to an operator and still unsettled (<c>wh_origin_positions_awaiting_operator</c>),
+  /// read with the findings on the same tick (#3245); null when the reading did not read them.
+  /// </summary>
+  public IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? OriginPositionsAwaitingOperator { get; init; }
 }

@@ -4292,6 +4292,27 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamDigest>>([]);
 
   /// <summary>
+  /// #3265: the digests of the events this store received from <paramref name="originServiceId"/> without the origin's
+  /// position and then cut before the position was known: carried, unplaced, their removal parked outside every epoch. No
+  /// window counts them, and the store no longer holds them, so a windowed comparison asks whether they could be what a
+  /// short bucket lacks, and sends that bucket to the held-subset search, which places them by verification. One row per
+  /// (tenant, type) with <see cref="StreamDigest.StreamId"/> = <see cref="Guid.Empty"/>; only events received before the
+  /// settle window count, as in every digest fold. The default returns nothing: a store that cannot tell carries no such
+  /// events as far as a comparison knows, and compares as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="eventTypes">The event types to fold.</param>
+  /// <param name="settleWindow">Only events received before this window count, matching the windowed folds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The folds; empty when there are none, or the store cannot tell.</returns>
+  /// <docs>resilience/stream-integrity#a-carried-event-the-origin-cannot-position-is-placed-by-its-digest</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Carried.cs:CarriedUnplacedTypeDigests_FoldEachTenantAndTypesSettledUnplacedCarriedEvents_AndNothingElseAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeCarriedUnplacedDigestsAsync_WithoutProviderSupport_ReturnsNothingAsync</tests>
+  Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamDigest>>([]);
+
+  /// <summary>
   /// #3014: places, by verification, the events this store holds from <paramref name="originServiceId"/> without the
   /// origin's commit sequence in the one epoch the window <c>[sinceSequence, untilSequence)</c> is, when that window's fold
   /// here with them placed equals the origin's digest of each bucket in <paramref name="originBuckets"/> exactly. Only
@@ -4321,9 +4342,10 @@ public interface IWorkCoordinator {
   /// <summary>
   /// #3071, #3075: for each bucket of a one-epoch window whose held events cover the deficit without all belonging there,
   /// places the one subset of them whose size is the deficit and whose digest is the difference, by verification: the
-  /// epoch's fold here with it placed equals the origin's. A bucket holding more than <paramref name="maxCandidates"/>
-  /// candidates, a subset larger than three either way, more than <paramref name="maxCombinations"/> combinations, no match
-  /// or more than one places nothing, and the outcome says why. The default places nothing.
+  /// epoch's fold here with it placed equals the origin's. Within <paramref name="maxCandidates"/> candidates and
+  /// <paramref name="maxCombinations"/> combinations the subset is tried in combinations; past either, the bucket's whole
+  /// held set is searched by digest, reading at most <paramref name="maxPairs"/> pairs (#3243). No match, more than one,
+  /// or a search past its bound places nothing, and the outcome says why. The default places nothing.
   /// </summary>
   /// <param name="originServiceId">The origin the events were received from.</param>
   /// <param name="sinceSequence">The window's inclusive start.</param>
@@ -4333,17 +4355,40 @@ public interface IWorkCoordinator {
   /// <param name="settleWindow">Only events older than this count, matching the windowed folds.</param>
   /// <param name="maxCandidates">The most held events of a bucket searched (<see cref="OriginPositionFillOptions.HeldSubsetMaxCandidates"/>).</param>
   /// <param name="maxCombinations">The most combinations evaluated for a bucket (<see cref="OriginPositionFillOptions.HeldSubsetMaxCombinations"/>).</param>
+  /// <param name="maxPairs">The most pairs a search by digest reads for a bucket (<see cref="OriginPositionFillOptions.HeldSubsetMaxPairs"/>).</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>One outcome per bucket searched; empty when nothing was.</returns>
   /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs</tests>
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window, the origin's digests, the unknown-answer bound, the settle horizon and the two search caps: a request object would become public API in Core and would have to be versioned alongside the method.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window, the origin's digests, the unknown-answer bound, the settle horizon and the three search bounds: a request object would become public API in Core and would have to be versioned alongside the method.")]
   Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
     Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
-    int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+    int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
     CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>([]);
+
+  /// <summary>
+  /// #3266: for a window that is one sealed epoch, records the positioned events of each bucket this service holds more of
+  /// than the origin folded, so the position fill asks the origin about them by id: an origin can lose events it delivered
+  /// with positions, with no purge or position record, and the seal then stays at the epoch. A bucket recorded before at the
+  /// same counts is not read again; one holding more than <paramref name="maxEventsPerBucket"/> events in the epoch records
+  /// none, and its outcome says so. Nothing is excluded: an event the origin answers it does not hold is reported to an
+  /// operator. The default records nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="buckets">The buckets of the window this service holds more of than the origin.</param>
+  /// <param name="maxEventsPerBucket">The most events of one bucket recorded (<see cref="OriginPositionFillOptions.SurplusAskMaxEventsPerBucket"/>).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One outcome per bucket; empty when nothing was recorded.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordSurplusAsync_WithoutProviderSupport_RecordsNothingAsync</tests>
+  Task<IReadOnlyList<SurplusAskOutcome>> IntegrityRecordSurplusAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<SurplusBucket> buckets, int maxEventsPerBucket,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<SurplusAskOutcome>>([]);
 
   /// <summary>
   /// The consumer's verified watermark for an origin (#80-C): every sequence below it proved

@@ -1565,11 +1565,6 @@
           "TUnit.Core": "1.87.0"
         }
       },
-      "YamlDotNet": {
-        "type": "Transitive",
-        "resolved": "18.1.0",
-        "contentHash": "5K+9KFg2TdTl7VXv88Qzi/0lqK6JFoNP3lRuImPYGRV7K/QYklDyTrj4+A+KAki1JsQi6qKY+hDyY7d6WRqjrw=="
-      },
       "SoftwareExtravaganza.Whizbang.Archive.AzureBlob": {
         "type": "Project",
         "dependencies": {
@@ -1693,7 +1688,8 @@
           "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.16, )",
           "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )",
-          "SoftwareExtravaganza.Whizbang.Transports.AzureServiceBus": "[0.100.0-local.111, )"
+          "SoftwareExtravaganza.Whizbang.Transports.AzureServiceBus": "[0.100.0-local.111, )",
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "SoftwareExtravaganza.Whizbang.Hosting.RabbitMQ": {
@@ -1703,7 +1699,8 @@
           "MessagePack": "[2.5.307, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.16, )",
           "RabbitMQ.Client": "[7.2.2, )",
-          "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )"
+          "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )",
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "SoftwareExtravaganza.Whizbang.Observability": {
@@ -2224,6 +2221,12 @@
         "requested": "[1.87.0, )",
         "resolved": "1.87.0",
         "contentHash": "YxDHsrdAOIXukw1xyAO9Ix4N4P5suIDCCbHBFyqXCMFEaMESWTv8WTa5AQTDeMs3mkQDV5r+mnkOXatbwNmdzg=="
+      },
+      "YamlDotNet": {
+        "type": "CentralTransitive",
+        "requested": "[18.1.2, )",
+        "resolved": "18.1.2",
+        "contentHash": "tICOyA2dfHxfaz1zYUQuos988sMUk/EMjmZ+BR97Y0I6vdjwSdAsIiZM5ev8abxYc+8Sbej1mYCYT2J3sjJ98w=="
       }
     },
     "net11.0": {
@@ -3633,11 +3636,6 @@
           "TUnit.Core": "1.87.0"
         }
       },
-      "YamlDotNet": {
-        "type": "Transitive",
-        "resolved": "18.1.0",
-        "contentHash": "5K+9KFg2TdTl7VXv88Qzi/0lqK6JFoNP3lRuImPYGRV7K/QYklDyTrj4+A+KAki1JsQi6qKY+hDyY7d6WRqjrw=="
-      },
       "SoftwareExtravaganza.Whizbang.Archive.AzureBlob": {
         "type": "Project",
         "dependencies": {
@@ -3757,7 +3755,8 @@
           "MessagePack": "[2.5.307, )",
           "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )",
-          "SoftwareExtravaganza.Whizbang.Transports.AzureServiceBus": "[0.100.0-local.111, )"
+          "SoftwareExtravaganza.Whizbang.Transports.AzureServiceBus": "[0.100.0-local.111, )",
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "SoftwareExtravaganza.Whizbang.Hosting.RabbitMQ": {
@@ -3766,7 +3765,8 @@
           "Aspire.Hosting.RabbitMQ": "[17.0.2, )",
           "MessagePack": "[2.5.307, )",
           "RabbitMQ.Client": "[7.2.2, )",
-          "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )"
+          "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )",
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "SoftwareExtravaganza.Whizbang.Observability": {
@@ -4229,6 +4229,12 @@
         "requested": "[1.87.0, )",
         "resolved": "1.87.0",
         "contentHash": "YxDHsrdAOIXukw1xyAO9Ix4N4P5suIDCCbHBFyqXCMFEaMESWTv8WTa5AQTDeMs3mkQDV5r+mnkOXatbwNmdzg=="
+      },
+      "YamlDotNet": {
+        "type": "CentralTransitive",
+        "requested": "[18.1.2, )",
+        "resolved": "18.1.2",
+        "contentHash": "tICOyA2dfHxfaz1zYUQuos988sMUk/EMjmZ+BR97Y0I6vdjwSdAsIiZM5ev8abxYc+8Sbej1mYCYT2J3sjJ98w=="
       }
     }
   }

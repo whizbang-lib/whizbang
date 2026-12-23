@@ -5003,6 +5003,29 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call of <c>wh_carried_unplaced_type_digests</c> (migration 1574) on the database clock, as the held-subset
+  /// search it routes to reads it.</remarks>
+  public async Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    if (eventTypes.Count == 0) {
+      return [];
+    }
+    return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT scope_tenant, event_type, digest_lo, digest_hi, event_count FROM " +
+        $"{BuildSchemaQualifiedName(schema, "wh_carried_unplaced_type_digests")}(@p_origin, @p_types, NOW(), @p_settle)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = eventTypes.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
+      return await _readStreamDigestsAsync(cmd, hasUpdatedAt: false, typeLevel: true, cancellationToken).ConfigureAwait(false);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   /// <remarks>One call of <c>wh_verified_placement_place_window</c> (migration 1220), which checks the window, the held
   /// set and the origin's digests in one transaction.</remarks>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldInWindowAsync, whose parameters are the window, the origin's digests, the bound and the settle horizon.")]
@@ -5034,19 +5057,21 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call of <c>wh_verified_placement_place_subset</c> (migration 1311), which searches, proves, places and
-  /// records each bucket in one transaction.</remarks>
+  /// <remarks>One call of <c>wh_verified_placement_place_subset_within</c> (migration 1560: 1311's placement, searching by
+  /// digest past a cap within the pair bound), which searches, proves, places and records each bucket in one
+  /// transaction.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.DigestSearch.cs:Coordinator_PassesThePairBound_AndReadsEachBucketsCandidatesAndDeficit_NoneOutsideOneEpochAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldSubsetsInWindowAsync, whose parameters are the window, the origin's digests, the bound, the settle horizon and the two caps.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldSubsetsInWindowAsync, whose parameters are the window, the origin's digests, the bound, the settle horizon and the three search bounds.")]
   public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
       Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
-      int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+      int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(originBuckets);
     return _withCoordinatorCommandAsync<IReadOnlyList<HeldSubsetOutcome>>(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, placed FROM {BuildSchemaQualifiedName(schema, "wh_verified_placement_place_subset")}" +
-        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_lo, @p_hi, @p_counts, @p_bound, @p_settle, @p_candidates, @p_combinations, NOW())";
+      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, placed, candidates, deficit FROM {BuildSchemaQualifiedName(schema, "wh_verified_placement_place_subset_within")}" +
+        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_lo, @p_hi, @p_counts, @p_bound, @p_settle, @p_candidates, @p_combinations, NOW(), @p_pairs)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
@@ -5064,10 +5089,49 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_candidates", maxCandidates));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_combinations", maxCombinations));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_pairs", maxPairs));
       var outcomes = new List<HeldSubsetOutcome>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        outcomes.Add(new HeldSubsetOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+        // #3243: candidates and deficit are null when the window was not one epoch.
+        outcomes.Add(new HeldSubsetOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3),
+          await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? 0 : reader.GetInt32(4),
+          await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt32(5)));
+      }
+      return outcomes;
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_origin_surplus_record</c> (migration 1578), which records each surplus bucket's events in the
+  /// epoch to ask the origin about, in one transaction.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.SurplusCoordinator.cs:Coordinator_RecordsEachSurplusBucket_AndReadsItsOutcomeAsync</tests>
+  public Task<IReadOnlyList<SurplusAskOutcome>> IntegrityRecordSurplusAsync(
+      Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<SurplusBucket> buckets, int maxEventsPerBucket,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(buckets);
+    return _withCoordinatorCommandAsync<IReadOnlyList<SurplusAskOutcome>>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, recorded FROM {BuildSchemaQualifiedName(schema, "wh_origin_surplus_record")}" +
+        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_origin_counts, @p_held_counts, @p_max_events, NOW())";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANTS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.EventType).ToArray()
+      });
+      // The counts of one epoch of one bucket: well within an integer.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_counts", buckets.Select(b => (int)b.OriginCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held_counts", buckets.Select(b => (int)b.HeldCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_events", maxEventsPerBucket));
+      var outcomes = new List<SurplusAskOutcome>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        outcomes.Add(new SurplusAskOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
       }
       return outcomes;
     }, cancellationToken);
@@ -5257,9 +5321,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// Syncs pin timestamps (<c>wh_integrity_sync_seal_pins</c>, migration 1481) and reads
   /// <c>wh_integrity_health_findings</c> (migration 1420, extended in 1481): one row per audited origin, then the
-  /// service's own facts under the empty id. A failure propagates, so the maintenance tick logs what failed and
-  /// withdraws the reading; a swallowed failure would read as a healthy service.
+  /// service's own facts under the empty id. #3245: then the held counts per origin, from the same functions the gauges and
+  /// the SQL report read (<c>wh_origin_positions_unfilled</c>, <c>wh_origin_positions_awaiting_operator</c>), so the report
+  /// states them on an instance whose position fill has not run yet. A failure propagates, so the maintenance tick logs
+  /// what failed and withdraws the reading; a swallowed failure would read as a healthy service.
   /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs:AHealthReportOnANewMaintainer_BeforeItsFirstFillCycle_StatesTheHeldCountsTheDatabaseHoldsAsync</tests>
   public Task<Whizbang.Core.Observability.IntegrityHealthReading> GetIntegrityHealthAsync(
       int maxRepairAttempts, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
@@ -5295,8 +5362,36 @@ public class EFCoreWorkCoordinator<TDbContext>(
             : reader.GetDouble(9),
         });
       }
-      return new Whizbang.Core.Observability.IntegrityHealthReading { Reported = true, Pairs = pairs, ServiceFacts = serviceFacts };
+      await reader.CloseAsync().ConfigureAwait(false);
+      var unfilled = await _countsPerOriginAsync(cmd,
+        $"SELECT origin_service_id, unfilled FROM {BuildSchemaQualifiedName(schema, "wh_origin_positions_unfilled")}()", cancellationToken)
+        .ConfigureAwait(false);
+      var awaiting = await _countsPerOriginAsync(cmd,
+        $"SELECT origin_service_id, awaiting FROM {BuildSchemaQualifiedName(schema, "wh_origin_positions_awaiting_operator")}()", cancellationToken)
+        .ConfigureAwait(false);
+      return new Whizbang.Core.Observability.IntegrityHealthReading {
+        Reported = true,
+        Pairs = pairs,
+        ServiceFacts = serviceFacts,
+        UnfilledOriginPositions = unfilled,
+        OriginPositionsAwaitingOperator = awaiting,
+      };
     }, cancellationToken);
+
+  // #3245: one (origin, count) row per origin from a per-origin count function, on the reading's command.
+  private static async Task<List<(Guid OriginServiceId, long Count)>> _countsPerOriginAsync(
+      System.Data.Common.DbCommand cmd, string sql, CancellationToken cancellationToken) {
+#pragma warning disable S2077 // Schema-qualified function names built from validated schema constants
+    cmd.CommandText = sql;
+#pragma warning restore S2077
+    cmd.Parameters.Clear();
+    var counts = new List<(Guid, long)>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      counts.Add((reader.GetGuid(0), reader.GetInt64(1)));
+    }
+    return counts;
+  }
 
   // The facts one findings row carries, three arrays of one length in name order.
   private static Whizbang.Core.Observability.IntegrityHealthFact[] _healthFacts(string[] names, long[] values, DateTimeOffset[] at) {

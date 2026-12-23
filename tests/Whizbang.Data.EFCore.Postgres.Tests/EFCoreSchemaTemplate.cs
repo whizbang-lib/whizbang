@@ -212,7 +212,18 @@ internal static partial class EFCoreSchemaTemplate {
   /// <returns>The database and its connection string.</returns>
   internal static async Task<PerTestDatabase> CreateDatabaseAsync(string namePrefix, CancellationToken cancellationToken = default) {
     var template = await EnsureAsync(cancellationToken);
-    var database = await PerTestDatabaseFactory.CreateFromTemplateAsync(namePrefix, template, cancellationToken);
+    return await CreateCopyAsync(SharedPostgresContainer.ConnectionString, template, namePrefix, cancellationToken);
+  }
+
+  /// <summary>Creates a database for one test as a copy of a template on <paramref name="server"/>.</summary>
+  /// <param name="server">A connection string to the server the template is on.</param>
+  /// <param name="template">The template's name, from <see cref="EnsureTemplateAsync(string, string, string, Func{WorkCoordinationDbContext, CancellationToken, Task}, CancellationToken)"/>.</param>
+  /// <param name="namePrefix">A short prefix naming the fixture.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The database and its connection string.</returns>
+  internal static async Task<PerTestDatabase> CreateCopyAsync(
+      string server, string template, string namePrefix, CancellationToken cancellationToken) {
+    var database = await PerTestDatabaseFactory.CreateFromTemplateOnServerAsync(server, namePrefix, template, cancellationToken);
     // The copy is a database of its own, so it gets its own values where a migration seeded one per database.
     var connectionString = new NpgsqlConnectionStringBuilder(PerTestDatabaseFactory.ForSetup(database.ConnectionString)) {
       Pooling = false,
@@ -225,10 +236,26 @@ internal static partial class EFCoreSchemaTemplate {
     return database;
   }
 
+  /// <summary>
+  /// Ensures this run's template exists on a server other than the shared container, built exactly as the shared one is.
+  /// </summary>
+  /// <param name="server">A connection string to the server.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The template's name.</returns>
+  /// <remarks>Not gated: the caller owns the server and builds its template once.</remarks>
+  internal static async Task<string> EnsureRunTemplateOnServerAsync(string server, CancellationToken cancellationToken) {
+    var name = TemplateName;
+    await EnsureTemplateAsync(server, name, Fingerprint, _migrateRunSchema, cancellationToken);
+    return name;
+  }
+
+  /// <summary>The schema pass every run template is built with.</summary>
+  private static Task _migrateRunSchema(WorkCoordinationDbContext context, CancellationToken cancellationToken) =>
+    context.EnsureWhizbangDatabaseInitializedAsync(cancellationToken: cancellationToken);
+
   private static async Task<string> _ensureRunTemplateAsync(CancellationToken cancellationToken) {
     var name = TemplateName;
-    await EnsureTemplateAsync(name, Fingerprint,
-      (context, ct) => context.EnsureWhizbangDatabaseInitializedAsync(cancellationToken: ct), cancellationToken);
+    await EnsureTemplateAsync(name, Fingerprint, _migrateRunSchema, cancellationToken);
     await SweepStaleTemplatesAsync(TEMPLATE_PREFIX, name, StaleAfter, cancellationToken);
     return name;
   }
@@ -242,7 +269,25 @@ internal static partial class EFCoreSchemaTemplate {
   /// <param name="migrate">Migrates the scratch database the template is built in.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>What was found under the name.</returns>
+  internal static Task<TemplateOutcome> EnsureTemplateAsync(
+      string templateName,
+      string fingerprint,
+      Func<WorkCoordinationDbContext, CancellationToken, Task> migrate,
+      CancellationToken cancellationToken) =>
+    EnsureTemplateAsync(SharedPostgresContainer.ConnectionString, templateName, fingerprint, migrate, cancellationToken);
+
+  /// <summary>
+  /// Ensures a current template named <paramref name="templateName"/> exists on <paramref name="server"/>, building or
+  /// rebuilding it under the cross-process lock.
+  /// </summary>
+  /// <param name="server">A connection string to the server the template lives on.</param>
+  /// <param name="templateName">The template's name: a plain lower-case identifier.</param>
+  /// <param name="fingerprint">What the template is built for, left on it as its marker.</param>
+  /// <param name="migrate">Migrates the scratch database the template is built in.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What was found under the name.</returns>
   internal static async Task<TemplateOutcome> EnsureTemplateAsync(
+      string server,
       string templateName,
       string fingerprint,
       Func<WorkCoordinationDbContext, CancellationToken, Task> migrate,
@@ -253,12 +298,12 @@ internal static partial class EFCoreSchemaTemplate {
     }
 
     // No pooling: the session advisory lock goes with the connection when it closes, however this method ends.
-    await using var admin = new NpgsqlConnection(_adminConnectionString());
+    await using var admin = new NpgsqlConnection(_adminConnectionString(server));
     await admin.OpenAsync(cancellationToken);
     await _executeAsync(admin, "SELECT pg_advisory_lock(@key)", cancellationToken, ("key", _lockKey(templateName)));
 
     var isTemplate = await _isTemplateAsync(admin, templateName, cancellationToken);
-    if (isTemplate == true && await _copyIsCurrentAsync(templateName, fingerprint, migrate, cancellationToken)) {
+    if (isTemplate == true && await _copyIsCurrentAsync(server, templateName, fingerprint, migrate, cancellationToken)) {
       await _stampAsync(admin, templateName, cancellationToken);
       return TemplateOutcome.Reused;
     }
@@ -268,7 +313,7 @@ internal static partial class EFCoreSchemaTemplate {
       await _dropAsync(admin, templateName, cancellationToken);
       outcome = TemplateOutcome.Rebuilt;
     }
-    await _buildAsync(admin, templateName, fingerprint, migrate, cancellationToken);
+    await _buildAsync(server, admin, templateName, fingerprint, migrate, cancellationToken);
     return outcome;
   }
 
@@ -288,7 +333,7 @@ internal static partial class EFCoreSchemaTemplate {
   /// </remarks>
   internal static async Task<int> SweepStaleTemplatesAsync(
       string prefix, string keep, TimeSpan staleAfter, CancellationToken cancellationToken) {
-    await using var admin = new NpgsqlConnection(_adminConnectionString());
+    await using var admin = new NpgsqlConnection(_adminConnectionString(SharedPostgresContainer.ConnectionString));
     await admin.OpenAsync(cancellationToken);
 
     var stale = new List<string>();
@@ -316,8 +361,8 @@ internal static partial class EFCoreSchemaTemplate {
     return stale.Count;
   }
 
-  private static string _adminConnectionString() =>
-    new NpgsqlConnectionStringBuilder(PerTestDatabaseFactory.ForSetup(SharedPostgresContainer.ConnectionString)) {
+  private static string _adminConnectionString(string server) =>
+    new NpgsqlConnectionStringBuilder(PerTestDatabaseFactory.ForSetup(server)) {
       Pooling = false,
     }.ConnectionString;
 
@@ -345,11 +390,12 @@ internal static partial class EFCoreSchemaTemplate {
   /// copy is dropped either way.
   /// </summary>
   private static async Task<bool> _copyIsCurrentAsync(
+      string server,
       string name,
       string fingerprint,
       Func<WorkCoordinationDbContext, CancellationToken, Task> migrate,
       CancellationToken cancellationToken) {
-    var probe = await PerTestDatabaseFactory.CreateFromTemplateAsync(PROBE_PREFIX, name, cancellationToken);
+    var probe = await PerTestDatabaseFactory.CreateFromTemplateOnServerAsync(server, PROBE_PREFIX, name, cancellationToken);
     try {
       var connectionString = new NpgsqlConnectionStringBuilder(PerTestDatabaseFactory.ForSetup(probe.ConnectionString)) {
         Pooling = false,
@@ -366,7 +412,7 @@ internal static partial class EFCoreSchemaTemplate {
       }
       return before == await _scalarTextAsync(connectionString, LEDGER, cancellationToken);
     } finally {
-      await PerTestDatabaseFactory.DropAsync(probe.Name, cancellationToken: CancellationToken.None);
+      await PerTestDatabaseFactory.DropFromServerAsync(server, probe.Name, CancellationToken.None);
     }
   }
 
@@ -408,12 +454,13 @@ internal static partial class EFCoreSchemaTemplate {
       cancellationToken);
 
   private static async Task _buildAsync(
+      string server,
       NpgsqlConnection admin,
       string name,
       string fingerprint,
       Func<WorkCoordinationDbContext, CancellationToken, Task> migrate,
       CancellationToken cancellationToken) {
-    var build = await PerTestDatabaseFactory.CreateAsync(BUILD_PREFIX, cancellationToken: cancellationToken);
+    var build = await PerTestDatabaseFactory.CreateOnServerAsync(server, BUILD_PREFIX, cancellationToken);
     var holder = build.Name;
     try {
       // No pooling: a pooled session left in the build would block the rename and every copy (55006).
@@ -451,7 +498,7 @@ internal static partial class EFCoreSchemaTemplate {
       await _executeAsync(admin, $"ALTER DATABASE {name} WITH IS_TEMPLATE true ALLOW_CONNECTIONS false", cancellationToken);
     } catch {
       // Whatever holds the work drops with the failure, so the next caller builds afresh; the failure is rethrown.
-      await PerTestDatabaseFactory.DropAsync(holder, cancellationToken: CancellationToken.None);
+      await PerTestDatabaseFactory.DropFromServerAsync(server, holder, CancellationToken.None);
       throw;
     }
   }

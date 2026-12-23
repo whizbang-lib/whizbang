@@ -360,6 +360,13 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   public PassiveCounter<long> OriginStreamVersionsFilled { get; }
 
+  /// <summary>
+  /// #3256: fill cycles in which an origin's count of received events without a position read the same as in the cycles
+  /// before it, three or more in a row: the fill is asking and nothing is filled. Tagged by <c>origin</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-fill-that-makes-no-progress</docs>
+  public PassiveCounter<long> OriginPositionFillNoProgress { get; }
+
   /// <summary>#2544: position answers that did not fill, tagged by <c>origin</c> and <c>answer</c>: <c>not_yet_stamped</c>
   /// (asked again on the next lap) or <c>unknown</c> (never asked again).</summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
@@ -786,6 +793,9 @@ public sealed class StreamIntegrityMetrics {
     OriginStreamVersionsFilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_stream_versions_filled",
       description: "Received events given the origin stream version an origin's answer carried; tagged by origin");
+    OriginPositionFillNoProgress = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_position_fill.no_progress",
+      description: "Fill cycles in which an origin's count of received events without a position has not moved for three cycles or more; tagged by origin");
     OriginPositionsUnfilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_not_filled",
       description: "Position answers that filled nothing; tagged by origin and answer (not_yet_stamped | unknown)");
@@ -1183,6 +1193,9 @@ public sealed class StreamIntegrityMetrics {
 
   private volatile IReadOnlyList<(Guid OriginServiceId, long Unfilled)> _unfilledPositions = [];
   private volatile IReadOnlyList<(Guid OriginServiceId, long Awaiting)> _awaitingOperator = [];
+  // #3245: whether this instance has read each count at all; before then the health report states it as not read, never 0.
+  private volatile bool _unfilledRead;
+  private volatile bool _awaitingRead;
 
   private volatile IReadOnlyList<(Guid OriginServiceId, long Excluded, long Pending)> _exclusions = [];
 
@@ -1213,8 +1226,10 @@ public sealed class StreamIntegrityMetrics {
   /// <param name="unfilled">The count per origin; null resets to none.</param>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_AsksEachOriginInBoundedBatches_CountsAndLogsEachAsync</tests>
-  public void UpdateUnfilledOriginPositions(IReadOnlyList<(Guid OriginServiceId, long Unfilled)>? unfilled) =>
+  public void UpdateUnfilledOriginPositions(IReadOnlyList<(Guid OriginServiceId, long Unfilled)>? unfilled) {
     _unfilledPositions = unfilled ?? [];
+    _unfilledRead = true;
+  }
 
   /// <summary>
   /// #3015: publishes, per origin, the received events escalated to an operator and still unsettled, read each maintenance
@@ -1223,8 +1238,10 @@ public sealed class StreamIntegrityMetrics {
   /// <param name="awaiting">The count per origin; null resets to none.</param>
   /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Step_PublishesTheEventsAwaitingAnOperator_PerOriginAsync</tests>
-  public void UpdateOriginPositionsAwaitingOperator(IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? awaiting) =>
+  public void UpdateOriginPositionsAwaitingOperator(IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? awaiting) {
     _awaitingOperator = awaiting ?? [];
+    _awaitingRead = true;
+  }
 
   private volatile long[] _doubledDigestBuckets = [0, 0];   // pending, refused: replaced whole, so a reading is never torn
 
@@ -1540,8 +1557,18 @@ public sealed class StreamIntegrityMetrics {
   /// <param name="reading">The reading; null withdraws it.</param>
   /// <docs>resilience/stream-integrity#integrity-health-report</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthReportTests.cs</tests>
-  public void UpdateIntegrityHealth(IntegrityHealthReading? reading) =>
-    _health = reading ?? IntegrityHealthReading.NotReported;
+  public void UpdateIntegrityHealth(IntegrityHealthReading? reading) {
+    var health = reading ?? IntegrityHealthReading.NotReported;
+    // #3245: a reading that read the held counts publishes them to their gauges, so an instance that has just taken the
+    // maintainer duty states them before its first position fill, and the report's numbers stay the gauges' values.
+    if (health.Reported && health.UnfilledOriginPositions is { } unfilled) {
+      UpdateUnfilledOriginPositions(unfilled);
+    }
+    if (health.Reported && health.OriginPositionsAwaitingOperator is { } awaiting) {
+      UpdateOriginPositionsAwaitingOperator(awaiting);
+    }
+    _health = health;
+  }
 
   /// <summary>
   /// #3219: publishes one drain of the sealed-epoch refold queue: the epochs it drained and refolded are counted, and the
@@ -1588,8 +1615,9 @@ public sealed class StreamIntegrityMetrics {
     }
     var seals = _ledger.Seals;
     var verified = _verified;
-    var unfilled = _unfilledPositions;
-    var awaiting = _awaitingOperator;
+    // #3245: a count this instance has not read yet is stated as not read (null), never as 0.
+    var unfilled = _unfilledRead ? _unfilledPositions : null;
+    var awaiting = _awaitingRead ? _awaitingOperator : null;
     var held = maintenance?.CurrentCutsAwaitingSeal;
     var rates = _rates;
     var pairs = new List<IntegrityPairReport>(health.Pairs.Count);
@@ -1606,8 +1634,8 @@ public sealed class StreamIntegrityMetrics {
         UnhealableBuckets = pair.UnhealableBuckets,
         ExhaustedBuckets = pair.ExhaustedBuckets,
         StopReason = pair.StopReason,
-        UnplacedHeldEvents = _countOf(unfilled, origin),
-        AwaitingOperator = _countOf(awaiting, origin),
+        UnplacedHeldEvents = unfilled is null ? null : _countOf(unfilled, origin),
+        AwaitingOperator = awaiting is null ? null : _countOf(awaiting, origin),
         StreamsHeld = streams?.Rows,
         StreamsHeldCapped = streams?.Capped ?? false,
         Facts = pair.Facts,

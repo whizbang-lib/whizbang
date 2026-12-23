@@ -150,6 +150,9 @@ public sealed partial class OriginPositionsAnswerReceptor(
     if (result.PlacedChildReasksGivenBack > 0) {
       _countIncompatible(services, INCOMPATIBLE_PLACED_CHILD_IDS);
     }
+    if (result.OriginLost > 0) {
+      LogOriginLost(logger, result.OriginLost, message.OriginServiceName, message.OriginServiceId);
+    }
     // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
     if (message.Unknown.Count > 0) {
       var returned = await store.ReturnDisownedAsync(message.OriginServiceId, message.Unknown, cancellationToken).ConfigureAwait(false);
@@ -180,7 +183,7 @@ public sealed partial class OriginPositionsAnswerReceptor(
     // #2862: an unknown answer the fill did not record was recorded before: the origin answered it unknown again.
     LogFilled(logger, result.Filled, message.Positions.Count, message.OriginServiceName, message.OriginServiceId,
       message.NotYetStamped.Count, result.UnknownRecorded, message.Unknown.Count - result.UnknownRecorded,
-      result.StreamsReordered, result.PerspectivesRewound);
+      result.StreamsReordered, result.PerspectivesRewound, result.StreamVersionsFilled);
   }
 
   /// <summary>
@@ -212,19 +215,31 @@ public sealed partial class OriginPositionsAnswerReceptor(
   /// because the child cannot be placed: it is not evidence, counted in <c>incompatible_answers{kind=composite_child_unknown}</c>. Each such
   /// child it answered unknown is recorded as an unable answer, which the unknown-answer bound and its backoff do not count,
   /// and is left out of the answer that is resolved and filled. Once the origin answers as a release that can, its children
-  /// are asked again at once (<c>wh_record_origin_answers_ids</c>).
+  /// are asked again at once (<c>wh_record_origin_answers_ids</c>). #3264: likewise, an answer from an instance that names
+  /// composite child ids but cannot set a legacy twin aside (below <see cref="IntegrityCapability.SETS_ASIDE_LEGACY_TWINS"/>)
+  /// is not evidence about the siblings of a twin (<c>wh_origin_position_record_unable_twin_answers</c>); the twin's own
+  /// legacy copy, which every release answers unknown, still counts.
   /// </summary>
   /// <returns>The composite children set aside.</returns>
   /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <docs>resilience/legacy-composite-children#an-earlier-origin-cannot-set-a-twin-aside</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceOriginBeforeTwinSetAsideTests.cs:AConsumerUpgradedBeforeItsOrigin_NeverCountsTheOldOriginsUnknownForATwinsSiblings_AndSealsToTheHeadAsync</tests>
   private async Task<IReadOnlySet<Guid>> _setAsideUnableAnswersAsync(IServiceProvider services,
       OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now, CancellationToken cancellationToken) {
-    if (message.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS || message.Unknown.Count == 0) {
+    if (message.IntegrityLevel >= IntegrityCapability.SETS_ASIDE_LEGACY_TWINS || message.Unknown.Count == 0) {
       return _none;
     }
-    var unable = await store.RecordUnableAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false);
+    var namesIds = message.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS;
+    var unable = namesIds
+      ? await store.RecordUnableTwinAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false)
+      : await store.RecordUnableAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false);
     if (unable.Count > 0) {
-      LogUnableAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      if (namesIds) {
+        LogUnableTwinAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      } else {
+        LogUnableAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      }
       _countIncompatible(services, INCOMPATIBLE_COMPOSITE_CHILD_UNKNOWN);
     }
     return unable;
@@ -244,6 +259,12 @@ public sealed partial class OriginPositionsAnswerReceptor(
               "cannot place composite children: not counted toward the unknown-answer bound, asked again at the recheck " +
               "interval, and at once when it answers as a release that can (#3076)")]
   static partial void LogUnableAnswersSetAside(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
+  [LoggerMessage(EventId = 12, Level = LogLevel.Information,
+    Message = "{Count} legacy composite child event(s) beside a twin answered unknown by '{OriginServiceName}' ({OriginServiceId}), " +
+              "a release that cannot set the twin aside: not counted toward the unknown-answer bound, asked again at the " +
+              "recheck interval, and at once when it answers as a release that can (#3264)")]
+  static partial void LogUnableTwinAnswersSetAside(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   /// <summary>
   /// #2818: before the answer is filled, counts its unknown answers against the events already recorded unknown and
@@ -287,6 +308,14 @@ public sealed partial class OriginPositionsAnswerReceptor(
     return message with { Unknown = [.. message.Unknown.Where(id => !byRule.Contains(id))] };
   }
 
+  [LoggerMessage(EventId = 13, Level = LogLevel.Warning,
+    Message = "{Count} event(s) this service holds at positions inside a sealed epoch were answered unknown by " +
+              "'{OriginServiceName}' ({OriginServiceId}): the origin no longer holds them, in its store, its archive or any " +
+              "record of a purge, so the epoch cannot match and the seal stays below it. Nothing excludes them on its own: " +
+              "wh_origin_surplus_checks names each one (answer 2), and an operator who accepts the loss excludes them through " +
+              "the reversible exclusion path (origin_lost_positioned_events, #3266)")]
+  static partial void LogOriginLost(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "{Count} event(s) '{OriginServiceName}' ({OriginServiceId}) answered unknown went to the known origin their first " +
               "hop names, the service that wrote or answered them, which is asked for their position next (#2867)")]
@@ -310,9 +339,10 @@ public sealed partial class OriginPositionsAnswerReceptor(
     Message = "Filled {Filled} of {Answered} origin position(s) answered by '{OriginServiceName}' ({OriginServiceId}); " +
               "{NotYet} not stamped there yet (asked again next lap), {Unknown} newly unknown there, {Repeated} answered " +
               "unknown again (each asked again only after the recheck interval); " +
-              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544, #2862)")]
+              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound; {VersionsGiven} given their origin " +
+              "stream version, which a position already held does not stop (#2544, #2862, #3256)")]
   static partial void LogFilled(ILogger logger, int filled, int answered, string? originServiceName, Guid originServiceId,
-    int notYet, int unknown, int repeated, int reordered, int rewound);
+    int notYet, int unknown, int repeated, int reordered, int rewound, int versionsGiven);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
     Message = "Skipped {Count} rewind(s) the filled positions asked for: no event at or after the changed version that the " +
