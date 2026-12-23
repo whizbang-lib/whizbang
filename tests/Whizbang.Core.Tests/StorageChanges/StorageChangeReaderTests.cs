@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Whizbang.Core.StorageChanges;
 
@@ -13,6 +14,7 @@ namespace Whizbang.Core.Tests.StorageChanges;
 /// already published is published again.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/StorageChanges/StorageChangeReader.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/StorageChanges/StorageChangeSaveStep.cs</code-under-test>
 /// <docs>fundamentals/storage/storage-change-events#checkpoints-and-deduplication</docs>
 public class StorageChangeReaderTests {
   private static readonly DateTimeOffset _t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
@@ -32,8 +34,15 @@ public class StorageChangeReaderTests {
     public RecordingStorageChangePublisher Publisher { get; } = new();
     public FakeTimeProvider Time { get; } = new();
 
+    public StorageChangeSaveServices Services => new(Ledger, Publisher, new NoScopes());
+
     public StorageChangeReader Reader(IReadOnlyCollection<IStorageChangeSource>? sources = null) =>
-      new(Source, Options, Ledger, Publisher, Time, sources);
+      new(Source, Options, Services, Time, sources);
+  }
+
+  /// <summary>These changes hold no messages, so no scope is ever needed to store any.</summary>
+  private sealed class NoScopes : IServiceScopeFactory {
+    public IServiceScope CreateScope() => throw new NotSupportedException();
   }
 
   private static StorageChangeWatch _watch(StorageChangeCapabilities kinds = StorageChangeCapabilities.None, string? container = null) {
@@ -73,7 +82,7 @@ public class StorageChangeReaderTests {
   public async Task ReadNext_ResumesAtTheSavedPosition_AfterARestartAsync() {
     var source = new FakeStorageChangeSource(StorageChangeCapabilities.AllKinds);
     var harness = new Harness(source, ("w", _watch()));
-    await harness.Ledger.SaveCursorAsync("fake", "saved", default);
+    await harness.Ledger.SaveAsync("fake", read: null, next: "saved", _t0);
 
     var pass = await harness.Reader().ReadNextAsync(default);
 
@@ -127,12 +136,12 @@ public class StorageChangeReaderTests {
     var harness = new Harness(source, ("w", _watch()));
     harness.Options.DeduplicationWindow = TimeSpan.FromDays(7);
     var reader = harness.Reader();
-    await harness.Ledger.MarkDispatchedAsync("fake", "old", _t0.AddDays(-8), default);
+    await harness.Ledger.SaveAsync("fake", read: null, next: null, _t0.AddDays(-8), "old");
 
     await reader.ReadNextAsync(default);
     var afterFirst = await harness.Ledger.FindDispatchedAsync("fake", ["old"], default);
-    await harness.Ledger.MarkDispatchedAsync("fake", "older", _t0.AddDays(-9), default);
-    harness.Time.Advance(StorageChangeReader.PruneInterval - TimeSpan.FromSeconds(1));
+    await harness.Ledger.SaveAsync("fake", read: null, next: null, _t0.AddDays(-9), "older");
+    harness.Time.Advance(StorageChangeSaveStep.PruneInterval - TimeSpan.FromSeconds(1));
     await reader.ReadNextAsync(default);
     var withinInterval = await harness.Ledger.FindDispatchedAsync("fake", ["older"], default);
     harness.Time.Advance(TimeSpan.FromSeconds(1));
@@ -159,9 +168,9 @@ public class StorageChangeReaderTests {
       ("theirs", new StorageChangeWatch { Source = "other" }));
 
     var reader = harness.Reader([mine, other]);
-    var otherReader = new StorageChangeReader(other, harness.Options, harness.Ledger, harness.Publisher, harness.Time, [mine, other]);
+    var otherReader = new StorageChangeReader(other, harness.Options, harness.Services, harness.Time, [mine, other]);
     var unwatched = new StorageChangeReader(new FakeStorageChangeSource(StorageChangeCapabilities.AllKinds, name: "none"),
-      harness.Options, harness.Ledger, harness.Publisher, harness.Time, [mine, other]);
+      harness.Options, harness.Services, harness.Time, [mine, other]);
     var pass = await reader.ReadNextAsync(default);
 
     await Assert.That(reader.HasWatches).IsTrue();
@@ -174,13 +183,11 @@ public class StorageChangeReaderTests {
   public async Task Constructor_RefusesAMissingPartAsync() {
     var source = new FakeStorageChangeSource(StorageChangeCapabilities.AllKinds);
     var options = new StorageChangeOptions();
-    var ledger = new InMemoryStorageChangeLedger();
-    var publisher = new RecordingStorageChangePublisher();
+    var services = new Harness(source).Services;
 
-    await Assert.That(() => new StorageChangeReader(null!, options, ledger, publisher)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeReader(source, null!, ledger, publisher)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeReader(source, options, null!, publisher)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeReader(source, options, ledger, null!)).Throws<ArgumentNullException>();
-    await Assert.That(new StorageChangeReader(source, options, ledger, publisher).Source).IsSameReferenceAs(source);
+    await Assert.That(() => new StorageChangeReader(null!, options, services)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeReader(source, null!, services)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeReader(source, options, null!)).Throws<ArgumentNullException>();
+    await Assert.That(new StorageChangeReader(source, options, services).Source).IsSameReferenceAs(source);
   }
 }

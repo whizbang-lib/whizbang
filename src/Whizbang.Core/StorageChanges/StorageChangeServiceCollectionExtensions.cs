@@ -20,7 +20,8 @@ namespace Whizbang.Core.StorageChanges;
 public static class StorageChangeServiceCollectionExtensions {
   /// <summary>
   /// Registers the watches (bound from <c>Whizbang:StorageChanges</c> and checked against the sources when the host
-  /// starts), the in-process ledger unless a driver registered one, the dispatcher publisher and the worker, started at
+  /// starts), the in-process ledger unless a driver registered one, the dispatcher publisher, what every trigger's
+  /// save step saves through (<see cref="StorageChangeSaveServices"/>) and the worker, started at
   /// <see cref="Startup.StartupStage.Running"/>. Safe to call more than once.
   /// </summary>
   /// <param name="services">The service collection.</param>
@@ -37,11 +38,13 @@ public static class StorageChangeServiceCollectionExtensions {
     services.AddSingleton<IValidateOptions<StorageChangeOptions>>(sp => new RefuseWhatTheSourcesCannotServe(sp));
     services.TryAddSingleton<IStorageChangeLedger, InMemoryStorageChangeLedger>();
     services.TryAddSingleton<IStorageChangePublisher>(static sp => new DispatcherStorageChangePublisher(sp.GetRequiredService<IServiceScopeFactory>()));
+    services.TryAddSingleton(static sp => new StorageChangeSaveServices(
+      sp.GetRequiredService<IStorageChangeLedger>(), sp.GetRequiredService<IStorageChangePublisher>(), sp.GetRequiredService<IServiceScopeFactory>()));
     Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
     services.TryAddSingleton(static sp => new StorageChangeWorker(
       _sourcesFor(sp), sp.GetRequiredService<IOptions<StorageChangeOptions>>(),
-      sp.GetRequiredService<IStorageChangeLedger>(), sp.GetRequiredService<IStorageChangePublisher>(),
-      sp.GetRequiredService<Locks.ILocks>(), sp.GetService<TimeProvider>(), sp.GetService<ILogger<StorageChangeWorker>>()));
+      sp.GetRequiredService<StorageChangeSaveServices>(), sp.GetRequiredService<Locks.ILocks>(), sp.GetService<TimeProvider>(),
+      sp.GetService<ILogger<StorageChangeWorker>>()));
     Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(
       services, Startup.StartupStage.Running, static sp => sp.GetRequiredService<StorageChangeWorker>());
     return services;

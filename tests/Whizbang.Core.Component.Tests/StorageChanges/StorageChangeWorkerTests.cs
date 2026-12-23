@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -33,13 +34,15 @@ public class StorageChangeWorkerTests {
       Store = new InMemoryNamedLockStore(Time);
     }
 
+    public StorageChangeSaveServices Services => new(Ledger, Publisher, new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>());
+
     public NamedLocks Locks() => new(Store, new LockOptions(), Time, () => Guid.CreateVersion7(), () => null, new NullSink(),
       NullLogger<NamedLocks>.Instance);
 
     public StorageChangeWorker Worker(IStorageChangeSource source, StorageChangeOptions? options = null, NamedLocks? locks = null,
         ILocks? inner = null) {
       options ??= _watching();
-      return new StorageChangeWorker([source], Options.Create(options), Ledger, Publisher, inner ?? locks ?? Locks(), Time, null);
+      return new StorageChangeWorker([source], Options.Create(options), Services, inner ?? locks ?? Locks(), Time, null);
     }
   }
 
@@ -306,10 +309,9 @@ public class StorageChangeWorkerTests {
     var options = Options.Create(_watching());
     var locks = fleet.Locks();
 
-    await Assert.That(() => new StorageChangeWorker(null!, options, fleet.Ledger, fleet.Publisher, locks, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeWorker([], null!, fleet.Ledger, fleet.Publisher, locks, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeWorker([], options, null!, fleet.Publisher, locks, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeWorker([], options, fleet.Ledger, null!, locks, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeWorker([], options, fleet.Ledger, fleet.Publisher, null!, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeWorker(null!, options, fleet.Services, locks, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeWorker([], null!, fleet.Services, locks, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeWorker([], options, null!, locks, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeWorker([], options, fleet.Services, null!, null, null)).Throws<ArgumentNullException>();
   }
 }

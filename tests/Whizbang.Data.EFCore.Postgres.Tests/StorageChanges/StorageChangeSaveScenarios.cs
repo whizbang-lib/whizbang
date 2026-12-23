@@ -62,6 +62,24 @@ internal static class StorageChangeSaveScenarios {
     await Assert.That(source.Acknowledged).IsEqualTo(1);
   }
 
+  /// <summary>
+  /// A crash after the save committed and before the provider was told: the change is delivered again, found dispatched, and
+  /// acknowledged without another event.
+  /// </summary>
+  public static async Task ACrash_BetweenTheSaveAndTheAcknowledgment_DispatchesNothingAgainAsync(
+      IServiceProvider services, string connectionString, CancellationToken ct) {
+    var delivery = new StorageChangeBatch([_created("delivered-twice")], null);
+    var source = new QueuedSource { FailNextAcknowledgment = new IOException("the process ended here") }.Then(delivery).Then(delivery);
+
+    await Assert.That(async () => await _reader(services, source).ReadNextAsync(ct)).Throws<IOException>();
+    var redelivered = await _reader(services, source).ReadNextAsync(ct);
+
+    await Assert.That(redelivered.Dispatched).IsEqualTo(0);
+    await Assert.That(redelivered.Duplicates).IsEqualTo(1);
+    await Assert.That(source.Acknowledged).IsEqualTo(1);
+    await _assertEachOnceAsync(connectionString, 1, ct);
+  }
+
   /// <summary>Two callers handed the same pushed change at the same moment: one dispatches it, the other reports a duplicate.</summary>
   public static async Task TwoCallers_WithTheSamePushedChange_DispatchItOnceAsync(
       IServiceProvider services, string connectionString, CancellationToken ct) {
@@ -124,8 +142,8 @@ internal static class StorageChangeSaveScenarios {
   private static StorageChangeReader _reader(IServiceProvider services, IStorageChangeSource source, IStorageChangePublisher? publisher = null) {
     var options = new StorageChangeOptions();
     options.Watches["all"] = new StorageChangeWatch();
-    return new StorageChangeReader(source, options, services.GetRequiredService<IStorageChangeLedger>(),
-      publisher ?? services.GetRequiredService<IStorageChangePublisher>());
+    var saving = services.GetRequiredService<StorageChangeSaveServices>();
+    return new StorageChangeReader(source, options, publisher is null ? saving : saving with { Publisher = publisher });
   }
 
   private static StorageChange _created(string providerEventId) => new() {
@@ -154,6 +172,7 @@ internal static class StorageChangeSaveScenarios {
   private sealed class QueuedSource : IStorageChangeSource {
     private readonly Queue<StorageChangeBatch> _batches = new();
     public int Acknowledged { get; private set; }
+    public Exception? FailNextAcknowledgment { get; set; }
     public string Name => SOURCE;
     public string Provider => "test";
     public string Account => "account";
@@ -169,6 +188,10 @@ internal static class StorageChangeSaveScenarios {
       Task.FromResult(_batches.Dequeue());
 
     public Task AcknowledgeAsync(StorageChangeBatch batch, CancellationToken cancellationToken) {
+      if (FailNextAcknowledgment is { } failure) {
+        FailNextAcknowledgment = null;
+        throw failure;
+      }
       Acknowledged++;
       return Task.CompletedTask;
     }

@@ -6,7 +6,10 @@ using Whizbang.Core.Dispatch;
 
 namespace Whizbang.Core.StorageChanges;
 
-/// <summary>Publishes one storage change event (#3241). The default publishes it through the dispatcher.</summary>
+/// <summary>
+/// Publishes one storage change event (#3241). The default publishes it through the dispatcher. The save step calls it with
+/// the outbox writes it makes held, so what it publishes through the dispatcher is stored by the save, not by the publish.
+/// </summary>
 /// <docs>fundamentals/storage/storage-change-events#how-a-change-becomes-an-event</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/DispatcherStorageChangePublisherTests.cs</tests>
 public interface IStorageChangePublisher {
@@ -54,114 +57,60 @@ public sealed class DispatcherStorageChangePublisher(IServiceScopeFactory scopes
   };
 }
 
-/// <summary>What one read of a source did (#3241), raised by the worker after every read.</summary>
+/// <summary>What the save of one batch did (#3241), raised by the worker after every read.</summary>
 /// <param name="Source">The source's name.</param>
 /// <param name="Read">How many changes the source returned.</param>
 /// <param name="Dispatched">How many were dispatched as events.</param>
-/// <param name="Duplicates">How many were already dispatched (a redelivery, or a read again after a restart) and were not dispatched again.</param>
+/// <param name="Duplicates">How many were already dispatched (a redelivery, or another caller dispatched them first) and were not dispatched again.</param>
 /// <param name="Unwatched">How many no watch wanted.</param>
-/// <param name="Cursor">The position saved after the read; <see langword="null"/> for a source with none.</param>
+/// <param name="Cursor">The position after it; <see langword="null"/> for a source with none.</param>
+/// <param name="PositionMoved">
+/// Whether nothing was saved because another reader moved the source's position first; the batch is not acknowledged, and the
+/// next read resumes from the position that reader saved.
+/// </param>
 /// <docs>fundamentals/storage/storage-change-events#monitoring</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeReaderTests.cs</tests>
-public sealed record StorageChangePass(string Source, int Read, int Dispatched, int Duplicates, int Unwatched, string? Cursor);
+public sealed record StorageChangePass(
+  string Source, int Read, int Dispatched, int Duplicates, int Unwatched, string? Cursor, bool PositionMoved = false);
 
 /// <summary>
-/// Reads one source and dispatches what its watches want (#3241), one batch per <see cref="ReadNextAsync"/>: resumes at
-/// the saved position, skips a change whose provider id was already dispatched, publishes the rest as events in the
-/// order read, remembers each as it is published, acknowledges the batch and saves the position after it. The worker
-/// calls it while it holds the source's lock, so one instance of the fleet reads each source.
+/// Reads one source, one batch per <see cref="ReadNextAsync"/> (#3241): from the saved position, through the
+/// <see cref="StorageChangeSaveStep"/> that every trigger uses. Two readers of one source are harmless: the save lets one
+/// of them move the position and the other starts again from there.
 /// </summary>
 /// <docs>fundamentals/storage/storage-change-events#checkpoints-and-deduplication</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeReaderTests.cs</tests>
 public sealed class StorageChangeReader {
-  private readonly StorageChangeOptions _options;
   private readonly IStorageChangeLedger _ledger;
-  private readonly IStorageChangePublisher _publisher;
-  private readonly TimeProvider _time;
-  private readonly (StorageChangeWatch Watch, StorageChangeCapabilities Kinds)[] _watches;
-  private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
-
-  /// <summary>How often the dispatched ids older than the deduplication window are forgotten.</summary>
-  public static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
+  private readonly StorageChangeSaveStep _save;
+  private readonly int _batchSize;
 
   /// <summary>Creates the reader of <paramref name="source"/>.</summary>
   /// <param name="source">The source.</param>
   /// <param name="options">The watches and settings; the watches whose source this is are its.</param>
-  /// <param name="ledger">Where its position and dispatched ids are kept.</param>
-  /// <param name="publisher">Publishes each event.</param>
+  /// <param name="services">What it reads its position from and saves through.</param>
   /// <param name="timeProvider">The clock; the system clock when <see langword="null"/>.</param>
   /// <param name="sources">Every registered source, to tell which watches are this one's; just this source when <see langword="null"/>.</param>
   public StorageChangeReader(
-      IStorageChangeSource source, StorageChangeOptions options, IStorageChangeLedger ledger, IStorageChangePublisher publisher,
+      IStorageChangeSource source, StorageChangeOptions options, StorageChangeSaveServices services,
       TimeProvider? timeProvider = null, IReadOnlyCollection<IStorageChangeSource>? sources = null) {
-    ArgumentNullException.ThrowIfNull(source);
-    ArgumentNullException.ThrowIfNull(options);
-    ArgumentNullException.ThrowIfNull(ledger);
-    ArgumentNullException.ThrowIfNull(publisher);
-    Source = source;
-    _options = options;
-    _ledger = ledger;
-    _publisher = publisher;
-    _time = timeProvider ?? TimeProvider.System;
-    var all = sources ?? [source];
-    _watches = [.. options.Watches.Values
-      .Where(w => ReferenceEquals(StorageChangeOptions.SourceFor(w, all), source))
-      .Select(w => (w, w.KindsFrom(source)))];
+    _save = new StorageChangeSaveStep(source, options, services, timeProvider, sources);
+    _ledger = services.Ledger;
+    _batchSize = options.BatchSize;
   }
 
   /// <summary>The source read.</summary>
-  public IStorageChangeSource Source { get; }
+  public IStorageChangeSource Source => _save.Source;
 
   /// <summary>Whether any watch reads this source; a reader with none is never run.</summary>
-  public bool HasWatches => _watches.Length > 0;
+  public bool HasWatches => _save.HasWatches;
 
   /// <summary>Reads and dispatches the next batch.</summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>What the read did.</returns>
   public async Task<StorageChangePass> ReadNextAsync(CancellationToken cancellationToken) {
-    var name = Source.Name;
-    var cursor = await _ledger.ReadCursorAsync(name, cancellationToken).ConfigureAwait(false);
-    var batch = await Source.ReadAsync(cursor, _options.BatchSize, cancellationToken).ConfigureAwait(false);
-    var wanted = batch.Changes.Where(_isWatched).ToList();
-    var seen = new HashSet<string>(
-      wanted.Count == 0 ? [] : await _ledger.FindDispatchedAsync(name, [.. wanted.Select(static c => c.ProviderEventId).Distinct(StringComparer.Ordinal)],
-        cancellationToken).ConfigureAwait(false),
-      StringComparer.Ordinal);
-    var dispatched = 0;
-    foreach (var change in wanted) {
-      // Seen: dispatched before (a redelivery, or the batch read again after a failure), or earlier in this batch.
-      if (!seen.Add(change.ProviderEventId)) {
-        continue;
-      }
-      await _publisher.PublishAsync(change.ToEvent(name), cancellationToken).ConfigureAwait(false);
-      // Remembered as soon as it is published, so a failure later in the batch does not publish it again on the retry.
-      await _ledger.MarkDispatchedAsync(name, change.ProviderEventId, _time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
-      dispatched++;
-    }
-    await Source.AcknowledgeAsync(batch, cancellationToken).ConfigureAwait(false);
-    if (batch.Cursor is { } next && !string.Equals(next, cursor, StringComparison.Ordinal)) {
-      await _ledger.SaveCursorAsync(name, next, cancellationToken).ConfigureAwait(false);
-    }
-    await _pruneAsync(cancellationToken).ConfigureAwait(false);
-    return new StorageChangePass(name, batch.Changes.Count, dispatched, wanted.Count - dispatched, batch.Changes.Count - wanted.Count, batch.Cursor);
-  }
-
-  private bool _isWatched(StorageChange change) {
-    foreach (var (watch, kinds) in _watches) {
-      if (watch.Matches(change, kinds)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Forgets the ids dispatched before the deduplication window, at most once per PruneInterval.
-  private async Task _pruneAsync(CancellationToken cancellationToken) {
-    var now = _time.GetUtcNow();
-    if (now - _lastPrune < PruneInterval) {
-      return;
-    }
-    _lastPrune = now;
-    _ = await _ledger.ForgetDispatchedAsync(Source.Name, now - _options.DeduplicationWindow, cancellationToken).ConfigureAwait(false);
+    var position = await _ledger.ReadCursorAsync(Source.Name, cancellationToken).ConfigureAwait(false);
+    var batch = await Source.ReadAsync(position, _batchSize, cancellationToken).ConfigureAwait(false);
+    return await _save.SaveAsync(batch, position, cancellationToken).ConfigureAwait(false);
   }
 }

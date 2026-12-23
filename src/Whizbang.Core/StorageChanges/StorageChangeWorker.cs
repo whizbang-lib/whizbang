@@ -37,15 +37,15 @@ internal abstract class StorageChangeReaderLock : ISessionLock {
 /// <remarks>
 /// A read that fails (the provider cannot be reached, a publish fails) is logged and raised on <see cref="ReadFailed"/>,
 /// and read again after the poll interval from the saved position: nothing it had not dispatched is lost, and nothing it
-/// had is dispatched again.
+/// had is dispatched again. The lock only spares the instances reading the same changes: the save step
+/// (<see cref="StorageChangeSaveStep"/>) is what keeps a change from being dispatched twice, whoever reads.
 /// </remarks>
 /// <docs>fundamentals/storage/storage-change-events#one-reader-per-source</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/StorageChanges/StorageChangeWorkerTests.cs</tests>
 public sealed partial class StorageChangeWorker : BackgroundService, RunControl.IObeysRunPermit {
   private readonly IReadOnlyList<IStorageChangeSource> _sources;
   private readonly StorageChangeOptions _options;
-  private readonly IStorageChangeLedger _ledger;
-  private readonly IStorageChangePublisher _publisher;
+  private readonly StorageChangeSaveServices _services;
   private readonly ILocks _locks;
   private readonly TimeProvider _time;
   private readonly ILogger _logger;
@@ -53,20 +53,18 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
   /// <summary>Creates the worker.</summary>
   /// <param name="sources">The registered sources.</param>
   /// <param name="options">The watches and the reader's settings.</param>
-  /// <param name="ledger">Where each source's position and dispatched ids are kept.</param>
-  /// <param name="publisher">Publishes each event.</param>
+  /// <param name="services">What each source's position is read from and its changes are saved through.</param>
   /// <param name="locks">The named locks, for the one-reader-per-source lock.</param>
   /// <param name="timeProvider">The clock the waits run on; the system clock when <see langword="null"/>.</param>
   /// <param name="logger">Logs which instance reads, and each failed read.</param>
   public StorageChangeWorker(
-      IEnumerable<IStorageChangeSource> sources, IOptions<StorageChangeOptions> options, IStorageChangeLedger ledger,
-      IStorageChangePublisher publisher, ILocks locks, TimeProvider? timeProvider, ILogger<StorageChangeWorker>? logger) {
+      IEnumerable<IStorageChangeSource> sources, IOptions<StorageChangeOptions> options, StorageChangeSaveServices services,
+      ILocks locks, TimeProvider? timeProvider, ILogger<StorageChangeWorker>? logger) {
     ArgumentNullException.ThrowIfNull(sources);
     ArgumentNullException.ThrowIfNull(options);
     _sources = [.. sources];
     _options = options.Value;
-    _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
-    _publisher = publisher ?? throw new ArgumentNullException(nameof(publisher));
+    _services = services ?? throw new ArgumentNullException(nameof(services));
     _locks = locks ?? throw new ArgumentNullException(nameof(locks));
     _time = timeProvider ?? TimeProvider.System;
     _logger = logger ?? NullLogger<StorageChangeWorker>.Instance;
@@ -93,7 +91,7 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     List<StorageChangeReader> readers = [.. _sources
-      .Select(source => new StorageChangeReader(source, _options, _ledger, _publisher, _time, _sources))
+      .Select(source => new StorageChangeReader(source, _options, _services, _time, _sources))
       .Where(static reader => reader.HasWatches)];
     if (readers.Count == 0) {
       return;

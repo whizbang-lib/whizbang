@@ -24,9 +24,15 @@ public class DapperStorageChangeLedgerTests : PostgresTestBase {
     await using var provider = services.BuildServiceProvider();
     var ledger = provider.GetRequiredService<IStorageChangeLedger>();
 
-    await ledger.SaveCursorAsync("feed", "after-1", cancellationToken);
-    await ledger.MarkDispatchedAsync("feed", "e1", new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero), cancellationToken);
+    var saved = await ledger.SaveAsync(new StorageChangeSave {
+      Source = "feed",
+      NextPosition = "after-1",
+      ProviderEventIds = ["e1"],
+      DispatchedAt = new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero),
+      PartitionCount = 4,
+    }, _ => throw new InvalidOperationException("the ledger has a database"), cancellationToken);
 
+    await Assert.That(saved.Outcome).IsEqualTo(StorageChangeSaveOutcome.Saved);
     await Assert.That(ledger).IsTypeOf<PgStorageChangeLedger>();
     await Assert.That(await ledger.ReadCursorAsync("feed", cancellationToken)).IsEqualTo("after-1");
     await Assert.That(await ledger.FindDispatchedAsync("feed", ["e1", "e2"], cancellationToken)).IsEquivalentTo(["e1"]);

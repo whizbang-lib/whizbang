@@ -23,6 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.StorageChanges;
 public class StorageChangeSaveTests : EFCoreTestBase {
   private ServiceProvider _services() => StreamModelHost.Compose(CreateDbContext, services => {
     services.AddWhizbangStorageChanges();
+    services.AddSingleton(new Whizbang.Core.Messaging.WorkCoordinatorOptions { PartitionCount = 4 });
     services.AddSingleton<IStorageChangeLedger>(new PgStorageChangeLedger(
       Options.Create(new WhizbangNotificationOptions()), new ConfigurationBuilder().Build(), new DriverConnectionStringFallback(ConnectionString)));
   });
@@ -34,6 +35,12 @@ public class StorageChangeSaveTests : EFCoreTestBase {
   public async Task ACrash_WhileATableIsWritten_LosesNothing_AndDispatchesOnceAsync(string table, CancellationToken cancellationToken) {
     await using var services = _services();
     await StorageChangeSaveScenarios.ACrash_WhileATableIsWritten_LosesNothing_AndDispatchesOnceAsync(services, ConnectionString, table, cancellationToken);
+  }
+
+  [Test]
+  public async Task ACrash_BetweenTheSaveAndTheAcknowledgment_DispatchesNothingAgainAsync(CancellationToken cancellationToken) {
+    await using var services = _services();
+    await StorageChangeSaveScenarios.ACrash_BetweenTheSaveAndTheAcknowledgment_DispatchesNothingAgainAsync(services, ConnectionString, cancellationToken);
   }
 
   [Test]

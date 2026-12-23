@@ -48,6 +48,12 @@ public class DapperStorageChangeSaveTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task ACrash_BetweenTheSaveAndTheAcknowledgment_DispatchesNothingAgainAsync(CancellationToken cancellationToken) {
+    await using var services = _services();
+    await StorageChangeSaveScenarios.ACrash_BetweenTheSaveAndTheAcknowledgment_DispatchesNothingAgainAsync(services, ConnectionString, cancellationToken);
+  }
+
+  [Test]
   public async Task TwoCallers_WithTheSamePushedChange_DispatchItOnceAsync(CancellationToken cancellationToken) {
     await using var services = _services();
     await StorageChangeSaveScenarios.TwoCallers_WithTheSamePushedChange_DispatchItOnceAsync(services, ConnectionString, cancellationToken);
