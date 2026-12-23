@@ -42,6 +42,42 @@ public class ScheduleTimerTests {
     timer.Dispose();
   }
 
+  // A timer takes a due time of at most uint.MaxValue - 1 milliseconds (about 49.7 days); .NET 10 throws past it, so a
+  // recurring schedule whose next fire is further away failed every ScheduleWorker drain pass on net10.0 (#3167).
+  private static readonly TimeSpan _longestDueTime = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+  /// <summary>
+  /// A fire further away than a timer can be armed for wakes at the longest due time instead: early, which the
+  /// worker's claim answers with nothing due and a re-arm to the same fire, never late.
+  /// </summary>
+  [Test]
+  public async Task ArmFor_BeyondTheLongestDueTime_WakesAtItAndReArmsAsync() {
+    var (timer, clock, fired) = _create();
+    var farFire = _t0.AddDays(3650);
+    timer.ArmFor(farFire);
+
+    await Assert.That(timer.ArmedFor).IsEqualTo(farFire);
+    clock.Advance(_longestDueTime - TimeSpan.FromMilliseconds(1));
+    await Assert.That(fired()).IsEqualTo(0);
+    clock.Advance(TimeSpan.FromMilliseconds(1));
+    await Assert.That(fired()).IsEqualTo(1).Because("the wake comes at the longest due time a timer takes");
+
+    timer.ArmFor(farFire);   // the worker re-arms after its drain finds nothing due
+    clock.Advance(_longestDueTime);
+    await Assert.That(fired()).IsEqualTo(2);
+    timer.Dispose();
+  }
+
+  /// <summary>The system clock's timer accepts the arming of a fire ten years away (it threw on .NET 10, #3167).</summary>
+  [Test]
+  public async Task ArmFor_TenYearsAway_OnTheSystemClock_DoesNotThrowAsync() {
+    using var timer = new ScheduleTimer(TimeProvider.System, () => ValueTask.CompletedTask, logger: NullLogger<ScheduleTimer>.Instance);
+    var farFire = TimeProvider.System.GetUtcNow().AddDays(3650);
+
+    await Assert.That(() => timer.ArmFor(farFire)).ThrowsNothing();
+    await Assert.That(timer.ArmedFor).IsEqualTo(farFire);
+  }
+
   [Test]
   public async Task ArmFor_Null_DisarmsAsync() {
     var (timer, clock, fired) = _create();
