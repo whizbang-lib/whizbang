@@ -393,6 +393,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         TableSource: PerspectiveTableNaming.From(modelType),
         PhysicalFields: physicalFields,
         HasPolymorphicProperties: hasPolymorphicProperties,
+        PropertyAccessPaths: _propertyAccessPaths(modelType as INamedTypeSymbol),
         BuildsDataIndex: PerspectiveQueriesDiscovery.From(modelType as INamedTypeSymbol).BuildsDataIndex,
         ModelLocation: LocationUtilities.FirstOrNone(modelType),
         RowKeyColumns: keyParts is null ? null : [.. keyParts.Select(static p => p.ColumnName)]
@@ -414,11 +415,31 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         TableName: tableName,
         PhysicalFields: candidate.PhysicalFields,
         HasPolymorphicProperties: candidate.HasPolymorphicProperties,
+        PropertyAccessPaths: candidate.PropertyAccessPaths,
         BuildsDataIndex: candidate.BuildsDataIndex,
         ModelLocation: candidate.ModelLocation,
         IsManualTableName: candidate.TableSource.IsManual,
         RowKeyColumns: candidate.RowKeyColumns);
   }
+
+  // upstream-workaround: dotnet/efcore#40023
+  /// <summary>
+  /// The document's collections Entity Framework is to fill through their properties: each one with a setter it may
+  /// call outside an object initializer, by member path (#3176, dotnet/efcore#40023).
+  /// </summary>
+  /// <remarks>Asked of the shared discovery, which WHIZ206 asks too, so the two cannot disagree about a member.</remarks>
+  private static EquatableArray<string> _propertyAccessPaths(INamedTypeSymbol? modelType) =>
+    [.. CollectionMemberDiscovery.From(modelType).Where(static c => c.HasSetter).Select(static c => c.Path)];
+
+  /// <summary>
+  /// The statement that has Entity Framework fill each of the document's collections with a setter through its
+  /// property, or a comment when there is none.
+  /// </summary>
+  private static string _dataPropertyAccess(PerspectiveInfo perspective) =>
+    perspective.PropertyAccessPaths.Count > 0
+      ? "global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectivePropertyAccess.UseProperties(d, "
+        + string.Join(", ", perspective.PropertyAccessPaths.Select(static p => $"\"{p}\"")) + ");"
+      : "// No collection with a setter in the document.";
 
   private const string GLOBAL_PREFIX = "global::";
   private const string PHYSICAL_FIELD_ATTRIBUTE = "Whizbang.Core.Perspectives.PhysicalFieldAttribute";
@@ -1011,9 +1032,11 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         .Replace("__DATA_GIN_INDEX__", dataIndex)
         .Replace("__PHYSICAL_FIELD_CONFIGS__", physicalFieldConfigs + _compositeKeyOf(perspective))
         .Replace("/*__DATA_EXCLUSIONS__*/", _generateDocumentExclusions(perspective.PhysicalFields))
+        .Replace("/*__DATA_PROPERTY_ACCESS__*/", _dataPropertyAccess(perspective))
         .Replace("entity.HasKey(e => e.Id);", _keyOf(perspective));
   }
 
+  // upstream-workaround: dotnet/efcore#40022 (DeletedAt is a member of the generic row, reached through its property)
   /// <summary>
   /// The entity's key: the stream id for an ordinary perspective row; for a keyed model's row (#3013), the stream id and
   /// each row-key column in order, matching the table's composite primary key.
@@ -1024,7 +1047,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
       ? "// #3063: a stream's records are keyed by the stream and their life: the deleting event's id, the sentinel on the\n"
         + "      // live record. The life is a field of the row, so the sentinel never surfaces; DeletedId reads it.\n"
         + "      entity.Property<global::System.Guid>(\"_deletedId\").HasColumnName(\"deleted_id\");\n"
-        + "      entity.Property(e => e.DeletedAt).HasColumnName(\"deleted_at\");\n"
+        + "      entity.Property(e => e.DeletedAt).HasColumnName(\"deleted_at\")"
+        + ".UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);\n"
         + "      entity.HasKey(\"Id\", \"_deletedId\");"
       : "// Keyed model (#3013): the composite key is declared after its columns.";
 

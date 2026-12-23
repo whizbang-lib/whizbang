@@ -8,6 +8,7 @@ using Whizbang.Generators.Shared.Utilities;
 
 namespace Whizbang.Data.EFCore.Postgres.Generators;
 
+// upstream-workaround: dotnet/efcore#40023 (PropertyAccessPaths, below)
 /// <summary>
 /// <tests>tests/Whizbang.Generators.Tests/EFCorePerspectiveConfigurationGeneratorDiagnosticsTests.cs:GeneratedCode_ImplementsIDiagnosticsInterfaceAsync</tests>
 /// <tests>tests/Whizbang.Generators.Tests/EFCorePerspectiveConfigurationGeneratorDiagnosticsTests.cs:GeneratedDiagnostics_HasCorrectGeneratorNameAsync</tests>
@@ -26,14 +27,17 @@ namespace Whizbang.Data.EFCore.Postgres.Generators;
 /// <param name="TableName">PostgreSQL table name for this perspective</param>
 /// <param name="PhysicalFields">Array of physical fields discovered on the model</param>
 /// <param name="HasPolymorphicProperties">Whether the model contains abstract/polymorphic type properties</param>
+/// <param name="PropertyAccessPaths">The document's collections Entity Framework fills through their properties (#3176)</param>
 /// <param name="BuildsDataIndex">Whether the model's [PerspectiveQueries] asks for the index over its whole document</param>
 /// <param name="ModelLocation">The model's declaration; the identifier-limit errors are reported there so they can be suppressed there (#1429)</param>
 /// <param name="IsManualTableName">Whether <c>[PerspectiveTable]</c> on the model set <paramref name="TableName"/> (#1719)</param>
+/// <param name="RowKeyColumns">A keyed model's row-key columns, in key order (#3013); null for an ordinary row</param>
 internal sealed record PerspectiveInfo(
     string ModelTypeName,
     string TableName,
     ImmutableArray<PhysicalFieldInfo> PhysicalFields,
     bool HasPolymorphicProperties,
+    EquatableArray<string> PropertyAccessPaths,
     bool BuildsDataIndex = false,
     Location? ModelLocation = null,
     bool IsManualTableName = false,
@@ -48,13 +52,16 @@ internal sealed record PerspectiveInfo(
 /// <param name="TableSource">Where the model's table name comes from: its base name, or its <c>[PerspectiveTable]</c> name (#1719)</param>
 /// <param name="PhysicalFields">Array of physical fields discovered on the model</param>
 /// <param name="HasPolymorphicProperties">Whether the model contains abstract/polymorphic type properties</param>
+/// <param name="PropertyAccessPaths">The document's collections Entity Framework fills through their properties (#3176)</param>
 /// <param name="BuildsDataIndex">Whether the model's [PerspectiveQueries] asks for the index over its whole document</param>
 /// <param name="ModelLocation">The model's declaration; the identifier-limit errors are reported there so they can be suppressed there (#1429)</param>
+/// <param name="RowKeyColumns">A keyed model's row-key columns, in key order (#3013); null for an ordinary row</param>
 internal sealed record PerspectiveCandidate(
     string ModelTypeName,
     PerspectiveTableSource TableSource,
     ImmutableArray<PhysicalFieldInfo> PhysicalFields,
     bool HasPolymorphicProperties,
+    EquatableArray<string> PropertyAccessPaths,
     bool BuildsDataIndex = false,
     Location? ModelLocation = null,
     EquatableArray<string>? RowKeyColumns = null

@@ -66,8 +66,9 @@ public record OrderReadModel {
   public string? ShipmentId { get; init; }
   public string? TrackingNumber { get; init; }
 
-  // Line items stored as JSONB in database
-  public List<LineItemReadModel> LineItems { get; init; } = [];
+  // Line items stored as JSONB in database. A setter rather than init: a native AOT build fills a collection through its
+  // property, and WHIZ206 reports one it cannot assign.
+  public List<LineItemReadModel> LineItems { get; set; } = [];
 }
 
 /// <summary>
