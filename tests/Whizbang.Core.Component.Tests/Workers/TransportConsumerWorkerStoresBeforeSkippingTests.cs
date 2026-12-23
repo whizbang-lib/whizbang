@@ -196,13 +196,113 @@ namespace Whizbang.Core.Tests.Workers {
         .Because("a consumed event is processed whether or not its namespace is absorbed");
     }
 
+    // ===== This service's own event, delivered back by another service (#3246) =====
+
+    private static readonly Guid _thisServiceId = Guid.Parse("0a000000-0000-7000-8000-0000000000aa");
+    private static readonly Guid _otherServiceId = Guid.Parse("0b000000-0000-7000-8000-0000000000bb");
+
+    /// <summary>
+    /// An event of a namespace this service owns, on the wire as every event is (the envelope type wraps the payload's),
+    /// attributed to another service: this service's own event, which that service only received and sent back. Before
+    /// #3246 the owned-event echo check compared the envelope type with the event types this service knows, which name
+    /// the payload, so it never matched a real delivery and the event was stored live under the sender's name.
+    /// </summary>
+    [Test]
+    public async Task AnOwnEventAttributedToAnotherService_IsStoredSettled_AsReturned_AndLoggedNamingTheSenderAsync() {
+      using var meterFactory = new TestMeterFactory();
+      var metrics = new TransportMetrics(new WhizbangMetrics(meterFactory));
+      using var meter = new MetricAssertionHelper(meterFactory.CreatedMeters[0]);
+      var logger = new Microsoft.Extensions.Logging.Testing.FakeLogger<TransportConsumerWorker>();
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)], metrics: metrics,
+        localServiceId: _thisServiceId, logger: logger);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT)
+        .Because("this service's own event under another service's name is refused: stored settled, never copied or handled");
+      await Assert.That(meter.GetByName("whizbang.transport.inbox.messages_discarded").Single(m => m.Value > 0).Tags["reason"])
+        .IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
+      var refusal = logger.Collector.GetSnapshot().Single(r => r.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+      await Assert.That(refusal.Message).Contains(_otherServiceId.ToString(), StringComparison.Ordinal).Because("it says from whom");
+      await Assert.That(refusal.Message).Contains(OTHER_SERVICE, StringComparison.Ordinal);
+      await Assert.That(refusal.Message).Contains(envelope.MessageId.Value.ToString(), StringComparison.Ordinal)
+        .Because("and what was refused");
+      await Assert.That(refusal.Message).Contains(nameof(OwnedShipmentEvent), StringComparison.Ordinal);
+    }
+
+    [Test]
+    public async Task AnOwnEventAttributedToAnotherService_WithNoHops_IsRefused_NamingTheOriginAloneAsync() {
+      var logger = new Microsoft.Extensions.Logging.Testing.FakeLogger<TransportConsumerWorker>();
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId, logger: logger);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+      envelope.Hops.Clear();
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
+      var refusal = logger.Collector.GetSnapshot().Single(r => r.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+      await Assert.That(refusal.Message).Contains(_otherServiceId.ToString(), StringComparison.Ordinal)
+        .Because("with no hop to name the sender, the origin the event is attributed to still says from whom");
+    }
+
+    [Test]
+    public async Task AnOwnEventAttributedToThisService_IsNotRefusedAsReturnedAsync() {
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _thisServiceId);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsNotEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT)
+        .Because("a loopback names this service as its origin; the receive chain files it in this service's own lane");
+    }
+
+    [Test]
+    public async Task AnOwnEventFromAnotherService_WhenThisServicesIdIsUnknown_IsNotRefusedAsReturnedAsync() {
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)]);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsNotEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT)
+        .Because("without this service's own id a loopback cannot be told from another service's delivery");
+      await Assert.That(harness.Coordinator.LocalServiceIdAsks).IsEqualTo(1)
+        .Because("an unknown id is asked again, never kept as known");
+    }
+
+    [Test]
+    public async Task AnOwnCommandFromAnotherService_IsNotRefusedAsReturnedAsync() {
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipCommand>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsNull()
+        .Because("another service may send this service a command of its own namespace; only events are its alone to write");
+    }
+
+    [Test]
+    public async Task AServiceThatOwnsNoDomain_NeverAsksForItsIdAsync() {
+      var harness = new Harness(hasAnyConsumer: true, catalog: [typeof(OwnedShipmentEvent)], localServiceId: _thisServiceId);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsNull();
+      await Assert.That(harness.Coordinator.LocalServiceIdAsks).IsEqualTo(0).Because("the ordinary path pays nothing");
+    }
+
     // ===== Helpers =====
 
     private static string _envelopeTypeOf<T>() =>
       EnvelopeTypeNameHelper.Format(typeof(T).FullName + ", " + typeof(T).Assembly.GetName().Name);
 
-    private static MessageEnvelope<JsonElement> _envelope(string lastHopService) => new() {
+    private static MessageEnvelope<JsonElement> _envelope(string lastHopService, Guid sourceServiceId = default) => new() {
       MessageId = MessageId.From(TrackedGuid.New()),
+      SourceServiceId = sourceServiceId,
       Payload = JsonElement.Parse("{}"),
       Hops = [new MessageHop {
         Type = HopType.Current,
@@ -218,10 +318,11 @@ namespace Whizbang.Core.Tests.Workers {
     /// <param name="absorb">When set, the host's routing absorbs these namespaces and the shared discard policy is registered
     /// over them, the way the worker pipeline registers it.</param>
     private sealed class Harness(bool hasAnyConsumer, bool ownsNamespace = false, Type[]? catalog = null,
-        Type? catalogGrowsWith = null, TransportMetrics? metrics = null, string[]? absorb = null) {
+        Type? catalogGrowsWith = null, TransportMetrics? metrics = null, string[]? absorb = null, Guid localServiceId = default,
+        Microsoft.Extensions.Logging.ILogger<TransportConsumerWorker>? logger = null) {
       private readonly Type[] _catalog = catalog ?? [];
 
-      public NoOpWorkCoordinator Coordinator { get; } = new();
+      public IdentifiedCoordinator Coordinator { get; } = new() { LocalServiceId = localServiceId };
 
       public IReadOnlyList<Guid> StoredIds => [.. Coordinator.StoredMessages.Select(m => m.MessageId)];
 
@@ -257,7 +358,7 @@ namespace Whizbang.Core.Tests.Workers {
           jsonOptions: new JsonSerializerOptions(),
           orderedProcessor: new OrderedStreamProcessor(logger: NullLogger<OrderedStreamProcessor>.Instance, parallelizeStreams: false),
           metrics: metrics,
-          logger: NullLogger<TransportConsumerWorker>.Instance,
+          logger: logger ?? NullLogger<TransportConsumerWorker>.Instance,
           serviceInstanceProvider: new ServiceInstanceProvider(Guid.Parse("0198f5d2-0000-7000-8000-000000000002"), THIS_SERVICE, "host", 1),
           routingOptions: Options.Create(routing),
           workChannelWriter: new WorkChannelWriter(),
@@ -277,6 +378,16 @@ namespace Whizbang.Core.Tests.Workers {
           await cts.CancelAsync();
           await worker.StopAsync(CancellationToken.None);
         }
+      }
+    }
+
+    /// <summary>#3246: a store that names this service's own id (empty, unknown, unless a test sets it) and counts the asks.</summary>
+    private sealed class IdentifiedCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
+      public Guid LocalServiceId { get; init; }
+      public int LocalServiceIdAsks { get; private set; }
+      public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) {
+        LocalServiceIdAsks++;
+        return Task.FromResult(LocalServiceId);
       }
     }
 
