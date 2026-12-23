@@ -13,7 +13,14 @@ namespace Whizbang.Core.Temporal;
 /// </summary>
 /// <docs>fundamentals/dispatcher/dispatch-patterns</docs>
 public interface IScheduleManager {
-  /// <summary>Create a schedule, or idempotently update it when its <see cref="ScheduleDefinition.Key"/> exists.</summary>
+  /// <summary>
+  /// Create a schedule, or register it again when its <see cref="ScheduleDefinition.Key"/> exists, which an application
+  /// does at every start. A recurring schedule whose definition is unchanged is left as it is, its next fire included; a
+  /// changed definition takes effect, and the next fire moves only when the cadence (kind, interval, cron, time zone or
+  /// start) changed. A paused schedule stays paused either way: only <see cref="ResumeAsync"/> ends a pause. A canceled
+  /// schedule, and a one-shot, is armed again at the time the definition gives.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#registering-a-schedule-again</docs>
   Task<ScheduleHandle> CreateAsync(ScheduleDefinition definition, CancellationToken cancellationToken = default);
 
   /// <summary>Pause an Active schedule. Returns whether the transition applied.</summary>

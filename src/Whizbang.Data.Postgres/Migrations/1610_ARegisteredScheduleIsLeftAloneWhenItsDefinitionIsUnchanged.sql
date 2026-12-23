@@ -1,0 +1,286 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
+-- Migration: 1610_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql
+-- Date: 2026-12-22
+-- Description: Registering a schedule under a key it already has no longer undoes a pause or pushes its next fire back
+--              (#3282).
+--
+--              Every instance registers its schedules at every start. wh_create_schedule, given an existing key, always set
+--              the status back to Active and next_fire_at to now plus the interval, so a restart undid a pause, and
+--              instances restarting less than one interval apart kept a schedule from ever firing.
+--
+--              1. wh_schedules.start_at   the start the definition names, which was used to compute the first fire and not
+--                 kept. It is part of when a schedule fires, so a registration is compared with it. NULL on a row an
+--                 earlier release wrote: the first registration that names a start is a change, and records it.
+--              2. wh_create_schedule      069's definition, rewritten where the key exists. When a schedule fires is its
+--                 cadence (kind, interval, cron, time zone, start). A recurring schedule whose cadence is unchanged keeps
+--                 its next fire; anything else the registration changes (payload, scope, principal, bounds) is taken in
+--                 place; a registration that changes nothing writes nothing and rings no one. A paused schedule stays
+--                 paused whatever changed. A recurring schedule that reached its bounds stays completed until its cadence
+--                 or its bounds change. A canceled one is registered afresh, and a one-shot is re-armed at the time given,
+--                 as before: saga deadlines, scheduled erasures and the framework's own checks rely on both.
+--              3. wh_update_schedule      070's definition copied whole; the delta records the start it was given.
+--
+--              Rolling deploys: the signature an earlier release calls is unchanged, so its instances follow the same rule
+--              from the moment the migration runs.
+--
+--              Cost: a registration reads its row by the unique key before it writes, and writes only a changed row. No
+--              hot path is touched.
+--
+-- Reversal: lossy (dropping start_at discards the starts recorded; an earlier release does not read them)
+-- Dependencies: 069 (wh_create_schedule), 070 (wh_update_schedule), 066 (wh_schedules), 067 (wh_cron_next)
+-- Objects: wh_schedules.start_at, wh_create_schedule, wh_update_schedule
+
+ALTER TABLE __SCHEMA__.wh_schedules
+  ADD COLUMN IF NOT EXISTS start_at TIMESTAMPTZ;
+
+COMMENT ON COLUMN __SCHEMA__.wh_schedules.start_at IS
+  '#3282: the start the definition names (the anchor its first fire was computed from), so a registration can be compared '
+  'with the one before it. NULL when the definition names none, or the row is an earlier release''s.';
+
+-- ---------------------------------------------------------------------------------------------
+-- wh_create_schedule: 069's, rewritten where the key exists.
+-- ---------------------------------------------------------------------------------------------
+SELECT __SCHEMA__.drop_all_overloads('wh_create_schedule');
+
+-- <docs>fundamentals/temporal/temporal-engine#registering-a-schedule-again</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:AnUnchangedRecurringSchedule_KeepsItsNextFire_AndIsNotWrittenAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:AnUnchangedCronSchedule_WithAFixedStart_KeepsItsNextFireAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:InstancesRegisteringInTurn_EachUnderItsOwnPrincipal_NeverMoveTheNextFireAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:AChangedPayload_TakesEffect_WithoutMovingTheNextFireAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:AChangedInterval_IsRecomputedFromNowAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:APausedSchedule_StaysPaused_AndAChangedDefinitionIsStillTakenAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:APausedOneShot_StaysPaused_AndTakesItsNewTimeAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ACanceledRecurringSchedule_RegisteredAgainUnchanged_IsActive_AndStartsAfreshAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ACompletedRecurringSchedule_StaysCompletedUnchanged_AndIsReopenedByAChangedBoundAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ASagaDeadline_SetAgainAfterItFiredOrWasCanceled_IsArmedAtTheNewTimeAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ManyInstances_RegisteringANewKeyAtOnce_CreateItOnceAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:DuringARollingDeploy_TheEarlierReleasesRegistrations_FollowTheSameRulesAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
+  p_schedule_id UUID,
+  p_schedule_key TEXT,
+  p_stream_id UUID,
+  p_partition_number INTEGER,
+  p_recurrence_kind SMALLINT,
+  p_interval_ms BIGINT,
+  p_cron TEXT,
+  p_timezone TEXT,
+  p_start_at TIMESTAMPTZ,
+  p_until_at TIMESTAMPTZ,
+  p_max_occurrences BIGINT,
+  p_misfire_policy SMALLINT,
+  p_delivery_guarantee SMALLINT,
+  p_event_type TEXT,
+  p_event_data JSONB,
+  p_scope JSONB,
+  p_catch_up_lookback_ms BIGINT DEFAULT NULL,
+  p_authority_principal_id UUID DEFAULT NULL,
+  p_authority_claims JSONB DEFAULT NULL
+) RETURNS TABLE(o_schedule_id UUID, o_next_fire_at TIMESTAMPTZ, o_was_created BOOLEAN)
+LANGUAGE plpgsql
+SET timezone = 'UTC'
+AS $$
+DECLARE
+  c_active CONSTANT SMALLINT := 0;
+  c_paused CONSTANT SMALLINT := 1;
+  c_completed CONSTANT SMALLINT := 2;
+  v_next TIMESTAMPTZ;
+  v_stored __SCHEMA__.wh_schedules%ROWTYPE;
+  v_same_cadence BOOLEAN;
+  v_same_bounds BOOLEAN;
+  v_status SMALLINT;
+  v_partition INTEGER := COALESCE(p_partition_number, 0);
+  v_misfire SMALLINT := COALESCE(p_misfire_policy, 0::SMALLINT);
+  v_delivery SMALLINT := COALESCE(p_delivery_guarantee, 0::SMALLINT);
+BEGIN
+  -- Run-as authority is EXPLICIT and REQUIRED: an async fire has no interactive user, so the caller must
+  -- state whose authority the occurrence executes under. There is deliberately no implicit
+  -- creator-authority fallback: that decision must be made on purpose.
+  IF p_authority_principal_id IS NULL THEN
+    RAISE EXCEPTION 'Schedule requires an authority principal (the identity its occurrences run as).';
+  END IF;
+
+  -- First fire of the definition as given: one-shot fires at start (or now); interval fires one interval out (or at
+  -- start); cron fires at the next matching time after start/now.
+  v_next := CASE p_recurrence_kind
+    WHEN 0 THEN COALESCE(p_start_at, NOW())
+    WHEN 1 THEN COALESCE(p_start_at, NOW() + make_interval(secs => COALESCE(p_interval_ms, 0) / 1000.0))
+    WHEN 2 THEN __SCHEMA__.wh_cron_next(p_cron, COALESCE(p_start_at, NOW()), COALESCE(p_timezone, 'UTC'))
+    ELSE NULL
+  END;
+  IF v_next IS NULL THEN
+    RAISE EXCEPTION 'Schedule has no valid next fire (kind=%, cron=%)', p_recurrence_kind, p_cron;
+  END IF;
+
+  -- The insert decides which of several instances registering a new key at once creates it: the others wait for it on the
+  -- key's unique index and then find its row, so the read below always has one.
+  o_was_created := FALSE;
+  IF p_schedule_key IS NULL OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_schedules s WHERE s.schedule_key = p_schedule_key) THEN
+    INSERT INTO __SCHEMA__.wh_schedules AS sch (
+      schedule_id, schedule_key, stream_id, partition_number, recurrence_kind, interval_ms, cron, timezone, start_at,
+      next_fire_at, until_at, max_occurrences, misfire_policy, delivery_guarantee, status,
+      event_type, event_data, scope, catch_up_lookback_ms, authority_principal_id, authority_claims
+    ) VALUES (
+      p_schedule_id, p_schedule_key, p_stream_id, v_partition, p_recurrence_kind,
+      p_interval_ms, p_cron, p_timezone, p_start_at, v_next, p_until_at, p_max_occurrences,
+      v_misfire, v_delivery, c_active, p_event_type, p_event_data, p_scope,
+      p_catch_up_lookback_ms, p_authority_principal_id, p_authority_claims
+    )
+    ON CONFLICT (schedule_key) WHERE schedule_key IS NOT NULL DO NOTHING
+    RETURNING sch.schedule_id INTO o_schedule_id;
+    o_was_created := FOUND;
+  END IF;
+
+  IF NOT o_was_created THEN
+    SELECT * INTO v_stored FROM __SCHEMA__.wh_schedules s WHERE s.schedule_key = p_schedule_key FOR UPDATE;
+    o_schedule_id := v_stored.schedule_id;
+
+    -- 1610 (#3282): when a schedule fires is its cadence; a one-shot has none, its time is given each time it is armed.
+    v_same_cadence := p_recurrence_kind <> 0
+      AND (v_stored.recurrence_kind, v_stored.interval_ms, v_stored.cron, COALESCE(v_stored.timezone, 'UTC'), v_stored.start_at)
+          IS NOT DISTINCT FROM (p_recurrence_kind, p_interval_ms, p_cron, COALESCE(p_timezone, 'UTC'), p_start_at);
+    v_same_bounds := (v_stored.until_at, v_stored.max_occurrences) IS NOT DISTINCT FROM (p_until_at, p_max_occurrences);
+
+    -- A pause is ended by a resume only. A recurring schedule that reached the bounds it still has is done. Everything
+    -- else (a canceled schedule, a one-shot that fired) is armed again.
+    v_status := CASE
+      WHEN v_stored.status = c_paused THEN c_paused
+      WHEN v_stored.status = c_completed AND v_same_cadence AND v_same_bounds THEN c_completed
+      ELSE c_active
+    END;
+    -- The next fire is kept while the cadence is, unless the schedule comes back from canceled or completed: what it
+    -- missed meanwhile is not owed.
+    IF v_same_cadence AND v_status = v_stored.status THEN
+      v_next := v_stored.next_fire_at;
+    END IF;
+
+    UPDATE __SCHEMA__.wh_schedules s
+    SET stream_id = p_stream_id,
+        partition_number = v_partition,
+        recurrence_kind = p_recurrence_kind,
+        interval_ms = p_interval_ms,
+        cron = p_cron,
+        timezone = p_timezone,
+        start_at = p_start_at,
+        next_fire_at = v_next,
+        until_at = p_until_at,
+        max_occurrences = p_max_occurrences,
+        misfire_policy = v_misfire,
+        delivery_guarantee = v_delivery,
+        status = v_status,
+        event_type = p_event_type,
+        event_data = p_event_data,
+        scope = p_scope,
+        catch_up_lookback_ms = p_catch_up_lookback_ms,
+        authority_principal_id = p_authority_principal_id,
+        authority_claims = p_authority_claims,
+        version = s.version + 1
+    WHERE s.schedule_id = v_stored.schedule_id
+      -- A registration that changes nothing writes nothing.
+      AND (NOT v_same_cadence
+           OR (s.stream_id, s.partition_number, s.next_fire_at, s.until_at, s.max_occurrences, s.misfire_policy,
+               s.delivery_guarantee, s.status, s.event_type, s.event_data, s.scope, s.catch_up_lookback_ms,
+               s.authority_principal_id, s.authority_claims)
+              IS DISTINCT FROM
+              (p_stream_id, v_partition, v_next, p_until_at, p_max_occurrences, v_misfire,
+               v_delivery, v_status, p_event_type, p_event_data, p_scope, p_catch_up_lookback_ms,
+               p_authority_principal_id, p_authority_claims));
+  END IF;
+
+  -- Arm-on-mutation: ring the owning instance's schedule doorbell so it re-arms its in-memory timer
+  -- to this schedule's (possibly near-term) next_fire_at without waiting for the backstop. FOUND is the write's: a
+  -- registration that wrote nothing rings no one.
+  IF FOUND AND p_stream_id IS NOT NULL THEN
+    PERFORM __SCHEMA__.notify_instance_owners('schedule', ARRAY[p_stream_id]);
+  END IF;
+
+  o_next_fire_at := v_next;
+  RETURN NEXT;
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_create_schedule IS
+  'Creates a schedule, or registers it again under its schedule_key (069). 1610 (#3282): a recurring schedule whose cadence '
+  '(kind, interval, cron, time zone, start) is unchanged keeps its next fire and a registration that changes nothing writes '
+  'nothing; a paused schedule stays paused; a canceled one, and a one-shot, is armed again at the time computed from the '
+  'definition. Returns (schedule_id, next_fire_at, was_created).';
+
+-- ---------------------------------------------------------------------------------------------
+-- wh_update_schedule: copied from its last word (070), with the 1610 delta: the start is recorded.
+-- ---------------------------------------------------------------------------------------------
+SELECT __SCHEMA__.drop_all_overloads('wh_update_schedule');
+
+-- <docs>fundamentals/temporal/temporal-engine#registering-a-schedule-again</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ADefinitionSetByAnUpdate_IsWhatTheNextRegistrationIsComparedWithAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_update_schedule(
+  p_schedule_id UUID,
+  p_expected_version BIGINT,
+  p_recurrence_kind SMALLINT,
+  p_interval_ms BIGINT,
+  p_cron TEXT,
+  p_timezone TEXT,
+  p_start_at TIMESTAMPTZ,
+  p_until_at TIMESTAMPTZ,
+  p_max_occurrences BIGINT,
+  p_misfire_policy SMALLINT,
+  p_delivery_guarantee SMALLINT,
+  p_event_data JSONB,
+  p_scope JSONB,
+  p_catch_up_lookback_ms BIGINT DEFAULT NULL
+) RETURNS TABLE(o_updated BOOLEAN, o_next_fire_at TIMESTAMPTZ, o_version BIGINT)
+LANGUAGE plpgsql
+SET timezone = 'UTC'
+AS $$
+DECLARE
+  v_next TIMESTAMPTZ;
+  v_version BIGINT;
+  v_stream UUID;
+BEGIN
+  -- Recompute the next fire from the NEW recurrence config (same rules as create).
+  v_next := CASE p_recurrence_kind
+    WHEN 0 THEN COALESCE(p_start_at, NOW())
+    WHEN 1 THEN COALESCE(p_start_at, NOW() + make_interval(secs => COALESCE(p_interval_ms, 0) / 1000.0))
+    WHEN 2 THEN __SCHEMA__.wh_cron_next(p_cron, COALESCE(p_start_at, NOW()), COALESCE(p_timezone, 'UTC'))
+    ELSE NULL
+  END;
+  IF v_next IS NULL THEN
+    RAISE EXCEPTION 'Updated schedule has no valid next fire (kind=%, cron=%)', p_recurrence_kind, p_cron;
+  END IF;
+
+  UPDATE __SCHEMA__.wh_schedules
+  SET recurrence_kind = p_recurrence_kind,
+      interval_ms = p_interval_ms,
+      cron = p_cron,
+      timezone = p_timezone,
+      start_at = p_start_at,                                   -- 1610 (#3282)
+      next_fire_at = v_next,
+      until_at = p_until_at,
+      max_occurrences = p_max_occurrences,
+      misfire_policy = COALESCE(p_misfire_policy, misfire_policy),
+      delivery_guarantee = COALESCE(p_delivery_guarantee, delivery_guarantee),
+      event_data = p_event_data,
+      scope = p_scope,
+      catch_up_lookback_ms = p_catch_up_lookback_ms,
+      version = version + 1
+  WHERE schedule_id = p_schedule_id
+    AND status IN (0, 1)                                       -- non-terminal only
+    AND (p_expected_version IS NULL OR version = p_expected_version)
+  RETURNING version, stream_id INTO v_version, v_stream;
+
+  IF FOUND THEN
+    -- Arm-on-mutation: the recomputed next_fire_at may be nearer than the owner's armed timer.
+    IF v_stream IS NOT NULL THEN
+      PERFORM __SCHEMA__.notify_instance_owners('schedule', ARRAY[v_stream]);
+    END IF;
+    RETURN QUERY SELECT TRUE, v_next, v_version;
+  ELSE
+    RETURN QUERY SELECT FALSE, NULL::TIMESTAMPTZ, NULL::BIGINT;
+  END IF;
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_update_schedule IS
+  'Reconfigures a non-terminal schedule (recurrence / bounds / payload) and recomputes next_fire_at, '
+  'honoring an optional optimistic-concurrency version check. Rings the arm-on-mutation doorbell. 1610 (#3282): records the '
+  'start it was given, which the next registration by key is compared with.';

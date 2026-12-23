@@ -60,6 +60,13 @@ public sealed partial class IntegritySweepScheduler(
   /// never a domain one.</summary>
   private static readonly Guid _sweepStreamId = Guid.Parse("0f80d000-5eeb-4a9e-8c01-000000000001");
 
+  /// <summary>
+  /// The principal the occurrences run as: the framework itself, the same on every instance and at every start. The
+  /// instance's own id was used before (#3282), which made each instance's registration a different definition, so every
+  /// start of every instance rewrote the schedule.
+  /// </summary>
+  internal static Guid Authority { get; } = Guid.Parse("0f80d000-5eeb-4a9e-8c01-0000000000a1");
+
   public async Task StartAsync(CancellationToken cancellationToken) {
     var compare = options.Value.FullHistoryCompare;
     var recheck = options.Value.SealRecheck;
@@ -119,7 +126,7 @@ public sealed partial class IntegritySweepScheduler(
           new ScheduledIntegritySweep { Check = check }, jsonOptions.GetTypeInfo(typeof(ScheduledIntegritySweep))),
         // The service is its own authority for its own maintenance — there is no interactive
         // principal at 3 AM, and the sweep touches nothing outside this service's database.
-        AuthorityPrincipalId = instanceProvider.InstanceId,
+        AuthorityPrincipalId = Authority,
       }, cancellationToken).ConfigureAwait(false);
       LogSweepScheduled(logger, check, splayed, handle.NextFireAt);
       return true;
