@@ -91,15 +91,16 @@ public partial class IntegrityExclusionSqlTests {
     await _executeAsync(conn, "ANALYZE wh_integrity_exclusions");
 
     var (rows, plan) = await _explainAdjustmentAsync(conn, origin, namesTypes, genericPlan);
-    var reads = _marksRead(plan.RootElement[0].GetProperty("Plan"));
+    using var explained = plan;
+    var (nodes, rowsRead, buffers) = _marksRead(plan.RootElement[0].GetProperty("Plan"));
 
     await Assert.That(rows).IsEqualTo(IN_WINDOW + PENDING_MARKS)
       .Because("the answer still counts the three held marks in the window and the two pending ones");
-    await Assert.That(reads.Nodes).IsGreaterThan(0)
+    await Assert.That(nodes).IsGreaterThan(0)
       .Because($"the function is inlined, so its reads of the marks are plan nodes of the call (plan: {plan.RootElement})");
-    await Assert.That(reads.Rows).IsEqualTo(IN_WINDOW + PENDING_MARKS)
+    await Assert.That(rowsRead).IsEqualTo(IN_WINDOW + PENDING_MARKS)
       .Because($"the held marks before and after the window are never read (plan: {plan.RootElement})");
-    await Assert.That(reads.Buffers).IsLessThanOrEqualTo(WINDOWED_READ_BUFFERS)
+    await Assert.That(buffers).IsLessThanOrEqualTo(WINDOWED_READ_BUFFERS)
       .Because($"the window is an index range, not a walk of the origin's held marks (plan: {plan.RootElement})");
   }
 
