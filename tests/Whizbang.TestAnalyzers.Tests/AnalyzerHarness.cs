@@ -76,6 +76,26 @@ internal static class AnalyzerHarness {
     return await analyzed.GetAnalyzerDiagnosticsAsync();
   }
 
+  /// <summary>
+  /// Every diagnostic <paramref name="analyzer"/> reports on <paramref name="source"/> compiled without the reference
+  /// assemblies whose file name starts with <paramref name="excludedAssemblyPrefix"/>: a project that does not use the
+  /// library a rule is about.
+  /// </summary>
+  public static async Task<ImmutableArray<Diagnostic>> AnalyzeWithoutAsync(
+      DiagnosticAnalyzer analyzer, string source, string excludedAssemblyPrefix) {
+    var compilation = CSharpCompilation.Create(
+      assemblyName: "AnalyzerHarnessSubject",
+      syntaxTrees: [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Latest))],
+      references: [.. _references.Where(reference =>
+        Path.GetFileName(reference.Display)?.StartsWith(excludedAssemblyPrefix, StringComparison.Ordinal) != true)],
+      options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+    var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+    if (errors.Length > 0) {
+      throw new InvalidOperationException("The test source does not compile: " + string.Join("; ", errors.Select(e => e.ToString())));
+    }
+    return await AnalyzeAsync(analyzer, compilation, ImmutableDictionary<string, string>.Empty);
+  }
+
   private static ImmutableArray<MetadataReference> _loadReferences() {
     var trusted = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
     return [.. trusted.Split(Path.PathSeparator).Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))];
