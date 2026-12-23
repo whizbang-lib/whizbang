@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
+using Whizbang.Core.Dispatch;
 
 namespace Whizbang.Core.StorageChanges;
 
@@ -19,7 +20,9 @@ public interface IStorageChangePublisher {
 /// <summary>
 /// The default <see cref="IStorageChangePublisher"/> (#3241): each event is published through the service's
 /// <see cref="IDispatcher"/>, in a scope of its own, by its concrete type, so its receptors, perspectives and routes see
-/// it like any event the service publishes.
+/// it like any event the service publishes. It is published as the system, for no one tenant: no caller's request made the
+/// change, and the provider does not say whose it is, so a service that requires a caller of every message would otherwise
+/// refuse it. A handler that knows which tenant an object belongs to acts for that tenant.
 /// </summary>
 /// <param name="scopes">Creates the scope each event is published in.</param>
 /// <docs>fundamentals/storage/storage-change-events#how-a-change-becomes-an-event</docs>
@@ -33,11 +36,11 @@ public sealed class DispatcherStorageChangePublisher(IServiceScopeFactory scopes
     var dispatcher = scope.ServiceProvider.GetService<IDispatcher>() ?? throw new InvalidOperationException(
       $"No {nameof(IDispatcher)} is registered, so the storage change {change.ProviderEventId} of {change.Location} cannot be published. "
       + "Register Whizbang with AddWhizbang().");
-    _ = await _publishAsync(dispatcher, change).ConfigureAwait(false);
+    _ = await _publishAsync(dispatcher.AsSystem().ForAllTenants(), change).ConfigureAwait(false);
   }
 
   /// <summary>Publishes by the concrete type (no reflection), so routing and the event store see the real event.</summary>
-  private static Task<IDeliveryReceipt> _publishAsync(IDispatcher dispatcher, IStorageChangeEvent change) => change switch {
+  private static Task<IDeliveryReceipt> _publishAsync(DispatcherSecurityBuilder dispatcher, IStorageChangeEvent change) => change switch {
     StorageObjectCreated e => dispatcher.PublishAsync(e),
     StorageObjectContentUpdated e => dispatcher.PublishAsync(e),
     StorageObjectPropertiesChanged e => dispatcher.PublishAsync(e),
