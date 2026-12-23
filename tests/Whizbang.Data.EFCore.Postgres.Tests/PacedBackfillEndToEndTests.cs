@@ -139,7 +139,7 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
     }
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
     var serializer = new EnvelopeSerializer(jsonOptions);
-    var clock = new FakeTimeProvider(_start);
+    using var clock = new LoadedHostClock(_start);
     var integrity = Options.Create(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped });
 
     var answers = new ChannelTransport();
@@ -187,12 +187,15 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
 
     using var worker = new SubscriptionBackfillWorker(
       requesterServices.GetRequiredService<IServiceScopeFactory>(), integrity, NullLogger<SubscriptionBackfillWorker>.Instance, clock);
+    clock.Advance(TimeSpan.FromMinutes(1));   // before the loop starts, so it leaves the timer exactly one signal
     await worker.StartAsync(testToken);
     var outcomes = new List<(BackfillWindowAnswer Answer, SubscriptionBackfillCursor Progress)>();
     try {
       (BackfillWindowAnswer Answer, SubscriptionBackfillCursor Progress) outcome;
       do {
-        clock.Advance(TimeSpan.FromMinutes(1));
+        if (outcomes.Count > 0) {
+          await clock.AdvanceMeetingTheRearmAsync(TimeSpan.FromMinutes(1), testToken);
+        }
         outcome = await applied.Reader.ReadAsync(testToken);
         outcomes.Add(outcome);
       } while (outcome.Answer.HasMore && outcome.Progress.Window == outcome.Answer.Window
@@ -261,6 +264,49 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
       Published.Writer.WriteAsync((envelope, envelopeType), cancellationToken).AsTask();
     public Task<ISubscription> SubscribeBatchAsync(Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler, TransportDestination destination, TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<IMessageEnvelope> SendAsync<TRequest, TResponse>(IMessageEnvelope requestEnvelope, TransportDestination destination, CancellationToken cancellationToken = default) where TRequest : notnull where TResponse : notnull => throw new NotSupportedException();
+  }
+
+  /// <summary>
+  /// An order a loaded host can produce, made to happen (#3260): the test advances the clock as soon as the window is
+  /// answered, inside the tick that asked for it, and the worker re-arms its timer at the end of that tick after the time
+  /// moved but before the clock looks for timers to fire. The timer is then due one period after the new time, so the
+  /// advance fires nothing.
+  /// </summary>
+  private sealed class LoadedHostClock(DateTimeOffset start) : FakeTimeProvider(start), IDisposable {
+    private readonly TaskCompletionSource _rearming = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ManualResetEventSlim _timeMoved = new();
+    private readonly ManualResetEventSlim _rearmed = new();
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+      new LoopTimer(base.CreateTimer(callback, state, dueTime, period), this);
+
+    public async Task AdvanceMeetingTheRearmAsync(TimeSpan by, CancellationToken cancellationToken) {
+      await _rearming.Task.WaitAsync(cancellationToken);
+      await using var firesFirst = base.CreateTimer(_ => {
+        _timeMoved.Set();
+        _rearmed.Wait(cancellationToken);
+      }, null, TimeSpan.FromTicks(1), Timeout.InfiniteTimeSpan);
+      Advance(by);
+    }
+
+    public void Dispose() {
+      _timeMoved.Dispose();
+      _rearmed.Dispose();
+    }
+
+    private sealed class LoopTimer(ITimer inner, LoadedHostClock clock) : ITimer {
+      public bool Change(TimeSpan dueTime, TimeSpan period) {
+        clock._rearming.TrySetResult();
+        clock._timeMoved.Wait();
+        var changed = inner.Change(dueTime, period);
+        clock._rearmed.Set();
+        return changed;
+      }
+
+      public void Dispose() => inner.Dispose();
+
+      public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
   }
 
   /// <summary>A transport that hands each published message to <paramref name="onPublish"/> and returns only once it is done.</summary>
