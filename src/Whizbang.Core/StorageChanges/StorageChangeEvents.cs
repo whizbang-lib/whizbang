@@ -126,6 +126,47 @@ public sealed record StorageObjectContentUpdated : IStorageChangeEvent {
   public string? ContentType { get; init; }
 }
 
+/// <summary>
+/// An object's content was written (#3241), as a new object or over an existing one: what a source that cannot tell them
+/// apart reports, and what a watch may ask for in place of <see cref="StorageObjectCreated"/> and
+/// <see cref="StorageObjectContentUpdated"/> (<see cref="StorageWriteEvents.Written"/>). A write is one event, never two.
+/// </summary>
+/// <docs>fundamentals/storage/storage-change-events#the-events</docs>
+/// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeEventsTests.cs</tests>
+[PinnedId("480eb77a-d795-4705-9d75-210af6d42958")]
+public sealed record StorageObjectWritten : IStorageChangeEvent {
+  /// <inheritdoc />
+  [StreamId]
+  public required Guid StreamId { get; init; }
+
+  /// <inheritdoc />
+  public required StorageObjectLocation Location { get; init; }
+
+  /// <inheritdoc />
+  public required string Source { get; init; }
+
+  /// <inheritdoc />
+  public required DateTimeOffset OccurredAt { get; init; }
+
+  /// <inheritdoc />
+  public required string ProviderEventId { get; init; }
+
+  /// <inheritdoc />
+  public string? Position { get; init; }
+
+  /// <summary>The object's ETag after the change, where the provider reports it.</summary>
+  public string? ETag { get; init; }
+
+  /// <summary>The object's version id after the change, where the provider keeps versions.</summary>
+  public string? VersionId { get; init; }
+
+  /// <summary>The object's size in bytes, where known.</summary>
+  public long? Size { get; init; }
+
+  /// <summary>The object's content type, where known.</summary>
+  public string? ContentType { get; init; }
+}
+
 /// <summary>An object's metadata, properties, tags or access tier changed; its content did not (#3241).</summary>
 /// <docs>fundamentals/storage/storage-change-events#the-events</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeEventsTests.cs</tests>

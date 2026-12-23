@@ -41,6 +41,7 @@ public class StorageChangeEventsTests {
 
     var created = (StorageObjectCreated)_change(StorageChangeKind.ObjectCreated).ToEvent("source-a");
     var updated = (StorageObjectContentUpdated)_change(StorageChangeKind.ObjectContentUpdated).ToEvent("source-a");
+    var written = (StorageObjectWritten)_change(StorageChangeKind.ObjectWritten).ToEvent("source-a");
     var changed = (StorageObjectPropertiesChanged)_change(StorageChangeKind.ObjectPropertiesChanged).ToEvent("source-a");
     var deleted = (StorageObjectDeleted)_change(StorageChangeKind.ObjectDeleted).ToEvent("source-a");
     var containerCreated = (StorageContainerCreated)_change(StorageChangeKind.ContainerCreated, _container).ToEvent("source-a");
@@ -64,6 +65,18 @@ public class StorageChangeEventsTests {
       Source = "source-a",
       OccurredAt = _at,
       ProviderEventId = "event-ObjectContentUpdated",
+      Position = "0000000000000001000000000000000a",
+      ETag = "0x8DD1",
+      VersionId = "2026-12-20T09:30:00.0000000Z",
+      Size = 1024,
+      ContentType = "application/pdf",
+    });
+    await Assert.That(written).IsEqualTo(new StorageObjectWritten {
+      StreamId = stream,
+      Location = _object,
+      Source = "source-a",
+      OccurredAt = _at,
+      ProviderEventId = "event-ObjectWritten",
       Position = "0000000000000001000000000000000a",
       ETag = "0x8DD1",
       VersionId = "2026-12-20T09:30:00.0000000Z",
@@ -143,12 +156,13 @@ public class StorageChangeEventsTests {
       .Throws<InvalidOperationException>().WithMessageMatching("*ObjectCreated, ObjectContentUpdated*is not a kind*")
       .Because("two kinds at once are not one kind");
     await Assert.That(() => _change((StorageChangeKind)0).ToEvent("source-a")).Throws<InvalidOperationException>();
-    await Assert.That(() => _change((StorageChangeKind)128).ToEvent("source-a")).Throws<InvalidOperationException>();
+    await Assert.That(() => _change((StorageChangeKind)256).ToEvent("source-a")).Throws<InvalidOperationException>();
   }
 
   [Test]
   public async Task Capability_IsTheFlagOfTheKindAsync() {
     await Assert.That(_change(StorageChangeKind.ObjectPropertiesChanged).Capability).IsEqualTo(StorageChangeCapabilities.ObjectPropertiesChanged);
+    await Assert.That(_change(StorageChangeKind.ObjectWritten).Capability).IsEqualTo(StorageChangeCapabilities.ObjectWritten);
     await Assert.That(_change(StorageChangeKind.ContainerDeleted).Capability).IsEqualTo(StorageChangeCapabilities.ContainerDeleted);
   }
 
@@ -176,6 +190,7 @@ public class StorageChangeEventsTests {
     IStorageChangeEvent[] events = [
       _change(StorageChangeKind.ObjectCreated).ToEvent("s"),
       _change(StorageChangeKind.ObjectContentUpdated).ToEvent("s"),
+      _change(StorageChangeKind.ObjectWritten).ToEvent("s"),
       _change(StorageChangeKind.ObjectPropertiesChanged).ToEvent("s"),
       _change(StorageChangeKind.ObjectDeleted).ToEvent("s"),
       (_change(StorageChangeKind.ObjectRenamed) with { PreviousLocation = before }).ToEvent("s"),

@@ -180,6 +180,48 @@ public class StorageChangeReaderTests {
   }
 
   [Test]
+  public async Task AWatchForWrites_DispatchesOneEventPerWrite_AsItAsksForItAsync() {
+    static FakeStorageChangeSource feed() => new FakeStorageChangeSource(StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated)
+      .Then(new StorageChangeBatch([
+        FakeStorageChangeSource.Change("new", StorageChangeKind.ObjectCreated),
+        FakeStorageChangeSource.Change("again", StorageChangeKind.ObjectContentUpdated),
+      ], null));
+    var specific = new Harness(feed(),
+      ("one", _watch(StorageChangeCapabilities.ObjectWritten)), ("two", _watch(StorageChangeCapabilities.ObjectCreated, container: "uploads")));
+    var written = new Harness(feed(),
+      ("one", new StorageChangeWatch { Kinds = StorageChangeCapabilities.ObjectWritten, Writes = StorageWriteEvents.Written }),
+      ("two", new StorageChangeWatch { Writes = StorageWriteEvents.Written }));
+
+    var specificPass = await specific.Reader().ReadNextAsync(default);
+    var writtenPass = await written.Reader().ReadNextAsync(default);
+
+    await Assert.That(specificPass.Dispatched).IsEqualTo(2);
+    await Assert.That(specific.Publisher.Published.Select(e => e.GetType())).IsEquivalentTo(
+      [typeof(StorageObjectCreated), typeof(StorageObjectContentUpdated)], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("by default a write arrives as what it was, once, however many watches match it");
+    await Assert.That(writtenPass.Dispatched).IsEqualTo(2);
+    await Assert.That(written.Publisher.Published.Select(e => e.GetType())).IsEquivalentTo(
+      [typeof(StorageObjectWritten), typeof(StorageObjectWritten)]);
+  }
+
+  [Test]
+  public async Task WatchesOfDifferentPlaces_EachGetTheirWritesAsTheyAskAsync() {
+    var source = new FakeStorageChangeSource(StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated)
+      .Then(new StorageChangeBatch([
+        FakeStorageChangeSource.Change("a", StorageChangeKind.ObjectCreated, container: "a"),
+        FakeStorageChangeSource.Change("b", StorageChangeKind.ObjectCreated, container: "b"),
+      ], null));
+    var writtenInA = _watch(StorageChangeCapabilities.ObjectWritten, container: "a");
+    writtenInA.Writes = StorageWriteEvents.Written;
+    var harness = new Harness(source, ("a", writtenInA), ("b", _watch(StorageChangeCapabilities.ObjectWritten, container: "b")));
+
+    _ = await harness.Reader().ReadNextAsync(default);
+
+    await Assert.That(harness.Publisher.Published.Select(e => e.GetType())).IsEquivalentTo(
+      [typeof(StorageObjectWritten), typeof(StorageObjectCreated)], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
   public async Task Constructor_RefusesAMissingPartAsync() {
     var source = new FakeStorageChangeSource(StorageChangeCapabilities.AllKinds);
     var options = new StorageChangeOptions();

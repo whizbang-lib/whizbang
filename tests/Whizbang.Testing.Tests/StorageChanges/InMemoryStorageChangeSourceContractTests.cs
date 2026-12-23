@@ -34,6 +34,7 @@ internal static class InMemoryScenario {
       source.Record(StorageChangeKind.ContainerCreated, "uploads"),
       source.Record(StorageChangeKind.ObjectCreated, "uploads", "a.txt"),
       source.Record(StorageChangeKind.ObjectContentUpdated, "uploads", "a.txt"),
+      source.Record(StorageChangeKind.ObjectWritten, "uploads", "a.txt"),
       source.Record(StorageChangeKind.ObjectPropertiesChanged, "uploads", "a.txt"),
       source.Record(StorageChangeKind.ObjectRenamed, "uploads", "b.txt", previousPath: "a.txt"),
       source.Record(StorageChangeKind.ObjectDeleted, "uploads", "b.txt"),

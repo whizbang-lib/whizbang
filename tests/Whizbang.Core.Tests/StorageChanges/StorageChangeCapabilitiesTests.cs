@@ -30,8 +30,21 @@ public class StorageChangeCapabilitiesTests {
     await Assert.That(text).IsEqualTo("ObjectCreated, ObjectRenamed, Replayable");
     await Assert.That(StorageChangeCapabilityNames.Describe(StorageChangeCapabilities.None)).IsEqualTo("None");
     await Assert.That(StorageChangeCapabilityNames.Describe(StorageChangeCapabilities.AllKinds)).IsEqualTo(
-      "ObjectCreated, ObjectContentUpdated, ObjectPropertiesChanged, ObjectDeleted, ObjectRenamed, ContainerCreated, ContainerDeleted")
+      "ObjectCreated, ObjectContentUpdated, ObjectPropertiesChanged, ObjectDeleted, ObjectRenamed, ContainerCreated, ContainerDeleted, ObjectWritten")
       .Because("the AllKinds shorthand is spelled out, so a refusal names each kind");
+  }
+
+  [Test]
+  public async Task Served_AddsWrites_WhenTheSourceTellsACreateFromAnOverwriteAsync() {
+    const StorageChangeCapabilities both = StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated;
+
+    await Assert.That(StorageChangeCapabilityNames.Served(both | StorageChangeCapabilities.Ordered))
+      .IsEqualTo(both | StorageChangeCapabilities.Ordered | StorageChangeCapabilities.ObjectWritten)
+      .Because("a create and an overwrite are every write, so a source that reports both serves a watch for writes");
+    await Assert.That(StorageChangeCapabilityNames.Served(StorageChangeCapabilities.ObjectCreated)).IsEqualTo(StorageChangeCapabilities.ObjectCreated)
+      .Because("a source that reports only creates would miss the overwrites");
+    await Assert.That(StorageChangeCapabilityNames.Served(StorageChangeCapabilities.ObjectWritten)).IsEqualTo(StorageChangeCapabilities.ObjectWritten)
+      .Because("a write that is not classified is neither a create nor an overwrite");
   }
 
   [Test]

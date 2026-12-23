@@ -526,6 +526,7 @@ Whizbang:StorageChanges:Watches:*:Containers:*
 Whizbang:StorageChanges:Watches:*:Kinds
 Whizbang:StorageChanges:Watches:*:PathPrefix
 Whizbang:StorageChanges:Watches:*:Source
+Whizbang:StorageChanges:Watches:*:Writes
 Whizbang:StreamIdOrderingViolationSeverity
 Whizbang:StreamIntegrity:ArchivedPositionIndex:BatchSize
 Whizbang:StreamIntegrity:ArchivedPositionIndex:MaxCycleDuration

@@ -42,6 +42,10 @@ public class AzureBlobChangeFeedSourceTests {
       "000000000000000100000000000000020000000000000024", "0x8D9F7F7D3E4F2C3", null, null, "application/pdf"),
   ];
 
+  /// <summary>The same records without blob versioning: the create and the overwrite are both a write.</summary>
+  internal static List<StorageChange> ExpectedWithoutVersioning() => [.. ExpectedWithVersioning().Select(static c =>
+    c.Kind is StorageChangeKind.ObjectCreated or StorageChangeKind.ObjectContentUpdated ? c with { Kind = StorageChangeKind.ObjectWritten } : c)];
+
   private static StorageChange _change(StorageChangeKind kind, string at, string id, string sequencer, string etag, string? version, long? size,
       string contentType) => new() {
         Kind = kind,
@@ -75,16 +79,18 @@ public class AzureBlobChangeFeedSourceTests {
   }
 
   [Test]
-  public async Task WithoutVersioning_CreatesAndOverwritesAreNotReported_AndNotDeclaredAsync() {
+  public async Task WithoutVersioning_CreatesAndOverwritesAreReportedAsWrites_AndDeclaredSoAsync() {
     var source = _source(new RecordedChangeFeedClient(AzureChangeFixtures.ChangeFeedRecords()), versioning: false);
 
     var batch = await source.ReadAsync(null, 100, default);
 
-    await Assert.That(batch.Changes.Select(c => c.Kind)).DoesNotContain(StorageChangeKind.ObjectCreated);
-    await Assert.That(batch.Changes.Select(c => c.Kind)).DoesNotContain(StorageChangeKind.ObjectContentUpdated);
-    await Assert.That(batch.Changes.Count).IsEqualTo(5);
-    await Assert.That(source.Capabilities.HasFlag(StorageChangeCapabilities.ObjectCreated)).IsFalse();
-    await Assert.That(source.DescribeFix(StorageChangeCapabilities.ObjectCreated)).Contains("Enable blob versioning");
+    await Assert.That(batch.Changes).IsEquivalentTo(ExpectedWithoutVersioning(), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the feed cannot tell a new blob from an overwrite, so it reports the write and no more");
+    await Assert.That(source.Capabilities).IsEqualTo(StorageChangeCapabilities.ObjectWritten | StorageChangeCapabilities.ObjectPropertiesChanged
+      | StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.Ordered | StorageChangeCapabilities.Replayable);
+    var fix = source.DescribeFix(StorageChangeCapabilities.ObjectCreated);
+    await Assert.That(fix).Contains("Enable blob versioning");
+    await Assert.That(fix).Contains("watch ObjectWritten").Because("a watch that needs no distinction has a fix that needs no change to the account");
   }
 
   [Test]
@@ -220,4 +226,16 @@ public sealed class AzureBlobChangeFeedSourceContractTests : StorageChangeSource
       new AzureBlobChangeFeedSource(new RecordedChangeFeedClient(AzureChangeFixtures.ChangeFeedRecords()), AzureChangeFixtures.ACCOUNT,
         new AzureBlobChangeOptions { Source = AzureBlobChangeSource.ChangeFeed, BlobVersioning = true, StartFrom = AzureBlobChangeFeedStart.Beginning }),
       AzureBlobChangeFeedSourceTests.ExpectedWithVersioning()));
+}
+
+/// <summary>#3241: the change feed source without blob versioning passes the provider contract too, reporting writes.</summary>
+/// <docs>fundamentals/storage/storage-change-events#the-provider-contract</docs>
+[InheritsTests]
+public sealed class AzureBlobUnversionedChangeFeedSourceContractTests : StorageChangeSourceContractTests {
+  /// <inheritdoc />
+  protected override Task<StorageChangeSourceScenario> CreateScenarioAsync() =>
+    Task.FromResult(new StorageChangeSourceScenario(
+      new AzureBlobChangeFeedSource(new RecordedChangeFeedClient(AzureChangeFixtures.ChangeFeedRecords()), AzureChangeFixtures.ACCOUNT,
+        new AzureBlobChangeOptions { Source = AzureBlobChangeSource.ChangeFeed, StartFrom = AzureBlobChangeFeedStart.Beginning }),
+      AzureBlobChangeFeedSourceTests.ExpectedWithoutVersioning()));
 }

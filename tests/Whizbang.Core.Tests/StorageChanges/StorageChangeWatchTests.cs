@@ -39,6 +39,32 @@ public class StorageChangeWatchTests {
   }
 
   [Test]
+  public async Task KindsFrom_AWatchForWrites_IncludesTheCreatesAndOverwritesTheSourceTellsApartAsync() {
+    const StorageChangeCapabilities both = StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated;
+    var watch = new StorageChangeWatch { Kinds = StorageChangeCapabilities.ObjectWritten };
+
+    await Assert.That(watch.KindsFrom(new FakeStorageChangeSource(both | StorageChangeCapabilities.ObjectDeleted)))
+      .IsEqualTo(both | StorageChangeCapabilities.ObjectWritten);
+    await Assert.That(watch.KindsFrom(new FakeStorageChangeSource(StorageChangeCapabilities.ObjectWritten)))
+      .IsEqualTo(StorageChangeCapabilities.ObjectWritten);
+  }
+
+  [Test]
+  public async Task AsWatched_IsTheWriteAsTheWatchWantsIt_AndAnyOtherChangeAsItIsAsync() {
+    var specific = new StorageChangeWatch();
+    var written = new StorageChangeWatch { Writes = StorageWriteEvents.Written };
+    var created = _change(StorageChangeKind.ObjectCreated, _a);
+    var updated = _change(StorageChangeKind.ObjectContentUpdated, _a);
+    var deleted = _change(StorageChangeKind.ObjectDeleted, _a);
+
+    await Assert.That(specific.AsWatched(created)).IsSameReferenceAs(created);
+    await Assert.That(written.AsWatched(created)).IsEqualTo(created with { Kind = StorageChangeKind.ObjectWritten });
+    await Assert.That(written.AsWatched(updated)).IsEqualTo(updated with { Kind = StorageChangeKind.ObjectWritten });
+    await Assert.That(written.AsWatched(deleted)).IsSameReferenceAs(deleted);
+    await Assert.That(() => written.AsWatched(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
   public async Task Matches_TakesTheAskedKinds_InTheListedContainers_UnderThePrefixAsync() {
     var watch = new StorageChangeWatch { PathPrefix = "invoices/" };
     watch.Containers.Add("uploads");

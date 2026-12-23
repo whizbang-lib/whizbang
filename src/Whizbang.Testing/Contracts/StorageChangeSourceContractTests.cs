@@ -134,7 +134,7 @@ public abstract class StorageChangeSourceContractTests {
     await Assert.That(afterAll.Changes.Count).IsEqualTo(0).Because("an acknowledged change is not delivered again");
   }
 
-  /// <summary>Every capability the source does not declare has a fix the start refusal can quote.</summary>
+  /// <summary>Every capability the source cannot serve has a fix the start refusal can quote.</summary>
   /// <returns>A task.</returns>
   [Test]
   public async Task EveryMissingCapability_HasAFixToQuoteAsync() {
@@ -144,10 +144,11 @@ public abstract class StorageChangeSourceContractTests {
       StorageChangeCapabilities.ObjectCreated, StorageChangeCapabilities.ObjectContentUpdated, StorageChangeCapabilities.ObjectPropertiesChanged,
       StorageChangeCapabilities.ObjectDeleted, StorageChangeCapabilities.ObjectRenamed, StorageChangeCapabilities.ContainerCreated,
       StorageChangeCapabilities.ContainerDeleted, StorageChangeCapabilities.Ordered, StorageChangeCapabilities.Replayable,
-      StorageChangeCapabilities.Push,
+      StorageChangeCapabilities.Push, StorageChangeCapabilities.ObjectWritten,
     ];
 
-    foreach (var missing in every.Where(c => !source.Capabilities.HasFlag(c))) {
+    // A watch for writes is served by a source that tells creates from overwrites, so nothing is missing there.
+    foreach (var missing in every.Where(c => !StorageChangeCapabilityNames.Served(source.Capabilities).HasFlag(c))) {
       var fix = source.DescribeFix(missing);
       await Assert.That(string.IsNullOrWhiteSpace(fix)).IsFalse().Because($"{missing} is missing, so the refusal needs a fix to quote");
     }

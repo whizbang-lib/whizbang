@@ -45,7 +45,8 @@ public class StorageChangeOptionsTests {
       ("Whizbang:StorageChanges:Watches:incoming:Containers:1", "returns"),
       ("Whizbang:StorageChanges:Watches:incoming:PathPrefix", "invoices/"),
       ("Whizbang:StorageChanges:Watches:incoming:Kinds", "ObjectCreated, ObjectDeleted"),
-      ("Whizbang:StorageChanges:Watches:audit:Kinds", "AllKinds, Ordered")));
+      ("Whizbang:StorageChanges:Watches:audit:Kinds", "AllKinds, Ordered"),
+      ("Whizbang:StorageChanges:Watches:audit:Writes", "written")));
 
     await Assert.That(options.BatchSize).IsEqualTo(50);
     await Assert.That(options.PollInterval).IsEqualTo(TimeSpan.FromSeconds(30));
@@ -59,6 +60,8 @@ public class StorageChangeOptionsTests {
     await Assert.That(incoming.Kinds).IsEqualTo(StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectDeleted);
     await Assert.That(options.Watches["audit"].Kinds).IsEqualTo(StorageChangeCapabilities.AllKinds | StorageChangeCapabilities.Ordered);
     await Assert.That(options.Watches["audit"].Containers.Count).IsEqualTo(0);
+    await Assert.That(options.Watches["audit"].Writes).IsEqualTo(StorageWriteEvents.Written);
+    await Assert.That(incoming.Writes).IsEqualTo(StorageWriteEvents.Specific).Because("a write arrives as what it was, unless the watch says otherwise");
   }
 
   [Test]
@@ -83,6 +86,8 @@ public class StorageChangeOptionsTests {
   [Arguments("Whizbang:StorageChanges:PollInterval", "soon", "not a positive time span")]
   [Arguments("Whizbang:StorageChanges:DeduplicationWindow", "00:00:00", "not a positive time span")]
   [Arguments("Whizbang:StorageChanges:Watches:w:Kinds", "ObjectCreated, ObjectMoved", "comma-separated list of ObjectCreated")]
+  [Arguments("Whizbang:StorageChanges:Watches:w:Writes", "Both", "it is Specific or Written")]
+  [Arguments("Whizbang:StorageChanges:Watches:w:Writes", "1", "it is Specific or Written")]
   public async Task Bind_RefusesAValueItCannotRead_NamingTheKeyAsync(string key, string value, string reason) {
     var options = new StorageChangeOptions();
 
@@ -157,6 +162,104 @@ public class StorageChangeOptionsTests {
     options.Watches["all"].Source = "a";
 
     await Assert.That(options.Refusal([a, b])).IsNull();
+  }
+
+  private static readonly FakeStorageChangeSource _classifying = new(StorageChangeCapabilities.ObjectCreated
+    | StorageChangeCapabilities.ObjectContentUpdated | StorageChangeCapabilities.ObjectDeleted, name: "feed");
+
+  private static StorageChangeWatch _writes(StorageWriteEvents writes, StorageChangeCapabilities kinds = StorageChangeCapabilities.ObjectWritten,
+      string? container = null, string? prefix = null) {
+    var watch = new StorageChangeWatch { Kinds = kinds, Writes = writes, PathPrefix = prefix };
+    if (container is not null) {
+      watch.Containers.Add(container);
+    }
+    return watch;
+  }
+
+  private static string? _refusalOf(params StorageChangeWatch[] watches) {
+    var options = new StorageChangeOptions();
+    for (var i = 0; i < watches.Length; i++) {
+      options.Watches["w" + i] = watches[i];
+    }
+    return options.Refusal([_classifying]);
+  }
+
+  [Test]
+  public async Task Refusal_AcceptsAWatchForWrites_OnASourceThatClassifiesThem_AndOnOneThatCannotAsync() {
+    var options = new StorageChangeOptions();
+    options.Watches["writes"] = _writes(StorageWriteEvents.Specific);
+    var unclassified = new FakeStorageChangeSource(StorageChangeCapabilities.ObjectWritten, name: "grid");
+    var createsOnly = new FakeStorageChangeSource(StorageChangeCapabilities.ObjectCreated, name: "creates");
+
+    await Assert.That(options.Refusal([_classifying])).IsNull();
+    await Assert.That(options.Refusal([unclassified])).IsNull();
+    await Assert.That(options.Refusal([createsOnly])).IsNotNull().Because("it would miss the overwrites");
+  }
+
+  [Test]
+  public async Task Refusal_AWatchForCreates_OnASourceThatCannotClassifyWrites_IsStillRefusedAsync() {
+    var options = new StorageChangeOptions();
+    options.Watches["creates"] = new StorageChangeWatch { Kinds = StorageChangeCapabilities.ObjectCreated };
+
+    await Assert.That(options.Refusal([new FakeStorageChangeSource(StorageChangeCapabilities.ObjectWritten, name: "grid")]))
+      .Contains("asks for ObjectCreated, which the storage change source 'grid'");
+  }
+
+  [Test]
+  public async Task Refusal_TwoWatchesThatWantOneWriteAsDifferentEvents_NamesBothAsync() {
+    var refusal = _refusalOf(
+      _writes(StorageWriteEvents.Written, container: "uploads"),
+      _writes(StorageWriteEvents.Specific, StorageChangeCapabilities.ObjectCreated, container: "uploads", prefix: "invoices/"));
+
+    await Assert.That(refusal).IsEqualTo(
+      "Whizbang:StorageChanges:Watches:w0 and Whizbang:StorageChanges:Watches:w1 both match some of the same writes of the storage change "
+      + "source 'feed', and one wants them as StorageObjectWritten while the other wants StorageObjectCreated or StorageObjectContentUpdated. "
+      + "A write is dispatched once, as one event: give both watches the same Writes setting, or containers and prefixes that do not overlap.");
+  }
+
+  [Test]
+  public async Task Refusal_WatchesThatNeverMatchTheSameWrite_MayDifferAsync() {
+    await Assert.That(_refusalOf(_writes(StorageWriteEvents.Written, container: "a"), _writes(StorageWriteEvents.Specific, container: "b"))).IsNull()
+      .Because("their containers differ");
+    await Assert.That(_refusalOf(_writes(StorageWriteEvents.Written, prefix: "in/"), _writes(StorageWriteEvents.Specific, prefix: "out/"))).IsNull()
+      .Because("their prefixes differ");
+    await Assert.That(_refusalOf(_writes(StorageWriteEvents.Written), _writes(StorageWriteEvents.Specific, StorageChangeCapabilities.ObjectDeleted))).IsNull()
+      .Because("one of them wants no writes");
+    await Assert.That(_refusalOf(_writes(StorageWriteEvents.Written), _writes(StorageWriteEvents.Written))).IsNull().Because("they agree");
+  }
+
+  [Test]
+  public async Task Refusal_WatchesThatOverlap_InAnyOrder_AreFoundAsync() {
+    await Assert.That(_refusalOf(_writes(StorageWriteEvents.Specific, prefix: "in/2026/"), _writes(StorageWriteEvents.Written, prefix: "in/"))).IsNotNull();
+    await Assert.That(_refusalOf(_writes(StorageWriteEvents.Specific, container: "a"), _writes(StorageWriteEvents.Written))).IsNotNull()
+      .Because("a watch with no container watches every one");
+    await Assert.That(_refusalOf(_writes(StorageWriteEvents.Written, StorageChangeCapabilities.None), _writes(StorageWriteEvents.Specific, StorageChangeCapabilities.None)))
+      .IsNotNull().Because("a watch of every kind wants the writes too");
+  }
+
+  [Test]
+  public async Task Refusal_WatchesOfDifferentSources_OrOfOneThatCannotClassify_NeverDisagreeAsync() {
+    var a = new FakeStorageChangeSource(_classifying.Capabilities, name: "a");
+    var b = new FakeStorageChangeSource(_classifying.Capabilities, name: "b");
+    var options = new StorageChangeOptions();
+    options.Watches["a"] = _writes(StorageWriteEvents.Written);
+    options.Watches["a"].Source = "a";
+    options.Watches["b"] = _writes(StorageWriteEvents.Specific);
+    options.Watches["b"].Source = "b";
+    var one = new StorageChangeOptions();
+    one.Watches["a"] = _writes(StorageWriteEvents.Written);
+    one.Watches["b"] = _writes(StorageWriteEvents.Specific);
+
+    await Assert.That(options.Refusal([a, b])).IsNull();
+    await Assert.That(one.Refusal([new FakeStorageChangeSource(StorageChangeCapabilities.ObjectWritten, name: "grid")])).IsNull()
+      .Because("every write is StorageObjectWritten there, whatever a watch says");
+  }
+
+  [Test]
+  public async Task Refusal_WrittenOnAWatchThatDoesNotAskForWrites_SaysWhatToAskForAsync() {
+    await Assert.That(_refusalOf(_writes(StorageWriteEvents.Written, StorageChangeCapabilities.ObjectCreated))).IsEqualTo(
+      "Whizbang:StorageChanges:Watches:w0:Writes is Written, and the watch's Kinds do not include ObjectWritten, so it asks for no "
+      + "StorageObjectWritten. Add ObjectWritten to its Kinds, or remove Writes.");
   }
 
   [Test]

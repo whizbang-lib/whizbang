@@ -37,8 +37,15 @@ public enum StorageChangeCapabilities {
   /// <summary>A container was deleted: <see cref="StorageContainerDeleted"/>.</summary>
   ContainerDeleted = 1 << 6,
 
+  /// <summary>
+  /// An object's content was written, and the source cannot tell a new object from an overwrite: <see cref="StorageObjectWritten"/>.
+  /// A watch may ask for it on a source that can tell them apart too (<see cref="StorageChangeCapabilityNames.Served"/>).
+  /// </summary>
+  ObjectWritten = 1 << 7,
+
   /// <summary>Every kind of change.</summary>
-  AllKinds = ObjectCreated | ObjectContentUpdated | ObjectPropertiesChanged | ObjectDeleted | ObjectRenamed | ContainerCreated | ContainerDeleted,
+  AllKinds = ObjectCreated | ObjectContentUpdated | ObjectPropertiesChanged | ObjectDeleted | ObjectRenamed | ContainerCreated | ContainerDeleted
+    | ObjectWritten,
 
   /// <summary>The changes of one object are reported in the order they happened.</summary>
   Ordered = 1 << 16,
@@ -77,6 +84,16 @@ public static class StorageChangeCapabilityNames {
   /// <returns>The kinds alone.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeCapabilitiesTests.cs:Kinds_KeepsOnlyTheKindsOfChangeAsync</tests>
   public static StorageChangeCapabilities Kinds(StorageChangeCapabilities capabilities) => capabilities & StorageChangeCapabilities.AllKinds;
+
+  /// <summary>
+  /// What a watch may ask of a source that declares <paramref name="capabilities"/>: those, and
+  /// <see cref="StorageChangeCapabilities.ObjectWritten"/> when it reports both creates and overwrites, which together are
+  /// every write.
+  /// </summary>
+  /// <param name="capabilities">The source's declared capabilities.</param>
+  /// <returns>What a watch may ask for.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeCapabilitiesTests.cs:Served_AddsWrites_WhenTheSourceTellsACreateFromAnOverwriteAsync</tests>
+  public static StorageChangeCapabilities Served(StorageChangeCapabilities capabilities) => capabilities;
 
   /// <summary>
   /// The flags of <paramref name="capabilities"/>, one by one, as they are written in configuration (for example

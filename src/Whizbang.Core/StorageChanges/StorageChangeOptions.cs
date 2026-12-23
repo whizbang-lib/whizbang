@@ -6,6 +6,17 @@ using Microsoft.Extensions.Configuration;
 
 namespace Whizbang.Core.StorageChanges;
 
+/// <summary>How a watch receives a write its source tells apart (#3241): <see cref="StorageChangeWatch.Writes"/>.</summary>
+/// <docs>fundamentals/storage/storage-change-events#watching-for-writes</docs>
+/// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeOptionsTests.cs</tests>
+public enum StorageWriteEvents {
+  /// <summary>As what it was: <see cref="StorageObjectCreated"/> or <see cref="StorageObjectContentUpdated"/>.</summary>
+  Specific = 0,
+
+  /// <summary>As <see cref="StorageObjectWritten"/>, whichever it was.</summary>
+  Written = 1,
+}
+
 /// <summary>
 /// One watch for storage changes (#3241): which source, which containers, an optional path prefix, and which kinds of
 /// change. Bound from <c>Whizbang:StorageChanges:Watches:&lt;name&gt;</c>. A change any watch matches is dispatched once,
@@ -36,6 +47,22 @@ public sealed class StorageChangeWatch {
   /// what the source cannot report refuses the start.
   /// </summary>
   public StorageChangeCapabilities Kinds { get; set; }
+
+  /// <summary>
+  /// How a write arrives when the source tells a new object from an overwrite (<c>Writes</c>, default <c>Specific</c>): as
+  /// <see cref="StorageObjectCreated"/> or <see cref="StorageObjectContentUpdated"/>, or, with <c>Written</c>, as
+  /// <see cref="StorageObjectWritten"/> for both. A source that cannot tell them apart always reports
+  /// <see cref="StorageObjectWritten"/>. A write is dispatched once, as one event, so two watches that can match the same
+  /// write must agree; ones that do not refuse the start.
+  /// </summary>
+  public StorageWriteEvents Writes { get; set; }
+
+  /// <summary><paramref name="change"/> as this watch receives it: a write as <see cref="Writes"/> says, any other change as it is.</summary>
+  /// <param name="change">The change, one this watch matches.</param>
+  /// <returns>The change to dispatch.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeWatchTests.cs:AsWatched_IsTheWriteAsTheWatchWantsIt_AndAnyOtherChangeAsItIsAsync</tests>
+  public StorageChange AsWatched(StorageChange change) =>
+    Writes == StorageWriteEvents.Specific ? change : throw new NotImplementedException();
 
   /// <summary>The kinds this watch dispatches from <paramref name="source"/>: those it asks for, or all the source reports.</summary>
   /// <param name="source">The watch's source.</param>

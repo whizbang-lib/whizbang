@@ -30,6 +30,9 @@ public enum StorageChangeKind {
 
   /// <summary><see cref="StorageContainerDeleted"/>.</summary>
   ContainerDeleted = StorageChangeCapabilities.ContainerDeleted,
+
+  /// <summary><see cref="StorageObjectWritten"/>.</summary>
+  ObjectWritten = StorageChangeCapabilities.ObjectWritten,
 }
 
 /// <summary>

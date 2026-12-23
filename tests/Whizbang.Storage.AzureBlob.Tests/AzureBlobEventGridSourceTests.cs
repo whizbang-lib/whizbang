@@ -8,8 +8,8 @@ namespace Whizbang.Storage.AzureBlob.Tests;
 
 /// <summary>
 /// #3241: the Event Grid source over recorded deliveries on its Service Bus queue. It reads the Event Grid and the
-/// CloudEvents schemas; reports deletes, and renames on an account with the hierarchical namespace; passes over a
-/// BlobCreated (which cannot tell a new blob from an overwrite) and another account's events; dead-letters a delivery
+/// CloudEvents schemas; reports deletes, writes (its BlobCreated cannot tell a new blob from an overwrite), and renames on
+/// an account with the hierarchical namespace; passes over another account's events; dead-letters a delivery
 /// that is not a storage event; completes what it delivered once it is acknowledged; and says how to get what it lacks.
 /// </summary>
 /// <code-under-test>src/Whizbang.Storage.AzureBlob/Changes/AzureBlobEventGridSource.cs</code-under-test>
@@ -51,6 +51,16 @@ public class AzureBlobEventGridSourceTests {
       ProviderEventId = "6f6a5a8c-801f-0044-1e9f-0b6b0d000000",
       Position = "00000000000004420000000000028963",
     },
+    new() {
+      Kind = StorageChangeKind.ObjectWritten,
+      Location = new StorageObjectLocation("azure-blob", ACCOUNT, "uploads", "invoices/2026/c.pdf"),
+      OccurredAt = DateTimeOffset.Parse("2026-12-20T09:29:00Z", System.Globalization.CultureInfo.InvariantCulture),
+      ProviderEventId = "1b0f7d2e-201e-0068-2a6b-0f4c7d000000",
+      Position = "00000000000004420000000000028962",
+      ETag = "0x8D4BCC2E4835CD0",
+      Size = 524288,
+      ContentType = "application/pdf",
+    },
   ];
 
   private static AzureBlobEventGridSource _source(RecordedQueueReceiver queue, bool hierarchicalNamespace = true) =>
@@ -62,7 +72,7 @@ public class AzureBlobEventGridSourceTests {
     });
 
   [Test]
-  public async Task Read_ReportsDeletesAndRenames_InBothSchemas_AndPassesOverACreateAsync() {
+  public async Task Read_ReportsWritesDeletesAndRenames_InBothSchemasAsync() {
     var queue = RecordedQueue();
     var source = _source(queue);
 
@@ -76,10 +86,11 @@ public class AzureBlobEventGridSourceTests {
       .Because("a read waits for a delivery up to the configured wait, so a pushed change is dispatched as it arrives");
     await Assert.That(lockedBeforeAck).IsEqualTo(4).Because("deliveries are held until their changes are dispatched");
     await Assert.That(queue.Completed.Select(m => m.MessageId)).IsEquivalentTo(["m1", "m2", "m3", "m4"])
-      .Because("a passed-over create is completed too, or it would be delivered again forever");
+      .Because("every delivery read is completed once its changes are saved");
     await Assert.That(source.Name).IsEqualTo("azure-blob:acct1:event-grid:blob-events");
     await Assert.That(source.Capabilities).IsEqualTo(
-      StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.ObjectRenamed | StorageChangeCapabilities.Push);
+      StorageChangeCapabilities.ObjectWritten | StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.ObjectRenamed
+      | StorageChangeCapabilities.Push);
   }
 
   [Test]
@@ -88,8 +99,10 @@ public class AzureBlobEventGridSourceTests {
 
     var batch = await source.ReadAsync(null, 10, default);
 
-    await Assert.That(batch.Changes.Select(c => c.Kind)).IsEquivalentTo([StorageChangeKind.ObjectDeleted, StorageChangeKind.ObjectDeleted]);
-    await Assert.That(source.Capabilities).IsEqualTo(StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.Push);
+    await Assert.That(batch.Changes.Select(c => c.Kind)).IsEquivalentTo(
+      [StorageChangeKind.ObjectDeleted, StorageChangeKind.ObjectDeleted, StorageChangeKind.ObjectWritten]);
+    await Assert.That(source.Capabilities).IsEqualTo(
+      StorageChangeCapabilities.ObjectWritten | StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.Push);
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.ObjectRenamed)).Contains("HierarchicalNamespace to true");
   }
 
@@ -153,6 +166,23 @@ public class AzureBlobEventGridSourceTests {
   }
 
   [Test]
+  public async Task AWriteThatNamesNoBlob_IsPassedOver_AndOneWithNoSizeOrETagReportsNeitherAsync() {
+    const string head = "{\"topic\":\"/providers/Microsoft.Storage/storageAccounts/acct1\",\"eventType\":\"Microsoft.Storage.BlobCreated\","
+      + "\"eventTime\":\"2026-12-20T09:00:00Z\",";
+    const string noBlob = head + "\"subject\":\"/blobServices/default/containers/c\",\"id\":\"w1\"}";
+    const string bare = head + "\"subject\":\"/blobServices/default/containers/c/blobs/x\",\"id\":\"w2\",\"data\":{\"contentLength\":\"?\"}}";
+    const string noData = head + "\"subject\":\"/blobServices/default/containers/c/blobs/y\",\"id\":\"w3\"}";
+    const string oddSize = head + "\"subject\":\"/blobServices/default/containers/c/blobs/z\",\"id\":\"w4\",\"data\":{\"contentLength\":1.5}}";
+    var source = _source(new RecordedQueueReceiver(QUEUE,
+      AzureChangeFixtures.Delivery(BinaryData.FromString("[" + noBlob + "," + bare + "," + noData + "," + oddSize + "]"), "batch")));
+
+    var batch = await source.ReadAsync(null, 10, default);
+
+    await Assert.That(batch.Changes.Select(c => c.ProviderEventId)).IsEquivalentTo(["w2", "w3", "w4"]);
+    await Assert.That(batch.Changes.All(c => c.Size is null && c.ETag is null && c.ContentType is null)).IsTrue();
+  }
+
+  [Test]
   public async Task AcknowledgingABatchWithNothingHeld_DoesNothingAsync() {
     var queue = RecordedQueue();
     var source = _source(queue);
@@ -168,6 +198,7 @@ public class AzureBlobEventGridSourceTests {
     var source = _source(RecordedQueue());
 
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.ObjectCreated)).Contains("cannot tell a new blob from an overwrite");
+    await Assert.That(source.DescribeFix(StorageChangeCapabilities.ObjectContentUpdated)).Contains("watch ObjectWritten");
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.ObjectPropertiesChanged)).Contains("no metadata, property or tag changes");
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.ContainerDeleted)).Contains("No Azure Blob source reports container changes");
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.Ordered)).Contains("unordered and keeps no history");

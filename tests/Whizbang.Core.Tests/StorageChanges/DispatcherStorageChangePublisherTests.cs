@@ -23,6 +23,7 @@ public class DispatcherStorageChangePublisherTests {
     var kinds = new[] {
       StorageChangeKind.ObjectCreated, StorageChangeKind.ObjectContentUpdated, StorageChangeKind.ObjectPropertiesChanged,
       StorageChangeKind.ObjectDeleted, StorageChangeKind.ObjectRenamed, StorageChangeKind.ContainerCreated, StorageChangeKind.ContainerDeleted,
+      StorageChangeKind.ObjectWritten,
     };
     var events = kinds.Select(kind => new StorageChange {
       Kind = kind,
