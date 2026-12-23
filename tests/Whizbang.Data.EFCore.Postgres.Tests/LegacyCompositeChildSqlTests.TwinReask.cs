@@ -40,7 +40,9 @@ public partial class LegacyCompositeChildSqlTests {
       var twinned = await _twinnedCompositeAsync(conn, origin, _legacyAt.AddMinutes(composite));
       waiting.AddRange([twinned.First, twinned.Duplicate, twinned.Last]);
     }
-    // Each was answered unknown by the origin's earlier release and waits its recheck: none is due.
+    // The origin answered at level 1; then each child was answered unknown by its earlier release and waits its recheck:
+    // none is due.
+    await _executeAsync(conn, "SELECT wh_record_origin_answers_ids($1, $2, ARRAY[]::uuid[], NULL, 1)", origin, _now);
     await _executeAsync(conn, """
       INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers, unable_answers)
       SELECT unnest($1::uuid[]), $2, $3, 0, 1
@@ -48,7 +50,6 @@ public partial class LegacyCompositeChildSqlTests {
     var firstHeld = await _storeAsync(conn, Guid.CreateVersion7(_currentAt), origin, TrackedGuid.New().Value, 1, null, TENANT, OTHER_TYPE);
     var secondHeld = await _storeAsync(conn, Guid.CreateVersion7(_currentAt.AddMinutes(1)), origin, TrackedGuid.New().Value, 1, null,
       TENANT, OTHER_TYPE);
-    await _executeAsync(conn, "SELECT wh_record_origin_answers_ids($1, $2, ARRAY[]::uuid[], NULL, 1)", origin, _now);
     await _parkAsync(conn, origin);
     await _executeAsync(conn, TwinScanTimeout.Install(PROBES_PER_TRANSACTION));
     var store = new OriginPositionStore(_connection());
@@ -132,7 +133,50 @@ public partial class LegacyCompositeChildSqlTests {
     await Assert.That(dueForTheFreshOrigin).Contains(freshTwinned.Last);
   }
 
+  [Test]
+  public async Task TheReversal_PutsTheReaskBackInsideTheAnswer_AndDropsTheCursor_AndTheUpgradeTakesItOutAgainAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var twinned = await _twinnedCompositeAsync(conn, origin);
+    await _executeAsync(conn, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers)
+      SELECT unnest($1::uuid[]), $2, $3, 1
+      """, new[] { twinned.First, twinned.Duplicate, twinned.Last }, origin, _now);
+    await _executeAsync(conn, "SELECT wh_record_origin_answers_ids($1, $2, ARRAY[]::uuid[], NULL, 1)", origin, _now);
+
+    await _applyReversalAsync(conn, BOUNDED_TWIN_REASK);
+    var objectsAfterTheReversal = await _twinReaskObjectsAsync(conn);
+    await _executeAsync(conn, "SELECT wh_record_origin_answers_ids($1, $2, ARRAY[]::uuid[], NULL, 2)", origin, _now);
+    var dueInsideTheAnswer = await _dueAsync(conn);
+    await _applyMigrationAsync(conn, BOUNDED_TWIN_REASK);
+    var objectsAfterTheUpgrade = await _twinReaskObjectsAsync(conn);
+
+    await Assert.That(objectsAfterTheReversal).IsEquivalentTo(["column:f", "function:f"])
+      .Because("the reversal drops the cursor and the batch function");
+    await Assert.That(dueInsideTheAnswer).IsEquivalentTo([twinned.First, twinned.Duplicate, twinned.Last])
+      .Because("and 1571's record comes back, asking the twinned composite again inside the answer");
+    await Assert.That(objectsAfterTheUpgrade).IsEquivalentTo(["column:t", "function:t"]);
+  }
+
   // ── fixture ──
+
+  private const string BOUNDED_TWIN_REASK = "1600_ATwinsCompositeIsAskedAgainInBoundedBatches";
+
+  private static Task<List<string>> _twinReaskObjectsAsync(NpgsqlConnection conn) => _listTextAsync(conn, """
+    SELECT 'column:' || EXISTS (SELECT 1 FROM information_schema.columns
+                                WHERE table_schema = 'public' AND table_name = 'wh_origin_answers_ids'
+                                  AND column_name = 'twin_reask_after')::text::char
+    UNION ALL
+    SELECT 'function:' || (to_regprocedure('public.wh_origin_position_twin_reask(integer)') IS NOT NULL)::text::char
+    """);
+
+  private static async Task _applyReversalAsync(NpgsqlConnection conn, string name) {
+    var stream = typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly.GetManifestResourceStream(
+      $"Whizbang.Data.Postgres.MigrationReversals.{name}.down.sql") ?? throw new InvalidOperationException($"{name}'s reversal is not embedded");
+    using var reader = new StreamReader(stream);
+    await _executeAsync(conn, Whizbang.Data.Postgres.MigrationConstants.Apply(
+      (await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal)));
+  }
 
   private static OriginPositionsAnswer _twinLevelAnswer(Guid origin, Guid eventId, long sequence) => new() {
     OriginServiceId = origin,

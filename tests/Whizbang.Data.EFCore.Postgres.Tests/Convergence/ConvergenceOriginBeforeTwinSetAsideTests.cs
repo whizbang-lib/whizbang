@@ -61,14 +61,16 @@ public class ConvergenceOriginBeforeTwinSetAsideTests : EFCoreTestBase {
   /// </summary>
   [Test]
   public async Task AnOriginsFirstTwinLevelAnswer_WhoseReaskRunsPastItsTimeoutInOneStatement_IsApplied_AndSealsToTheHeadAsync() {
+    // Two twinned composites: the answer that places the siblings leaves both twins' own copies waiting, and the re-ask
+    // still probes them, so one statement probes more than one composite.
     await using var pair = await ConvergenceScenarios.LegacyChildDuplicateWithADifferentBodyAsync(ConnectionString, DbContextOptions,
-      withSiblings: true);
-    var (siblings, twin) = await _legacyChildrenAsync(pair);
+      withSiblings: true, twinnedComposites: 2);
+    var (siblings, twins) = await _legacyChildrenOfEachCompositeAsync(pair);
     await TwoServiceHarness.ExecuteAsync(pair.Harness.Consumer, """
       INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers, escalated_at)
       SELECT es.event_id, es.origin_service_id, '-infinity', @answers, now()
       FROM wh_event_store es WHERE es.event_id = ANY(@ids)
-      """, ("answers", ANSWERED_BEFORE), ("ids", siblings.Append(twin).ToArray()));
+      """, ("answers", ANSWERED_BEFORE), ("ids", siblings.Concat(twins).ToArray()));
     const int upgradeAt = 8;
     var upgrade = new OriginBeforeTwinSetAsideUpgradedMidRun(upgradeAt, siblings);
     var timeout = new TwinReaskPastItsTimeoutAtTheUpgrade(upgradeAt);
@@ -86,6 +88,12 @@ public class ConvergenceOriginBeforeTwinSetAsideTests : EFCoreTestBase {
 
   /// <summary>The consumer's legacy children of the composite: the two siblings, and the one beside the origin's copy.</summary>
   private static async Task<(Guid[] Siblings, Guid Twin)> _legacyChildrenAsync(ConvergencePair pair) {
+    var (siblings, twins) = await _legacyChildrenOfEachCompositeAsync(pair);
+    return (siblings, twins.Single());
+  }
+
+  /// <summary>The consumer's legacy children of every composite: the siblings, and each one beside the origin's copy.</summary>
+  private static async Task<(Guid[] Siblings, Guid[] Twins)> _legacyChildrenOfEachCompositeAsync(ConvergencePair pair) {
     await using var conn = new NpgsqlConnection(pair.Harness.Consumer.ConnectionString);
     await conn.OpenAsync();
     await using var cmd = new NpgsqlCommand("""
@@ -98,7 +106,7 @@ public class ConvergenceOriginBeforeTwinSetAsideTests : EFCoreTestBase {
     while (await reader.ReadAsync()) {
       (reader.GetBoolean(1) ? twins : siblings).Add(reader.GetGuid(0));
     }
-    return ([.. siblings], twins.Single());
+    return ([.. siblings], [.. twins]);
   }
 }
 
@@ -160,15 +168,17 @@ internal sealed class OriginBeforeTwinSetAsideUpgradedMidRun(int upgradeAt, IRea
 
 /// <summary>
 /// #3281: from cycle <c>upgradeAt</c>, when the origin first answers at the twin level, the consumer's twin probe is bounded
-/// as a command timeout bounds it (<see cref="TwinScanTimeout"/>): one fewer composite per transaction than the children
-/// waiting to be asked again, and the fill's batches read at most that many rows. Records how many the re-ask had to
-/// probe at the upgrade and the level the consumer recorded for the origin at the end.
+/// as a command timeout bounds it (<see cref="TwinScanTimeout"/>): one fewer composite per transaction than the twins' own
+/// legacy copies waiting on an answer, and the fill's batches read at most that many rows. The answer that places the
+/// siblings removes their unknown rows before the re-ask; a twin's copy is answered unknown by every release, so its row
+/// stays and the re-ask probes it. Records how many twins the re-ask had to probe at the upgrade and the level the consumer
+/// recorded for the origin at the end.
 /// </summary>
 internal sealed class TwinReaskPastItsTimeoutAtTheUpgrade(int upgradeAt) : ConvergenceCapability {
   /// <inheritdoc />
   public override string Name => "twin-reask-past-its-timeout-at-the-upgrade";
 
-  /// <summary>The waiting children of twinned composites the re-ask had to probe when the origin was upgraded.</summary>
+  /// <summary>The twins' own legacy copies, waiting on an answer, the re-ask had to probe when the origin was upgraded.</summary>
   public long ProbedAtTheUpgrade { get; private set; }
 
   /// <summary>The most composites one transaction probes within the modeled timeout.</summary>
@@ -188,12 +198,13 @@ internal sealed class TwinReaskPastItsTimeoutAtTheUpgrade(int upgradeAt) : Conve
       SELECT count(*) FROM wh_origin_position_unknown y
       JOIN wh_event_store s ON s.event_id = y.event_id AND s.origin_service_id = y.origin_service_id
       WHERE y.recorded_at > '-infinity'::timestamptz AND s.origin_commit_sequence IS NULL AND COALESCE(s.flags, 0) & 256 = 0
+        AND _wh_origin_child_twin_held(s.event_id, s.origin_service_id)
         AND {TwinScanTimeout.REAL_PROBE}(s.event_id, s.origin_service_id)
       """);
     ProbesPerTransaction = (int)Math.Max(1, ProbedAtTheUpgrade - 1);
     await TwoServiceHarness.ExecuteAsync(consumer, TwinScanTimeout.Install(ProbesPerTransaction));
     pair.Harness.Options.OriginPositionFill.MaxRowsReadPerBatch = ProbesPerTransaction;
-    Notes.Add($"cycle {cycle}: {ProbedAtTheUpgrade} waiting children to probe; a transaction times out past {ProbesPerTransaction}");
+    Notes.Add($"cycle {cycle}: {ProbedAtTheUpgrade} waiting twins to probe; a transaction times out past {ProbesPerTransaction}");
   }
 
   /// <inheritdoc />
