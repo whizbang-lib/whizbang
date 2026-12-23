@@ -61,6 +61,9 @@ public sealed class PgScheduleManager(
     if (definition.Kind == RecurrenceKind.Cron && string.IsNullOrWhiteSpace(definition.Cron)) {
       throw new ArgumentException("Cron recurrence requires ScheduleDefinition.Cron.", nameof(definition));
     }
+    if (definition.RunRetention <= TimeSpan.Zero) {
+      throw new ArgumentException("ScheduleDefinition.RunRetention must be positive; leave it unset for the service's.", nameof(definition));
+    }
 
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException("No database connection available to create a schedule.");
     await using var cmd = conn.CreateWhizbangCommand();
@@ -73,7 +76,7 @@ public sealed class PgScheduleManager(
         p_event_type => @etype, p_event_data => @edata, p_scope => @scope,
         p_catch_up_lookback_ms => @lookback,
         p_authority_principal_id => @authority, p_authority_claims => @claims,
-        p_partition_count => @partitions, p_skip_while_pending => @skip)";
+        p_partition_count => @partitions, p_skip_while_pending => @skip, p_run_retention_ms => @retention)";
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) {
       Value = definition.ScheduleId ?? TrackedGuid.New().Value
     });
@@ -104,6 +107,7 @@ public sealed class PgScheduleManager(
     // The count the claim computes partitions with; its presence also tells the function this is not an earlier release.
     cmd.Parameters.Add(new NpgsqlParameter("partitions", NpgsqlDbType.Integer) { Value = _partitionCount });
     cmd.Parameters.Add(new NpgsqlParameter("skip", NpgsqlDbType.Boolean) { Value = definition.SkipWhilePending });
+    cmd.Parameters.Add(new NpgsqlParameter("retention", NpgsqlDbType.Bigint) { Value = _millisecondsOrNull(definition.RunRetention) });
 
     Guid scheduleId;
     DateTimeOffset nextFire;
@@ -180,6 +184,9 @@ public sealed class PgScheduleManager(
     if (update.Kind == RecurrenceKind.Cron && string.IsNullOrWhiteSpace(update.Cron)) {
       throw new ArgumentException("Cron recurrence requires ScheduleUpdate.Cron.", nameof(update));
     }
+    if (update.RunRetention <= TimeSpan.Zero) {
+      throw new ArgumentException("ScheduleUpdate.RunRetention must be positive; leave it unset to keep the schedule's.", nameof(update));
+    }
 
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     if (conn is null) {
@@ -189,7 +196,7 @@ public sealed class PgScheduleManager(
     cmd.CommandText = @"
       SELECT o_updated, o_next_fire_at, o_version FROM wh_update_schedule(
         @id, @ver, @kind, @interval, @cron, @tz, @start, @until, @maxocc, @misfire, @delivery, @edata, @scope,
-        @lookback, p_skip_while_pending => @skip)";
+        @lookback, p_skip_while_pending => @skip, p_run_retention_ms => @retention)";
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) { Value = scheduleId });
     cmd.Parameters.Add(new NpgsqlParameter("ver", NpgsqlDbType.Bigint) { Value = (object?)expectedVersion ?? DBNull.Value });
     cmd.Parameters.Add(new NpgsqlParameter("kind", NpgsqlDbType.Smallint) { Value = (short)update.Kind });
@@ -209,6 +216,7 @@ public sealed class PgScheduleManager(
       Value = _millisecondsOrNull(update.CatchUpLookback)
     });
     cmd.Parameters.Add(new NpgsqlParameter("skip", NpgsqlDbType.Boolean) { Value = (object?)update.SkipWhilePending ?? DBNull.Value });
+    cmd.Parameters.Add(new NpgsqlParameter("retention", NpgsqlDbType.Bigint) { Value = _millisecondsOrNull(update.RunRetention) });
 
     DateTimeOffset nextFire;
     long version;
@@ -263,7 +271,7 @@ public sealed class PgScheduleManager(
 
   /// <summary>
   /// A span as the whole-millisecond bigint the schedule functions take, or SQL NULL when it is not
-  /// set. Interval and catch-up lookback both travel this way, on create and on update alike.
+  /// set. Interval, catch-up lookback and run retention travel this way, on create and on update alike.
   /// </summary>
   private static object _millisecondsOrNull(TimeSpan? span) =>
     span is { } value ? (long)value.TotalMilliseconds : DBNull.Value;

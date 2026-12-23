@@ -14,6 +14,7 @@
 --                 kept. It is part of when a schedule fires, so a registration is compared with it. NULL on a row an
 --                 earlier release wrote: the first registration that names a start is a change, and records it.
 --                 skip_while_pending   the option 1611's claim reads, off by default.
+--                 run_retention_ms     how long the schedule's runs are kept, read by 1612's sweep; NULL for the service's.
 --              2. wh_create_schedule      069's definition, rewritten where the key exists. When a schedule fires is its
 --                 cadence (kind, interval, cron, time zone, start). A recurring schedule whose cadence is unchanged keeps
 --                 its next fire; anything else the registration changes (payload, scope, principal, bounds) is taken in
@@ -41,11 +42,12 @@
 --           not read)
 -- Dependencies: 069 (wh_create_schedule), 070 (wh_update_schedule), 066 (wh_schedules), 067 (wh_cron_next),
 --               001 (compute_partition)
--- Objects: wh_schedules.start_at, wh_schedules.skip_while_pending, wh_create_schedule, wh_update_schedule
+-- Objects: wh_schedules.start_at, wh_schedules.skip_while_pending, wh_schedules.run_retention_ms, wh_create_schedule, wh_update_schedule
 
 ALTER TABLE __SCHEMA__.wh_schedules
   ADD COLUMN IF NOT EXISTS start_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS skip_while_pending BOOLEAN NOT NULL DEFAULT FALSE;
+  ADD COLUMN IF NOT EXISTS skip_while_pending BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS run_retention_ms BIGINT;
 
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.start_at IS
   '#3282: the start the definition names (the anchor its first fire was computed from), so a registration can be compared '
@@ -54,6 +56,10 @@ COMMENT ON COLUMN __SCHEMA__.wh_schedules.start_at IS
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.skip_while_pending IS
   '#3282: whether a recurring schedule skips a fire that comes due while its previous occurrence (last_occurrence_id) is '
   'still pending. Read by wh_claim_due_schedules (1611).';
+
+COMMENT ON COLUMN __SCHEMA__.wh_schedules.run_retention_ms IS
+  '#3282: how long the schedule''s runs are kept in wh_schedule_runs; NULL keeps them for the service''s window '
+  '(schedule_run_retention_days). Read by reap_unbounded_ledgers (1612).';
 
 -- ---------------------------------------------------------------------------------------------
 -- wh_create_schedule: 069's, rewritten where the key exists.
@@ -82,6 +88,8 @@ SELECT __SCHEMA__.drop_all_overloads('wh_create_schedule');
 -- <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:DuringARollingDeploy_TheEarlierReleasesRegistration_LeavesTheOptionOnAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:ANewRegistration_TurnsTheOptionOff_WithoutMovingTheNextFireAsync</tests>
+-- <docs>fundamentals/temporal/temporal-engine#how-long-runs-are-kept</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs:ANewRegistration_ChangesTheRetention_WithoutMovingTheNextFire_AndTheEarlierReleasesLeavesItAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
   p_schedule_id UUID,
   p_schedule_key TEXT,
@@ -103,7 +111,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
   p_authority_principal_id UUID DEFAULT NULL,
   p_authority_claims JSONB DEFAULT NULL,
   p_partition_count INTEGER DEFAULT NULL,
-  p_skip_while_pending BOOLEAN DEFAULT NULL
+  p_skip_while_pending BOOLEAN DEFAULT NULL,
+  p_run_retention_ms BIGINT DEFAULT NULL
 ) RETURNS TABLE(o_schedule_id UUID, o_next_fire_at TIMESTAMPTZ, o_was_created BOOLEAN)
 LANGUAGE plpgsql
 SET timezone = 'UTC'
@@ -122,6 +131,7 @@ DECLARE
   -- The partition the definition names, else the one the stream's own work is claimed by; 0 for a schedule with no stream.
   v_partition INTEGER := COALESCE(p_partition_number, __SCHEMA__.compute_partition(p_stream_id, p_partition_count), 0);
   v_skip BOOLEAN := COALESCE(p_skip_while_pending, FALSE);
+  v_retention BIGINT := p_run_retention_ms;
   v_misfire SMALLINT := COALESCE(p_misfire_policy, 0::SMALLINT);
   v_delivery SMALLINT := COALESCE(p_delivery_guarantee, 0::SMALLINT);
 BEGIN
@@ -152,13 +162,13 @@ BEGIN
       schedule_id, schedule_key, stream_id, partition_number, recurrence_kind, interval_ms, cron, timezone, start_at,
       next_fire_at, until_at, max_occurrences, misfire_policy, delivery_guarantee, status,
       event_type, event_data, scope, catch_up_lookback_ms, authority_principal_id, authority_claims,
-      skip_while_pending
+      skip_while_pending, run_retention_ms
     ) VALUES (
       p_schedule_id, p_schedule_key, p_stream_id, v_partition, p_recurrence_kind,
       p_interval_ms, p_cron, p_timezone, p_start_at, v_next, p_until_at, p_max_occurrences,
       v_misfire, v_delivery, c_active, p_event_type, p_event_data, p_scope,
       p_catch_up_lookback_ms, p_authority_principal_id, p_authority_claims,
-      v_skip
+      v_skip, v_retention
     )
     ON CONFLICT (schedule_key) WHERE schedule_key IS NOT NULL DO NOTHING
     RETURNING sch.schedule_id INTO o_schedule_id;
@@ -180,6 +190,7 @@ BEGIN
     IF v_earlier_release THEN
       v_partition := COALESCE(NULLIF(v_partition, 0), v_stored.partition_number);
       v_skip := v_stored.skip_while_pending;
+      v_retention := v_stored.run_retention_ms;
     END IF;
 
     -- A pause is ended by a resume only. A recurring schedule that reached the bounds it still has is done. Everything
@@ -216,17 +227,19 @@ BEGIN
         authority_principal_id = p_authority_principal_id,
         authority_claims = p_authority_claims,
         skip_while_pending = v_skip,
+        run_retention_ms = v_retention,
         version = s.version + 1
     WHERE s.schedule_id = v_stored.schedule_id
       -- A registration that changes nothing writes nothing.
       AND (NOT v_same_cadence
            OR (s.stream_id, s.partition_number, s.next_fire_at, s.until_at, s.max_occurrences, s.misfire_policy,
                s.delivery_guarantee, s.status, s.event_type, s.event_data, s.scope, s.catch_up_lookback_ms,
-               s.authority_principal_id, s.authority_claims, s.skip_while_pending)
+               s.authority_principal_id, s.authority_claims, s.skip_while_pending,
+               s.run_retention_ms)
               IS DISTINCT FROM
               (p_stream_id, v_partition, v_next, p_until_at, p_max_occurrences, v_misfire,
                v_delivery, v_status, p_event_type, p_event_data, p_scope, p_catch_up_lookback_ms,
-               p_authority_principal_id, p_authority_claims, v_skip));
+               p_authority_principal_id, p_authority_claims, v_skip, v_retention));
   END IF;
 
   -- Arm-on-mutation: ring the owning instance's schedule doorbell so it re-arms its in-memory timer
@@ -258,6 +271,8 @@ SELECT __SCHEMA__.drop_all_overloads('wh_update_schedule');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ADefinitionSetByAnUpdate_IsWhatTheNextRegistrationIsComparedWithAsync</tests>
 -- <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:AnUpdate_TurnsItOnOrOff_AndLeavesItAloneWhenNotNamedAsync</tests>
+-- <docs>fundamentals/temporal/temporal-engine#how-long-runs-are-kept</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs:AnUpdate_SetsTheRetention_AndLeavesItAloneWhenNotNamedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_update_schedule(
   p_schedule_id UUID,
   p_expected_version BIGINT,
@@ -273,7 +288,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_update_schedule(
   p_event_data JSONB,
   p_scope JSONB,
   p_catch_up_lookback_ms BIGINT DEFAULT NULL,
-  p_skip_while_pending BOOLEAN DEFAULT NULL
+  p_skip_while_pending BOOLEAN DEFAULT NULL,
+  p_run_retention_ms BIGINT DEFAULT NULL
 ) RETURNS TABLE(o_updated BOOLEAN, o_next_fire_at TIMESTAMPTZ, o_version BIGINT)
 LANGUAGE plpgsql
 SET timezone = 'UTC'
@@ -310,6 +326,7 @@ BEGIN
       catch_up_lookback_ms = p_catch_up_lookback_ms,
       -- 1610 (#3282): an option the update does not name (an earlier release names none) stays as it is.
       skip_while_pending = COALESCE(p_skip_while_pending, skip_while_pending),
+      run_retention_ms = COALESCE(p_run_retention_ms, run_retention_ms),
       version = version + 1
   WHERE schedule_id = p_schedule_id
     AND status IN (0, 1)                                       -- non-terminal only
