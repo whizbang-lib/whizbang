@@ -13,6 +13,7 @@
 --              1. wh_schedules.start_at   the start the definition names, which was used to compute the first fire and not
 --                 kept. It is part of when a schedule fires, so a registration is compared with it. NULL on a row an
 --                 earlier release wrote: the first registration that names a start is a change, and records it.
+--                 skip_while_pending   the option 1611's claim reads, off by default.
 --              2. wh_create_schedule      069's definition, rewritten where the key exists. When a schedule fires is its
 --                 cadence (kind, interval, cron, time zone, start). A recurring schedule whose cadence is unchanged keeps
 --                 its next fire; anything else the registration changes (payload, scope, principal, bounds) is taken in
@@ -26,7 +27,8 @@
 --                 number is stored, not left NULL for the claim to compute: an instance of the earlier release reads the
 --                 column to arm its timer. A row stored before keeps its number, which always has an owner, until it is
 --                 next registered.
---              3. wh_update_schedule      070's definition copied whole; the delta records the start it was given.
+--              3. wh_update_schedule      070's definition copied whole; the delta records the start it was given, and sets
+--                 the new options it names.
 --
 --              Rolling deploys: an earlier release's call still resolves (the new parameter has a default), so its instances
 --              follow the same rule from the moment the migration runs. Its call names no partition count, which is how it is
@@ -35,17 +37,23 @@
 --              Cost: a registration reads its row by the unique key before it writes, and writes only a changed row. No
 --              hot path is touched.
 --
--- Reversal: lossy (dropping start_at discards the starts recorded; an earlier release does not read them)
+-- Reversal: lossy (dropping the columns discards the starts recorded and the options set, which an earlier release does
+--           not read)
 -- Dependencies: 069 (wh_create_schedule), 070 (wh_update_schedule), 066 (wh_schedules), 067 (wh_cron_next),
 --               001 (compute_partition)
--- Objects: wh_schedules.start_at, wh_create_schedule, wh_update_schedule
+-- Objects: wh_schedules.start_at, wh_schedules.skip_while_pending, wh_create_schedule, wh_update_schedule
 
 ALTER TABLE __SCHEMA__.wh_schedules
-  ADD COLUMN IF NOT EXISTS start_at TIMESTAMPTZ;
+  ADD COLUMN IF NOT EXISTS start_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS skip_while_pending BOOLEAN NOT NULL DEFAULT FALSE;
 
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.start_at IS
   '#3282: the start the definition names (the anchor its first fire was computed from), so a registration can be compared '
   'with the one before it. NULL when the definition names none, or the row is an earlier release''s.';
+
+COMMENT ON COLUMN __SCHEMA__.wh_schedules.skip_while_pending IS
+  '#3282: whether a recurring schedule skips a fire that comes due while its previous occurrence (last_occurrence_id) is '
+  'still pending. Read by wh_claim_due_schedules (1611).';
 
 -- ---------------------------------------------------------------------------------------------
 -- wh_create_schedule: 069's, rewritten where the key exists.
@@ -71,6 +79,9 @@ SELECT __SCHEMA__.drop_all_overloads('wh_create_schedule');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchedulePartitionTests.cs:AScheduleStoredByTheEarlierRelease_StillFires_AndMovesWhenItIsNextRegistered_WithoutMovingItsFireAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchedulePartitionTests.cs:DuringARollingDeploy_TheEarlierReleasesRegistration_DoesNotMoveItBack_ButOneItNamesIsTakenAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapClaimSqlTests.Schedules.cs:InMapMode_SchedulesThatNameNoPartition_AreFiredByTheirStreamsOwners_NotAllByOneInstanceAsync</tests>
+-- <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:DuringARollingDeploy_TheEarlierReleasesRegistration_LeavesTheOptionOnAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:ANewRegistration_TurnsTheOptionOff_WithoutMovingTheNextFireAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
   p_schedule_id UUID,
   p_schedule_key TEXT,
@@ -91,7 +102,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
   p_catch_up_lookback_ms BIGINT DEFAULT NULL,
   p_authority_principal_id UUID DEFAULT NULL,
   p_authority_claims JSONB DEFAULT NULL,
-  p_partition_count INTEGER DEFAULT NULL
+  p_partition_count INTEGER DEFAULT NULL,
+  p_skip_while_pending BOOLEAN DEFAULT NULL
 ) RETURNS TABLE(o_schedule_id UUID, o_next_fire_at TIMESTAMPTZ, o_was_created BOOLEAN)
 LANGUAGE plpgsql
 SET timezone = 'UTC'
@@ -109,6 +121,7 @@ DECLARE
   v_earlier_release CONSTANT BOOLEAN := p_partition_count IS NULL;
   -- The partition the definition names, else the one the stream's own work is claimed by; 0 for a schedule with no stream.
   v_partition INTEGER := COALESCE(p_partition_number, __SCHEMA__.compute_partition(p_stream_id, p_partition_count), 0);
+  v_skip BOOLEAN := COALESCE(p_skip_while_pending, FALSE);
   v_misfire SMALLINT := COALESCE(p_misfire_policy, 0::SMALLINT);
   v_delivery SMALLINT := COALESCE(p_delivery_guarantee, 0::SMALLINT);
 BEGIN
@@ -138,12 +151,14 @@ BEGIN
     INSERT INTO __SCHEMA__.wh_schedules AS sch (
       schedule_id, schedule_key, stream_id, partition_number, recurrence_kind, interval_ms, cron, timezone, start_at,
       next_fire_at, until_at, max_occurrences, misfire_policy, delivery_guarantee, status,
-      event_type, event_data, scope, catch_up_lookback_ms, authority_principal_id, authority_claims
+      event_type, event_data, scope, catch_up_lookback_ms, authority_principal_id, authority_claims,
+      skip_while_pending
     ) VALUES (
       p_schedule_id, p_schedule_key, p_stream_id, v_partition, p_recurrence_kind,
       p_interval_ms, p_cron, p_timezone, p_start_at, v_next, p_until_at, p_max_occurrences,
       v_misfire, v_delivery, c_active, p_event_type, p_event_data, p_scope,
-      p_catch_up_lookback_ms, p_authority_principal_id, p_authority_claims
+      p_catch_up_lookback_ms, p_authority_principal_id, p_authority_claims,
+      v_skip
     )
     ON CONFLICT (schedule_key) WHERE schedule_key IS NOT NULL DO NOTHING
     RETURNING sch.schedule_id INTO o_schedule_id;
@@ -160,9 +175,11 @@ BEGIN
           IS NOT DISTINCT FROM (p_recurrence_kind, p_interval_ms, p_cron, COALESCE(p_timezone, 'UTC'), p_start_at);
     v_same_bounds := (v_stored.until_at, v_stored.max_occurrences) IS NOT DISTINCT FROM (p_until_at, p_max_occurrences);
 
-    -- The earlier release sends 0 for a partition nobody named, so its registration leaves the stored number alone.
-    IF v_earlier_release AND v_partition = 0 THEN
-      v_partition := v_stored.partition_number;
+    -- The earlier release does not know the options added with 1610, so its registration leaves them as they are; and it
+    -- sends 0 for a partition nobody named, so that leaves the stored number alone.
+    IF v_earlier_release THEN
+      v_partition := COALESCE(NULLIF(v_partition, 0), v_stored.partition_number);
+      v_skip := v_stored.skip_while_pending;
     END IF;
 
     -- A pause is ended by a resume only. A recurring schedule that reached the bounds it still has is done. Everything
@@ -198,17 +215,18 @@ BEGIN
         catch_up_lookback_ms = p_catch_up_lookback_ms,
         authority_principal_id = p_authority_principal_id,
         authority_claims = p_authority_claims,
+        skip_while_pending = v_skip,
         version = s.version + 1
     WHERE s.schedule_id = v_stored.schedule_id
       -- A registration that changes nothing writes nothing.
       AND (NOT v_same_cadence
            OR (s.stream_id, s.partition_number, s.next_fire_at, s.until_at, s.max_occurrences, s.misfire_policy,
                s.delivery_guarantee, s.status, s.event_type, s.event_data, s.scope, s.catch_up_lookback_ms,
-               s.authority_principal_id, s.authority_claims)
+               s.authority_principal_id, s.authority_claims, s.skip_while_pending)
               IS DISTINCT FROM
               (p_stream_id, v_partition, v_next, p_until_at, p_max_occurrences, v_misfire,
                v_delivery, v_status, p_event_type, p_event_data, p_scope, p_catch_up_lookback_ms,
-               p_authority_principal_id, p_authority_claims));
+               p_authority_principal_id, p_authority_claims, v_skip));
   END IF;
 
   -- Arm-on-mutation: ring the owning instance's schedule doorbell so it re-arms its in-memory timer
@@ -231,12 +249,15 @@ COMMENT ON FUNCTION __SCHEMA__.wh_create_schedule IS
   'before 1610 leaves out). Returns (schedule_id, next_fire_at, was_created).';
 
 -- ---------------------------------------------------------------------------------------------
--- wh_update_schedule: copied from its last word (070), with the 1610 delta: the start is recorded.
+-- wh_update_schedule: copied from its last word (070), with the 1610 delta: the start is recorded, and the options it
+-- names are set.
 -- ---------------------------------------------------------------------------------------------
 SELECT __SCHEMA__.drop_all_overloads('wh_update_schedule');
 
 -- <docs>fundamentals/temporal/temporal-engine#registering-a-schedule-again</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ADefinitionSetByAnUpdate_IsWhatTheNextRegistrationIsComparedWithAsync</tests>
+-- <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:AnUpdate_TurnsItOnOrOff_AndLeavesItAloneWhenNotNamedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_update_schedule(
   p_schedule_id UUID,
   p_expected_version BIGINT,
@@ -251,7 +272,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_update_schedule(
   p_delivery_guarantee SMALLINT,
   p_event_data JSONB,
   p_scope JSONB,
-  p_catch_up_lookback_ms BIGINT DEFAULT NULL
+  p_catch_up_lookback_ms BIGINT DEFAULT NULL,
+  p_skip_while_pending BOOLEAN DEFAULT NULL
 ) RETURNS TABLE(o_updated BOOLEAN, o_next_fire_at TIMESTAMPTZ, o_version BIGINT)
 LANGUAGE plpgsql
 SET timezone = 'UTC'
@@ -286,6 +308,8 @@ BEGIN
       event_data = p_event_data,
       scope = p_scope,
       catch_up_lookback_ms = p_catch_up_lookback_ms,
+      -- 1610 (#3282): an option the update does not name (an earlier release names none) stays as it is.
+      skip_while_pending = COALESCE(p_skip_while_pending, skip_while_pending),
       version = version + 1
   WHERE schedule_id = p_schedule_id
     AND status IN (0, 1)                                       -- non-terminal only
@@ -307,4 +331,4 @@ $$;
 COMMENT ON FUNCTION __SCHEMA__.wh_update_schedule IS
   'Reconfigures a non-terminal schedule (recurrence / bounds / payload) and recomputes next_fire_at, '
   'honoring an optional optimistic-concurrency version check. Rings the arm-on-mutation doorbell. 1610 (#3282): records the '
-  'start it was given, which the next registration by key is compared with.';
+  'start it was given, which the next registration by key is compared with, and leaves an option it does not name as it is.';

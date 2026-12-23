@@ -73,7 +73,7 @@ public sealed class PgScheduleManager(
         p_event_type => @etype, p_event_data => @edata, p_scope => @scope,
         p_catch_up_lookback_ms => @lookback,
         p_authority_principal_id => @authority, p_authority_claims => @claims,
-        p_partition_count => @partitions)";
+        p_partition_count => @partitions, p_skip_while_pending => @skip)";
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) {
       Value = definition.ScheduleId ?? TrackedGuid.New().Value
     });
@@ -103,6 +103,7 @@ public sealed class PgScheduleManager(
     });
     // The count the claim computes partitions with; its presence also tells the function this is not an earlier release.
     cmd.Parameters.Add(new NpgsqlParameter("partitions", NpgsqlDbType.Integer) { Value = _partitionCount });
+    cmd.Parameters.Add(new NpgsqlParameter("skip", NpgsqlDbType.Boolean) { Value = definition.SkipWhilePending });
 
     Guid scheduleId;
     DateTimeOffset nextFire;
@@ -188,7 +189,7 @@ public sealed class PgScheduleManager(
     cmd.CommandText = @"
       SELECT o_updated, o_next_fire_at, o_version FROM wh_update_schedule(
         @id, @ver, @kind, @interval, @cron, @tz, @start, @until, @maxocc, @misfire, @delivery, @edata, @scope,
-        @lookback)";
+        @lookback, p_skip_while_pending => @skip)";
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) { Value = scheduleId });
     cmd.Parameters.Add(new NpgsqlParameter("ver", NpgsqlDbType.Bigint) { Value = (object?)expectedVersion ?? DBNull.Value });
     cmd.Parameters.Add(new NpgsqlParameter("kind", NpgsqlDbType.Smallint) { Value = (short)update.Kind });
@@ -207,6 +208,7 @@ public sealed class PgScheduleManager(
     cmd.Parameters.Add(new NpgsqlParameter("lookback", NpgsqlDbType.Bigint) {
       Value = _millisecondsOrNull(update.CatchUpLookback)
     });
+    cmd.Parameters.Add(new NpgsqlParameter("skip", NpgsqlDbType.Boolean) { Value = (object?)update.SkipWhilePending ?? DBNull.Value });
 
     DateTimeOffset nextFire;
     long version;
