@@ -39,9 +39,6 @@ public class ScheduleLifecycleByKeyTests : EFCoreTestBase {
   private const short CANCELED = 3;
   private const int PARTITION_COUNT = 16;
 
-  /// <summary>The integrity scheduler's fixed control stream (<c>IntegritySweepScheduler._sweepStreamId</c>).</summary>
-  private static readonly Guid _sweepStreamId = Guid.Parse("0f80d000-5eeb-4a9e-8c01-000000000001");
-
   private readonly Guid _instanceId = Guid.NewGuid();
 
   private sealed record StoredSchedule(
@@ -245,7 +242,7 @@ public class ScheduleLifecycleByKeyTests : EFCoreTestBase {
       INSERT INTO wh_active_streams (stream_id, partition_number, assigned_instance_id, created_at, last_activity_at)
       VALUES (@s, 0, @i, NOW(), NOW())
       ON CONFLICT (stream_id) DO UPDATE SET assigned_instance_id = EXCLUDED.assigned_instance_id", conn);
-    cmd.Parameters.AddWithValue("s", _sweepStreamId);
+    cmd.Parameters.AddWithValue("s", IntegritySweepScheduler.ControlStreamId);
     cmd.Parameters.AddWithValue("i", _instanceId);
     await cmd.ExecuteNonQueryAsync(cancellationToken);
   }

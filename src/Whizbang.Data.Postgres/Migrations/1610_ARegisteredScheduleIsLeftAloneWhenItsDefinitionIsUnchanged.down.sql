@@ -4,7 +4,7 @@
 -- The reverse of 1610_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql (#3282): wh_create_schedule goes back
 -- to 069's definition and wh_update_schedule to 070's, and the columns 1610 added are dropped.
 -- Objects: wh_schedules.start_at, wh_schedules.skip_while_pending, wh_schedules.run_retention_ms,
---          wh_create_schedule, wh_update_schedule
+--          wh_schedules.event_flags, wh_schedules.ephemeral_ttl_seconds, wh_create_schedule, wh_update_schedule
 
 SELECT __SCHEMA__.drop_all_overloads('wh_create_schedule');
 
@@ -190,4 +190,6 @@ COMMENT ON FUNCTION __SCHEMA__.wh_update_schedule IS
 ALTER TABLE __SCHEMA__.wh_schedules
   DROP COLUMN IF EXISTS start_at,
   DROP COLUMN IF EXISTS skip_while_pending,
-  DROP COLUMN IF EXISTS run_retention_ms;
+  DROP COLUMN IF EXISTS run_retention_ms,
+  DROP COLUMN IF EXISTS event_flags,
+  DROP COLUMN IF EXISTS ephemeral_ttl_seconds;
