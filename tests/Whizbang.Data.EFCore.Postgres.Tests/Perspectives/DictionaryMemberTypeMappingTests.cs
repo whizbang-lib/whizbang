@@ -90,6 +90,26 @@ public class DictionaryMemberTypeMappingTests {
   }
 
   [Test]
+  public async Task AClone_KeepsTheFormAndKeyConverter_AndTakesTheChangedParameterAsync() {
+    var original = _mapping<Dictionary<string, int>>();
+
+    // A size the original does not have, so Entity Framework cannot answer with the original itself.
+    var clone = original.WithStoreTypeAndSize("jsonb", 64);
+
+    await Assert.That(clone).IsNotSameReferenceAs(original)
+      .Because("a changed parameter is a new mapping, made by the mapping's Clone");
+    await Assert.That(clone).IsTypeOf<DictionaryMemberTypeMapping>();
+    var cloned = (DictionaryMemberTypeMapping)clone;
+    await Assert.That(cloned.Size).IsEqualTo(64);
+    await Assert.That(cloned.StoreType).IsEqualTo("jsonb");
+    await Assert.That(cloned.ClrType).IsEqualTo(typeof(Dictionary<string, int>));
+    await Assert.That(cloned.Form).IsSameReferenceAs(original.Form)
+      .Because("a clone reads and writes the same stored form");
+    await Assert.That(cloned.KeyToJson).IsSameReferenceAs(original.KeyToJson)
+      .Because("a clone's key lookup compares keys as the original's does");
+  }
+
+  [Test]
   public async Task TheComparer_SeesOrderAndChangesInPlaceAsync() {
     var original = new Dictionary<string, DictionaryMemberLine> { ["a"] = new() { Name = "x", Quantity = 1 } };
     var snapshot = DictionaryMemberValues<Dictionary<string, DictionaryMemberLine>, string, DictionaryMemberLine>.Snapshot(original);
