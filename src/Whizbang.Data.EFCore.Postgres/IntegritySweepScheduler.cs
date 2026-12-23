@@ -57,7 +57,7 @@ public sealed partial class IntegritySweepScheduler(
   private const string RECHECK_SCHEDULE_KEY = "wh-seal-recheck";
 
   /// <summary>
-  /// Fixed control stream the sweep occurrences live in — a framework-owned stream, never a domain one. It holds ephemeral
+  /// Fixed control stream the sweep occurrences live in: a framework-owned stream, never a domain one. It holds ephemeral
   /// occurrences only (#3282): <c>...0001</c>, used before, holds the permanent ones of every earlier release, and a stream
   /// holds one kind of event (WHIZ133), so that id is never used for these again.
   /// </summary>

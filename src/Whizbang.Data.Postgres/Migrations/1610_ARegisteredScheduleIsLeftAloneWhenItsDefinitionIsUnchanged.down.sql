@@ -43,7 +43,7 @@ DECLARE
 BEGIN
   -- Run-as authority is EXPLICIT and REQUIRED: an async fire has no interactive user, so the caller must
   -- state whose authority the occurrence executes under. There is deliberately no implicit
-  -- creator-authority fallback — that decision must be made on purpose.
+  -- creator-authority fallback: that decision must be made on purpose.
   IF p_authority_principal_id IS NULL THEN
     RAISE EXCEPTION 'Schedule requires an authority principal (the identity its occurrences run as).';
   END IF;
