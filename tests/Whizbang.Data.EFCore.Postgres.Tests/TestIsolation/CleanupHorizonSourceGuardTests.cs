@@ -11,7 +11,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
 /// <summary>
 /// Every test file whose SQL reads the server's cleanup horizon refuses any server but the cleanup-horizon server
 /// (#3257), so a wait written by hand, outside <see cref="TableBloat"/>, cannot bring back the dependency on what every
-/// other test on the shared container is doing.
+/// other test on the shared container is doing. So does every file that tests the superseded-row-version fence, which
+/// waits on the same server-wide horizon.
 /// </summary>
 /// <remarks>
 /// The horizon is read as <c>pg_snapshot_xmin(...)</c> (or its older name, <c>txid_snapshot_xmin(...)</c>). A file
