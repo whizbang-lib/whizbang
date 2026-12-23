@@ -485,6 +485,16 @@ public partial class DeadLetterRecoveryWorker(
     }
   }
 
+  /// <summary>
+  /// One recovery scan now (#3290): what the loop runs on each wake, under the same housekeeping arbitration. An operator's
+  /// run request calls it on the duty holder.
+  /// </summary>
+  /// <param name="cancellationToken">Shutdown.</param>
+  /// <returns>The scan.</returns>
+  /// <docs>operations/infrastructure/run-on-demand#running-other-workers-now</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs:EachWorkerName_RunsItsWorkersPass_OnTheDutyHolderAsync</tests>
+  public Task ScanOnceAsync(CancellationToken cancellationToken) => _scanOnceAsync(cancellationToken);
+
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "One scan is five bounded pieces of work under a single housekeeping grant: the idle arbitration itself, the stack backfill, the stack-history prune, the adaptive batch sizing and the re-drive of the due entries. Each piece is skipped by its own option, so the branch count is the number of knobs. The pieces share the grant and the scan's timing, which is why they are one method.")]
   private async Task _scanOnceAsync(CancellationToken ct) {
     var scanStartedAt = _timeProvider.GetUtcNow();
@@ -933,9 +943,4 @@ public partial class DeadLetterRecoveryWorker(
   [LoggerMessage(EventId = 11, Level = LogLevel.Warning,
     Message = "DeadLetterRecoveryWorker failed to schedule next attempt for {DeadLetterId}")]
   static partial void LogScheduleFailed(ILogger logger, Guid deadLetterId, Exception ex);
-#pragma warning disable RCS1163, IDE0060, S1172, CA1822, S2325
-  /// <summary>#3290: not yet implemented.</summary>
-  public Task ScanOnceAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
-#pragma warning restore RCS1163, IDE0060, S1172, CA1822, S2325
-
 }

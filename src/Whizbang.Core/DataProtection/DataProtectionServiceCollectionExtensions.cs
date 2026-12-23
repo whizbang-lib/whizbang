@@ -125,6 +125,15 @@ public static class DataProtectionServiceCollectionExtensions {
       sp.GetService<TimeProvider>(), sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectRetentionWorker>>()));
     Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(
       services, Startup.StartupStage.AcceptingCommands, static sp => sp.GetRequiredService<SubjectRetentionWorker>());
+    // #3290: one sweep on demand, by name. The sweeper's lock keeps it to one instance at a time, as on its schedule.
+    RunRequests.RunRequestServiceCollectionExtensions.AddRunNowAction(services,
+      RunRequests.RunRequestKinds.WORKER, RunRequests.RunNowActionNames.SUBJECT_RETENTION, static async c => {
+        var result = await c.Services.GetRequiredService<ISubjectRetentionSweeper>().SweepAsync(cancellationToken: c.CancellationToken)
+          .ConfigureAwait(false);
+        return result.HeldElsewhere
+          ? RunRequests.RunNowActionResult.Skipped("another instance was sweeping")
+          : RunRequests.RunNowActionResult.Ran();
+      });
   }
 
   // #2980: the erase API, and the follower of the key store's erasure feed every instance runs. With a storage driver's

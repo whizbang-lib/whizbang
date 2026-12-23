@@ -418,6 +418,12 @@ Whizbang:Routing:PoisonMessages:MaxDeliveryAttempts
 Whizbang:Routing:PoisonMessages:MaxDurableObservations
 Whizbang:Routing:RetireSharedInbox
 Whizbang:Routing:RouteAllCommandNamespacesToInbox
+Whizbang:RunRequests:Enabled
+Whizbang:RunRequests:Lease
+Whizbang:RunRequests:MaintenanceWindowDuration
+Whizbang:RunRequests:MaintenanceWindowStart
+Whizbang:RunRequests:MaxRequestsPerTick
+Whizbang:RunRequests:MaxTargets
 Whizbang:Sagas:CanceledRunQuietPeriod
 Whizbang:Sagas:ClaimRetention
 Whizbang:Sagas:ClosedRunReclaimGrace

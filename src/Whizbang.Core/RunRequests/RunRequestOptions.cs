@@ -51,10 +51,16 @@ public sealed class RunRequestOptions {
   /// <param name="now">The time to judge.</param>
   /// <returns>Whether it is inside the window; false when no window is configured.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestOptionsTests.cs</tests>
-#pragma warning disable CA1822, S2325, RCS1163 // RED stub (#3290)
-  public bool IsInsideMaintenanceWindow(DateTimeOffset now) => false;
-#pragma warning restore CA1822, S2325, RCS1163
-
+  public bool IsInsideMaintenanceWindow(DateTimeOffset now) {
+    if (MaintenanceWindowStart is not { } start || MaintenanceWindowDuration <= TimeSpan.Zero) {
+      return false;
+    }
+    var sinceStart = now.UtcDateTime.TimeOfDay - start;
+    if (sinceStart < TimeSpan.Zero) {
+      sinceStart += TimeSpan.FromDays(1);
+    }
+    return sinceStart < MaintenanceWindowDuration;
+  }
 }
 
 /// <summary>
