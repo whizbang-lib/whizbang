@@ -72,13 +72,14 @@ public sealed class PgScheduleManager(
         p_misfire_policy => @misfire, p_delivery_guarantee => @delivery,
         p_event_type => @etype, p_event_data => @edata, p_scope => @scope,
         p_catch_up_lookback_ms => @lookback,
-        p_authority_principal_id => @authority, p_authority_claims => @claims)";
+        p_authority_principal_id => @authority, p_authority_claims => @claims,
+        p_partition_count => @partitions)";
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) {
       Value = definition.ScheduleId ?? TrackedGuid.New().Value
     });
     cmd.Parameters.Add(new NpgsqlParameter("key", NpgsqlDbType.Text) { Value = (object?)definition.Key ?? DBNull.Value });
     cmd.Parameters.Add(new NpgsqlParameter("stream", NpgsqlDbType.Uuid) { Value = definition.StreamId });
-    cmd.Parameters.Add(new NpgsqlParameter("part", NpgsqlDbType.Integer) { Value = definition.PartitionNumber ?? 0 });
+    cmd.Parameters.Add(new NpgsqlParameter("part", NpgsqlDbType.Integer) { Value = (object?)definition.PartitionNumber ?? DBNull.Value });
     cmd.Parameters.Add(new NpgsqlParameter("kind", NpgsqlDbType.Smallint) { Value = (short)definition.Kind });
     cmd.Parameters.Add(new NpgsqlParameter("interval", NpgsqlDbType.Bigint) {
       Value = _millisecondsOrNull(definition.Interval)
@@ -100,6 +101,8 @@ public sealed class PgScheduleManager(
     cmd.Parameters.Add(new NpgsqlParameter("claims", NpgsqlDbType.Jsonb) {
       Value = (object?)definition.AuthorityClaimsJson ?? DBNull.Value
     });
+    // The count the claim computes partitions with; its presence also tells the function this is not an earlier release.
+    cmd.Parameters.Add(new NpgsqlParameter("partitions", NpgsqlDbType.Integer) { Value = _partitionCount });
 
     Guid scheduleId;
     DateTimeOffset nextFire;

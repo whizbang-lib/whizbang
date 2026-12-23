@@ -20,16 +20,24 @@
 --                 paused whatever changed. A recurring schedule that reached its bounds stays completed until its cadence
 --                 or its bounds change. A canceled one is registered afresh, and a one-shot is re-armed at the time given,
 --                 as before: saga deadlines, scheduled erasures and the framework's own checks rely on both.
+--                 The partition a schedule is stored under, whose owner fires it, is the one the definition names or, when it
+--                 names none, the stream's (compute_partition under the caller's partition count, p_partition_count). It
+--                 was 0 for every schedule that named none, so with ownership by map one instance fired them all. The
+--                 number is stored, not left NULL for the claim to compute: an instance of the earlier release reads the
+--                 column to arm its timer. A row stored before keeps its number, which always has an owner, until it is
+--                 next registered.
 --              3. wh_update_schedule      070's definition copied whole; the delta records the start it was given.
 --
---              Rolling deploys: the signature an earlier release calls is unchanged, so its instances follow the same rule
---              from the moment the migration runs.
+--              Rolling deploys: an earlier release's call still resolves (the new parameter has a default), so its instances
+--              follow the same rule from the moment the migration runs. Its call names no partition count, which is how it is
+--              told apart: the 0 it sends for a partition nobody named does not move a schedule back to partition 0.
 --
 --              Cost: a registration reads its row by the unique key before it writes, and writes only a changed row. No
 --              hot path is touched.
 --
 -- Reversal: lossy (dropping start_at discards the starts recorded; an earlier release does not read them)
--- Dependencies: 069 (wh_create_schedule), 070 (wh_update_schedule), 066 (wh_schedules), 067 (wh_cron_next)
+-- Dependencies: 069 (wh_create_schedule), 070 (wh_update_schedule), 066 (wh_schedules), 067 (wh_cron_next),
+--               001 (compute_partition)
 -- Objects: wh_schedules.start_at, wh_create_schedule, wh_update_schedule
 
 ALTER TABLE __SCHEMA__.wh_schedules
@@ -57,6 +65,12 @@ SELECT __SCHEMA__.drop_all_overloads('wh_create_schedule');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ASagaDeadline_SetAgainAfterItFiredOrWasCanceled_IsArmedAtTheNewTimeAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:ManyInstances_RegisteringANewKeyAtOnce_CreateItOnceAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRegistrationTests.cs:DuringARollingDeploy_TheEarlierReleasesRegistrations_FollowTheSameRulesAsync</tests>
+-- <docs>fundamentals/temporal/temporal-engine#a-schedules-partition</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchedulePartitionTests.cs:WithNoneNamed_ItIsTheStreamsPartition_UnderTheConfiguredCountAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchedulePartitionTests.cs:APartitionTheDefinitionNames_IsUsedAsItIs_ZeroIncludedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchedulePartitionTests.cs:AScheduleStoredByTheEarlierRelease_StillFires_AndMovesWhenItIsNextRegistered_WithoutMovingItsFireAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchedulePartitionTests.cs:DuringARollingDeploy_TheEarlierReleasesRegistration_DoesNotMoveItBack_ButOneItNamesIsTakenAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapClaimSqlTests.Schedules.cs:InMapMode_SchedulesThatNameNoPartition_AreFiredByTheirStreamsOwners_NotAllByOneInstanceAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
   p_schedule_id UUID,
   p_schedule_key TEXT,
@@ -76,7 +90,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
   p_scope JSONB,
   p_catch_up_lookback_ms BIGINT DEFAULT NULL,
   p_authority_principal_id UUID DEFAULT NULL,
-  p_authority_claims JSONB DEFAULT NULL
+  p_authority_claims JSONB DEFAULT NULL,
+  p_partition_count INTEGER DEFAULT NULL
 ) RETURNS TABLE(o_schedule_id UUID, o_next_fire_at TIMESTAMPTZ, o_was_created BOOLEAN)
 LANGUAGE plpgsql
 SET timezone = 'UTC'
@@ -90,7 +105,10 @@ DECLARE
   v_same_cadence BOOLEAN;
   v_same_bounds BOOLEAN;
   v_status SMALLINT;
-  v_partition INTEGER := COALESCE(p_partition_number, 0);
+  -- 1610 (#3282): every caller from this migration's release on names its partition count; the release before it does not.
+  v_earlier_release CONSTANT BOOLEAN := p_partition_count IS NULL;
+  -- The partition the definition names, else the one the stream's own work is claimed by; 0 for a schedule with no stream.
+  v_partition INTEGER := COALESCE(p_partition_number, __SCHEMA__.compute_partition(p_stream_id, p_partition_count), 0);
   v_misfire SMALLINT := COALESCE(p_misfire_policy, 0::SMALLINT);
   v_delivery SMALLINT := COALESCE(p_delivery_guarantee, 0::SMALLINT);
 BEGIN
@@ -141,6 +159,11 @@ BEGIN
       AND (v_stored.recurrence_kind, v_stored.interval_ms, v_stored.cron, COALESCE(v_stored.timezone, 'UTC'), v_stored.start_at)
           IS NOT DISTINCT FROM (p_recurrence_kind, p_interval_ms, p_cron, COALESCE(p_timezone, 'UTC'), p_start_at);
     v_same_bounds := (v_stored.until_at, v_stored.max_occurrences) IS NOT DISTINCT FROM (p_until_at, p_max_occurrences);
+
+    -- The earlier release sends 0 for a partition nobody named, so its registration leaves the stored number alone.
+    IF v_earlier_release AND v_partition = 0 THEN
+      v_partition := v_stored.partition_number;
+    END IF;
 
     -- A pause is ended by a resume only. A recurring schedule that reached the bounds it still has is done. Everything
     -- else (a canceled schedule, a one-shot that fired) is armed again.
@@ -204,7 +227,8 @@ COMMENT ON FUNCTION __SCHEMA__.wh_create_schedule IS
   'Creates a schedule, or registers it again under its schedule_key (069). 1610 (#3282): a recurring schedule whose cadence '
   '(kind, interval, cron, time zone, start) is unchanged keeps its next fire and a registration that changes nothing writes '
   'nothing; a paused schedule stays paused; a canceled one, and a one-shot, is armed again at the time computed from the '
-  'definition. Returns (schedule_id, next_fire_at, was_created).';
+  'definition; a schedule that names no partition is stored under its stream''s (p_partition_count, which only the release '
+  'before 1610 leaves out). Returns (schedule_id, next_fire_at, was_created).';
 
 -- ---------------------------------------------------------------------------------------------
 -- wh_update_schedule: copied from its last word (070), with the 1610 delta: the start is recorded.
