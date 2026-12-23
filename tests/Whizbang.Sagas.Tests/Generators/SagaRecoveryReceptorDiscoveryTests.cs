@@ -43,9 +43,10 @@ public class SagaRecoveryReceptorDiscoveryTests {
     var services = new ServiceCollection();
     services.AddLogging();
     services.AddSingleton<ISagaEventEmitter, NoOpSagaEventEmitter>();
-    services.AddSingleton(new SagaOptions());
     services.AddGeneratorTestDefaultSaga();
     services.AddGeneratorTestCustomBaseSaga();
+    // After the sagas, whose registration brings options that set the process-wide namespace when they resolve (#3287).
+    services.AddSingleton(new SagaOptions());
     global::Whizbang.Sagas.Tests.Generated.DispatcherRegistrations.AddReceptors(services);
     global::Whizbang.Sagas.Tests.Generated.DispatcherRegistrations.AddWhizbangReceptorRegistry(services);
     return services.BuildServiceProvider();
