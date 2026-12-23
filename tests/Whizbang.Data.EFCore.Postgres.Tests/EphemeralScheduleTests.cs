@@ -137,6 +137,17 @@ public class EphemeralScheduleTests : ScheduleEngineTestBase {
   }
 
   [Test]
+  public async Task AScheduleWithNoKey_KeptPermanent_IsNamedByItsIdAsync() {
+    var stream = NewId();
+    await RegisterAsTheEarlierReleaseAsync(_schedule(PERMANENT) with { StreamId = stream });
+    await _fireAsync();
+
+    var handle = await _manager().CreateAsync(_schedule(ONCE_CONSUMED) with { Key = null, StreamId = stream });
+
+    await Assert.That(_log.Warnings.Single()).Contains(handle.ScheduleId.ToString());
+  }
+
+  [Test]
   public async Task DuringARollingDeploy_TheEarlierReleasesRegistration_LeavesTheMark_AndTakesItOffWhenItMovesTheStreamAsync() {
     var definition = _schedule(ONCE_CONSUMED);
     await _manager().CreateAsync(definition);
