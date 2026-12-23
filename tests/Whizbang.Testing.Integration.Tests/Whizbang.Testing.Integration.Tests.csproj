@@ -19,6 +19,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="TUnit" />
+    <!-- #3275: a container start's deadline is moved past from inside its readiness check. -->
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <!-- #2774: the read-model helpers run against a generated context with a shared vector field. -->
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Pgvector.EntityFrameworkCore" />
