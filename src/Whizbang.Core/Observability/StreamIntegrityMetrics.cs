@@ -1209,6 +1209,20 @@ public sealed class StreamIntegrityMetrics {
   public void UpdateExclusions(IReadOnlyList<(Guid OriginServiceId, long Excluded, long Pending)>? exclusions) =>
     _exclusions = exclusions ?? [];
 
+  /// <summary>
+  /// Publishes, per origin, the integrity exclusion marks by state (#3289): held at the origin, pending its answer, and
+  /// unknown to it, read each maintenance cycle by the exclusion step, for the <c>exclusion_marks</c> gauge and the health
+  /// report.
+  /// </summary>
+  /// <param name="marks">The counts per origin; null resets to not read.</param>
+  /// <docs>resilience/integrity-exclusions#metrics</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityExclusionMarksReadingTests.cs:TheMarks_AreAGauge_PerOriginAndState_EveryStateOfEveryOriginReadAsync</tests>
+#pragma warning disable RCS1163, IDE0060, S1172, CA1822, S2325, S1186 // RED stub (#3289)
+  public void UpdateExclusionMarks(IReadOnlyList<(Guid OriginServiceId, long Held, long Pending, long Unknown)>? marks) {
+    // RED stub (#3289): the gauge and the report reading land in the GREEN commit.
+  }
+#pragma warning restore RCS1163, IDE0060, S1172, CA1822, S2325, S1186
+
   private Measurement<long>[] _exclusionMeasurements(bool pending) {
     var exclusions = _exclusions;
     var measurements = new Measurement<long>[exclusions.Count];

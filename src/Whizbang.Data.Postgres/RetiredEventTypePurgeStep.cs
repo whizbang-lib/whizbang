@@ -27,7 +27,14 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RetiredEventTypePurgeStepTests.cs</tests>
 public readonly record struct RetiredEventTypePurgeResult(
   int Batches, long EventsRetired, int StreamsRetired, int StreamsWaiting, IReadOnlyList<string> UnknownNames,
-  IReadOnlyList<string> StillDeclaredNames, string Status);
+  IReadOnlyList<string> StillDeclaredNames, string Status) {
+  /// <summary>
+  /// Integrity exclusion marks removed this cycle (#3289): the marks of retired-type events the purge has removed, whose
+  /// difference ended because neither side counts the type any more.
+  /// </summary>
+  /// <docs>resilience/integrity-exclusions#how-long-a-mark-lives</docs>
+  public int MarksForgotten { get; init; }
+}
 
 /// <summary>
 /// The maintenance step that purges the stored events of the retired event types (<see cref="RetiredEventTypesOptions"/>,

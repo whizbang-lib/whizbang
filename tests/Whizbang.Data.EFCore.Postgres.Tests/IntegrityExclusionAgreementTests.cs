@@ -221,6 +221,34 @@ public class IntegrityExclusionAgreementTests : EFCoreTestBase {
       .Because("the settled mark is proven at its position, so the seal moves on to the event that never arrived");
   }
 
+  // ── #3289: a mark lives as long as the difference it records ──
+
+  /// <summary>
+  /// #3289: this service purges the stream of an event it excluded. The origin's sealed count still holds the event, so the
+  /// mark is what keeps the two sides agreeing: it survives the purge, and the window that held the event still compares
+  /// clean and seals.
+  /// </summary>
+  [Test]
+  public async Task AnExcludedEvent_WhoseStreamThisServicePurged_KeepsItsMark_AndThePairStillAgreesAsync() {
+    await using var h = await _pairAsync();
+    var stream = TrackedGuid.New().Value;
+    var untouched = TrackedGuid.New().Value;
+    var ids = await h.EmitAsync(_event(stream), _event(stream), _event(stream), _event(untouched));
+    await h.DeliverAsync(ids);
+    await h.CheckpointAsync();
+    _ = await _exclusions(h).ExcludeAsync(new IntegrityExclusionRequest { Reason = REASON, RequestedBy = OPERATOR, EventIds = [ids[1]] });
+
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "SELECT count(*) FROM wh_purge_streams(ARRAY[@s]::uuid[], FALSE, gen_random_uuid(), 0, 'operator-1', 'test')", ("s", stream));
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_event_store WHERE stream_id = @s", ("s", stream)))
+      .IsEqualTo(0L).Because("precondition: the purge removed the stream here");
+    await Assert.That(await _markStateAsync(h, ids[1])).IsEqualTo(1).Because("the mark outlives the purge: the origin still counts the event");
+    await _assertAgreedAsync(h, TwoServiceAudit.TypesWindowed);
+  }
+
   // ── unmark ──
 
   [Test]
