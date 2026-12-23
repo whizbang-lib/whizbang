@@ -43,6 +43,17 @@ public interface IScheduleManager {
   Task<bool> CancelByKeyAsync(string key, CancellationToken cancellationToken = default);
 
   /// <summary>
+  /// The schedules of the event type whose <c>[PinnedId]</c> is <paramref name="pinnedId"/>, in every status, ordered by
+  /// key. A pinned id outlives a rename of the type, where the stored name does not. A schedule whose type has no pinned
+  /// id, or that a release before the id was recorded stored and nothing has registered since, is not found.
+  /// </summary>
+  /// <param name="pinnedId">The event type's pinned id.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The schedules; empty when the type has none.</returns>
+  /// <docs>fundamentals/temporal/temporal-engine#finding-schedules-by-event-type</docs>
+  Task<IReadOnlyList<ScheduleSummary>> FindByEventTypeAsync(Guid pinnedId, CancellationToken cancellationToken = default);
+
+  /// <summary>
   /// Fire an <b>extra</b> occurrence for a non-terminal schedule right now, <b>without disturbing its
   /// cadence</b> — <c>next_fire_at</c> / <c>last_fire_at</c> / <c>occurrence_count</c> are untouched, so
   /// the regular schedule continues exactly as it would have and the manual fire does not consume a

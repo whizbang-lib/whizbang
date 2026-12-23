@@ -245,6 +245,8 @@ public class SubjectErasureSchedulerTests {
     public Task<bool> ResumeAsync(Guid scheduleId, long? expectedVersion = null, CancellationToken cancellationToken = default) =>
       throw new NotSupportedException();
 
+    public Task<IReadOnlyList<ScheduleSummary>> FindByEventTypeAsync(Guid pinnedId, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
     public Task<bool> CancelByKeyAsync(string key, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
     public Task<Guid?> TriggerNowAsync(Guid scheduleId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
