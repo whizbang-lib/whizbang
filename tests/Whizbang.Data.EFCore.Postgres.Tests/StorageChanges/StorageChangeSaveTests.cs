@@ -21,11 +21,14 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.StorageChanges;
 /// <docs>fundamentals/storage/storage-change-events#one-save</docs>
 [Category("Shard2")]
 public class StorageChangeSaveTests : EFCoreTestBase {
-  private ServiceProvider _services() => StreamModelHost.Compose(CreateDbContext, services => {
+  private ServiceProvider _services() => Services(CreateDbContext, ConnectionString);
+
+  /// <summary>A real dispatcher and ledger over the test's database, and no worker.</summary>
+  internal static ServiceProvider Services(Func<WorkCoordinationDbContext> createDbContext, string connectionString) => StreamModelHost.Compose(createDbContext, services => {
     services.AddWhizbangStorageChanges();
     services.AddSingleton(new Whizbang.Core.Messaging.WorkCoordinatorOptions { PartitionCount = 4 });
     services.AddSingleton<IStorageChangeLedger>(new PgStorageChangeLedger(
-      Options.Create(new WhizbangNotificationOptions()), new ConfigurationBuilder().Build(), new DriverConnectionStringFallback(ConnectionString)));
+      Options.Create(new WhizbangNotificationOptions()), new ConfigurationBuilder().Build(), new DriverConnectionStringFallback(connectionString)));
   });
 
   public static IEnumerable<string> WrittenTables() => StorageChangeSaveScenarios.WrittenTables;

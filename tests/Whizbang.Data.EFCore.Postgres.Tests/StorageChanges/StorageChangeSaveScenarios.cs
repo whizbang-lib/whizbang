@@ -13,11 +13,13 @@ namespace Whizbang.Data.Postgres.Tests.StorageChangeSaves;
 /// <summary>What <see cref="StorageFollowUpReceptor"/> emits for each object created.</summary>
 public sealed record StorageFollowUpRecorded([property: StreamId] Guid ObjectStream, string Followed) : IEvent;
 
-/// <summary>This service's own handler of a storage change: what it emits is saved with the change it handled, or not at all.</summary>
+/// <summary>This service's own handler of a storage change, observed through <see cref="StorageHandlingProbe"/>.</summary>
 public sealed class StorageFollowUpReceptor : IReceptor<StorageObjectCreated, StorageFollowUpRecorded> {
   /// <inheritdoc />
-  public ValueTask<StorageFollowUpRecorded> HandleAsync(StorageObjectCreated message, CancellationToken cancellationToken = default) =>
-    ValueTask.FromResult(new StorageFollowUpRecorded(message.StreamId, message.ProviderEventId));
+  public ValueTask<StorageFollowUpRecorded> HandleAsync(StorageObjectCreated message, CancellationToken cancellationToken = default) {
+    StorageHandlingProbe.Of(message.ProviderEventId).Run();
+    return ValueTask.FromResult(new StorageFollowUpRecorded(message.StreamId, message.ProviderEventId));
+  }
 }
 
 /// <summary>
@@ -34,9 +36,9 @@ internal static class StorageChangeSaveScenarios {
   private const string CREATED = "%StorageObjectCreated%";
   private const string FOLLOWED = "%StorageFollowUpRecorded%";
 
-  /// <summary>The tables the save writes, in the order a crash can come between.</summary>
+  /// <summary>The tables the save writes: a crash can come while any of them is.</summary>
   public static readonly string[] WrittenTables =
-    ["wh_outbox", "wh_event_store", "wh_storage_change_dispatched", "wh_storage_change_cursors"];
+    ["wh_outbox", "wh_event_store", "wh_inbox", "wh_storage_change_dispatched", "wh_storage_change_cursors"];
 
   /// <summary>A crash while <paramref name="table"/> is written leaves nothing behind, and the next read dispatches the change once.</summary>
   public static async Task ACrash_WhileATableIsWritten_LosesNothing_AndDispatchesOnceAsync(
@@ -130,13 +132,23 @@ internal static class StorageChangeSaveScenarios {
     await _assertEachOnceAsync(connectionString, expected, ct);
   }
 
+  /// <summary>Saves one pushed batch of created objects, one per provider id, through <paramref name="services"/>.</summary>
+  public static async Task<StorageChangePass> SaveAsync(IServiceProvider services, IReadOnlyList<string> providerEventIds, CancellationToken ct) {
+    var source = new QueuedSource().Then(new StorageChangeBatch([.. providerEventIds.Select(_created)], null));
+    var pass = await _reader(services, source).ReadNextAsync(ct);
+    await Assert.That(source.Acknowledged).IsEqualTo(1);
+    return pass;
+  }
+
+  // Each change's event is stored once, waits once in this service's inbox, and was handled by nothing of it yet: these
+  // scenarios run no worker.
   private static async Task _assertEachOnceAsync(string connectionString, int changes, CancellationToken ct) {
-    foreach (var (table, column) in new[] { ("wh_event_store", "event_type"), ("wh_outbox", "message_type") }) {
+    foreach (var (table, column) in new[] { ("wh_event_store", "event_type"), ("wh_outbox", "message_type"), ("wh_inbox", "message_type") }) {
       await Assert.That(await _countAsync(connectionString, table, column, CREATED, ct)).IsEqualTo(changes)
         .Because($"each change's event is in {table} exactly once");
-      await Assert.That(await _countAsync(connectionString, table, column, FOLLOWED, ct)).IsEqualTo(changes)
-        .Because($"what this service's handler of a change emitted is in {table} exactly once, with the change");
     }
+    await Assert.That(await _countAsync(connectionString, "wh_event_store", "event_type", FOLLOWED, ct)).IsEqualTo(0)
+      .Because("the service's handlers run from its inbox, after the save, never while it saves");
   }
 
   private static StorageChangeReader _reader(IServiceProvider services, IStorageChangeSource source, IStorageChangePublisher? publisher = null) {

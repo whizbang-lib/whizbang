@@ -22,10 +22,13 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/storage/storage-change-events#one-save</docs>
 public class DapperStorageChangeSaveTests : PostgresTestBase {
-  private ServiceProvider _services() {
+  private ServiceProvider _services() => Services(ConnectionString);
+
+  /// <summary>A real dispatcher and ledger over the test's database, and no worker.</summary>
+  internal static ServiceProvider Services(string connectionString) {
     var services = new ServiceCollection();
     services.AddLogging(builder => builder.SetMinimumLevel(LogLevel.Warning));
-    services.AddWhizbangPostgres(ConnectionString, JsonContextRegistry.CreateCombinedOptions(), initializeSchema: false, perspectiveEntries: []);
+    services.AddWhizbangPostgres(connectionString, JsonContextRegistry.CreateCombinedOptions(), initializeSchema: false, perspectiveEntries: []);
     services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(Guid.CreateVersion7(), "storage-change-svc", "host", 1));
     services.AddSingleton<IEnvelopeSerializer, EnvelopeSerializer>();
     services.AddReceptors();
