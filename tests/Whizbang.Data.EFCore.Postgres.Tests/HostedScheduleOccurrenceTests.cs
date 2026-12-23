@@ -12,6 +12,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Archival;
+using Whizbang.Core.Attributes;
 using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Routing;
@@ -25,6 +26,32 @@ using Whizbang.Testing.Containers;
 using Whizbang.Testing.Workers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
+
+/// <summary>#3282: an event type that had another name when schedules of it were set.</summary>
+[PinnedId("6c0b5d1e-93a7-4f28-b1c4-2e7f8d9a0b36")]
+public sealed record RenamedReminderDue([property: StreamId] Guid ReminderId) : IEvent {
+  /// <summary>The stored name it had before the rename.</summary>
+  public const string FormerName = "Whizbang.Data.EFCore.Postgres.Tests.ReminderElapsed, Whizbang.Data.EFCore.Postgres.Tests";
+}
+
+/// <summary>Receives an occurrence of <see cref="RenamedReminderDue"/> where a service receives its own schedules'.</summary>
+[FireAt(LifecycleStage.PreOutboxInline)]
+public sealed class RenamedReminderDueReceptor : IReceptor<RenamedReminderDue> {
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource> _received = [];
+
+  /// <summary>Completes when <paramref name="reminder"/> is received.</summary>
+  public static Task ReceivedAsync(Guid reminder) => _of(reminder).Task;
+
+  /// <inheritdoc />
+  public ValueTask HandleAsync(RenamedReminderDue message, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(message);
+    _of(message.ReminderId).TrySetResult();
+    return ValueTask.CompletedTask;
+  }
+
+  private static TaskCompletionSource _of(Guid reminder) =>
+    _received.GetOrAdd(reminder, static _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+}
 
 /// <summary>
 /// #3018: an occurrence the temporal engine fires reaches its built-in receptor through a service started the way a
@@ -78,6 +105,8 @@ public class HostedScheduleOccurrenceTests {
         StreamId = (Guid)TrackedGuid.New(),
         Kind = RecurrenceKind.OneShot,
         StartAt = _alreadyDue,
+        // #3282: as the framework registers its checks; an ephemeral occurrence is delivered like any other.
+        Ephemeral = true,
         EventType = TypeNameFormatter.Format(typeof(ScheduledIntegritySweep)),
         EventDataJson = JsonSerializer.Serialize(new ScheduledIntegritySweep { Check = IntegrityCheck.SealRecheck },
           JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(ScheduledIntegritySweep))),
@@ -97,7 +126,68 @@ public class HostedScheduleOccurrenceTests {
     }
   }
 
-  private static IHost _buildHost(string connectionString, IStreamPrefixTruncator truncator, IIntegritySweepRunner runner) {
+  /// <summary>
+  /// #3282: a one-shot is set months ahead and its event type is renamed meanwhile. The type's pinned-type ledger records
+  /// the former name, as the rename rules require, and the occurrence must still reach the receptor. A second one-shot on
+  /// the same stream, due later under the current name, is the signal: the drain hands a stream's occurrences over in the
+  /// order they fired, so once it is received the renamed one was received too, or never will be.
+  /// </summary>
+  [Test]
+  [Timeout(300_000)]
+  public async Task AOneShotSetBeforeItsTypeWasRenamed_ReachesTheReceptorOfTheRenamedTypeAsync(CancellationToken testToken) {
+    using var hang = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    hang.CancelAfter(TimeSpan.FromSeconds(200)); // review-checks:allow: a hang detector only; see the comment above
+    var cancellationToken = hang.Token;
+    await SharedPostgresContainer.InitializeAsync(cancellationToken);
+    var database = await PerTestDatabaseFactory.CreateAsync("hostedren", cancellationToken: cancellationToken);
+    try {
+      // What the JSON context generator emits for a former name the ledger records.
+      JsonContextRegistry.RegisterTypeName(
+        RenamedReminderDue.FormerName, typeof(RenamedReminderDue), JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+      using var host = _buildHost(database.ConnectionString, new RecordingTruncator(), new RecordingSweepRunner(),
+        services => services.Replace(ServiceDescriptor.Singleton<IMessageTypeCatalog>(new CatalogAfterTheRename())));
+      await host.StartAsync(cancellationToken);
+      await host.Services.GetRequiredService<IStartupReadySignal>().WaitForReadyAsync(cancellationToken);
+      var schedules = host.Services.GetRequiredService<IScheduleManager>();
+      var (stream, renamed, current) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
+
+      foreach (var (reminder, eventType, at) in ((Guid, string, DateTimeOffset)[])[
+          (renamed, RenamedReminderDue.FormerName, _alreadyDue),
+          (current, TypeNameFormatter.Format(typeof(RenamedReminderDue)), _alreadyDue.AddDays(1))]) {
+        await schedules.CreateAsync(new ScheduleDefinition {
+          StreamId = stream,
+          Kind = RecurrenceKind.OneShot,
+          StartAt = at,
+          EventType = eventType,
+          EventDataJson = JsonSerializer.Serialize(new RenamedReminderDue(reminder),
+            JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(RenamedReminderDue))),
+          AuthorityPrincipalId = (Guid)TrackedGuid.New(),
+        }, cancellationToken);
+      }
+      await RenamedReminderDueReceptor.ReceivedAsync(current).WaitAsync(cancellationToken);
+
+      await Assert.That(RenamedReminderDueReceptor.ReceivedAsync(renamed).IsCompleted).IsTrue()
+        .Because("the occurrence set under the type's former name is delivered to the type it is now");
+      await host.StopAsync(cancellationToken);
+    } finally {
+      Npgsql.NpgsqlConnection.ClearAllPools();
+      await PerTestDatabaseFactory.DropAsync(database.Name, cancellationToken: CancellationToken.None);
+    }
+  }
+
+  /// <summary>The service's catalog, with the former name the ledger records for the renamed type.</summary>
+  private sealed class CatalogAfterTheRename : IMessageTypeCatalog {
+    private static readonly IReadOnlyList<MessageTypeCatalogEntry> _entries = [
+      .. new Generated.GeneratedMessageTypeCatalog().GetAll().Select(static e => e.Type == typeof(RenamedReminderDue)
+        ? e with { FormerNames = [TypeNameFormatter.GetFullName(RenamedReminderDue.FormerName)] }
+        : e),
+      .. new Whizbang.Core.Generated.GeneratedMessageTypeCatalog().GetAll()];
+
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => _entries;
+  }
+
+  private static IHost _buildHost(
+      string connectionString, IStreamPrefixTruncator truncator, IIntegritySweepRunner runner, Action<IServiceCollection>? configure = null) {
     // Production, as a deployed service runs, whatever DOTNET_ENVIRONMENT the machine running the test has.
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:db"] = connectionString });
@@ -117,6 +207,7 @@ public class HostedScheduleOccurrenceTests {
     // What the built-in receptors call, recorded: the truncate and the checks themselves are tested where they live.
     builder.Services.Replace(ServiceDescriptor.Singleton(truncator));
     builder.Services.Replace(ServiceDescriptor.Singleton(runner));
+    configure?.Invoke(builder.Services);
     return builder.Build();
   }
 

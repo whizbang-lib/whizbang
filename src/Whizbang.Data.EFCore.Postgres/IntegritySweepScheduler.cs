@@ -56,9 +56,19 @@ public sealed partial class IntegritySweepScheduler(
   /// <summary>The idempotent create-or-update key of the sealed-history re-check's schedule (#2353).</summary>
   private const string RECHECK_SCHEDULE_KEY = "wh-seal-recheck";
 
-  /// <summary>Fixed control stream the sweep occurrences live in — a framework-owned stream,
-  /// never a domain one.</summary>
-  private static readonly Guid _sweepStreamId = Guid.Parse("0f80d000-5eeb-4a9e-8c01-000000000001");
+  /// <summary>
+  /// Fixed control stream the sweep occurrences live in: a framework-owned stream, never a domain one. It holds ephemeral
+  /// occurrences only (#3282): <c>...0001</c>, used before, holds the permanent ones of every earlier release, and a stream
+  /// holds one kind of event (WHIZ133), so that id is never used for these again.
+  /// </summary>
+  internal static Guid ControlStreamId { get; } = Guid.Parse("0f80d000-5eeb-4a9e-8c01-000000000002");
+
+  /// <summary>
+  /// The principal the occurrences run as: the framework itself, the same on every instance and at every start. The
+  /// instance's own id was used before (#3282), which made each instance's registration a different definition, so every
+  /// start of every instance rewrote the schedule.
+  /// </summary>
+  internal static Guid Authority { get; } = Guid.Parse("0f80d000-5eeb-4a9e-8c01-0000000000a1");
 
   public async Task StartAsync(CancellationToken cancellationToken) {
     var compare = options.Value.FullHistoryCompare;
@@ -111,7 +121,7 @@ public sealed partial class IntegritySweepScheduler(
       var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
       var handle = await manager.CreateAsync(new ScheduleDefinition {
         Key = key,
-        StreamId = _sweepStreamId,
+        StreamId = ControlStreamId,
         Kind = RecurrenceKind.Cron,
         Cron = splayed,
         EventType = TypeNameFormatter.Format(typeof(ScheduledIntegritySweep)),
@@ -119,7 +129,9 @@ public sealed partial class IntegritySweepScheduler(
           new ScheduledIntegritySweep { Check = check }, jsonOptions.GetTypeInfo(typeof(ScheduledIntegritySweep))),
         // The service is its own authority for its own maintenance — there is no interactive
         // principal at 3 AM, and the sweep touches nothing outside this service's database.
-        AuthorityPrincipalId = instanceProvider.InstanceId,
+        AuthorityPrincipalId = Authority,
+        // #3282: a tick is worth nothing once handled. ScheduledIntegritySweep is a command, which declares no mode.
+        Ephemeral = true,
       }, cancellationToken).ConfigureAwait(false);
       LogSweepScheduled(logger, check, splayed, handle.NextFireAt);
       return true;

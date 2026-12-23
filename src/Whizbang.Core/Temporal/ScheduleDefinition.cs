@@ -38,8 +38,14 @@ public sealed record ScheduleDefinition {
   /// <summary>The stream that owns the schedule (partition routing + arm-on-mutation NOTIFY target).</summary>
   public Guid StreamId { get; init; }
 
-  /// <summary>Partition number (defaults to 0).</summary>
-  public int PartitionNumber { get; init; }
+  /// <summary>
+  /// The partition whose owner fires the schedule. <c>null</c>, the default, derives it from <see cref="StreamId"/>, the
+  /// number the stream's own work has, so schedules spread over the instances as streams do and a schedule fires on the
+  /// instance that handles its occurrences. Set it only to pin schedules together; a value set here is used as it is.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#a-schedules-partition</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchedulePartitionTests.cs</tests>
+  public int? PartitionNumber { get; init; }
 
   /// <summary>How the schedule recurs.</summary>
   public RecurrenceKind Kind { get; init; }
@@ -74,6 +80,38 @@ public sealed record ScheduleDefinition {
 
   /// <summary>Per-schedule delivery guarantee (default at-least-once).</summary>
   public ScheduleDeliveryGuarantee DeliveryGuarantee { get; init; } = ScheduleDeliveryGuarantee.AtLeastOnce;
+
+  /// <summary>
+  /// Whether a recurring schedule skips a fire that comes due while its previous occurrence is still pending, so a slow
+  /// receptor does not leave a queue of ticks (default <c>false</c>: every due fire is stored). Pending means the
+  /// occurrence is neither completed nor dead-lettered. A skipped fire is recorded in the run history, does not count
+  /// toward <see cref="MaxOccurrences"/>, and is not made up for: the next one is the first still to come. An occurrence
+  /// fired by <see cref="IScheduleManager.TriggerNowAsync"/> is extra and is not waited for. A one-shot has no previous
+  /// occurrence, so it ignores this.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs</tests>
+  public bool SkipWhilePending { get; init; }
+
+  /// <summary>
+  /// How long the schedule's runs are kept in the run history (<c>wh_schedule_runs</c>). <c>null</c>, the default, keeps
+  /// them as long as the service does (<c>Whizbang:Workers:Maintenance:Retention:ScheduleRunDays</c>, 30 days). The newest run is
+  /// kept whatever its age. Must be positive.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-long-runs-are-kept</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs</tests>
+  public TimeSpan? RunRetention { get; init; }
+
+  /// <summary>
+  /// Stores the schedule's occurrences as ephemeral events, removed once handled, although their type does not say so
+  /// (default <c>false</c>). It is for an occurrence type that is a command, which has no ephemeral mode of its own. An
+  /// event type declares <c>[Ephemeral]</c> instead, which a schedule honors with nothing set here, its time to live
+  /// included. An ephemeral occurrence is refused on a stream that holds permanent events (WHIZ133), so give the schedule
+  /// a stream of its own; on one that already holds them the occurrences stay permanent and a warning says so.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#ephemeral-occurrences</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralScheduleTests.cs</tests>
+  public bool Ephemeral { get; init; }
 
   /// <summary>JSON payload carried by each occurrence (null =&gt; none).</summary>
   public string? EventDataJson { get; init; }
