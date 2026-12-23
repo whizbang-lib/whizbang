@@ -31,7 +31,8 @@ public sealed partial class PgScheduleManager(
   ILogger<PgScheduleManager> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
   ICoordinationDataSource? notificationDataSource = null,
-  IEphemeralModeResolver? ephemeralModeResolver = null) : IScheduleManager {
+  IEphemeralModeResolver? ephemeralModeResolver = null,
+  IMessageTypeCatalog? messageTypes = null) : IScheduleManager {
 #pragma warning restore S107
   private const short STATUS_ACTIVE = 0;
   private const short STATUS_PAUSED = 1;
@@ -43,6 +44,8 @@ public sealed partial class PgScheduleManager(
   private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
   // #3282: whether a schedule's event type is ephemeral. AddWhizbang registers it; without one no type is known to be.
   private readonly IEphemeralModeResolver? _ephemeralModeResolver = ephemeralModeResolver;
+  // #3282: the pinned ids of event types, and the names they have now.
+  private readonly ScheduledTypeNames _typeNames = new(messageTypes);
   private readonly ILogger<PgScheduleManager> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
   private readonly IServiceInstanceProvider _instanceProvider = instanceProvider ?? throw new ArgumentNullException(nameof(instanceProvider));
   private readonly int _partitionCount = (claimWorkerOptions?.Value ?? new ClaimWorkerOptions()).PartitionCount;
@@ -81,7 +84,7 @@ public sealed partial class PgScheduleManager(
         p_catch_up_lookback_ms => @lookback,
         p_authority_principal_id => @authority, p_authority_claims => @claims,
         p_partition_count => @partitions, p_skip_while_pending => @skip, p_run_retention_ms => @retention,
-        p_event_flags => @flags, p_ephemeral_ttl_seconds => @ttl)";
+        p_event_flags => @flags, p_ephemeral_ttl_seconds => @ttl, p_event_type_pinned_id => @pinned)";
     var (flags, ttlSeconds) = ScheduledEventMode.Of(definition, _ephemeralModeResolver);
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) {
       Value = definition.ScheduleId ?? TrackedGuid.New().Value
@@ -116,6 +119,9 @@ public sealed partial class PgScheduleManager(
     cmd.Parameters.Add(new NpgsqlParameter("retention", NpgsqlDbType.Bigint) { Value = _millisecondsOrNull(definition.RunRetention) });
     cmd.Parameters.Add(new NpgsqlParameter(nameof(flags), NpgsqlDbType.Integer) { Value = (int)flags });
     cmd.Parameters.Add(new NpgsqlParameter("ttl", NpgsqlDbType.Integer) { Value = (object?)ttlSeconds ?? DBNull.Value });
+    cmd.Parameters.Add(new NpgsqlParameter("pinned", NpgsqlDbType.Uuid) {
+      Value = (object?)_typeNames.PinnedIdOf(definition.EventType) ?? DBNull.Value
+    });
 
     Guid scheduleId;
     DateTimeOffset nextFire;
@@ -161,8 +167,23 @@ public sealed partial class PgScheduleManager(
   }
 
   /// <inheritdoc />
-  public Task<IReadOnlyList<ScheduleSummary>> FindByEventTypeAsync(Guid pinnedId, CancellationToken cancellationToken = default) =>
-    Task.FromResult<IReadOnlyList<ScheduleSummary>>([]);
+  public async Task<IReadOnlyList<ScheduleSummary>> FindByEventTypeAsync(Guid pinnedId, CancellationToken cancellationToken = default) {
+    // No connection is no answer: an empty one would tell the caller the type has no schedules.
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false)
+      ?? throw new InvalidOperationException("No database connection available to find schedules.");
+    await using var cmd = conn.CreateWhizbangCommand();
+    cmd.CommandText = @"
+      SELECT schedule_id, schedule_key, status FROM wh_schedules
+      WHERE event_type_pinned_id = @pinned ORDER BY schedule_key, schedule_id";
+    cmd.Parameters.Add(new NpgsqlParameter("pinned", NpgsqlDbType.Uuid) { Value = pinnedId });
+    var found = new List<ScheduleSummary>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      var key = await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(1);
+      found.Add(new ScheduleSummary(reader.GetGuid(0), key, (ScheduleStatus)reader.GetInt16(2)));
+    }
+    return found;
+  }
 
   /// <inheritdoc />
   public async Task<Guid?> TriggerNowAsync(Guid scheduleId, CancellationToken cancellationToken = default) {
@@ -171,13 +192,14 @@ public sealed partial class PgScheduleManager(
       return null;
     }
     await using var cmd = conn.CreateWhizbangCommand();
-    cmd.CommandText = "SELECT o_triggered, o_occurrence_id FROM wh_trigger_schedule_now(@id, @i, @lease, @pc)";
+    cmd.CommandText = "SELECT o_triggered, o_occurrence_id FROM wh_trigger_schedule_now(@id, @i, @lease, @pc, @names)";
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) { Value = scheduleId });
     cmd.Parameters.Add(new NpgsqlParameter("i", NpgsqlDbType.Uuid) { Value = _instanceProvider.InstanceId });
     cmd.Parameters.Add(new NpgsqlParameter("lease", NpgsqlDbType.TimestampTz) {
       Value = DateTimeOffset.UtcNow.AddSeconds(_leaseSeconds)
     });
     cmd.Parameters.Add(new NpgsqlParameter("pc", NpgsqlDbType.Integer) { Value = _partitionCount });
+    cmd.Parameters.Add(new NpgsqlParameter("names", NpgsqlDbType.Jsonb) { Value = (object?)_typeNames.CurrentNamesJson ?? DBNull.Value });
 
     Guid occurrenceId;
     await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {

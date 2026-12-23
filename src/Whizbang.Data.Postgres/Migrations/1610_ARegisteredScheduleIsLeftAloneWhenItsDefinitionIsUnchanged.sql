@@ -17,6 +17,8 @@
 --                 run_retention_ms     how long the schedule's runs are kept, read by 1612's sweep; NULL for the service's.
 --                 event_flags, ephemeral_ttl_seconds   whether the schedule's occurrences are ephemeral, which 1613 stores
 --                                      them by; 0 (permanent) on every row stored before.
+--                 event_type_pinned_id  the event type's pinned id, with an index: schedules are found by it, among every
+--                                      one-shot ever set.
 --              2. wh_create_schedule      069's definition, rewritten where the key exists. When a schedule fires is its
 --                 cadence (kind, interval, cron, time zone, start). A recurring schedule whose cadence is unchanged keeps
 --                 its next fire; anything else the registration changes (payload, scope, principal, bounds) is taken in
@@ -49,14 +51,20 @@
 -- Dependencies: 069 (wh_create_schedule), 070 (wh_update_schedule), 066 (wh_schedules), 067 (wh_cron_next),
 --               001 (compute_partition), 573 (_wh_mixed_stream_refusals)
 -- Objects: wh_schedules.start_at, wh_schedules.skip_while_pending, wh_schedules.run_retention_ms,
---          wh_schedules.event_flags, wh_schedules.ephemeral_ttl_seconds, wh_create_schedule, wh_update_schedule
+--          wh_schedules.event_flags, wh_schedules.ephemeral_ttl_seconds,
+--          wh_schedules.event_type_pinned_id, idx_wh_schedules_event_type_pinned_id, wh_create_schedule, wh_update_schedule
 
 ALTER TABLE __SCHEMA__.wh_schedules
   ADD COLUMN IF NOT EXISTS start_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS skip_while_pending BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS run_retention_ms BIGINT,
   ADD COLUMN IF NOT EXISTS event_flags INTEGER NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS ephemeral_ttl_seconds INTEGER;
+  ADD COLUMN IF NOT EXISTS ephemeral_ttl_seconds INTEGER,
+  ADD COLUMN IF NOT EXISTS event_type_pinned_id UUID;
+
+CREATE INDEX IF NOT EXISTS idx_wh_schedules_event_type_pinned_id
+  ON __SCHEMA__.wh_schedules (event_type_pinned_id)
+  WHERE event_type_pinned_id IS NOT NULL;
 
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.start_at IS
   '#3282: the start the definition names (the anchor its first fire was computed from), so a registration can be compared '
@@ -76,6 +84,10 @@ COMMENT ON COLUMN __SCHEMA__.wh_schedules.event_flags IS
   '_wh_spawn_occurrence (1613).';
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.ephemeral_ttl_seconds IS
   '#3282: the time to live of the schedule''s ephemeral occurrences, for an AfterTtl event type; NULL otherwise.';
+
+COMMENT ON COLUMN __SCHEMA__.wh_schedules.event_type_pinned_id IS
+  '#3282: the pinned id of the event type, which a rename leaves as it is where event_type is a name. NULL when the type '
+  'has none, or the row is an earlier release''s. Schedules are found by it, and 1614 fires by it.';
 
 -- ---------------------------------------------------------------------------------------------
 -- wh_create_schedule: 069's, rewritten where the key exists.
@@ -111,6 +123,9 @@ SELECT __SCHEMA__.drop_all_overloads('wh_create_schedule');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralScheduleTests.cs:AScheduleOnAStreamThatHoldsPermanentTicks_KeepsFiringPermanentOnes_AndSaysSoAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralScheduleTests.cs:DuringARollingDeploy_TheEarlierReleasesRegistration_LeavesTheMark_AndTakesItOffWhenItMovesTheStreamAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralScheduleTests.cs:TheSchedulesRow_IsLockedBeforeItsStream_AsTheClaimLocksThemAsync</tests>
+-- <docs>fundamentals/temporal/temporal-engine#finding-schedules-by-event-type</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleEventTypeIdentityTests.cs:TheSchedulesOfAnEventType_AreFoundByItsPinnedId_WithTheirIdKeyAndStatusAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleEventTypeIdentityTests.cs:AScheduleTheEarlierReleaseStored_IsFoundOnceItIsRegisteredAgain_AndKeepsItsIdThroughARollingDeployAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
   p_schedule_id UUID,
   p_schedule_key TEXT,
@@ -135,7 +150,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_create_schedule(
   p_skip_while_pending BOOLEAN DEFAULT NULL,
   p_run_retention_ms BIGINT DEFAULT NULL,
   p_event_flags INTEGER DEFAULT NULL,
-  p_ephemeral_ttl_seconds INTEGER DEFAULT NULL
+  p_ephemeral_ttl_seconds INTEGER DEFAULT NULL,
+  p_event_type_pinned_id UUID DEFAULT NULL
 ) RETURNS TABLE(o_schedule_id UUID, o_next_fire_at TIMESTAMPTZ, o_was_created BOOLEAN, o_kept_permanent BOOLEAN)
 LANGUAGE plpgsql
 SET timezone = 'UTC'
@@ -159,6 +175,7 @@ DECLARE
   v_retention BIGINT := p_run_retention_ms;
   v_flags INTEGER := COALESCE(p_event_flags, 0);
   v_ttl INTEGER := p_ephemeral_ttl_seconds;
+  v_pinned_id UUID := p_event_type_pinned_id;
   v_misfire SMALLINT := COALESCE(p_misfire_policy, 0::SMALLINT);
   v_delivery SMALLINT := COALESCE(p_delivery_guarantee, 0::SMALLINT);
 BEGIN
@@ -189,13 +206,15 @@ BEGIN
       schedule_id, schedule_key, stream_id, partition_number, recurrence_kind, interval_ms, cron, timezone, start_at,
       next_fire_at, until_at, max_occurrences, misfire_policy, delivery_guarantee, status,
       event_type, event_data, scope, catch_up_lookback_ms, authority_principal_id, authority_claims,
-      skip_while_pending, run_retention_ms, event_flags, ephemeral_ttl_seconds
+      skip_while_pending, run_retention_ms, event_flags, ephemeral_ttl_seconds,
+      event_type_pinned_id
     ) VALUES (
       p_schedule_id, p_schedule_key, p_stream_id, v_partition, p_recurrence_kind,
       p_interval_ms, p_cron, p_timezone, p_start_at, v_next, p_until_at, p_max_occurrences,
       v_misfire, v_delivery, c_active, p_event_type, p_event_data, p_scope,
       p_catch_up_lookback_ms, p_authority_principal_id, p_authority_claims,
-      v_skip, v_retention, 0, NULL
+      v_skip, v_retention, 0, NULL,
+      v_pinned_id
     )
     ON CONFLICT (schedule_key) WHERE schedule_key IS NOT NULL DO NOTHING
     RETURNING sch.schedule_id INTO o_schedule_id;
@@ -235,9 +254,12 @@ BEGIN
       v_partition := COALESCE(NULLIF(v_partition, 0), v_stored.partition_number);
       v_skip := v_stored.skip_while_pending;
       v_retention := v_stored.run_retention_ms;
-      -- The mark stays while the stream and the type do. Moved to another stream (the framework's checks, which that
+      IF v_stored.event_type = p_event_type THEN
+        v_pinned_id := v_stored.event_type_pinned_id;
+      END IF;
+      -- The ephemeral mark stays while the stream does. Moved to another stream (the framework's checks, which that
       -- release registers on the control stream it knows), the schedule fires permanent occurrences, as that release's did.
-      IF (v_stored.stream_id, v_stored.event_type) IS NOT DISTINCT FROM (p_stream_id, p_event_type) THEN
+      IF v_stored.stream_id IS NOT DISTINCT FROM p_stream_id THEN
         v_flags := v_stored.event_flags;
         v_ttl := v_stored.ephemeral_ttl_seconds;
       END IF;
@@ -280,6 +302,7 @@ BEGIN
         run_retention_ms = v_retention,
         event_flags = v_flags,
         ephemeral_ttl_seconds = v_ttl,
+        event_type_pinned_id = v_pinned_id,
         version = s.version + 1
     WHERE s.schedule_id = v_stored.schedule_id
       -- A registration that changes nothing writes nothing.
@@ -287,11 +310,11 @@ BEGIN
            OR (s.stream_id, s.partition_number, s.next_fire_at, s.until_at, s.max_occurrences, s.misfire_policy,
                s.delivery_guarantee, s.status, s.event_type, s.event_data, s.scope, s.catch_up_lookback_ms,
                s.authority_principal_id, s.authority_claims, s.skip_while_pending,
-               s.run_retention_ms, s.event_flags, s.ephemeral_ttl_seconds)
+               s.run_retention_ms, s.event_flags, s.ephemeral_ttl_seconds, s.event_type_pinned_id)
               IS DISTINCT FROM
               (p_stream_id, v_partition, v_next, p_until_at, p_max_occurrences, v_misfire,
                v_delivery, v_status, p_event_type, p_event_data, p_scope, p_catch_up_lookback_ms,
-               p_authority_principal_id, p_authority_claims, v_skip, v_retention, v_flags, v_ttl));
+               p_authority_principal_id, p_authority_claims, v_skip, v_retention, v_flags, v_ttl, v_pinned_id));
     v_written := FOUND;
   END IF;
 
