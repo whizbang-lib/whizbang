@@ -75,12 +75,16 @@ public partial class LegacyCompositeChildSqlTests {
     var dueAtTheNamesLevel = await _dueAsync(conn);
     await _parkAsync(conn, origin);
     await _executeAsync(conn, "SELECT wh_record_origin_answers_ids($1, $2, ARRAY[]::uuid[], NULL, 2)", origin, _now);
+    // #3281: the answer records that the re-ask is due; the fill's cycle asks them, in bounded batches.
+    _ = await _twinReaskAsync(conn, 100);
     var dueAtTheTwinLevel = await _dueAsync(conn);
     var woke = await _listAsync(conn, "SELECT origin_service_id FROM wh_origin_position_walk WHERE next_lap_at IS NULL AND parked_count IS NULL");
     await _executeAsync(conn, "UPDATE wh_origin_position_unknown SET recorded_at = $1", _now);
     await _executeAsync(conn, "SELECT wh_record_origin_answers_ids($1, $2, ARRAY[]::uuid[], NULL, 2)", origin, _now);
+    _ = await _twinReaskAsync(conn, 100);
     var dueAgain = await _dueAsync(conn);
     await _executeAsync(conn, "SELECT wh_record_origin_answers_ids($1, $2, ARRAY[]::uuid[], NULL, 2)", fresh, _now);
+    _ = await _twinReaskAsync(conn, 100);
     var dueForAFirstAnswerAtTheTwinLevel = await _dueAsync(conn);
     await _executeAsync(conn, "SELECT wh_record_origin_answers_ids($1, $2, ARRAY[]::uuid[])", older, _now);
     var levels = await _listTextAsync(conn, $"""
