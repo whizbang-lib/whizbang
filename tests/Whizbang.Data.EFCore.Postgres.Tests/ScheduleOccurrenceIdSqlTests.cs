@@ -13,6 +13,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
+using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
@@ -293,6 +294,37 @@ public class ScheduleOccurrenceIdSqlTests : EFCoreTestBase {
       .Because("the drain reads the occurrence's envelope, whose message id must be a v7, and hands it to the transport");
     await Assert.That(published[0].MessageId).IsEqualTo(id);
     await Assert.That(published[0].Envelope.MessageId.Value).IsEqualTo(id);
+  }
+
+  /// <summary>
+  /// #3276: the engine writes an occurrence's envelope with no dispatch context, so the drain reads it as a v1 envelope.
+  /// On net10.0 the JSON source generator assigned the absent context over the v1 default, the envelope reached the
+  /// PreOutbox receptors with no dispatch context, and the built-in schedule receptors never ran. This suite runs on
+  /// both frameworks.
+  /// </summary>
+  [Test]
+  public async Task AScheduledFire_IsReadByTheOutboxDrain_WithTheV1DispatchContextAsync() {
+    var (provider, jsonOptions) = _createService();
+    await using var _ = provider;
+    var instance = provider.GetRequiredService<IServiceInstanceProvider>();
+    var stream = (Guid)TrackedGuid.New();
+    Guid id;
+    await using (var conn = await _openAsync()) {
+      await _pinStreamAsync(conn, stream, instance.InstanceId);
+      await _insertScheduleAsync(conn, _scheduleA, stream, _fireAt, misfirePolicy: 0);
+      var claimed = await _claimAsync(conn, instance.InstanceId, _fireAt.AddSeconds(5));
+      await Assert.That(claimed).Count().IsEqualTo(1);
+      id = claimed[0];
+    }
+
+    await OutboxDrainHarness.LeaseAsync(ConnectionString, instance, id);
+    var published = await OutboxDrainHarness.DrainAndCaptureAsync(provider, jsonOptions, bulkPublish: false, id, stream);
+
+    await Assert.That(published).Count().IsEqualTo(1);
+    await Assert.That(published[0].Envelope.DispatchContext).IsNotNull()
+      .Because("an occurrence carries no dispatch context on the wire, so it is read as a v1 envelope's");
+    await Assert.That(published[0].Envelope.DispatchContext.Mode).IsEqualTo(DispatchModes.Outbox);
+    await Assert.That(published[0].Envelope.DispatchContext.Source).IsEqualTo(MessageSource.Local);
   }
 
   [Test]
