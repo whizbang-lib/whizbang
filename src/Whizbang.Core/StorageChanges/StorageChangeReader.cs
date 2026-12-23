@@ -46,6 +46,7 @@ public sealed class DispatcherStorageChangePublisher(IServiceScopeFactory scopes
   private static Task<IDeliveryReceipt> _publishAsync(DispatcherSecurityBuilder dispatcher, IStorageChangeEvent change) => change switch {
     StorageObjectCreated e => dispatcher.PublishAsync(e),
     StorageObjectContentUpdated e => dispatcher.PublishAsync(e),
+    StorageObjectWritten e => dispatcher.PublishAsync(e),
     StorageObjectPropertiesChanged e => dispatcher.PublishAsync(e),
     StorageObjectDeleted e => dispatcher.PublishAsync(e),
     StorageObjectRenamed e => dispatcher.PublishAsync(e),

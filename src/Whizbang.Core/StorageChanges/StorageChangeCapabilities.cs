@@ -70,10 +70,14 @@ public static class StorageChangeCapabilityNames {
     (StorageChangeCapabilities.ObjectRenamed, nameof(StorageChangeCapabilities.ObjectRenamed)),
     (StorageChangeCapabilities.ContainerCreated, nameof(StorageChangeCapabilities.ContainerCreated)),
     (StorageChangeCapabilities.ContainerDeleted, nameof(StorageChangeCapabilities.ContainerDeleted)),
+    (StorageChangeCapabilities.ObjectWritten, nameof(StorageChangeCapabilities.ObjectWritten)),
     (StorageChangeCapabilities.Ordered, nameof(StorageChangeCapabilities.Ordered)),
     (StorageChangeCapabilities.Replayable, nameof(StorageChangeCapabilities.Replayable)),
     (StorageChangeCapabilities.Push, nameof(StorageChangeCapabilities.Push)),
   ];
+
+  /// <summary>A new object and an overwrite: the two kinds a write is, for a source that tells them apart.</summary>
+  internal const StorageChangeCapabilities CLASSIFIED_WRITES = StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated;
 
   /// <summary>Every name configuration accepts, as the refusal of an unknown one lists them.</summary>
   internal static readonly string AcceptedNames =
@@ -93,7 +97,8 @@ public static class StorageChangeCapabilityNames {
   /// <param name="capabilities">The source's declared capabilities.</param>
   /// <returns>What a watch may ask for.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeCapabilitiesTests.cs:Served_AddsWrites_WhenTheSourceTellsACreateFromAnOverwriteAsync</tests>
-  public static StorageChangeCapabilities Served(StorageChangeCapabilities capabilities) => capabilities;
+  public static StorageChangeCapabilities Served(StorageChangeCapabilities capabilities) =>
+    (capabilities & CLASSIFIED_WRITES) == CLASSIFIED_WRITES ? capabilities | StorageChangeCapabilities.ObjectWritten : capabilities;
 
   /// <summary>
   /// The flags of <paramref name="capabilities"/>, one by one, as they are written in configuration (for example

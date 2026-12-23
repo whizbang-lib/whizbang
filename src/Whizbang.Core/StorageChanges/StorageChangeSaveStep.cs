@@ -95,7 +95,7 @@ public sealed class StorageChangeSaveStep {
   /// </remarks>
   public async Task<StorageChangePass> SaveAsync(StorageChangeBatch batch, string? readPosition, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(batch);
-    var wanted = batch.Changes.Where(_isWatched).ToList();
+    var wanted = batch.Changes.Select(_asWatched).OfType<StorageChange>().ToList();
     var unwatched = batch.Changes.Count - wanted.Count;
     var seen = new HashSet<string>(
       wanted.Count == 0 ? [] : await _ledger.FindDispatchedAsync(Source.Name, [.. wanted.Select(static c => c.ProviderEventId).Distinct(StringComparer.Ordinal)],
@@ -169,13 +169,15 @@ public sealed class StorageChangeSaveStep {
     return await Task.FromException<StorageChangePass>(failure).ConfigureAwait(false);
   }
 
-  private bool _isWatched(StorageChange change) {
+  // The change as the watches receive it, or null when none wants it. The first that matches decides for all: two that
+  // match one write and want different events are refused at start.
+  private StorageChange? _asWatched(StorageChange change) {
     foreach (var (watch, kinds) in _watches) {
       if (watch.Matches(change, kinds)) {
-        return true;
+        return watch.AsWatched(change);
       }
     }
-    return false;
+    return null;
   }
 
   // Forgets the ids dispatched before the deduplication window, at most once per PruneInterval.

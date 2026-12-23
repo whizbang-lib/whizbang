@@ -10,8 +10,8 @@ namespace Whizbang.Storage.AzureBlob;
 /// Storage changes from the Azure Blob change feed (#3241): ordered per blob, durable, and read from a saved position (the
 /// change feed's continuation token), so a restart or a takeover misses nothing. Published seconds to minutes after a
 /// change, and needs change feed enabled on the account. Reports property, metadata, tag and tier changes and deletes;
-/// creates and overwrites only when blob versioning is enabled (<see cref="AzureBlobChangeOptions.BlobVersioning"/>), since
-/// the feed tells them apart only by the version an overwrite replaced. It records no renames and no container changes.
+/// creates and overwrites when blob versioning is enabled (<see cref="AzureBlobChangeOptions.BlobVersioning"/>), since the feed
+/// tells them apart only by the version an overwrite replaced, and otherwise both as writes. It records no renames and no container changes.
 /// </summary>
 /// <docs>fundamentals/storage/azure-blob-change-events#the-change-feed-source</docs>
 /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeFeedSourceTests.cs</tests>
@@ -36,7 +36,7 @@ public sealed class AzureBlobChangeFeedSource : IStorageChangeSource {
     Name = $"{AzureBlobArchiveObjectStore.PROVIDER_NAME}:{account}:change-feed";
     Capabilities = StorageChangeCapabilities.ObjectPropertiesChanged | StorageChangeCapabilities.ObjectDeleted
       | StorageChangeCapabilities.Ordered | StorageChangeCapabilities.Replayable
-      | (options.BlobVersioning ? StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated : StorageChangeCapabilities.None);
+      | (options.BlobVersioning ? StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated : StorageChangeCapabilities.ObjectWritten);
   }
 
   /// <inheritdoc />
@@ -56,7 +56,8 @@ public sealed class AzureBlobChangeFeedSource : IStorageChangeSource {
     var fixes = new List<string>();
     if ((missing & (StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated)) != 0) {
       fixes.Add("Enable blob versioning on the storage account and set " + AzureBlobStorageOptions.CHANGES_SECTION
-        + ":BlobVersioning to true: the change feed tells a new blob from an overwrite only by the version an overwrite replaced.");
+        + ":BlobVersioning to true: the change feed tells a new blob from an overwrite only by the version an overwrite replaced. Or "
+        + "watch ObjectWritten, which reports every write without telling them apart.");
     }
     if ((missing & StorageChangeCapabilities.ObjectRenamed) != 0) {
       fixes.Add("The change feed records no renames; on an account with the hierarchical namespace, set " + AzureBlobStorageOptions.CHANGES_SECTION

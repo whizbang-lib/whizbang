@@ -61,17 +61,39 @@ public sealed class StorageChangeWatch {
   /// <param name="change">The change, one this watch matches.</param>
   /// <returns>The change to dispatch.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeWatchTests.cs:AsWatched_IsTheWriteAsTheWatchWantsIt_AndAnyOtherChangeAsItIsAsync</tests>
-  public StorageChange AsWatched(StorageChange change) =>
-    Writes == StorageWriteEvents.Specific ? change : throw new NotImplementedException();
+  public StorageChange AsWatched(StorageChange change) {
+    ArgumentNullException.ThrowIfNull(change);
+    return Writes == StorageWriteEvents.Written && (change.Capability & StorageChangeCapabilityNames.CLASSIFIED_WRITES) != 0
+      ? change with { Kind = StorageChangeKind.ObjectWritten }
+      : change;
+  }
 
-  /// <summary>The kinds this watch dispatches from <paramref name="source"/>: those it asks for, or all the source reports.</summary>
+  /// <summary>Whether some object is in both this watch's containers and prefix and <paramref name="other"/>'s.</summary>
+  /// <param name="other">The other watch.</param>
+  /// <returns>Whether they overlap.</returns>
+  internal bool Overlaps(StorageChangeWatch other) {
+    if (Containers.Count > 0 && other.Containers.Count > 0 && !Containers.Any(c => other.Containers.Contains(c, StringComparer.Ordinal))) {
+      return false;
+    }
+    var (mine, theirs) = (PathPrefix ?? "", other.PathPrefix ?? "");
+    return mine.StartsWith(theirs, StringComparison.Ordinal) || theirs.StartsWith(mine, StringComparison.Ordinal);
+  }
+
+  /// <summary>
+  /// The kinds this watch dispatches from <paramref name="source"/>: those it asks for, or all the source reports. One that
+  /// asks for <see cref="StorageChangeCapabilities.ObjectWritten"/> takes the creates and the overwrites of a source that
+  /// tells them apart.
+  /// </summary>
   /// <param name="source">The watch's source.</param>
   /// <returns>The kinds.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeWatchTests.cs:KindsFrom_IsWhatTheWatchAsks_OrEveryKindTheSourceReportsAsync</tests>
   public StorageChangeCapabilities KindsFrom(IStorageChangeSource source) {
     ArgumentNullException.ThrowIfNull(source);
     var asked = StorageChangeCapabilityNames.Kinds(Kinds);
-    return asked == StorageChangeCapabilities.None ? StorageChangeCapabilityNames.Kinds(source.Capabilities) : asked;
+    if (asked == StorageChangeCapabilities.None) {
+      return StorageChangeCapabilityNames.Kinds(source.Capabilities);
+    }
+    return asked.HasFlag(StorageChangeCapabilities.ObjectWritten) ? asked | (source.Capabilities & StorageChangeCapabilityNames.CLASSIFIED_WRITES) : asked;
   }
 
   /// <summary>
@@ -132,7 +154,8 @@ public sealed class StorageChangeOptions {
   /// <summary>
   /// Why these options cannot run with <paramref name="sources"/>, or <see langword="null"/> when they can: a setting out
   /// of range; a watch that names no registered source, or names none when several are registered; a watch that asks
-  /// for a capability its source does not declare, naming the provider, what is missing and the fix.
+  /// for a capability its source cannot serve, naming the provider, what is missing and the fix; two watches that can match
+  /// one write and want it as different events.
   /// </summary>
   /// <param name="sources">The registered sources.</param>
   /// <param name="inactive">Why each provider that selected no source has none, quoted when a watch has no source.</param>
@@ -154,13 +177,35 @@ public sealed class StorageChangeOptions {
         return refusal;
       }
     }
+    return _writesRefusal(sources);
+  }
+
+  // Why two watches cannot run together, or null: a write is dispatched once, as one event, so two that can match the same
+  // write must want the same one. Every watch has its source by now.
+  private string? _writesRefusal(IReadOnlyCollection<IStorageChangeSource> sources) {
+    var writes = Watches
+      .Select(w => (w.Key, Watch: w.Value, Source: SourceFor(w.Value, sources)!))
+      .Select(static w => (w.Key, w.Watch, w.Source, Kinds: w.Watch.KindsFrom(w.Source) & w.Source.Capabilities & StorageChangeCapabilityNames.CLASSIFIED_WRITES))
+      .ToList();
+    foreach (var (first, i) in writes.Select(static (w, i) => (w, i))) {
+      var conflicting = writes.Skip(i + 1).FirstOrDefault(second => ReferenceEquals(second.Source, first.Source)
+        && (second.Kinds & first.Kinds) != 0 && second.Watch.Writes != first.Watch.Writes && first.Watch.Overlaps(second.Watch));
+      if (conflicting.Key is not null) {
+        return $"{_keyOf(first.Key)} and {_keyOf(conflicting.Key)} both match some of the same writes of the storage change source "
+          + $"'{first.Source.Name}', and one wants them as {nameof(StorageObjectWritten)} while the other wants {nameof(StorageObjectCreated)} or "
+          + $"{nameof(StorageObjectContentUpdated)}. A write is dispatched once, as one event: give both watches the same "
+          + $"{nameof(StorageChangeWatch.Writes)} setting, or containers and prefixes that do not overlap.";
+      }
+    }
     return null;
   }
+
+  private static string _keyOf(string watch) => $"{SECTION}:{nameof(Watches)}:{watch}";
 
   // Why one watch cannot run with the registered sources, or null.
   private static string? _refusal(
       string name, StorageChangeWatch watch, IReadOnlyCollection<IStorageChangeSource> sources, IReadOnlyCollection<string> inactive) {
-    var key = $"{SECTION}:{nameof(Watches)}:{name}";
+    var key = _keyOf(name);
     if (sources.Count == 0) {
       return $"{key} watches for storage changes, and no storage change source is registered. Reference a storage provider that "
         + "reports changes (Whizbang.Storage.AzureBlob, with Whizbang:Storage:AzureBlob:Changes:Source set), or register an "
@@ -174,7 +219,13 @@ public sealed class StorageChangeOptions {
         : $"{key}:{nameof(StorageChangeWatch.Source)} is '{watch.Source}', and no storage change source of that name is registered "
           + $"(registered: {registered}).";
     }
-    var missing = watch.Kinds & ~source.Capabilities;
+    var asked = StorageChangeCapabilityNames.Kinds(watch.Kinds);
+    if (watch.Writes == StorageWriteEvents.Written && asked != StorageChangeCapabilities.None && !asked.HasFlag(StorageChangeCapabilities.ObjectWritten)) {
+      return $"{key}:{nameof(StorageChangeWatch.Writes)} is {nameof(StorageWriteEvents.Written)}, and the watch's {nameof(StorageChangeWatch.Kinds)} do not "
+        + $"include {nameof(StorageChangeCapabilities.ObjectWritten)}, so it asks for no {nameof(StorageObjectWritten)}. Add "
+        + $"{nameof(StorageChangeCapabilities.ObjectWritten)} to its {nameof(StorageChangeWatch.Kinds)}, or remove {nameof(StorageChangeWatch.Writes)}.";
+    }
+    var missing = watch.Kinds & ~StorageChangeCapabilityNames.Served(source.Capabilities);
     return missing == StorageChangeCapabilities.None
       ? null
       : $"{key} asks for {StorageChangeCapabilityNames.Describe(missing)}, which the storage change source '{source.Name}' (provider "
@@ -243,6 +294,20 @@ public sealed class StorageChangeOptions {
         : throw new InvalidOperationException(
           $"{section.Path}:{nameof(StorageChangeWatch.Kinds)} is '{kinds}'; it is a comma-separated list of {StorageChangeCapabilityNames.AcceptedNames}.");
     }
+    if (section[nameof(StorageChangeWatch.Writes)] is { Length: > 0 } writes) {
+      watch.Writes = _writeEvents(section, writes);
+    }
+  }
+
+  // By name, in any case; a number is not a name.
+  private static StorageWriteEvents _writeEvents(IConfigurationSection section, string text) {
+    if (string.Equals(text, nameof(StorageWriteEvents.Written), StringComparison.OrdinalIgnoreCase)) {
+      return StorageWriteEvents.Written;
+    }
+    return string.Equals(text, nameof(StorageWriteEvents.Specific), StringComparison.OrdinalIgnoreCase)
+      ? StorageWriteEvents.Specific
+      : throw new InvalidOperationException(
+        $"{section.Path}:{nameof(StorageChangeWatch.Writes)} is '{text}'; it is {nameof(StorageWriteEvents.Specific)} or {nameof(StorageWriteEvents.Written)}.");
   }
 
   private const string COUNT = "count";

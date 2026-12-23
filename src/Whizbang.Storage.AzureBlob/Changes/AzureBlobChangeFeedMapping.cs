@@ -8,8 +8,8 @@ namespace Whizbang.Storage.AzureBlob;
 
 /// <summary>
 /// One change feed record as a provider-neutral change (#3241), or <see langword="null"/> for a record no watch can ask for:
-/// a snapshot, a control record, an asynchronous operation, a restore point, and a create or overwrite when the account's
-/// blob versioning is not declared (the feed cannot tell them apart without it).
+/// a snapshot, a control record, an asynchronous operation or a restore point. A create or an overwrite is reported as a
+/// write when the account's blob versioning is not declared, since the feed cannot tell them apart without it.
 /// </summary>
 /// <docs>fundamentals/storage/azure-blob-change-events#the-change-feed-source</docs>
 /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeFeedSourceTests.cs</tests>
@@ -41,7 +41,7 @@ internal static class AzureBlobChangeFeedMapping {
     if (record.EventType == BlobChangeFeedEventType.BlobCreated) {
       // Without versioning a create and an overwrite are recorded alike; with it, an overwrite names the version it replaced.
       if (!blobVersioning) {
-        return null;
+        return StorageChangeKind.ObjectWritten;
       }
       return string.IsNullOrEmpty(record.EventData.PreviousInfo?.OldBlobVersion) ? StorageChangeKind.ObjectCreated : StorageChangeKind.ObjectContentUpdated;
     }

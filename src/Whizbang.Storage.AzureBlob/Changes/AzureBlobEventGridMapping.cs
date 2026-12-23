@@ -10,13 +10,14 @@ namespace Whizbang.Storage.AzureBlob;
 /// <summary>
 /// The changes one Event Grid delivery carries (#3241), read with <see cref="JsonDocument"/> (no serializer, no reflection):
 /// a single event or an array of them, in the Event Grid schema or the CloudEvents 1.0 schema. Only the events the source
-/// reports become changes: <c>Microsoft.Storage.BlobDeleted</c>, and <c>Microsoft.Storage.BlobRenamed</c> when the account
-/// has the hierarchical namespace. Every other event (a <c>BlobCreated</c>, which cannot tell a new blob from an overwrite;
-/// a directory or tier event; an event of another account) is passed over.
+/// reports become changes: <c>Microsoft.Storage.BlobCreated</c>, a write, since it cannot tell a new blob from an overwrite;
+/// <c>Microsoft.Storage.BlobDeleted</c>; and <c>Microsoft.Storage.BlobRenamed</c> when the account has the hierarchical
+/// namespace. Every other event (a directory or tier event, an event of another account) is passed over.
 /// </summary>
 /// <docs>fundamentals/storage/azure-blob-change-events#the-event-grid-source</docs>
 /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobEventGridSourceTests.cs</tests>
 internal static class AzureBlobEventGridMapping {
+  internal const string BLOB_CREATED = "Microsoft.Storage.BlobCreated";
   internal const string BLOB_DELETED = "Microsoft.Storage.BlobDeleted";
   internal const string BLOB_RENAMED = "Microsoft.Storage.BlobRenamed";
   private const string STORAGE_ACCOUNTS = "/storageAccounts/";
@@ -70,6 +71,7 @@ internal static class AzureBlobEventGridMapping {
     }
     var data = item.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : default;
     var change = type switch {
+      BLOB_CREATED => _written(item, data, account),
       BLOB_DELETED => _deleted(item, data, account),
       BLOB_RENAMED when renames => _renamed(data, account),
       _ => null,
@@ -79,6 +81,19 @@ internal static class AzureBlobEventGridMapping {
     }
     return true;
   }
+
+  private static StorageChange? _written(JsonElement item, JsonElement data, string account) =>
+    AzureBlobChangeSubjects.Parse(_string(item, "subject"), account) is { } location
+      ? new StorageChange {
+        Kind = StorageChangeKind.ObjectWritten,
+        Location = location,
+        OccurredAt = default,
+        ProviderEventId = string.Empty,
+        ETag = _string(data, "eTag"),
+        Size = _number(data, "contentLength"),
+        ContentType = _string(data, "contentType"),
+      }
+      : null;
 
   private static StorageChange? _deleted(JsonElement item, JsonElement data, string account) =>
     AzureBlobChangeSubjects.Parse(_string(item, "subject"), account) is { } location
@@ -113,6 +128,12 @@ internal static class AzureBlobEventGridMapping {
     var slash = name.IndexOf('/', StringComparison.Ordinal);
     return slash < 0 ? name : name[..slash];
   }
+
+  private static long? _number(JsonElement element, string name) =>
+    element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
+      && value.TryGetInt64(out var number)
+      ? number
+      : null;
 
   private static string? _string(JsonElement element, string name) =>
     element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String

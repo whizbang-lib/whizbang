@@ -112,6 +112,18 @@ public sealed record StorageChange {
         Size = Size,
         ContentType = ContentType,
       },
+      StorageChangeKind.ObjectWritten => new StorageObjectWritten {
+        StreamId = stream,
+        Location = Location,
+        Source = source,
+        OccurredAt = OccurredAt,
+        ProviderEventId = ProviderEventId,
+        Position = Position,
+        ETag = ETag,
+        VersionId = VersionId,
+        Size = Size,
+        ContentType = ContentType,
+      },
       StorageChangeKind.ObjectPropertiesChanged => new StorageObjectPropertiesChanged {
         StreamId = stream,
         Location = Location,

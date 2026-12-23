@@ -20,7 +20,7 @@ public enum AzureBlobChangeSource {
 
   /// <summary>
   /// Event Grid, delivered to a Service Bus queue: pushed with low latency, unordered, not replayable, and unable to tell a
-  /// new blob from an overwrite.
+  /// new blob from an overwrite, so it reports both as a write.
   /// </summary>
   EventGrid = 2,
 }
@@ -56,7 +56,7 @@ public sealed class AzureBlobChangeOptions {
   /// <summary>
   /// Whether blob versioning is enabled on the account (<c>BlobVersioning</c>, default false). The change feed tells a new
   /// blob from an overwrite only by the version an overwrite replaced, so the change feed source reports
-  /// <c>ObjectCreated</c> and <c>ObjectContentUpdated</c> only when this is true.
+  /// <c>ObjectCreated</c> and <c>ObjectContentUpdated</c> when this is true, and <c>ObjectWritten</c> for both when it is not.
   /// </summary>
   public bool BlobVersioning { get; set; }
 

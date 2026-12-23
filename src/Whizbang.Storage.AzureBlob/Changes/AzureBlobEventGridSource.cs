@@ -12,8 +12,8 @@ namespace Whizbang.Storage.AzureBlob;
 /// Storage changes pushed by Event Grid (#3241), delivered to a Service Bus queue and read from it with the Azure Service
 /// Bus transport's client: low latency, but unordered and not replayable (a delivery is completed once its changes are
 /// dispatched, and Service Bus redelivers one that is not). Event Grid's <c>BlobCreated</c> cannot tell a new blob from an
-/// overwrite and Event Grid publishes no metadata, property or tag changes, so this source reports deletes, and renames on
-/// an account with the hierarchical namespace (<see cref="AzureBlobChangeOptions.HierarchicalNamespace"/>). A delivery that
+/// overwrite and Event Grid publishes no metadata, property or tag changes, so this source reports writes, deletes, and
+/// renames on an account with the hierarchical namespace (<see cref="AzureBlobChangeOptions.HierarchicalNamespace"/>). A delivery that
 /// is not a storage event is dead-lettered with the reason.
 /// </summary>
 /// <docs>fundamentals/storage/azure-blob-change-events#the-event-grid-source</docs>
@@ -40,7 +40,7 @@ public sealed partial class AzureBlobEventGridSource : IStorageChangeSource {
     _logger = logger ?? NullLogger<AzureBlobEventGridSource>.Instance;
     Account = account;
     Name = $"{AzureBlobArchiveObjectStore.PROVIDER_NAME}:{account}:event-grid:{receiver.EntityPath}";
-    Capabilities = StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.Push
+    Capabilities = StorageChangeCapabilities.ObjectWritten | StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.Push
       | (options.HierarchicalNamespace ? StorageChangeCapabilities.ObjectRenamed : StorageChangeCapabilities.None);
   }
 
@@ -62,7 +62,8 @@ public sealed partial class AzureBlobEventGridSource : IStorageChangeSource {
     var fixes = new List<string>();
     if ((missing & (StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated)) != 0) {
       fixes.Add("Event Grid's BlobCreated cannot tell a new blob from an overwrite; set " + useTheChangeFeed
-        + ", with blob versioning enabled on the account and " + AzureBlobStorageOptions.CHANGES_SECTION + ":BlobVersioning set to true.");
+        + ", with blob versioning enabled on the account and " + AzureBlobStorageOptions.CHANGES_SECTION + ":BlobVersioning set to true. "
+        + "Or watch ObjectWritten, which reports every write without telling them apart.");
     }
     if ((missing & StorageChangeCapabilities.ObjectPropertiesChanged) != 0) {
       fixes.Add("Event Grid publishes no metadata, property or tag changes; set " + useTheChangeFeed + ".");
