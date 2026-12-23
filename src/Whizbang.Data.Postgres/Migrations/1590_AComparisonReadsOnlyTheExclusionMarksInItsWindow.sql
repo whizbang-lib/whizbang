@@ -70,13 +70,13 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_exclusion_adjustment(
          COALESCE(bit_xor(g.l2) FILTER (WHERE g.held), 0), COALESCE(bit_xor(g.l3) FILTER (WHERE g.held), 0),
          (count(*) FILTER (WHERE g.held))::int, (count(*) FILTER (WHERE NOT g.held))::int
   FROM (
-    SELECT m.tenant_scope, m.event_type,
-           CASE WHEN p_by_stream THEN m.stream_id ELSE __EMPTY_UUID__::uuid END AS stream_id,
-           m.origin_state = 1 AS held,
-           __SCHEMA__._wh_digest_lane(COALESCE(p.origin_event_id, m.event_id), 0) AS l0,
-           __SCHEMA__._wh_digest_lane(COALESCE(p.origin_event_id, m.event_id), 1) AS l1,
-           __SCHEMA__._wh_digest_lane(COALESCE(p.origin_event_id, m.event_id), 2) AS l2,
-           __SCHEMA__._wh_digest_lane(COALESCE(p.origin_event_id, m.event_id), 3) AS l3
+    SELECT x.tenant_scope, x.event_type,
+           CASE WHEN p_by_stream THEN x.stream_id ELSE __EMPTY_UUID__::uuid END AS stream_id,
+           x.origin_state = 1 AS held,
+           __SCHEMA__._wh_digest_lane(COALESCE(p.origin_event_id, x.event_id), 0) AS l0,
+           __SCHEMA__._wh_digest_lane(COALESCE(p.origin_event_id, x.event_id), 1) AS l1,
+           __SCHEMA__._wh_digest_lane(COALESCE(p.origin_event_id, x.event_id), 2) AS l2,
+           __SCHEMA__._wh_digest_lane(COALESCE(p.origin_event_id, x.event_id), 3) AS l3
     FROM (
       -- No window: every held mark of the origin.
       SELECT x.event_id, x.origin_service_id, x.tenant_scope, x.event_type, x.stream_id, x.origin_state, x.origin_commit_sequence
@@ -110,11 +110,11 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_exclusion_adjustment(
       WHERE x.origin_service_id = p_origin AND x.origin_state = 0
         AND (p_event_types IS NULL OR x.event_type = ANY(p_event_types))
         AND (p_stream_ids IS NULL OR x.stream_id = ANY(p_stream_ids))
-    ) m
+    ) x
     -- 1241 (#3035): the origin's id of a placed child, recorded at the position the mark holds; a probe by primary key.
     LEFT JOIN __SCHEMA__.wh_placed_child_origin_ids p
-      ON p.event_id = m.event_id AND p.origin_service_id = m.origin_service_id
-     AND p.origin_commit_sequence = m.origin_commit_sequence
+      ON p.event_id = x.event_id AND p.origin_service_id = x.origin_service_id
+     AND p.origin_commit_sequence = x.origin_commit_sequence
   ) g
   GROUP BY g.tenant_scope, g.event_type, g.stream_id
   ORDER BY g.tenant_scope, g.event_type, g.stream_id;

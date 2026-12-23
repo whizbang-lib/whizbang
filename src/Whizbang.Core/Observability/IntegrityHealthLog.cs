@@ -116,11 +116,12 @@ public sealed partial class IntegrityHealthLog {
     }
     var why = _why(pair);
     var facts = _facts(pair.Facts);
+    var marks = _marks(pair.ExclusionMarks);
     var coverageGaps = report.CoverageGapStreams;
     LogPairUnhealthy(_logger, _options.Level, pair.OriginServiceName, pair.OriginServiceId, pair.SealedThrough,
       pair.LatestCommitSequence, pair.UnverifiedSequences, pair.VerifiedPercent, why, pair.UnhealableBuckets,
       pair.ExhaustedBuckets, pair.UnplacedHeldEvents, pair.AwaitingOperator, pair.StreamsHeld, pair.StreamsHeldCapped,
-      coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
+      coverageGaps, facts, marks, IntegrityHealthReport.DOCS_LINK);
   }
 
   private void _logService(IntegrityHealthReport report) {
@@ -178,6 +179,13 @@ public sealed partial class IntegrityHealthLog {
       : why;
   }
 
+  // #3289: the pair's exclusion marks by state, or that they were not read yet (never 0 for a count not read).
+  private static string _marks(IntegrityExclusionMarks? marks) =>
+    marks is null
+      ? "exclusion marks not read yet"
+      : string.Create(CultureInfo.InvariantCulture,
+        $"{marks.Total} exclusion marks ({marks.Held} held at the origin, {marks.Pending} pending its answer, {marks.Unknown} unknown to it)");
+
   // The facts as name=value, in the order recorded; "none" when there are none.
   private static string _facts(IReadOnlyList<IntegrityHealthFact> facts) =>
     facts.Count == 0
@@ -193,11 +201,11 @@ public sealed partial class IntegrityHealthLog {
               "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator; a " +
               "blank count was not read yet, never 0); " +
               "the seal holds {StreamsHeld} streams from archiving (capped: {StreamsHeldCapped}); this service has " +
-              "{CoverageGapStreams} coverage-gap streams; facts: {Facts}. What to do: {DocsLink} (#3164)")]
+              "{CoverageGapStreams} coverage-gap streams; facts: {Facts}; {ExclusionMarks}. What to do: {DocsLink} (#3164)")]
   static partial void LogPairUnhealthy(ILogger logger, LogLevel level, string originServiceName, Guid originServiceId,
     long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string reason,
     long unhealableBuckets, long exhaustedBuckets, long? unplacedHeldEvents, long? awaitingOperator, long? streamsHeld,
-    bool streamsHeldCapped, long coverageGapStreams, string facts, string docsLink);
+    bool streamsHeldCapped, long coverageGapStreams, string facts, string exclusionMarks, string docsLink);
 
   [LoggerMessage(EventId = 31641,
     Message = "Integrity health: this service is not healthy: {CoverageGapStreams} coverage-gap streams (settled history a " +

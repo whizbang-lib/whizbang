@@ -134,7 +134,24 @@ public sealed partial class RetiredEventTypePurgeStep : IMaintenanceStep {
     if (events > 0 || waiting > 0) {
       LogProgress(_logger, events, streams, waiting, types);
     }
-    return new RetiredEventTypePurgeResult(batches, events, streams, waiting, unknown, stillDeclared, status);
+    // #3289: a mark lives as long as the difference it records. Neither side counts a retired type, so once its event is
+    // purged here the mark has nothing left to remove from the origin's answer.
+    var forgotten = await _forgetMarksAsync(database, prefix, names, services, cancellationToken).ConfigureAwait(false);
+    if (forgotten > 0) {
+      LogMarksForgotten(_logger, forgotten, types);
+    }
+    return new RetiredEventTypePurgeResult(batches, events, streams, waiting, unknown, stillDeclared, status) { MarksForgotten = forgotten };
+  }
+
+  // #3289: the integrity exclusion marks of purged events of the retired types, removed, logged and recounted per origin.
+  private static async Task<int> _forgetMarksAsync(
+      PostgresArchiveConnection database, string prefix, string[] names, IServiceProvider services, CancellationToken cancellationToken) {
+    var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_integrity_exclusion_forget_retired($1, $2)", connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = names });
+    command.Parameters.AddWithValue(now);
+    return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   // The names nothing is stored under, reported once per process and schema.
@@ -184,6 +201,10 @@ public sealed partial class RetiredEventTypePurgeStep : IMaintenanceStep {
     Message = "Retired event type '{Name}' ({Section}) has no stored events here: the name is misspelled, or the type's "
             + "history is already purged. Names are matched without their assembly")]
   private static partial void LogUnknownName(ILogger logger, string name, string section);
+
+  [LoggerMessage(EventId = 4, Level = LogLevel.Information,
+    Message = "Removed {Count} integrity exclusion mark(s) of the retired type(s) {Types}: their events are purged, and neither side counts the type any more (#3289)")]
+  static partial void LogMarksForgotten(ILogger logger, int count, string types);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
     Message = "Retired event type '{Name}' ({Section}) is skipped: this service still declares it as an event type, so its "

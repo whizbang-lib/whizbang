@@ -149,7 +149,8 @@ public sealed record IntegrityUnexclusionRequest {
 /// <param name="OriginServiceId">The origin; null for events with none (this service's own, or not stored).</param>
 /// <param name="Outcome">
 /// <c>marked</c> or <c>unmarked</c>; or why not: <c>own_event</c> (this service wrote it), <c>written_here</c> (its first
-/// hop names this service), <c>not_stored</c> (#2616), <c>superseding</c>, <c>already_excluded</c>, <c>not_excluded</c>.
+/// hop names this service), <c>not_stored</c> (#2616), <c>superseding</c>, <c>ephemeral</c> (#3289: neither side counts it),
+/// <c>already_excluded</c>, <c>not_excluded</c>.
 /// </param>
 /// <param name="Count">How many.</param>
 /// <docs>resilience/integrity-exclusions#the-api</docs>

@@ -781,6 +781,12 @@ public sealed class StreamIntegrityMetrics {
       "whizbang.stream_integrity.exclusions_pending",
       () => _exclusionMeasurements(pending: true),
       description: "Integrity exclusions whose place at the origin is not known yet, per origin; their buckets are undecided");
+    // #3289: every mark is in one state, so the three series of an origin sum to its marks; growth points upstream.
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.exclusion_marks",
+      _observeExclusionMarks,
+      description: "Integrity exclusion marks per origin and state: held (removed from the origin's answers), pending (the " +
+                   "origin not asked yet) and unknown (the origin does not hold the event)");
     OriginPositionsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_requested",
       description: "Received events named in position requests sent to their origins; tagged by origin");
@@ -1217,11 +1223,32 @@ public sealed class StreamIntegrityMetrics {
   /// <param name="marks">The counts per origin; null resets to not read.</param>
   /// <docs>resilience/integrity-exclusions#metrics</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityExclusionMarksReadingTests.cs:TheMarks_AreAGauge_PerOriginAndState_EveryStateOfEveryOriginReadAsync</tests>
-#pragma warning disable RCS1163, IDE0060, S1172, CA1822, S2325, S1186 // RED stub (#3289)
-  public void UpdateExclusionMarks(IReadOnlyList<(Guid OriginServiceId, long Held, long Pending, long Unknown)>? marks) {
-    // RED stub (#3289): the gauge and the report reading land in the GREEN commit.
+  public void UpdateExclusionMarks(IReadOnlyList<(Guid OriginServiceId, long Held, long Pending, long Unknown)>? marks) =>
+    _exclusionMarks = marks;
+
+  // #3289: null until the exclusion step has read the marks, so a report never states a count it did not read as 0.
+  private volatile IReadOnlyList<(Guid OriginServiceId, long Held, long Pending, long Unknown)>? _exclusionMarks;
+
+  private IEnumerable<Measurement<long>> _observeExclusionMarks() =>
+    (_exclusionMarks ?? []).SelectMany(m => new[] {
+      new Measurement<long>(m.Held, _originTag(m.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, "held")),
+      new Measurement<long>(m.Pending, _originTag(m.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, "pending")),
+      new Measurement<long>(m.Unknown, _originTag(m.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, "unknown")),
+    });
+
+  // An origin's marks in the report: what the step read for it, zero when it read none for it; null before any read.
+  private static IntegrityExclusionMarks? _marksOf(
+      IReadOnlyList<(Guid OriginServiceId, long Held, long Pending, long Unknown)>? marks, Guid origin) {
+    if (marks is null) {
+      return null;
+    }
+    foreach (var m in marks) {
+      if (m.OriginServiceId == origin) {
+        return new IntegrityExclusionMarks(m.Held, m.Pending, m.Unknown);
+      }
+    }
+    return new IntegrityExclusionMarks(0, 0, 0);
   }
-#pragma warning restore RCS1163, IDE0060, S1172, CA1822, S2325, S1186
 
   private Measurement<long>[] _exclusionMeasurements(bool pending) {
     var exclusions = _exclusions;
@@ -1634,6 +1661,7 @@ public sealed class StreamIntegrityMetrics {
     var awaiting = _awaitingRead ? _awaitingOperator : null;
     var held = maintenance?.CurrentCutsAwaitingSeal;
     var rates = _rates;
+    var marks = _exclusionMarks;
     var pairs = new List<IntegrityPairReport>(health.Pairs.Count);
     foreach (var pair in health.Pairs) {
       var origin = pair.OriginServiceId;
@@ -1653,6 +1681,7 @@ public sealed class StreamIntegrityMetrics {
         StreamsHeld = streams?.Rows,
         StreamsHeldCapped = streams?.Capped ?? false,
         Facts = pair.Facts,
+        ExclusionMarks = _marksOf(marks, origin),
         PinnedSince = pair.PinnedSince,
         PinAgeSeconds = pair.PinAgeSeconds,
       });
