@@ -38,8 +38,14 @@ public sealed record ScheduleDefinition {
   /// <summary>The stream that owns the schedule (partition routing + arm-on-mutation NOTIFY target).</summary>
   public Guid StreamId { get; init; }
 
-  /// <summary>Partition number (defaults to 0).</summary>
-  public int PartitionNumber { get; init; }
+  /// <summary>
+  /// The partition whose owner fires the schedule. <c>null</c>, the default, derives it from <see cref="StreamId"/>, the
+  /// number the stream's own work has, so schedules spread over the instances as streams do and a schedule fires on the
+  /// instance that handles its occurrences. Set it only to pin schedules together; a value set here is used as it is.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#a-schedules-partition</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchedulePartitionTests.cs</tests>
+  public int? PartitionNumber { get; init; }
 
   /// <summary>How the schedule recurs.</summary>
   public RecurrenceKind Kind { get; init; }
