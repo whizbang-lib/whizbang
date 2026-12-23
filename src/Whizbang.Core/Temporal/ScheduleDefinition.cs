@@ -93,6 +93,15 @@ public sealed record ScheduleDefinition {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs</tests>
   public bool SkipWhilePending { get; init; }
 
+  /// <summary>
+  /// How long the schedule's runs are kept in the run history (<c>wh_schedule_runs</c>). <c>null</c>, the default, keeps
+  /// them as long as the service does (<c>Whizbang:Workers:Maintenance:Retention:ScheduleRunDays</c>, 30 days). The newest run is
+  /// kept whatever its age. Must be positive.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-long-runs-are-kept</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs</tests>
+  public TimeSpan? RunRetention { get; init; }
+
   /// <summary>JSON payload carried by each occurrence (null =&gt; none).</summary>
   public string? EventDataJson { get; init; }
 

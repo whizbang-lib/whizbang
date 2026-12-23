@@ -53,6 +53,14 @@ public sealed record ScheduleUpdate {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:AnUpdate_TurnsItOnOrOff_AndLeavesItAloneWhenNotNamedAsync</tests>
   public bool? SkipWhilePending { get; init; }
 
+  /// <summary>
+  /// How long the schedule's runs are kept (<see cref="ScheduleDefinition.RunRetention"/>); <c>null</c> leaves the
+  /// schedule's setting as it is. Must be positive.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-long-runs-are-kept</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs:AnUpdate_SetsTheRetention_AndLeavesItAloneWhenNotNamedAsync</tests>
+  public TimeSpan? RunRetention { get; init; }
+
   /// <summary>JSON payload carried by each occurrence (null =&gt; none).</summary>
   public string? EventDataJson { get; init; }
 
