@@ -12,17 +12,25 @@ internal sealed class StartedOnce<T>(Func<T> build, Func<T, CancellationToken, T
   private readonly SemaphoreSlim _gate = new(1, 1);
   private T? _started;
 
-  /// <summary>The started resource.</summary>
+  /// <summary>The started resource. A start that fails is the caller's to see; the next caller starts another.</summary>
   public async Task<T> GetAsync(CancellationToken cancellationToken) {
     await _gate.WaitAsync(cancellationToken);
     try {
-      if (_started is null) {
-        _started = build();
-        await start(_started, cancellationToken);
-      }
-      return _started;
+      return _started ??= await _startAsync(cancellationToken);
     } finally {
       _gate.Release();
+    }
+  }
+
+  // Handed back only once it has started: kept before that, one failed start would be every later caller's failure.
+  private async Task<T> _startAsync(CancellationToken cancellationToken) {
+    var resource = build();
+    try {
+      await start(resource, cancellationToken);
+      return resource;
+    } catch {
+      await resource.DisposeAsync();
+      throw;
     }
   }
 
