@@ -69,7 +69,7 @@ is not a workaround to reach for.
 - dotnet/efcore#40023: a `List<T>` reached through its backing field gets a by-value field accessor that throws
   `BadImageFormatException` at run time. Masked (#3176): the generated configuration sets `PropertyAccessMode.Property`
   on every collection in the document that has a non-init setter (`PerspectivePropertyAccess.UseProperties`, paths
-  from `CollectionMemberDiscovery`), and WHIZ206 asks for a setter (a private one is enough) on a get-only or init-only
+  from `CollectionMemberDiscovery`), and WHIZ206 asks for a public setter on a get-only or init-only
   collection in a native AOT build. Models keep `List<T>`; no array rule.
 - Not masked, recorded for the native work (measured 2026-12-22, EF Core 10.0.16): dotnet/efcore#40026, a JSON complex
   collection makes a native read throw "Model building is not supported when publishing with NativeAOT". The mapped
