@@ -141,4 +141,9 @@ public sealed partial class OrphanInboxJanitor : BackgroundService {
 
     return [.. names];
   }
+#pragma warning disable RCS1163, IDE0060, S1172, CA1822, S2325
+  /// <summary>#3290: not yet implemented.</summary>
+  public Task<int> PurgeOnceAsync(CancellationToken stoppingToken) => throw new NotImplementedException();
+#pragma warning restore RCS1163, IDE0060, S1172, CA1822, S2325
+
 }

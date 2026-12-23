@@ -432,6 +432,8 @@ public static class PostgresDriverExtensions {
         // TURNKEY: #2870: the archive replicas' repair step and the backfill command's receptor; nothing without replicas.
         // <docs>fundamentals/events/archive-store#repairing-replicas</docs>
         selector.Services.AddWhizbangArchiveReplicas();
+        // #3290: on-demand runs: the request store and the receptor of the run-now commands.
+        Whizbang.Data.Postgres.RunRequests.RunRequestRegistration.AddWhizbangPostgresRunRequests(selector.Services);
         // TURNKEY: the maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever
         // archive store is registered, under the maintainer duty.
         // <docs>fundamentals/events/archive-store#restore-requests</docs>

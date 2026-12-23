@@ -933,4 +933,9 @@ public partial class DeadLetterRecoveryWorker(
   [LoggerMessage(EventId = 11, Level = LogLevel.Warning,
     Message = "DeadLetterRecoveryWorker failed to schedule next attempt for {DeadLetterId}")]
   static partial void LogScheduleFailed(ILogger logger, Guid deadLetterId, Exception ex);
+#pragma warning disable RCS1163, IDE0060, S1172, CA1822, S2325
+  /// <summary>#3290: not yet implemented.</summary>
+  public Task ScanOnceAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+#pragma warning restore RCS1163, IDE0060, S1172, CA1822, S2325
+
 }

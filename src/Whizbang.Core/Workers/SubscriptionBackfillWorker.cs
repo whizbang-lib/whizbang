@@ -276,4 +276,9 @@ public sealed partial class SubscriptionBackfillWorker(
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Paced backfill tick failed; the backfills' progress is durable and the next tick retries")]
   private static partial void LogTickFailed(ILogger logger, Exception exception);
+#pragma warning disable RCS1163, IDE0060, S1172, CA1822, S2325
+  /// <summary>#3290: not yet implemented.</summary>
+  public Task<bool> RunOnceAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+#pragma warning restore RCS1163, IDE0060, S1172, CA1822, S2325
+
 }

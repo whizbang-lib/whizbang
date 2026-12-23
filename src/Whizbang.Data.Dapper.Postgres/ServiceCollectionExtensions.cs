@@ -678,6 +678,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<global::Whizbang.Core.Archival.IArchiveStore>(PostgresArchiveStores.Create);
     // #2870: the replicas' repair step and the backfill command's receptor; nothing without replicas.
     services.AddWhizbangArchiveReplicas();
+    // #3290: on-demand runs: the request store and the receptor of the run-now commands.
+    Whizbang.Data.Postgres.RunRequests.RunRequestRegistration.AddWhizbangPostgresRunRequests(services);
     // The maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever archive store
     // is registered.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchiveRestoreRequestStep>(

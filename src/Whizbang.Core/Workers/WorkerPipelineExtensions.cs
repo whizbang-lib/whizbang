@@ -535,6 +535,10 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<InboxDrainWorker>();
     services.TryAddSingleton<DeadLetterRecoveryWorker>();
     services.TryAddSingleton<TransportDeadLetterDrainWorker>();
+    // TURNKEY (#3290): on-demand runs of the maintenance cycle, the integrity checks and the other timed workers, claimed
+    // on the duty holder's maintenance tick; inert until a storage driver registers the run request store.
+    // <docs>operations/infrastructure/run-on-demand</docs>
+    Whizbang.Core.RunRequests.RunRequestServiceCollectionExtensions.AddWhizbangRunRequests(services);
     // Type-definition fingerprint reconciler (F-4): detect-by-default, act-by-opt-in. Inert without a
     // catalog (GetService returns null) or without the fingerprint tables (coordinator defaults no-op).
     services.AddOptions<Whizbang.Core.Configuration.EphemeralOptions>().ValidateOnStart();

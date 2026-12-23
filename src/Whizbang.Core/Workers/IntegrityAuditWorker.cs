@@ -728,4 +728,10 @@ public sealed partial class IntegrityAuditWorker(
     Message = "SEAL RE-CHECK: {EpochsDrifted} of {EpochsChecked} sealed epoch(s) DRIFTED and were left as sealed " +
               "(SealRecheck:OnDrift is ReportOnly); an unaccounted write path touched sealed history, and answers served from those seals disagree with the store")]
   static partial void LogEpochDriftReported(ILogger logger, int epochsDrifted, int epochsChecked);
+#pragma warning disable RCS1163, IDE0060, S1172, CA1822, S2325
+  /// <summary>#3290: not yet implemented.</summary>
+  public Task RunOnRequestAsync(bool fullHistoryCompare, Guid? originServiceId, CancellationToken cancellationToken) =>
+    RunAuditOnceAsync(cancellationToken);
+#pragma warning restore RCS1163, IDE0060, S1172, CA1822, S2325
+
 }

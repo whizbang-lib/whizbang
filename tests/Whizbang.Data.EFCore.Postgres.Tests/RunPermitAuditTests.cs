@@ -111,6 +111,9 @@ public sealed class RunPermitAuditTests {
     "OffloadedBodyKeyRewrapReceptorRegistrar",
     // Registers the archive replica backfill receptor (#2870) and returns, for the same reason.
     "ArchiveReplicaBackfillReceptorRegistrar",
+    // Registers the run-now commands' receptor (#3290) and returns: it records a request, and the duty holder's
+    // maintenance worker, which obeys the permit, runs it.
+    "RunRequestReceptorRegistrar",
     // Operator-driven or fleet-wide recovery: it returns dead letters to the queues for every instance; this instance
     // takes them back only through the claim worker and the consumer, which obey the permit.
     // The operating mode's locks (#2714): opens and releases holdings as the operating state changes and hands parked

@@ -10,6 +10,7 @@ using Whizbang.Core.DependencyInjection;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.RunRequests;
 
 namespace Whizbang.Core.Workers;
 
@@ -75,6 +76,9 @@ public sealed partial class MaintenanceWorker(
       return;
     }
 
+    // #3290: a recorded run request rings a doorbell on the signal bus; it wakes this loop for a request tick.
+    using var runRequestSubscription = _subscribeToRunRequests();
+
     // #2911: the first pass waits a drawn share of the interval, so a fleet restarted together does not run every
     // database's first cycle at the same instant.
     var firstWait = TimeSpan.FromMinutes(_options.IntervalMinutes * _options.FirstPassJitter * Random.NextDouble());
@@ -97,7 +101,8 @@ public sealed partial class MaintenanceWorker(
       }
 
       try {
-        await DelayAsync(TimeSpan.FromMinutes(_options.IntervalMinutes), stoppingToken);
+        // #3290: a recorded run request wakes the wait for a request tick; the interval's own tick still comes on time.
+        await _waitForNextTickAsync(TimeSpan.FromMinutes(_options.IntervalMinutes), stoppingToken).ConfigureAwait(false);
       } catch (OperationCanceledException) {
         break;
       }
@@ -440,7 +445,7 @@ public sealed partial class MaintenanceWorker(
     await _isolatedAsync("maintenance_tick_steps", () => _runTickStepsAsync(sp, ct)).ConfigureAwait(false);
 
     if (_housekeeping is null) {
-      await _runMaintenanceCycleAsync(coordinator, sp, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
+      await _runPassWithWaitingRequestsAsync(coordinator, sp, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
       return;
     }
 
@@ -481,7 +486,7 @@ public sealed partial class MaintenanceWorker(
     }
 
     try {
-      await _runMaintenanceCycleAsync(coordinator, sp, _admissionOf(decision.Reason), ct).ConfigureAwait(false);
+      await _runPassWithWaitingRequestsAsync(coordinator, sp, _admissionOf(decision.Reason), ct).ConfigureAwait(false);
     } finally {
       // In a finally: a sweep that throws and never releases its slot would disable maintenance
       // for the lifetime of the process.
@@ -489,6 +494,14 @@ public sealed partial class MaintenanceWorker(
       // A pass that ended re-arms the stored ceiling for every instance (#2288), as End re-arms the in-memory one.
       await HousekeepingDeferralStore.ClearAsync(coordinator, decision, _logger).ConfigureAwait(false);
     }
+  }
+
+  // #2752: what started a pass; #3290: one a run request asked for is on demand.
+  private static MaintenanceRunTrigger _triggerOf(long pass, bool onDemand) {
+    if (onDemand) {
+      return MaintenanceRunTrigger.OnDemand;
+    }
+    return pass == 1 ? MaintenanceRunTrigger.FirstAfterStart : MaintenanceRunTrigger.Interval;
   }
 
   // #2752: how the gate let the pass through, for its steps. Only a granted verdict reaches here.
@@ -504,11 +517,12 @@ public sealed partial class MaintenanceWorker(
   /// <docs>fundamentals/workers/maintenance-steps#observing-a-pass</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_LogsItsTriggerAndAdmissionAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_IsCounted_TaggedByTriggerAndAdmissionAsync</tests>
-  private MaintenanceRunContext _beginPass(IServiceProvider sp, MaintenanceRunAdmission admission, CancellationToken ct) {
-    var pass = Interlocked.Increment(ref _passes);
+  private MaintenanceRunContext _beginPass(IServiceProvider sp, MaintenanceRunAdmission admission, bool onDemand, CancellationToken ct) {
+    // #3290: a pass a run request asked for is not one of the interval's passes, so it leaves their count alone.
+    var pass = onDemand ? Interlocked.Read(ref _passes) : Interlocked.Increment(ref _passes);
     var context = new MaintenanceRunContext {
       Services = sp,
-      Trigger = pass == 1 ? MaintenanceRunTrigger.FirstAfterStart : MaintenanceRunTrigger.Interval,
+      Trigger = _triggerOf(pass, onDemand),
       Admission = admission,
       StartedAt = (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(),
       Pass = pass,
@@ -610,8 +624,9 @@ public sealed partial class MaintenanceWorker(
   /// <docs>operations/infrastructure/maintenance#a-failed-task-does-not-stop-the-cycle</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs</tests>
   private async Task _runMaintenanceCycleAsync(
-      IWorkCoordinator coordinator, IServiceProvider sp, MaintenanceRunAdmission admission, CancellationToken ct) {
-    var pass = _beginPass(sp, admission, ct);
+      IWorkCoordinator coordinator, IServiceProvider sp, MaintenanceRunAdmission admission, CancellationToken ct,
+      MaintenancePassRecorder? recorder = null) {
+    var pass = _beginPass(sp, admission, onDemand: recorder?.OnDemand == true, ct);
     // The ledger gauges are published at the start of every tick (_refreshLedgerGaugesAsync, #2024), not here.
     var integrity = sp.GetService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>()?.Value;
     // #2174: empty until the destruction read succeeds, so a failed read reaps nothing rather than everything.
@@ -666,11 +681,16 @@ public sealed partial class MaintenanceWorker(
       ("exhausted_inbox_conclusion",
         () => _options.ConcludeExhaustedInboxRows ? _concludeExhaustedInboxRowsAsync(coordinator, sp, ct) : Task.CompletedTask),
       // Steps other packages add. Last, so everything they read has been through this cycle's own housekeeping first.
-      ("maintenance_steps", () => _runMaintenanceStepsAsync(pass)),
+      ("maintenance_steps", () => _runMaintenanceStepsAsync(pass, recorder)),
     ];
 
     foreach (var (name, run) in tasks) {
-      await _isolatedAsync(name, run).ConfigureAwait(false);
+      // #3290: a request names tasks and steps; the steps' task runs whenever any step may, and filters them itself.
+      if (name == MAINTENANCE_STEPS_TASK) {
+        await _isolatedAsync(name, run).ConfigureAwait(false);
+      } else if (recorder?.Runs(name) != false) {
+        await _isolatedAsync(name, run, recorder).ConfigureAwait(false);
+      }
     }
   }
 
@@ -681,16 +701,19 @@ public sealed partial class MaintenanceWorker(
   /// <docs>operations/infrastructure/maintenance#a-failed-task-does-not-stop-the-cycle</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AFailedTask_IsLoggedByName_AndEveryLaterTaskStillRunsAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:Cancellation_StillStopsTheCycleAsync</tests>
-  private async Task _isolatedAsync(string taskName, Func<Task> run) {
+  private async Task _isolatedAsync(string taskName, Func<Task> run, MaintenancePassRecorder? recorder = null) {
+    var started = recorder?.Start();
     try {
       await run().ConfigureAwait(false);
       _ran(taskName);
+      recorder?.Record(taskName, started!.Value, RunTaskOutcome.Ran);
     } catch (OperationCanceledException) {
       // Shutdown, as every step of the cycle treats it: it ends the cycle instead of being logged and passed over.
       throw;
     } catch (Exception ex) {
       LogMaintenanceTaskFailed(_logger, taskName, ex);
       _failed(taskName);
+      recorder?.Record(taskName, started!.Value, RunTaskOutcome.Failed, ex.Message);
     }
   }
 
@@ -928,19 +951,25 @@ public sealed partial class MaintenanceWorker(
   /// rather than the pass.
   /// </remarks>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:TheContext_CarriesTheCyclesFacts_ScopeClockTokenIntervalAndStepCountAsync</tests>
-  private async Task _runMaintenanceStepsAsync(MaintenanceRunContext pass) {
-    var steps = pass.Services.GetServices<IMaintenanceStep>().ToList();
+  private async Task _runMaintenanceStepsAsync(MaintenanceRunContext pass, MaintenancePassRecorder? recorder = null) {
+    // #3290: a request runs only the steps it names.
+    var steps = pass.Services.GetServices<IMaintenanceStep>().Where(s => recorder?.Runs(s.Name) != false).ToList();
     var context = pass with { StepCount = steps.Count };
     foreach (var step in steps) {
+      var started = recorder?.Start();
       try {
         if (await _runStepAsync(step, context).ConfigureAwait(false)) {
           _ran(step.Name);
+          recorder?.Record(step.Name, started!.Value, RunTaskOutcome.Ran);
+        } else {
+          recorder?.Record(step.Name, started!.Value, RunTaskOutcome.Skipped, HEAVY_STEP_PUT_OFF);
         }
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {
         LogMaintenanceStepFailed(_logger, step.Name, ex);
         _failed(step.Name);
+        recorder?.Record(step.Name, started!.Value, RunTaskOutcome.Failed, ex.Message);
       }
     }
   }

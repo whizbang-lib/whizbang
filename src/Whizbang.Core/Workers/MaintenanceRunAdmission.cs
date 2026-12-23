@@ -27,4 +27,11 @@ public enum MaintenanceRunAdmission {
 
   /// <summary>No idle gate was asked: the host registers no housekeeping coordinator, or the step was run directly.</summary>
   Ungated,
+
+  /// <summary>
+  /// A run request passed over the idle gate (#3290, <c>SkipIdleGate</c>): the pass runs whatever the backlog. The service
+  /// may be busy: a step with heavy, optional work may leave it for a settled pass, as under
+  /// <see cref="ForcedAfterDeferrals"/>.
+  /// </summary>
+  PassedOver,
 }

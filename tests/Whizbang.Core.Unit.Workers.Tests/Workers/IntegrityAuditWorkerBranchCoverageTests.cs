@@ -556,8 +556,11 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
       DriftAdded = 0,
     };
 
+    /// <summary>#3290: whether the fleet-wide cycle claim is granted; false as when the scheduled cycle ran moments ago.</summary>
+    public bool ClaimGranted { get; init; } = true;
+
     public Task<bool> TryClaimIntegrityAuditCycleAsync(TimeSpan claimWindow, CancellationToken cancellationToken = default) =>
-      Task.FromResult(true);
+      Task.FromResult(ClaimGranted);
 
     /// <summary>#3044: the open stream starts the store hands the audit for each origin, and each claim made.</summary>
     public IReadOnlyList<Guid> StartQuestions { get; init; } = [];
