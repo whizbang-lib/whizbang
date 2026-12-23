@@ -43,6 +43,14 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageTests.cs</tests>
   public Attributes.ProtectedStorage DefaultProjectionStorage { get; init; } = Attributes.ProtectedStorage.Ciphertext;
 
+  /// <summary>
+  /// The protected members whose rows are not settled in the form this service writes (#3186): the query guards treat each
+  /// as ciphertext until a rebuild has rewritten its rows. The service's one instance, which the Postgres drivers fill.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#changing-a-members-storage</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedStorageConversionsTests.cs:TheLeases_CarryTheServicesConversions_OneSharedInstanceAsync</tests>
+  public ProtectedStorageConversions Conversions { get; init; } = new();
+
   private readonly ISubjectKeyCache? _cache = cache;
 
   /// <summary>Resolves, creating where needed, the keys writing <paramref name="payload"/> needs.</summary>

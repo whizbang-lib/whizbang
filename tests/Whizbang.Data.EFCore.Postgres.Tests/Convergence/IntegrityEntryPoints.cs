@@ -148,6 +148,7 @@ internal static class IntegrityEntryPoints {
     ["PartitionHandoverWorker"] = EntryPointClass.NotIntegrity(FLEET),
     ["PerspectiveCompletionFlushWorker"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["PerspectiveMigrationWorker"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["PerspectiveProtectedFormsWorker"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["PerspectiveWorker"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["ReadModelsReadyDriver"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["RebuildBackgroundWorker"] = EntryPointClass.NotIntegrity(PERSPECTIVES),

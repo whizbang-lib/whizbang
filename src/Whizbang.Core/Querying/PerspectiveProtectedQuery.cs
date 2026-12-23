@@ -40,16 +40,22 @@ public static class PerspectiveProtectedQuery {
   /// <param name="hash">
   /// Hashes a value as an indexed member's lookup stores it; <see cref="ProtectedIndex.Hash"/> unless a test gives its own.
   /// </param>
+  /// <param name="conversions">
+  /// The members whose rows are not settled in the form the service writes (#3186), each guarded as sealed whatever its
+  /// storage; none when not given.
+  /// </param>
   /// <returns>The query, its lookups on indexed sealed members rewritten to compare hashes.</returns>
   /// <exception cref="ProtectedDataException">The query filters or orders on a member stored sealed in a way it cannot answer.</exception>
   public static PerspectiveQuery Guard(
-      Type model, PerspectiveQuery query, ProtectedStorage serviceDefault, Func<ProtectedMember, object?, Type, string?>? hash = null) {
+      Type model, PerspectiveQuery query, ProtectedStorage serviceDefault, Func<ProtectedMember, object?, Type, string?>? hash = null,
+      ProtectedStorageConversions? conversions = null) {
     ArgumentNullException.ThrowIfNull(model);
     ArgumentNullException.ThrowIfNull(query);
     if (!ProtectedTypes.Any) {
       return query;
     }
-    var guard = new Guarded(model, serviceDefault, hash ?? ((member, value, type) => ProtectedIndex.Hash(member.DataClass, member.Purpose, value, type)));
+    var guard = new Guarded(model, serviceDefault, hash ?? ((member, value, type) => ProtectedIndex.Hash(member.DataClass, member.Purpose, value, type)),
+      conversions ?? _settled);
     foreach (var order in query.Order) {
       if (order is QueryMemberOrder { Member: var member } && guard.SealedOf(member) is { } sealedMember) {
         throw _refused(model, sealedMember, "order", CIPHERTEXT_ONLY);
@@ -62,7 +68,11 @@ public static class PerspectiveProtectedQuery {
     return ReferenceEquals(rewritten, filter) ? query : query with { Filter = rewritten };
   }
 
-  private sealed class Guarded(Type model, ProtectedStorage serviceDefault, Func<ProtectedMember, object?, Type, string?> hash) {
+  // No conversion recorded: every member follows its own storage.
+  private static readonly ProtectedStorageConversions _settled = new();
+
+  private sealed class Guarded(
+      Type model, ProtectedStorage serviceDefault, Func<ProtectedMember, object?, Type, string?> hash, ProtectedStorageConversions conversions) {
     public QueryPredicate Rewrite(QueryPredicate predicate) => predicate switch {
       QueryAllOf all => new QueryAllOf([.. all.Operands.Select(Rewrite)]),
       QueryAnyOf any => new QueryAnyOf([.. any.Operands.Select(Rewrite)]),
@@ -89,7 +99,7 @@ public static class PerspectiveProtectedQuery {
       }
       var owner = path.Members.Count == 1 ? model : path.Members[^2].Type;
       return ProtectedTypes.MemberOf(owner, path.Members[^1].Name) is { } member
-        && member.StorageUnder(serviceDefault) == ProtectedStorage.Ciphertext
+        && conversions.QueryStorageOf(owner, member, serviceDefault) == ProtectedStorage.Ciphertext
         ? member
         : null;
     }

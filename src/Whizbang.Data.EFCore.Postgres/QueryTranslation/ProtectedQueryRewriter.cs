@@ -29,7 +29,10 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// </remarks>
 /// <docs>fundamentals/security/subject-data-protection#refused-queries</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedQueryRewriterTests.cs</tests>
-internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault) : ExpressionVisitor {
+internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault, ProtectedStorageConversions conversions) : ExpressionVisitor {
+  // No conversion recorded: every member follows its own storage.
+  private static readonly ProtectedStorageConversions _settled = new();
+
   private static readonly MethodInfo _stored = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.Stored))!;
   private static readonly MethodInfo _hash = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.Hash))!;
   private static readonly MethodInfo _hashAll = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.HashAll))!;
@@ -51,7 +54,19 @@ internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault) : 
   /// <returns>The rewritten query.</returns>
   /// <exception cref="ProtectedDataException">The query asks the database something it cannot answer over a sealed member.</exception>
   public static Expression Rewrite(Expression query, ProtectedStorage serviceDefault) =>
-    new ProtectedQueryRewriter(serviceDefault).Visit(query);
+    Rewrite(query, serviceDefault, null);
+
+  /// <summary>
+  /// The query, guarded and rewritten, with each member whose rows are not settled in the form the service writes (#3186)
+  /// treated as sealed whatever its storage: opened on the client in a projection, refused in a filter or an ordering.
+  /// </summary>
+  /// <param name="query">The query expression.</param>
+  /// <param name="serviceDefault">The service's default projection storage.</param>
+  /// <param name="conversions">The members not settled; none when null.</param>
+  /// <returns>The rewritten query.</returns>
+  /// <exception cref="ProtectedDataException">The query asks the database something it cannot answer over a sealed member.</exception>
+  public static Expression Rewrite(Expression query, ProtectedStorage serviceDefault, ProtectedStorageConversions? conversions) =>
+    new ProtectedQueryRewriter(serviceDefault, conversions ?? _settled).Visit(query);
 
   /// <inheritdoc/>
   protected override Expression VisitMethodCall(MethodCallExpression node) {
@@ -109,7 +124,7 @@ internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault) : 
   internal Sealed? SealedOf(Expression expression) =>
     expression is MemberExpression { Expression: { } owner } access
       && ProtectedTypes.MemberOf(owner.Type, access.Member.Name) is { } member
-      && member.StorageUnder(serviceDefault) == ProtectedStorage.Ciphertext
+      && conversions.QueryStorageOf(owner.Type, member, serviceDefault) == ProtectedStorage.Ciphertext
       ? new Sealed(access, owner.Type, member)
       : null;
 
