@@ -137,9 +137,9 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
       // Wait for the emulator to say it is up, as long as the setup's own deadline allows (#3275). A fixed 180 seconds
       // failed a setup on a loaded host that was still creating its entities, minutes inside its 10-minute deadline.
       _step("waiting for the emulator to report it is up (until the setup deadline)");
-      var waited = System.Diagnostics.Stopwatch.StartNew();
+      var waited = System.Diagnostics.Stopwatch.StartNew(); // review-checks:allow printed only: how long the emulator took
       while (!(await _getDockerLogsAsync(containerName, cancellationToken)).Contains("Emulator Service is Successfully Up!")) {
-        await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+        await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken); // review-checks:allow the emulator is another process whose only readiness signal is its log; the setup deadline bounds the wait
       }
       Console.WriteLine($"[ServiceBusEmulator] Emulator ready after {waited.Elapsed.TotalSeconds:F0} seconds");
 

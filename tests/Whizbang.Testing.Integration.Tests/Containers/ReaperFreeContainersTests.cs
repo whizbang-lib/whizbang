@@ -120,7 +120,7 @@ public class ReaperFreeContainersTests {
     var failure = await Assert.ThrowsAsync<TimeoutException>(async () =>
       await ReaperFreeContainers.StartAsync(_sleeper(testCase), "the sleeper", (_, token) => {
         clock.Advance(deadline);
-        return Task.Delay(Timeout.Infinite, token);
+        return new TaskCompletionSource().Task.WaitAsync(token);
       }, cancellationToken, deadline, clock));
 
     await Assert.That(failure!.Message).Contains("the sleeper").And.Contains(deadline.ToString());

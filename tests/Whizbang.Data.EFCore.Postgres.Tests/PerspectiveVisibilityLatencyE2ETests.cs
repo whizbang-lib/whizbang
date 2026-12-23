@@ -372,9 +372,9 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
   }
 
   /// <summary>Completes with the time since <paramref name="sw"/> started when the stream's event has been applied.</summary>
-  private static TaskCompletionSource<TimeSpan> _appliedSignal(RealPipeline pipeline, Guid streamId, out Stopwatch sw) {
-    var watch = new Stopwatch();
-    sw = watch;
+  private static TaskCompletionSource<TimeSpan> _appliedSignal(RealPipeline pipeline, Guid streamId, out Stopwatch sw) { // review-checks:allow a print-only stopwatch: the elapsed time is reported, never asserted (#3283)
+    var watch = new Stopwatch(); // review-checks:allow the elapsed time is printed for a reader, never asserted (#3283)
+    sw = watch; // review-checks:allow the same print-only stopwatch, handed to the caller to start
     var applied = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
     pipeline.PerspectiveWorker.OnPerspectiveEventProcessed += e => {
       if (e.StreamId == streamId) {
@@ -407,7 +407,7 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
     await Assert.That(pipeline.DoorbellVerdicts.ConsecutiveMissedDoorbells).IsEqualTo(0)
       .Because("the stream was claimed on its doorbell (wh_committed → instance-routed work NOTIFY), not found by a poll");
     await Assert.That(await _countOrderRowsAsync(conn, streamId, ct)).IsEqualTo(1L)
-      .Because("the completion signal fires after the wh_per_order upsert committed — the row must be readable");
+      .Because("the completion signal fires after the wh_per_order upsert committed, so the row must be readable");
   }
 
   // ============================================================================

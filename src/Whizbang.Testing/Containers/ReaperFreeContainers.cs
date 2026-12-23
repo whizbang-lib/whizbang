@@ -5,6 +5,7 @@ using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Testing.Containers;
 
@@ -77,7 +78,7 @@ public static class ReaperFreeContainers {
     ArgumentNullException.ThrowIfNull(readiness);
     TestcontainersSettings.ResourceReaperEnabled = false;
     var allowed = startDeadline ?? DefaultStartDeadline;
-    var start = Guid.NewGuid().ToString("N");
+    var start = TrackedGuid.New().Value.ToString("N");
     var container = builder
       .WithCleanUp(false)
       .WithAutoRemove(true)
