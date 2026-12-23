@@ -188,10 +188,10 @@ public sealed class StorageChangeOptions {
       .Select(static w => (w.Key, w.Watch, w.Source, Kinds: w.Watch.KindsFrom(w.Source) & w.Source.Capabilities & StorageChangeCapabilityNames.CLASSIFIED_WRITES))
       .ToList();
     foreach (var (first, i) in writes.Select(static (w, i) => (w, i))) {
-      var conflicting = writes.Skip(i + 1).FirstOrDefault(second => ReferenceEquals(second.Source, first.Source)
+      var (conflictingKey, _, _, _) = writes.Skip(i + 1).FirstOrDefault(second => ReferenceEquals(second.Source, first.Source)
         && (second.Kinds & first.Kinds) != 0 && second.Watch.Writes != first.Watch.Writes && first.Watch.Overlaps(second.Watch));
-      if (conflicting.Key is not null) {
-        return $"{_keyOf(first.Key)} and {_keyOf(conflicting.Key)} both match some of the same writes of the storage change source "
+      if (conflictingKey is not null) {
+        return $"{_keyOf(first.Key)} and {_keyOf(conflictingKey)} both match some of the same writes of the storage change source "
           + $"'{first.Source.Name}', and one wants them as {nameof(StorageObjectWritten)} while the other wants {nameof(StorageObjectCreated)} or "
           + $"{nameof(StorageObjectContentUpdated)}. A write is dispatched once, as one event: give both watches the same "
           + $"{nameof(StorageChangeWatch.Writes)} setting, or containers and prefixes that do not overlap.";

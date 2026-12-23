@@ -79,26 +79,20 @@ public sealed record StorageChangePass(
 /// <see cref="StorageChangeSaveStep"/> that every trigger uses. Two readers of one source are harmless: the save lets one
 /// of them move the position and the other starts again from there.
 /// </summary>
+/// <param name="source">The source.</param>
+/// <param name="options">The watches and settings; the watches whose source this is are its.</param>
+/// <param name="services">What it reads its position from and saves through.</param>
+/// <param name="timeProvider">The clock; the system clock when <see langword="null"/>.</param>
+/// <param name="sources">Every registered source, to tell which watches are this one's; just this source when <see langword="null"/>.</param>
 /// <docs>fundamentals/storage/storage-change-events#checkpoints-and-deduplication</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeReaderTests.cs</tests>
-public sealed class StorageChangeReader {
-  private readonly IStorageChangeLedger _ledger;
-  private readonly StorageChangeSaveStep _save;
-  private readonly int _batchSize;
-
-  /// <summary>Creates the reader of <paramref name="source"/>.</summary>
-  /// <param name="source">The source.</param>
-  /// <param name="options">The watches and settings; the watches whose source this is are its.</param>
-  /// <param name="services">What it reads its position from and saves through.</param>
-  /// <param name="timeProvider">The clock; the system clock when <see langword="null"/>.</param>
-  /// <param name="sources">Every registered source, to tell which watches are this one's; just this source when <see langword="null"/>.</param>
-  public StorageChangeReader(
-      IStorageChangeSource source, StorageChangeOptions options, StorageChangeSaveServices services,
-      TimeProvider? timeProvider = null, IReadOnlyCollection<IStorageChangeSource>? sources = null) {
-    _save = new StorageChangeSaveStep(source, options, services, timeProvider, sources);
-    _ledger = services.Ledger;
-    _batchSize = options.BatchSize;
-  }
+public sealed class StorageChangeReader(
+    IStorageChangeSource source, StorageChangeOptions options, StorageChangeSaveServices services,
+    TimeProvider? timeProvider = null, IReadOnlyCollection<IStorageChangeSource>? sources = null) {
+  // First: it refuses a missing argument, which the fields after it would only trip over.
+  private readonly StorageChangeSaveStep _save = new(source, options, services, timeProvider, sources);
+  private readonly IStorageChangeLedger _ledger = services.Ledger;
+  private readonly int _batchSize = options.BatchSize;
 
   /// <summary>The source read.</summary>
   public IStorageChangeSource Source => _save.Source;
