@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -148,6 +149,35 @@ public class MessageParseCountFlowTests {
     await Assert.That(recorder.CountFor(messageId)).IsEqualTo(7);
   }
 
+  /// <summary>
+  /// #3260: a drain session that applies nothing, because its fetch failed as one can on a loaded database, leaves the
+  /// rows to the next claim, which offers the stream again. The measurement waits for the session that applies them.
+  /// </summary>
+  [Test]
+  [Timeout(180000)]
+  public async Task LocalPublish_AFirstDrainSessionWhoseFetchFails_IsFollowedByTheOneThatIsMeasuredAsync(CancellationToken cancellationToken) {
+    var wire = new RecordingWire(new InMemoryWireTransport(JsonContextRegistry.CreateCombinedOptions()));
+    using var recorder = new MessageParseRecorder();
+    var streamId = TrackedGuid.New().Value;
+    var drain = new CuedDrainChannel(new PerspectiveDrainChannel(), streamId) { FailsTheFirstFetchOn = _database.ConnectionString };
+    Guid messageId;
+
+    using (var host = _buildHost(wire, drain, holdCompletions: true)) {
+      await _startAsync(host, cancellationToken);
+      var perspectives = host.Services.GetHostedWorkers().OfType<PerspectiveWorker>().Single();
+      var done = _awaitFlow(host, streamId);
+      var measuredSession = drain.AwaitNextSessionAsync(perspectives, cue: false);
+
+      var receipt = await host.Services.GetRequiredService<IDispatcher>().PublishAsync(_event(streamId));
+      messageId = receipt.MessageId.Value;
+      await Task.WhenAll(done, measuredSession).WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+      await host.StopAsync(cancellationToken);
+    }
+
+    await Assert.That(drain.FailedFetches).IsEqualTo(1);
+    await Assert.That(recorder.CountFor(messageId)).IsEqualTo(7).Because("the session whose fetch failed read nothing to parse");
+  }
+
   private static int _count(IReadOnlyList<MessageParseSiteCount> summary, MessageParseSource source, MessageParseKind kind) =>
     summary.Where(s => s.Source == source && s.Kind == kind).Sum(s => s.Count);
 
@@ -252,11 +282,13 @@ public class MessageParseCountFlowTests {
   /// that session's batch and never for another batch the same loop runs.
   /// </summary>
   private sealed class CuedDrainChannel : IPerspectiveDrainChannel {
+    private const string FETCH = "get_stream_events_with_origin_order";
     private static readonly AsyncLocal<int> _sessionTaken = new();
     private readonly PerspectiveDrainChannel _inner;
     private readonly Guid _streamId;
     private int _passed;
     private int _session;
+    private bool _fetchRestored;
 
     public CuedDrainChannel(PerspectiveDrainChannel inner, Guid streamId) {
       _inner = inner;
@@ -266,6 +298,12 @@ public class MessageParseCountFlowTests {
 
     public ChannelReader<Guid> Reader { get; }
 
+    /// <summary>The database whose first fetch of the measured stream's rows fails; none by default.</summary>
+    public string? FailsTheFirstFetchOn { get; init; }
+
+    /// <summary>How many fetches were made to fail.</summary>
+    public int FailedFetches { get; private set; }
+
     public ValueTask WriteAsync(Guid streamId, CancellationToken cancellationToken = default) =>
       _passesFirst(streamId) ? _inner.WriteAsync(streamId, cancellationToken) : ValueTask.CompletedTask;
 
@@ -273,9 +311,30 @@ public class MessageParseCountFlowTests {
 
     public bool IsInFlight(Guid streamId) => _inner.IsInFlight(streamId);
 
-    public void MarkDraining(Guid streamId) => _inner.MarkDraining(streamId);
+    // The worker marks the stream right before its fetch and clears it whatever the session came to.
+    public void MarkDraining(Guid streamId) {
+      if (FailsTheFirstFetchOn is not null && FailedFetches == 0) {
+        FailedFetches++;
+        _renameTheFetch(FETCH, FETCH + "_away");
+      }
+      _inner.MarkDraining(streamId);
+    }
 
-    public void MarkDrained(Guid streamId) => _inner.MarkDrained(streamId);
+    public void MarkDrained(Guid streamId) {
+      if (FailsTheFirstFetchOn is not null && !_fetchRestored) {
+        _fetchRestored = true;
+        _renameTheFetch(FETCH + "_away", FETCH);
+      }
+      _inner.MarkDrained(streamId);
+    }
+
+    private void _renameTheFetch(string from, string to) {
+      using var connection = new NpgsqlConnection(FailsTheFirstFetchOn);
+      connection.Open();
+      using var rename = connection.CreateCommand();
+      rename.CommandText = $"ALTER FUNCTION public.{from} RENAME TO {to}";
+      rename.ExecuteNonQuery();
+    }
 
     private bool _passesFirst(Guid streamId) => streamId == _streamId && Interlocked.Exchange(ref _passed, 1) == 0;
 
