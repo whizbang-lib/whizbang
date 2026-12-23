@@ -33,6 +33,21 @@ public partial class CleanupHorizonSourceGuardTests {
   [GeneratedRegex(@"\b(pg|txid)_snapshot_xmin\(")]
   private static partial Regex _readsTheHorizon();
 
+  /// <summary>
+  /// A test of the superseded-row-version fence: it uses the fence directly, or waits on (or for the absence of) the line
+  /// the fence logs while it waits, "older than".
+  /// </summary>
+  /// <remarks>
+  /// The fence waits for every writing transaction older than a rewrite in any database of the server, because while one
+  /// runs every new snapshot, an index build's included, still sees the rows the rewrite superseded. On the shared
+  /// container that is every other test's transaction, which is what failed
+  /// <c>CanonicalTemporalRewritePhaseTests</c> in a full run: the fence waited out its budget on another test's writer
+  /// and the index built next met the old rendering.
+  /// </remarks>
+  // \x22 is a double quote, so this file's own code holds no quoted "older than" for the scan to find.
+  [GeneratedRegex(@"\bSupersededRowVersionFence\.|\x22older than\x22")]
+  private static partial Regex _testsTheFence();
+
   [GeneratedRegex(@"\bCleanupHorizonServer\.RefuseAnyOtherServerAsync\(")]
   private static partial Regex _refusesAnyOtherServer();
 
@@ -55,14 +70,20 @@ public partial class CleanupHorizonSourceGuardTests {
     .Where(static line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
 
   /// <summary>The files whose code reads the horizon, each with whether it calls the refusal.</summary>
-  private static List<(string Path, bool Refuses)> _horizonReaders() {
+  private static List<(string Path, bool Refuses)> _horizonReaders() => _filesMatching(_readsTheHorizon());
+
+  /// <summary>The files whose code tests the superseded-row-version fence, each with whether it calls the refusal.</summary>
+  private static List<(string Path, bool Refuses)> _fenceTests() => _filesMatching(_testsTheFence());
+
+  /// <summary>The files whose code matches <paramref name="pattern"/>, each with whether it calls the refusal.</summary>
+  private static List<(string Path, bool Refuses)> _filesMatching(Regex pattern) {
     var projectDirectory = _projectDirectory();
     var separator = Path.DirectorySeparatorChar;
     return [.. Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories)
       .Where(path => !path.Contains($"{separator}obj{separator}", StringComparison.Ordinal)
         && !path.Contains($"{separator}bin{separator}", StringComparison.Ordinal))
       .Select(path => (Path: Path.GetRelativePath(projectDirectory, path).Replace(separator, '/'), Code: _code(path)))
-      .Where(source => _readsTheHorizon().IsMatch(source.Code))
+      .Where(source => pattern.IsMatch(source.Code))
       .Select(source => (source.Path, _refusesAnyOtherServer().IsMatch(source.Code)))
       .OrderBy(source => source.Path, StringComparer.Ordinal)];
   }
@@ -79,6 +100,26 @@ public partial class CleanupHorizonSourceGuardTests {
       .Because("these read the server's cleanup horizon without refusing the shared container, where any other test's "
         + "transaction holds it back; call CleanupHorizonServer.RefuseAnyOtherServerAsync before waiting, and run the "
         + $"class on the cleanup-horizon server (UsesTheCleanupHorizonServer): {string.Join(", ", offenders)}");
+  }
+
+  /// <summary>
+  /// The superseded-row-version fence waits on the same server-wide horizon the cleanup wait does, so a test of it runs
+  /// on the cleanup-horizon server too, and a new one cannot land on the shared container and pass until a busy run.
+  /// </summary>
+  [Test]
+  public async Task EveryFileThatTestsTheSupersededRowVersionFence_RefusesAnyOtherServerAsync() {
+    var fenceTests = _fenceTests();
+
+    await Assert.That(fenceTests.Select(r => r.Path)).Contains("Migrations/CanonicalTemporalRewritePhaseTests.cs")
+      .Because("the scan must find the fence tests that failed on the shared container, or an empty answer proves nothing");
+    await Assert.That(fenceTests.Select(r => r.Path)).Contains("Migrations/SchemaCommandBoundaryTests.cs")
+      .Because("the boundary's wait is the same fence, so the scan must find its tests too");
+
+    var offenders = fenceTests.Where(r => !r.Refuses).Select(r => r.Path).ToList();
+    await Assert.That(offenders).IsEmpty()
+      .Because("these test the superseded-row-version fence without refusing the shared container, where any other "
+        + "test's writing transaction holds it back; create the database on CleanupHorizonServer and call "
+        + $"CleanupHorizonServer.RefuseAnyOtherServerAsync before the fence runs: {string.Join(", ", offenders)}");
   }
 
   [Test]
