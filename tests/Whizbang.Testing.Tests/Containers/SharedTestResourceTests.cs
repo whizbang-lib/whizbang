@@ -70,7 +70,7 @@ public class SharedTestResourceTests {
 
   [Test]
   public async Task ACallerThatStopsWaiting_DoesNotCancelTheStartOthersWaitOnAsync() {
-    var release = new TaskCompletionSource<Resource>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource<Resource>();
     CancellationToken startToken = default;
     var resource = new Resource();
     await using var shared = new SharedTestResource<Resource>("emulator", token => {
