@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -44,7 +45,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Diagnostics;
 /// <para>
 /// Each test waits on the exact transitions it measures (both perspectives applied to the stream, and the last
 /// lifecycle stage fired for the event), then stops the host, which returns only once every worker has finished;
-/// no parse of the measured message can happen after the counts are read.
+/// no parse of the measured message can happen after the counts are read. Nothing but the test's own timeout bounds a
+/// wait, and a drain session that applied nothing (a fetch the database failed) is followed by another (#3260).
 /// </para>
 /// <para>
 /// The counts are what the code does today. A change that lowers one updates the pin in the same pull request and
@@ -64,7 +66,8 @@ public class MessageParseCountFlowTests {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _database = await PerTestDatabaseFactory.CreateAsync("parsecount");
+    // Migrated already: the host under test measures messages, not a schema pass from scratch, which took most of its time.
+    _database = await EFCoreSchemaTemplate.CreateDatabaseAsync("parsecount");
   }
 
   [After(Test)]
@@ -80,16 +83,17 @@ public class MessageParseCountFlowTests {
     var wire = new RecordingWire(new InMemoryWireTransport(JsonContextRegistry.CreateCombinedOptions()));
     using var recorder = new MessageParseRecorder();
     var streamId = TrackedGuid.New().Value;
+    var drain = new CuedDrainChannel(new PerspectiveDrainChannel(), streamId);
     Guid messageId;
 
-    using (var host = _buildHost(wire)) {
+    using (var host = _buildHost(wire, drain, holdCompletions: false)) {
       await _startAsync(host, cancellationToken);
-      var done = _awaitFlow(host, streamId);
+      var done = _awaitFlow(host, streamId, drain, cancellationToken);
 
       var receipt = await host.Services.GetRequiredService<IDispatcher>().PublishAsync(_event(streamId));
       messageId = receipt.MessageId.Value;
 
-      await done.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+      await done.WaitAsync(cancellationToken);
       await host.StopAsync(cancellationToken);
     }
 
@@ -124,16 +128,16 @@ public class MessageParseCountFlowTests {
     using (var host = _buildHost(wire, drain, holdCompletions: true)) {
       await _startAsync(host, cancellationToken);
       var perspectives = host.Services.GetHostedWorkers().OfType<PerspectiveWorker>().Single();
-      var done = _awaitFlow(host, streamId);
+      var done = _awaitFlow(host, streamId, drain, cancellationToken);
       var firstSession = drain.AwaitNextSessionAsync(perspectives, cue: false);
 
       var receipt = await host.Services.GetRequiredService<IDispatcher>().PublishAsync(_event(streamId));
       messageId = receipt.MessageId.Value;
-      await Task.WhenAll(done, firstSession).WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+      await Task.WhenAll(done, firstSession).WaitAsync(cancellationToken);
       var parsedByTheFirstSession = recorder.CountFor(messageId);
 
       // The rows are still there (their completions are held) and every one is in the cooldown cache.
-      await drain.AwaitNextSessionAsync(perspectives, cue: true).WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+      await drain.AwaitNextSessionAsync(perspectives, cue: true).WaitAsync(cancellationToken);
       await host.StopAsync(cancellationToken);
 
       await Assert.That(parsedByTheFirstSession).IsEqualTo(7);
@@ -146,6 +150,35 @@ public class MessageParseCountFlowTests {
     await Assert.That(_count(summary, MessageParseSource.EventStoreRead, MessageParseKind.Metadata)).IsEqualTo(2);
     await Assert.That(_count(summary, MessageParseSource.EventStoreRead, MessageParseKind.Scope)).IsEqualTo(2);
     await Assert.That(recorder.CountFor(messageId)).IsEqualTo(7);
+  }
+
+  /// <summary>
+  /// #3260: a drain session that applies nothing, because its fetch failed as one can on a loaded database, leaves the
+  /// rows to the next claim, which offers the stream again. The measurement waits for the session that applies them.
+  /// </summary>
+  [Test]
+  [Timeout(180000)]
+  public async Task LocalPublish_AFirstDrainSessionWhoseFetchFails_IsFollowedByTheOneThatIsMeasuredAsync(CancellationToken cancellationToken) {
+    var wire = new RecordingWire(new InMemoryWireTransport(JsonContextRegistry.CreateCombinedOptions()));
+    using var recorder = new MessageParseRecorder();
+    var streamId = TrackedGuid.New().Value;
+    var drain = new CuedDrainChannel(new PerspectiveDrainChannel(), streamId) { FailsTheFirstFetchOn = _database.ConnectionString };
+    Guid messageId;
+
+    using (var host = _buildHost(wire, drain, holdCompletions: true)) {
+      await _startAsync(host, cancellationToken);
+      var perspectives = host.Services.GetHostedWorkers().OfType<PerspectiveWorker>().Single();
+      var done = _awaitFlow(host, streamId, drain, cancellationToken);
+      var measuredSession = drain.AwaitNextSessionAsync(perspectives, cue: false);
+
+      var receipt = await host.Services.GetRequiredService<IDispatcher>().PublishAsync(_event(streamId));
+      messageId = receipt.MessageId.Value;
+      await Task.WhenAll(done, measuredSession).WaitAsync(cancellationToken);
+      await host.StopAsync(cancellationToken);
+    }
+
+    await Assert.That(drain.FailedFetches).IsEqualTo(1);
+    await Assert.That(recorder.CountFor(messageId)).IsEqualTo(7).Because("the session whose fetch failed read nothing to parse");
   }
 
   private static int _count(IReadOnlyList<MessageParseSiteCount> summary, MessageParseSource source, MessageParseKind kind) =>
@@ -173,27 +206,21 @@ public class MessageParseCountFlowTests {
   }
 
   /// <summary>Completes when both perspectives have applied the stream and the last lifecycle stage has fired for it.</summary>
-  private static Task _awaitFlow(IHost host, Guid streamId) {
+  private static Task _awaitFlow(IHost host, Guid streamId, CuedDrainChannel drain, CancellationToken cancellationToken) {
     var perspectives = host.Services.GetHostedWorkers().OfType<PerspectiveWorker>().Single();
     var applied = new ConcurrentDictionary<string, byte>();
     var bothApplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     perspectives.OnPerspectiveEventProcessed += e => {
       if (e.StreamId == streamId && applied.TryAdd(e.PerspectiveName, 0) && applied.Count == 2) {
+        drain.MarkApplied();
         bothApplied.TrySetResult();
       }
     };
     // The awaiter's receptor lives in the testing package, so this assembly's receptor discovery does not register it.
     var lastStage = new LifecycleStageAwaiter<ConsumerFanoutEvent>(
       host, LifecycleStage.PostLifecycleInline, messageFilter: m => m.StreamId == streamId);
-    return Task.WhenAll(bothApplied.Task, lastStage.WaitAsync(TimeSpan.FromSeconds(60)));
+    return Task.WhenAll(bothApplied.Task, lastStage.WaitAsync(Timeout.InfiniteTimeSpan, cancellationToken));
   }
-
-  private IHost _buildHost(ITransport transport) =>
-    // One drain session per stream. The claim re-emits every stream it still leases on every poll, by design, and
-    // the worker runs several drain consumers, so how many sessions fetch the stream before its rows are flushed
-    // depends on poll timing. Each one used to parse every row again. Pinning one session makes the count the cost
-    // of a drain, which is what the pin measures.
-    _buildHost(transport, new FirstEmissionPerStreamDrainChannel(new PerspectiveDrainChannel()), holdCompletions: false);
 
   private IHost _buildHost(ITransport transport, IPerspectiveDrainChannel drainChannel, bool holdCompletions) {
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
@@ -225,38 +252,24 @@ public class MessageParseCountFlowTests {
   }
 
   /// <summary>
-  /// The drain channel, passing on only the first emission of each stream, so each stream is drained by exactly one
-  /// session. Every later emission of the stream is a re-emission of rows the first session already fetched.
-  /// </summary>
-  private sealed class FirstEmissionPerStreamDrainChannel(IPerspectiveDrainChannel inner) : IPerspectiveDrainChannel {
-    private readonly ConcurrentDictionary<Guid, byte> _emitted = new();
-
-    public ChannelReader<Guid> Reader => inner.Reader;
-
-    public ValueTask WriteAsync(Guid streamId, CancellationToken cancellationToken = default) =>
-      _emitted.TryAdd(streamId, 0) ? inner.WriteAsync(streamId, cancellationToken) : ValueTask.CompletedTask;
-
-    public bool TryWrite(Guid streamId) => !_emitted.TryAdd(streamId, 0) || inner.TryWrite(streamId);
-
-    public bool IsInFlight(Guid streamId) => inner.IsInFlight(streamId);
-
-    public void MarkDraining(Guid streamId) => inner.MarkDraining(streamId);
-
-    public void MarkDrained(Guid streamId) => inner.MarkDrained(streamId);
-  }
-
-  /// <summary>
-  /// The drain channel for one measured stream: it passes on the stream's first emission and drops every other
-  /// emission, so the stream is drained once, until the test cues a second session. The reader it hands the worker
-  /// stamps the consumer loop that takes the stream with the current session number, so the test waits for exactly
-  /// that session's batch and never for another batch the same loop runs.
+  /// The drain channel for one measured stream, so its rows are applied by one drain session, until the test cues a
+  /// second. The claim offers every stream it still leases on every poll, by design, so how many sessions would fetch the
+  /// rows depends on poll timing; this passes on one offer and drops the rest, along with every other stream's. Only a
+  /// session that ended without applying the rows (its fetch failed, so the worker gave the rows back) lets the next
+  /// offer through: dropping that one too would leave nothing to apply them (#3260). The reader it hands the worker stamps
+  /// the consumer loop that takes the stream with the current session number, so the test waits for exactly that session's
+  /// batch and never for another batch the same loop runs.
   /// </summary>
   private sealed class CuedDrainChannel : IPerspectiveDrainChannel {
+    private const string HIDE_THE_FETCH = "ALTER FUNCTION public.get_stream_events_with_origin_order RENAME TO get_stream_events_away";
+    private const string RESTORE_THE_FETCH = "ALTER FUNCTION public.get_stream_events_away RENAME TO get_stream_events_with_origin_order";
     private static readonly AsyncLocal<int> _sessionTaken = new();
     private readonly PerspectiveDrainChannel _inner;
     private readonly Guid _streamId;
-    private int _passed;
+    private int _offerTaken;
+    private volatile bool _applied;
     private int _session;
+    private bool _fetchRestored;
 
     public CuedDrainChannel(PerspectiveDrainChannel inner, Guid streamId) {
       _inner = inner;
@@ -266,28 +279,61 @@ public class MessageParseCountFlowTests {
 
     public ChannelReader<Guid> Reader { get; }
 
-    public ValueTask WriteAsync(Guid streamId, CancellationToken cancellationToken = default) =>
-      _passesFirst(streamId) ? _inner.WriteAsync(streamId, cancellationToken) : ValueTask.CompletedTask;
+    /// <summary>The database whose first fetch of the measured stream's rows fails; none by default.</summary>
+    public string? FailsTheFirstFetchOn { get; init; }
 
-    public bool TryWrite(Guid streamId) => !_passesFirst(streamId) || _inner.TryWrite(streamId);
+    /// <summary>How many fetches were made to fail.</summary>
+    public int FailedFetches { get; private set; }
+
+    public ValueTask WriteAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+      _passes(streamId) ? _inner.WriteAsync(streamId, cancellationToken) : ValueTask.CompletedTask;
+
+    public bool TryWrite(Guid streamId) => !_passes(streamId) || _inner.TryWrite(streamId);
 
     public bool IsInFlight(Guid streamId) => _inner.IsInFlight(streamId);
 
-    public void MarkDraining(Guid streamId) => _inner.MarkDraining(streamId);
+    // The worker marks the stream right before its fetch and clears it whatever the session came to.
+    public void MarkDraining(Guid streamId) {
+      if (FailsTheFirstFetchOn is not null && FailedFetches == 0) {
+        FailedFetches++;
+        _run(HIDE_THE_FETCH);
+      }
+      _inner.MarkDraining(streamId);
+    }
 
-    public void MarkDrained(Guid streamId) => _inner.MarkDrained(streamId);
+    public void MarkDrained(Guid streamId) {
+      if (FailsTheFirstFetchOn is not null && !_fetchRestored) {
+        _fetchRestored = true;
+        _run(RESTORE_THE_FETCH);
+      }
+      _inner.MarkDrained(streamId);
+      if (streamId == _streamId && !_applied) {
+        Volatile.Write(ref _offerTaken, 0);
+      }
+    }
 
-    private bool _passesFirst(Guid streamId) => streamId == _streamId && Interlocked.Exchange(ref _passed, 1) == 0;
+    /// <summary>Every perspective applied the measured stream's rows: no later offer of it is passed on.</summary>
+    public void MarkApplied() => _applied = true;
+
+    private void _run(string sql) {
+      using var connection = new NpgsqlConnection(FailsTheFirstFetchOn);
+      connection.Open();
+      using var command = connection.CreateCommand();
+      command.CommandText = sql;
+      command.ExecuteNonQuery();
+    }
+
+    private bool _passes(Guid streamId) => streamId == _streamId && Interlocked.Exchange(ref _offerTaken, 1) == 0;
 
     /// <summary>
-    /// Completes when the batch of the next session on the measured stream ends: the first session, or, when
-    /// <paramref name="cue"/> is set, a second one, started by writing the stream to the channel now.
+    /// Completes when the batch of the next session on the measured stream ends with its rows applied: the session that
+    /// applies them, or, when <paramref name="cue"/> is set, another after it, started by writing the stream to the channel now.
     /// </summary>
     public Task AwaitNextSessionAsync(PerspectiveWorker worker, bool cue) {
       var session = Interlocked.Increment(ref _session);
       var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       void onBatchCycleComplete() {
-        if (_sessionTaken.Value == session) {
+        if (_applied && _sessionTaken.Value == session) {
           ended.TrySetResult();
         }
       }
