@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/integrity-exclusions</docs>
 [Category("Integration")]
 [Category("Shard2")]
-public class IntegrityExclusionSqlTests : EFCoreTestBase {
+public partial class IntegrityExclusionSqlTests : EFCoreTestBase {
   private const string TYPE = "Contracts.ExcludedProbe, Contracts";
   private const string OTHER_TYPE = "Contracts.OtherProbe, Contracts";
   private const string TENANT = "tenant-e";
