@@ -3,8 +3,7 @@
 Branch `feat/3166-graphql-sql-provider`, from `aot3/3142-hc16` (`4e3662fbe`: the transport on HotChocolate 16, its own
 fields source-generated).
 
-Status: design note written 2026-12-16; owner decisions recorded the same day (below). PR 1 in progress: the
-regression baseline on today's LINQ path, then the shared member SQL and the generated member map.
+Status: shipped 2026-12-21 in PR #3255 (fixes #3166, #3178, #3180, #3254); archived. Remaining work is tracked in #3177 (lens queries and writes through the SQL engine).
 
 ## Progress
 
