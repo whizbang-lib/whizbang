@@ -43,6 +43,20 @@ public class DispatcherStorageChangePublisherTests {
   }
 
   [Test]
+  public async Task Publish_IsTheSystemsAct_ForNoOneTenantAsync() {
+    var dispatcher = new StorageEventRecordingDispatcher();
+    await using var services = new ServiceCollection().AddSingleton<IDispatcher>(dispatcher).BuildServiceProvider();
+    var publisher = new DispatcherStorageChangePublisher(services.GetRequiredService<IServiceScopeFactory>());
+
+    await publisher.PublishAsync(
+      new StorageChange { Kind = StorageChangeKind.ObjectDeleted, Location = _location, OccurredAt = default, ProviderEventId = "x" }.ToEvent("s"), default);
+
+    await Assert.That(dispatcher.Callers.Single()?.Scope.TenantId).IsEqualTo(Whizbang.Core.Lenses.TenantConstants.AllTenants)
+      .Because("nobody's request made the change, and a service that requires a caller refuses a message that has none");
+    await Assert.That(Whizbang.Core.Security.ScopeContextAccessor.CurrentContext).IsNull().Because("the context is the publish's alone");
+  }
+
+  [Test]
   public async Task Publish_WithoutADispatcher_FailsRatherThanDroppingTheChangeAsync() {
     await using var services = new ServiceCollection().BuildServiceProvider();
     var publisher = new DispatcherStorageChangePublisher(services.GetRequiredService<IServiceScopeFactory>());

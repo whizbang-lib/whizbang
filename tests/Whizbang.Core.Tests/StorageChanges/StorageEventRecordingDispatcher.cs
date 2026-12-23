@@ -14,7 +14,11 @@ namespace Whizbang.Core.Tests.StorageChanges;
 internal sealed class StorageEventRecordingDispatcher : IDispatcher {
   public List<(Type PublishedAs, object? Event)> Published { get; } = [];
 
+  /// <summary>The caller each event was published as; null for none.</summary>
+  public List<Security.IScopeContext?> Callers { get; } = [];
+
   public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData) {
+    Callers.Add(Security.ScopeContextAccessor.CurrentContext);
     Published.Add((typeof(TEvent), eventData));
     return Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Accepted(Whizbang.Core.ValueObjects.MessageId.New(), destination: "test"));
   }
