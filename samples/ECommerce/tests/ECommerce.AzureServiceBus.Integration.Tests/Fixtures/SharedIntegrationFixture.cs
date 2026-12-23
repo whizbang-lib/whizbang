@@ -3,8 +3,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Dapper;
-using DotNet.Testcontainers.Builders;
-using DotNet.Testcontainers.Networks;
 using ECommerce.BFF.API.Lenses;
 using ECommerce.Contracts.Generated;
 using ECommerce.Contracts.Lenses;
@@ -18,8 +16,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using Testcontainers.MsSql;
-using Testcontainers.ServiceBus;
 using Whizbang.Core;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Lenses;
@@ -47,9 +43,8 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
 
   private string? _fixtureDatabaseName;  // Unique database name for this fixture instance
   private string? _connectionString;  // Connection string pointing to the fixture's unique database
-  private readonly INetwork _network;  // Network for Service Bus + SQL Server
-  private readonly MsSqlContainer _mssqlContainer;  // SQL Server for Service Bus emulator
-  private readonly ServiceBusContainer _serviceBusContainer;
+  // The emulator, its SQL Server and their network, started with no resource reaper (#3275).
+  private ServiceBusEmulatorContainers? _containers;
   private bool _isInitialized;
   private IHost? _inventoryHost;
   private IHost? _bffHost;
@@ -57,25 +52,6 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
   private Azure.Messaging.ServiceBus.ServiceBusClient? _sharedServiceBusClient; // CRITICAL: Single shared client across both hosts
 
   public SharedIntegrationFixture() {
-    // Create network for Service Bus emulator and SQL Server
-    _network = new NetworkBuilder().Build();
-
-    // SQL sidecar for the Service Bus emulator: the multi-arch Azure SQL Database image, so it runs natively
-    // on ARM64 hosts instead of under x86 emulation. 6GB keeps the emulator workload from running out of memory.
-    _mssqlContainer = new MsSqlBuilder(ServiceBusEmulatorImages.SQL_SERVER)
-      .WithNetwork(_network)
-      .WithNetworkAliases("database-container")  // Network alias for Service Bus emulator to find SQL Server
-      .WithCreateParameterModifier(x => x.HostConfig.Memory = 6L * 1024 * 1024 * 1024)  // 6GB memory limit
-      .Build();
-
-    // Configure topics and subscriptions using ServiceBusBuilder's WithConfig API
-    var configPath = Path.Combine(AppContext.BaseDirectory, "servicebus-config.json");
-    _serviceBusContainer = new ServiceBusBuilder(ServiceBusEmulatorImages.EMULATOR)
-      .WithAcceptLicenseAgreement(true)
-      .WithConfig(configPath)  // Use Testcontainers API instead of generic WithBindMount
-      .WithMsSqlContainer(_network, _mssqlContainer, "database-container")  // Use our SQL Server container with increased memory
-      .Build();
-
     Console.WriteLine("[SharedFixture] Using SharedPostgresContainer for PostgreSQL");
   }
 
@@ -139,12 +115,9 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
 
     // Initialize SharedPostgresContainer and create network
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
-    await _network.CreateAsync(cancellationToken);
-
-    // Start SQL Server container (required by Service Bus emulator)
-    await _mssqlContainer.StartAsync(cancellationToken);
-
-    await _serviceBusContainer.StartAsync(cancellationToken);
+    // The emulator and the SQL Server it needs, configured with topics and subscriptions from servicebus-config.json
+    _containers = await ServiceBusEmulatorContainers.StartAsync(
+      Path.Combine(AppContext.BaseDirectory, "servicebus-config.json"), cancellationToken);
 
     Console.WriteLine("[SharedFixture] Containers started. Creating unique database...");
 
@@ -164,7 +137,7 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
     _connectionString = builder.ConnectionString;
 
     // Get Service Bus connection string
-    var serviceBusConnectionRaw = _serviceBusContainer.GetConnectionString();
+    var serviceBusConnectionRaw = _containers!.Emulator.GetConnectionString();
 
     // CRITICAL: Convert Testcontainers AMQP connection string to Service Bus format
     // Testcontainers generates: Endpoint=amqp://127.0.0.1:PORT/;SharedAccessKeyName=...
@@ -547,7 +520,7 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
   private async Task _waitForServiceBusEmulatorReadyAsync(CancellationToken cancellationToken = default) {
     // Get the health endpoint URL with the correct dynamically mapped port
     // The Service Bus container exposes port 5300 (health) which Testcontainers maps to a random host port
-    var healthPort = _serviceBusContainer.GetMappedPublicPort(5300);
+    var healthPort = _containers!.Emulator.GetMappedPublicPort(5300);
     var healthEndpoint = $"http://localhost:{healthPort}/health";
     Console.WriteLine($"[SharedFixture] Checking emulator health at {healthEndpoint}");
 
@@ -885,11 +858,9 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
       }
 
       // Stop and dispose Service Bus containers (not PostgreSQL - that's shared)
-      await Task.WhenAll(
-        _mssqlContainer.DisposeAsync().AsTask(),
-        _serviceBusContainer.DisposeAsync().AsTask(),
-        _network.DisposeAsync().AsTask()
-      );
+      if (_containers is not null) {
+        await _containers.DisposeAsync();
+      }
     }
   }
 }

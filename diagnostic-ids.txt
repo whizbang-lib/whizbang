@@ -222,6 +222,7 @@ WHIZ611 | retired | Whizbang.RepoAnalyzers | A channel wait raced in Task.WhenAn
 WHIZ612 | active | Whizbang.RepoAnalyzers | A wait is raced in Task.WhenAny by hand instead of on a WakeSet
 WHIZ613 | active | Whizbang.RepoAnalyzers | The answer of PeriodicTimer.WaitForNextTickAsync is ignored, so a disposed timer never ends the loop
 WHIZ614 | active | Whizbang.RepoAnalyzers | Dapper is handed an NpgsqlConnection, so its commands skip the framework's command
+WHIZ615 | active | Whizbang.TestAnalyzers | A Testcontainers resource is built outside ReaperFreeContainers
 WHIZ701 | active | Whizbang.Data.EFCore.Postgres.Generators | EF Core Perspective Discovery
 WHIZ702 | active | Whizbang.Data.EFCore.Postgres.Generators | EF Core Migration Files Discovery
 WHIZ703 | active | Whizbang.Data.EFCore.Postgres.Generators | No DbContext Found
