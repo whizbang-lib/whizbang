@@ -134,34 +134,14 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
       _step($"starting containers for {containerName}");
       await _runDockerComposeAsync($"-p {projectName} up -d --force-recreate", _dockerComposeFile, cancellationToken);
 
-      // Wait for emulator to be ready
-      _step("waiting for the emulator to report it is up (up to 180 seconds)");
-      const int maxWaitSeconds = 180;
-      const int pollIntervalSeconds = 5;
-      var elapsed = 0;
-
-      while (elapsed < maxWaitSeconds) {
-        var logs = await _getDockerLogsAsync(containerName, cancellationToken);
-        if (logs.Contains("Emulator Service is Successfully Up!")) {
-          Console.WriteLine($"[ServiceBusEmulator] Emulator ready after {elapsed} seconds");
-          break;
-        }
-
-        if (elapsed % 30 == 0 && elapsed > 0) {
-          Console.WriteLine($"[ServiceBusEmulator] Still waiting... ({elapsed}s elapsed)");
-        }
-
-        await Task.Delay(TimeSpan.FromSeconds(pollIntervalSeconds), cancellationToken);
-        elapsed += pollIntervalSeconds;
+      // Wait for the emulator to say it is up, as long as the setup's own deadline allows (#3275). A fixed 180 seconds
+      // failed a setup on a loaded host that was still creating its entities, minutes inside its 10-minute deadline.
+      _step("waiting for the emulator to report it is up (until the setup deadline)");
+      var waited = System.Diagnostics.Stopwatch.StartNew();
+      while (!(await _getDockerLogsAsync(containerName, cancellationToken)).Contains("Emulator Service is Successfully Up!")) {
+        await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
       }
-
-      // Final verification
-      var finalLogs = await _getDockerLogsAsync(containerName, cancellationToken);
-      if (!finalLogs.Contains("Emulator Service is Successfully Up!")) {
-        throw new InvalidOperationException(
-          $"Service Bus Emulator failed to start within {maxWaitSeconds} seconds. Check logs:\n{finalLogs}"
-        );
-      }
+      Console.WriteLine($"[ServiceBusEmulator] Emulator ready after {waited.Elapsed.TotalSeconds:F0} seconds");
 
       // Wait for AMQP connections to be fully ready
       _step("waiting 40 seconds for AMQP connections to stabilize");

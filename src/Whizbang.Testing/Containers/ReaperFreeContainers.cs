@@ -42,8 +42,12 @@ public static class ReaperFreeContainers {
   public const string START_LABEL = "whizbang.test.container-start";
 #pragma warning restore CA1707
 
-  /// <summary>How long a start may take by default, the image pull and the readiness check included.</summary>
-  public static readonly TimeSpan DefaultStartDeadline = TimeSpan.FromMinutes(5);
+  /// <summary>
+  /// How long a start may take by default, the image pull and the readiness check included. Fifteen minutes: a first pull
+  /// of a large image on a loaded host took more than five (#3275), and a shared resource's start is not canceled by a
+  /// test that stops waiting for it, so it can still serve the tests after it. The bound is for a start that hangs.
+  /// </summary>
+  public static readonly TimeSpan DefaultStartDeadline = TimeSpan.FromMinutes(15);
 
   /// <summary>
   /// Starts the container <paramref name="builder"/> describes and returns it once <paramref name="readiness"/> has

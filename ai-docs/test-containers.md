@@ -39,9 +39,16 @@ none on product code. All four began with the Docker daemon taking longer than 1
   five-minute discovery deadline, so the run ended as "test session failure" with 0 tests and no cause, while the
   emulator came up. The setup now runs in `IAsyncInitializer.InitializeAsync`, before the first test that uses it.
 
-Pre-pulling images was considered and not done: in every case the image was already present, and the time went to the
-create itself on a busy daemon. The cure is not to give up on a create the daemon is still completing, to bound the
-whole start by one deadline, and to have one fewer container (the reaper) to create.
+In those four failures the image was already present and the time went to the create itself on a busy daemon. The cure
+is not to give up on a create the daemon is still completing, to bound the whole start by one deadline, and to have one
+fewer container (the reaper) to create.
+
+A cold image pull is the other slow start. Verifying this change, the Lowkey Vault image was missing on one build server
+and its pull under load ran past five minutes (the same pull took 83 seconds later on a quiet host). The default start
+deadline is therefore 15 minutes, and a shared resource's start keeps running when a test that waited on it times out.
+Tests whose own `[Timeout]` passes during a cold pull still fail; pre-pulling the fixture images before the tests run
+(in `scripts/Run-Tests.ps1`, outside every test timeout) is the remaining step and is not done here, since it adds a pull
+to every leg.
 
 ## The trade-off
 
