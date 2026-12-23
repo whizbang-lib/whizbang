@@ -8,6 +8,7 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Data.Postgres;
 using Whizbang.Generators.Shared.Models;
 using Whizbang.Testing.Containers;
@@ -32,6 +33,13 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// A fleet that started together once left every table unconverted that way, without a line above
 /// debug level to say so.
 /// </para>
+/// <para>
+/// On the cleanup-horizon server, not the shared container. After a rewrite the phase waits for every writing
+/// transaction older than it in any database of the server, because while one runs every new snapshot, the index
+/// build's included, still sees the rows the rewrite superseded. On the shared container that is every other test's
+/// transaction: a full run held one past the phase's 30 seconds, the phase warned and returned as designed, and the
+/// index built next met the old rendering. See <see cref="CleanupHorizonServer"/>.
+/// </para>
 /// </remarks>
 /// <docs>operations/infrastructure/migrations#statements-that-need-a-commit-between-them</docs>
 [Category("Integration")]
@@ -40,16 +48,21 @@ public class CanonicalTemporalRewritePhaseTests {
   private const long LOCK_ID = 987654321;
   private const int TIMEOUT_SECONDS = 30;
 
+  private string _server = null!;
   private string _databaseName = null!;
   private string _connectionString = null!;
 
   [Before(Test)]
   public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-
-    var database = await PerTestDatabaseFactory.CreateAsync("rewritephase");
+    _server = await CleanupHorizonServer.ConnectionStringAsync(CancellationToken.None);
+    var database = await PerTestDatabaseFactory.CreateOnServerAsync(_server, "rewritephase");
     _databaseName = database.Name;
     _connectionString = database.ConnectionString;
+
+    await using (var db = new NpgsqlConnection(_connectionString)) {
+      await db.OpenAsync();
+      await CleanupHorizonServer.RefuseAnyOtherServerAsync(db, CancellationToken.None);
+    }
 
     await _executeAsync("CREATE TABLE marker (note text NOT NULL)");
   }
@@ -57,9 +70,8 @@ public class CanonicalTemporalRewritePhaseTests {
   [After(Test)]
   public async Task TeardownAsync() {
     if (_databaseName is not null) {
-      await PerTestDatabaseFactory.DropAsync(_databaseName);
+      await PerTestDatabaseFactory.DropFromServerAsync(_server, _databaseName);
     }
-
   }
 
   private async Task _executeAsync(string sql) {
