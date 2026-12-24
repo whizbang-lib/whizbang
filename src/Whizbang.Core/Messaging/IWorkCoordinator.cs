@@ -4141,7 +4141,9 @@ public interface IWorkCoordinator {
   /// side of a chunk comparison only ever needs the streams the chunk names — observed live,
   /// folding the whole lane (or the whole window) to check one 500-stream chunk OOM-crashlooped
   /// an entire fleet within seconds of each audit. Memory is bounded by the chunk size no matter
-  /// how large the lane is. Null return = unsupported (callers fall back to the legacy paths).
+  /// how large the lane is. Null return = unsupported (callers fall back to the legacy paths). #2978: a window also counts
+  /// the events of a stream archived here that its cut carried without a position and the position fill then placed
+  /// inside the window, at their placed positions; the full history counts what the cut carried instead.
   /// </summary>
   /// <param name="originServiceId">The origin whose received lane is compared.</param>
   /// <param name="streamIds">The manifest chunk's stream set (bounded by the origin's chunk size).</param>
@@ -4150,6 +4152,8 @@ public interface IWorkCoordinator {
   /// <param name="settleWindow">Only events older than this count — matching the answer side.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity</docs>
+  /// <docs>resilience/stream-integrity#a-window-counts-the-carried-events-placed-in-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedCarriedWindowFoldSqlTests.cs</tests>
   Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkAsync(
     Guid originServiceId, IReadOnlyList<Guid> streamIds,
     long? sinceSequence, long? untilSequence, TimeSpan settleWindow,
