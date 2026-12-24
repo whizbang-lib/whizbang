@@ -208,6 +208,8 @@ Whizbang:DataProtection:Retention:Policies:*:DataClass
 Whizbang:DataProtection:Retention:Policies:*:Period
 Whizbang:DataProtection:Retention:Policies:*:Purpose
 Whizbang:DataProtection:Retention:SweepInterval
+Whizbang:DataProtection:StorageChange:CheckInterval
+Whizbang:DataProtection:StorageChange:RetryAfter
 Whizbang:DeadLetterLogging:Level
 Whizbang:DeadLetterRecovery:AdaptiveScanBatchEnabled
 Whizbang:DeadLetterRecovery:AutoCanaryOnNewGeneration
