@@ -59,10 +59,12 @@ public partial class LegacyCompositeChildSqlTests {
     var dueAfterTheAnswer = await _dueAsync(conn);
     var second = await store.FillAsync(_twinLevelAnswer(origin, secondHeld, 9_002), _now, CancellationToken.None);
     List<int> dueAfterEachCycle = [];
+    List<int> reportedByEachCycle = [];
     List<Guid> woke = [];
     await using var services = _fillServices(maxRowsReadPerBatch: PROBES_PER_TRANSACTION, maxBatchesPerCycle: 1);
     for (var cycle = 0; cycle < 4; cycle++) {
-      _ = await new OriginPositionFillStep(NullLogger.Instance).FillAsync(services, CancellationToken.None);
+      var filled = await new OriginPositionFillStep(NullLogger.Instance).FillAsync(services, CancellationToken.None);
+      reportedByEachCycle.Add(filled.TwinnedChildrenAskedAgain);
       dueAfterEachCycle.Add((await _dueAsync(conn)).Count);
       if (cycle == 0) {
         woke = await _listAsync(conn, "SELECT origin_service_id FROM wh_origin_position_walk WHERE next_lap_at IS NULL AND parked_count IS NULL");
@@ -82,6 +84,8 @@ public partial class LegacyCompositeChildSqlTests {
     await Assert.That(dueAfterEachCycle).IsEquivalentTo([4, 8, 9, 9], CollectionOrdering.Matching)
       .Because("the fill's cycles ask the twinned composites' children again, at most a batch's rows a statement, from where the "
                + "last batch stopped, until every one is asked");
+    await Assert.That(reportedByEachCycle).IsEquivalentTo([4, 4, 1, 0], CollectionOrdering.Matching)
+      .Because("each cycle reports the children it made due; it needs no wire, being this service's own bookkeeping");
     await Assert.That(woke).IsEquivalentTo([origin]).Because("the origin's walk parked over them wakes to ask them");
     await Assert.That(dueOnceThePassEnded).IsEmpty().Because("once: the pass ended and is not run again");
   }

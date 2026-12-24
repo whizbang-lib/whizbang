@@ -449,7 +449,7 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>The ask sources of the origin-position fill, in the order a cycle asks them: the values of
   /// <see cref="OriginPositionFillSourceFailures"/>' <c>source</c> tag.</summary>
   public static IReadOnlyList<string> OriginPositionFillSources { get; } =
-    ["exclusions", "places", "placed-children", "walk", "stream-versions"];
+    ["twinned-children", "exclusions", "places", "placed-children", "walk", "stream-versions"];
 
   /// <summary>
   /// #2979: received events placed in an epoch by verification, their origin having purged them before it kept positions,
