@@ -858,7 +858,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// <summary>
   /// #3293: the origin runs a release before answers assembled across chunks: its answers name no
   /// <see cref="IntegrityManifest.AnswerId"/>, <see cref="IntegrityManifest.ChunkIndex"/> or
-  /// <see cref="IntegrityManifest.AnswerDigestCount"/>, so a window it answers in several chunks is never certified.
+  /// <see cref="IntegrityManifest.AnswerDigestCount"/>, so a window it answers in several chunks is never certified. An origin
+  /// on any <see cref="OriginRelease"/> but <see cref="TwoServiceRelease.Current"/> answers so too.
   /// </summary>
   public bool OriginPredatesChunkAssembly { get; set; }
 
@@ -1002,7 +1003,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
           if (OriginPredatesStreamStarts) {
             manifest = manifest with { StreamStarts = null };
           }
-          if (OriginPredatesChunkAssembly) {
+          // #3293: every earlier release predates answers assembled across chunks.
+          if (OriginPredatesChunkAssembly || OriginRelease != TwoServiceRelease.Current) {
             manifest = manifest with { AnswerId = null, ChunkIndex = null, AnswerDigestCount = null };
           }
           await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(IntegrityManifest),

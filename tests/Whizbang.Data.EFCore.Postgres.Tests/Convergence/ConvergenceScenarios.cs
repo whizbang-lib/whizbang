@@ -167,7 +167,49 @@ internal static class ConvergenceScenarios {
     new("consumer-restored-from-an-earlier-backup", "#3044",
       "everything the origin wrote after the backup's point must be re-sent and accepted",
       ConsumerRestoredFromAnEarlierBackupAsync),
+    new(SEALED_EPOCH_RICHER_THAN_ONE_CHUNK, "#3293",
+      "the seal stops for good at the start of the sealed epoch that holds more owned (tenant, type) buckets than one "
+      + "manifest chunk carries: the origin shortens the window no further than the epoch, its answer goes out in several "
+      + "chunks, and the consumer certifies only a one-chunk answer (EpochAnswerOverOneChunk)",
+      SealedEpochRicherThanOneChunkAsync),
   ];
+
+  /// <summary>The #3293 scenario's name.</summary>
+  public const string SEALED_EPOCH_RICHER_THAN_ONE_CHUNK = "sealed-epoch-richer-than-one-chunk";
+
+  /// <summary>The digests one manifest chunk carries in the #3293 scenario: fewer than its epoch's buckets.</summary>
+  public const int CHUNK_DIGESTS = 3;
+
+  /// <summary>
+  /// #3293: an origin's history of one entry type, epoch width 10, the manifest chunk lowered to
+  /// <see cref="CHUNK_DIGESTS"/> digests: fillers of one tenant, then eight entries of eight tenants at B+1 to B+8 (eight
+  /// owned buckets in the sealed epoch [B, B+10)), then fillers past the next epoch. Everything is delivered with its position
+  /// and stream version, so the two sides agree and only the epoch's answer in several chunks can stop the seal.
+  /// </summary>
+  public static async Task<ConvergencePair> SealedEpochRicherThanOneChunkAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync(SEALED_EPOCH_RICHER_THAN_ONE_CHUNK, connectionString, options, types, o => {
+      o.MaxAuditWindowSequences = (int)WIDTH;
+      o.MaxDigestsPerManifest = CHUNK_DIGESTS;
+    });
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    var fillers = TrackedGuid.New().Value;
+    var delivered = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b, filler, delivered);
+    for (var n = 1; n <= 8; n++) {
+      var stream = TrackedGuid.New().Value;
+      delivered.Add(await EraFixtures.EmitAtAsync(h,
+        ConvergenceEmit.Of(stream, new EntryAppended(stream, n)) with { Tenant = $"tenant-{n}" }, b + n));
+    }
+    await EraFixtures.FillToAsync(h, b + (2 * WIDTH) + 2, filler, delivered);
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    return pair;
+  }
 
   /// <summary>
   /// An origin purged short-lived item streams by their disposition before it kept per-event positions (before migration
