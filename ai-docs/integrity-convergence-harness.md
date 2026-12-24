@@ -59,6 +59,12 @@ remaining blocker, so the next layer is found without a deploy.
   reconciles it; answers that name what they cannot bring (#2703's types not served, #3052's purged streams) arrive that
   way. The harness's consumer store returned before the reconcile when a bundle had no rows, so such answers never
   reached the ledger.
+- **The wire runs one way, except the reverse path** (#3246). `TwoServiceHarness.SendBackToTheOriginAsync` sends events
+  the consumer holds back to the origin as a consumer before #2032 answered a repair: one redelivery bundle naming the
+  consumer, received through the origin's real `InboxDispatchWorker` and its claim's emit chain. A scenario that uses it
+  sets `ConvergencePair.OwnHistoryStaysOwn`, so the census names any of the origin's own events its store ends holding as
+  received from the consumer (`OwnEventHeldAsReceived`). Copies an earlier release stored there are an era, written by
+  `EraFixtures.ShipCopiesBackToTheOriginAsync`, and that pair leaves the flag off.
 - **Era fixtures write what the earlier release wrote, whole** (#3037). `ArchiveBeforeCutsCarriedTheirDigestAsync` once
   only zeroed the carried columns, leaving the events in the bucket and in their epochs' removed rows: a shape no release
   wrote, which double-counted on restore. A pre-460 archive removed the buckets, recorded nothing removed and refolded
