@@ -54,6 +54,12 @@ internal enum BlockerKind {
   /// </summary>
   OwnEventHeldAsReceived,
 
+  /// <summary>The census finds no difference above the seal, and the origin's sealed epoch the seal stands in holds more
+  /// (tenant, type) buckets of the consumed types than one manifest chunk carries (<c>MaxDigestsPerManifest</c>), so its
+  /// answer goes out in several chunks: only an answer assembled from all of them certifies it, and an origin before #3293
+  /// sends none (#3293).</summary>
+  EpochAnswerOverOneChunk,
+
   /// <summary>The census finds no difference above the seal, yet the seal stopped short of the origin's sealable head: the
   /// engine holds it for a reason the stores' rows do not show. Always a failure of the harness or of the engine.</summary>
   Unexplained,
@@ -244,8 +250,9 @@ internal static class ConvergenceCensus {
     var below = ordered.Where(b => b.Position is long p && p < seal).ToList();
     var above = ordered.Except(below).ToList();
     if (above.Count == 0 && seal < sealable) {
-      above.Add(new CensusItem(BlockerKind.Unexplained, Guid.Empty, Guid.Empty, "", seal,
-        $"the stores show no difference above {seal}, yet the seal stopped short of {sealable}"));
+      above.Add(await _epochOverOneChunkAsync(consumer, h, written, tenants, seal, width)
+        ?? new CensusItem(BlockerKind.Unexplained, Guid.Empty, Guid.Empty, "", seal,
+          $"the stores show no difference above {seal}, yet the seal stopped short of {sealable}"));
     }
     var notes = new List<string> {
       $"origin events of the consumed types: {written.Count} ({_byWhere(written)}); consumer holds {held.Count} from the origin",
@@ -557,6 +564,32 @@ internal static class ConvergenceCensus {
   }
 
   /// <summary>The tenant of every event a store holds under one (live or archived).</summary>
+  /// <summary>
+  /// #3293: the seal stands in a sealed epoch whose buckets (tenant, type) of the consumed types, counted from the origin's
+  /// rows, are more than one manifest chunk carries; null otherwise. What the engine recorded (its seal stop) is the detail.
+  /// </summary>
+  private static async Task<CensusItem?> _epochOverOneChunkAsync(
+      NpgsqlConnection consumer, TwoServiceHarness h, List<OriginEvent> written, Dictionary<Guid, string> tenants, long seal,
+      long? width) {
+    if (width is not long w || w <= 0) {
+      return null;
+    }
+    var from = Whizbang.Core.Messaging.IntegrityEpochGrid.EpochStart(Whizbang.Core.Messaging.IntegrityEpochGrid.EpochOf(seal, w), w);
+    var until = from + w;
+    var buckets = written.Where(e => e.Position >= from && e.Position < until)
+      .Select(e => (tenants.TryGetValue(e.Id, out var t) ? t : "", VersionFree(e.Type))).Distinct().Count();
+    if (buckets <= h.Options.MaxDigestsPerManifest) {
+      return null;
+    }
+    await using var cmd = consumer.CreateCommand();
+    cmd.CommandText = "SELECT reason || ' at [' || stop_from || ', ' || stop_until || ')' FROM wh_integrity_seal_stops WHERE origin_service_id = @o AND reason IS NOT NULL";
+    cmd.Parameters.AddWithValue("o", h.OriginId);
+    var stop = await cmd.ExecuteScalarAsync() as string;
+    return new CensusItem(BlockerKind.EpochAnswerOverOneChunk, Guid.Empty, Guid.Empty, "", seal,
+      $"the sealed epoch [{from}, {until}) holds {buckets} buckets, over the {h.Options.MaxDigestsPerManifest} one chunk carries; " +
+      $"the seal stop recorded: {stop ?? "none"}");
+  }
+
   private static async Task<Dictionary<Guid, string>> _tenantsAsync(NpgsqlConnection conn) {
     var map = new Dictionary<Guid, string>();
     await using var cmd = conn.CreateCommand();

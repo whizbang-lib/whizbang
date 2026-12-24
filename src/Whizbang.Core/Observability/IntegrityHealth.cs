@@ -20,6 +20,14 @@ public static class IntegritySealStops {
   /// it: the seal stops before it until they are positioned, placed or excluded (#3014).
   /// </summary>
   public const string HELD_EVENTS = "held_events";
+
+  /// <summary>
+  /// The window the seal stands at matched, but its answer came in more than one manifest chunk and could not be certified
+  /// from them (#3293): the origin predates answers assembled across chunks, a chunk was split further to fit the
+  /// transport, or an earlier answer for the window never had every chunk compared. The seal stays at the window's start
+  /// until an answer for it is certified.
+  /// </summary>
+  public const string EPOCH_ANSWER_OVER_ONE_CHUNK = "epoch_answer_over_one_chunk";
 }
 
 /// <summary>

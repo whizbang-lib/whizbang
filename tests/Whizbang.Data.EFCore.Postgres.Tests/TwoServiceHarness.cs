@@ -855,6 +855,14 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
   /// </summary>
   public bool OriginPredatesStreamStarts { get; set; }
 
+  /// <summary>
+  /// #3293: the origin runs a release before answers assembled across chunks: its answers name no
+  /// <see cref="IntegrityManifest.AnswerId"/>, <see cref="IntegrityManifest.ChunkIndex"/> or
+  /// <see cref="IntegrityManifest.AnswerDigestCount"/>, so a window it answers in several chunks is never certified. An origin
+  /// on any <see cref="OriginRelease"/> but <see cref="TwoServiceRelease.Current"/> answers so too.
+  /// </summary>
+  public bool OriginPredatesChunkAssembly { get; set; }
+
   /// <summary>#2615: the consumer runs a release before negotiation, as <see cref="OriginPredatesNegotiation"/>.</summary>
   public bool ConsumerPredatesNegotiation { get; set; }
 
@@ -994,6 +1002,10 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
           var manifest = _payload<IntegrityManifest>(envelope);
           if (OriginPredatesStreamStarts) {
             manifest = manifest with { StreamStarts = null };
+          }
+          // #3293: every earlier release predates answers assembled across chunks.
+          if (OriginPredatesChunkAssembly || OriginRelease != TwoServiceRelease.Current) {
+            manifest = manifest with { AnswerId = null, ChunkIndex = null, AnswerDigestCount = null };
           }
           await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(IntegrityManifest),
             async () => await _toConsumer<IntegrityManifest>(_consumerManifestReceptor).HandleAsync(OriginPredatesRuleFingerprint

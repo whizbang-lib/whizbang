@@ -950,6 +950,16 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityRecordAnswerChunkAsync_WithoutProviderSupport_NeverCompletesAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var recorded = await coordinator.IntegrityRecordAnswerChunkAsync(Guid.Empty, Guid.Empty, 1, 2, 0, 10, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(recorded).IsEqualTo(new IntegrityAnswerChunkRecorded(false, false))
+      .Because("an engine with no store never certifies a window from several chunks, as before #3293");
+  }
+
+  [Test]
   public async Task IntegrityRecordHealthFactAsync_WithoutProviderSupport_IsANoOpAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
