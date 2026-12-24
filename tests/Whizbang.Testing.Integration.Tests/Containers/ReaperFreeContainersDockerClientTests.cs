@@ -76,4 +76,53 @@ public class ReaperFreeContainersDockerClientTests {
     await Assert.That(failure!.InnerException).IsAssignableTo<OperationCanceledException>()
       .Because("the later start's own one-millisecond requests gave up, not the earlier start's ten-minute ones");
   }
+
+  /// <summary>
+  /// #3301: a network create is a Docker request like a container start's, and on a loaded host it can take longer than
+  /// the 100 seconds of Testcontainers' default client. It is bounded by its own deadline instead.
+  /// </summary>
+  [Test]
+  [Timeout(60_000)] // a hang guard only: the create ends on its own request timeout, or not for 100 seconds
+  public async Task ANetworkCreate_BoundsItsDockerRequestsByItsOwnDeadline_NotByTheDefaultClientAsync(
+      CancellationToken cancellationToken) {
+    await using var daemon = new HoldingDockerDaemon();
+    var discovered = new DockerEndpointAuthenticationConfiguration(daemon.Endpoint);
+
+    var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+      await ReaperFreeContainers.CreateNetworkOnAsync(discovered, new NetworkBuilder(), cancellationToken,
+        createDeadline: TimeSpan.FromMilliseconds(1), timeProvider: new FakeTimeProvider()));
+
+    await Assert.That(failure!.InnerException).IsAssignableTo<OperationCanceledException>()
+      .Because("the request's own timeout gave up on a daemon that never answers; the create's clock never moved");
+    await Assert.That(failure.Message).Contains("network");
+  }
+
+  /// <summary>A create still unanswered when its deadline passes fails with a timeout that names what it was creating.</summary>
+  [Test]
+  [Timeout(60_000)] // a hang guard only: the create ends when the fake clock passes its deadline
+  public async Task ANetworkCreate_PastItsDeadline_FailsWithATimeoutNamingTheNetworkAsync(CancellationToken cancellationToken) {
+    await using var daemon = new HoldingDockerDaemon();
+    var discovered = new DockerEndpointAuthenticationConfiguration(daemon.Endpoint);
+    var clock = new FakeTimeProvider();
+    var deadline = TimeSpan.FromMinutes(10);
+
+    var creating = ReaperFreeContainers.CreateNetworkOnAsync(discovered, new NetworkBuilder().WithName("whizbang-held-network"),
+      cancellationToken, createDeadline: deadline, timeProvider: clock);
+    clock.Advance(deadline);
+
+    var failure = await Assert.ThrowsAsync<TimeoutException>(async () => await creating);
+    await Assert.That(failure!.Message).Contains("whizbang-held-network").And.Contains(deadline.ToString());
+  }
+
+  [Test]
+  public async Task ANetworkCreate_ACallerThatCancels_GetsItsCancellation_NotACreateFailureAsync() {
+    await using var daemon = new HoldingDockerDaemon();
+    var discovered = new DockerEndpointAuthenticationConfiguration(daemon.Endpoint);
+    using var canceled = new CancellationTokenSource();
+    await canceled.CancelAsync();
+
+    await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+      await ReaperFreeContainers.CreateNetworkOnAsync(discovered, new NetworkBuilder(), canceled.Token,
+        timeProvider: new FakeTimeProvider()));
+  }
 }

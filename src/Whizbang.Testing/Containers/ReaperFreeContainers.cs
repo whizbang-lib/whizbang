@@ -136,6 +136,24 @@ public static class ReaperFreeContainers {
   }
 
   /// <summary>
+  /// <see cref="CreateNetworkAsync"/> on the Docker endpoint <paramref name="discovered"/> rather than the one
+  /// Testcontainers discovered, so a test can stand a daemon of its own in front of the create.
+  /// </summary>
+  internal static async Task<ReaperFreeNetwork> CreateNetworkOnAsync(
+      IDockerEndpointAuthenticationConfiguration discovered,
+      NetworkBuilder builder,
+      CancellationToken cancellationToken,
+      TimeSpan? createDeadline = null,
+      TimeProvider? timeProvider = null) {
+    ArgumentNullException.ThrowIfNull(builder);
+    _ = (createDeadline, timeProvider); // RED: not used yet
+    TestcontainersSettings.ResourceReaperEnabled = false;
+    var network = builder.WithCleanUp(false).WithDockerEndpoint(discovered).Build();
+    await network.CreateAsync(cancellationToken);
+    return new ReaperFreeNetwork(network);
+  }
+
+  /// <summary>
   /// Removes everything a failed start left and disposes the container. Everything carrying the start's label is removed
   /// first, synchronously, whether it runs, stopped or was only created: Docker's removal on stop does not reach a
   /// container that never ran, and a create the client gave up on left one whose id it never learned. Disposal then finds
