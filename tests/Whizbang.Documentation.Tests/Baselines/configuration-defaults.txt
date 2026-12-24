@@ -295,6 +295,7 @@ Whizbang:StreamIntegrity:ControlMessageTimeToLiveMinutes=60
 Whizbang:StreamIntegrity:DivergenceReportCooldownMinutes=60
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle=4
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle=100
+Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckRowsPerCycle=10000
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:ScanStreamsPerCycle=2000
 Whizbang:StreamIntegrity:EpochClosureEnabled=true
 Whizbang:StreamIntegrity:Exclusions:BatchSize=1000
