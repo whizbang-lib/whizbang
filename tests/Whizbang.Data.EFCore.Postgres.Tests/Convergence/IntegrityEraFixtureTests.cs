@@ -100,7 +100,7 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
   /// <summary>What the base pair's consumer consumes: every contract a fixture writes.</summary>
   private static readonly string[] _typesOf = [
     ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>(), ConvergenceEmit.TypeOf<PresenceNoted>(),
-    ConvergenceEmit.TypeOf<SupersedingProbeEmbedded>()];
+    ConvergenceEmit.TypeOf<ItemSettingChanged>()];
 
   /// <summary>The eras with a fixture.</summary>
   public static IEnumerable<Func<string>> ErasWithAFixture() =>
@@ -169,10 +169,15 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
   private Task<ConvergencePair> _eraPairAsync(IntegrityEra era) => EraPairAsync(era, ConnectionString, DbContextOptions);
 
   /// <summary>An era's pair before its base and fixture are written: as every era run provisions it.</summary>
+  /// <remarks>
+  /// Audit windows are 10 wide, one epoch. The era of superseding history before its declaration writes into sealed history,
+  /// and a stored sealed fold is read only by a window that covers its epoch whole, which a window one epoch wide never does
+  /// (it starts one past the seal): its pair's windows are three epochs wide, as a deployed window is many epochs wide (#3236).
+  /// </remarks>
   internal static Task<ConvergencePair> EraPairAsync(
       IntegrityEra era, string connectionString, Microsoft.EntityFrameworkCore.DbContextOptions<WorkCoordinationDbContext> options) =>
     ConvergencePair.CreateAsync("era-" + era, connectionString, options,
-      _typesOf, o => o.MaxAuditWindowSequences = 10,
+      _typesOf, o => o.MaxAuditWindowSequences = era == IntegrityEra.SupersedingHistoryBeforeDeclaration ? 30 : 10,
       objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept,
       declaredEphemeral: era == IntegrityEra.EphemeralHistoryBeforeDeclaration ? [typeof(PresenceNoted)] : null);
 

@@ -816,14 +816,24 @@ internal static class EraFixtures {
   }
 
   /// <summary>
-  /// Era "superseding history before its declaration" (#2110): events of a type the engine's registry declares superseding,
-  /// stored with no superseding flag and no key, as before the type was declared, on the origin and the consumer alike.
-  /// Returns the events.
+  /// Era "superseding history before its declaration" (#2110): events of a type the engine's registry declares superseding
+  /// (<see cref="ItemSettingChanged"/>, a contract of the origin's owned domain, so the audit compares it), stored with no
+  /// superseding flag and no key, as before the type was declared, on the origin and the consumer alike. History stored
+  /// before a declaration is old, so the store is filled two epochs past it and the first closure seals its epoch before the
+  /// declaring release's reconcile stamps it (#3236). One entry of that epoch has not reached the consumer yet: a repair of
+  /// it that lands after the stamp refolds the consumer's sealed epoch from its rows. Returns the history's events.
   /// </summary>
   public static async Task<Guid[]> StoreSupersedingHistoryBeforeItsDeclarationAsync(TwoServiceHarness h, Guid stream) {
-    var ids = await h.EmitAsync([.. Enumerable.Range(1, 2).Select(n => ConvergenceEmit.Of(stream,
-      new SupersedingProbeEmbedded { DocumentId = stream, Model = "model-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture) }))]);
-    _ = await h.DeliverAsync(ids, withStreamVersion: true);
+    var ids = await h.EmitAsync([.. Enumerable.Range(1, 2).Select(n => ConvergenceEmit.Of(stream, new ItemSettingChanged {
+      ItemId = stream, Name = "setting-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture), Value = "value-a" }))]);
+    var fillers = TrackedGuid.New().Value;
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    _ = await h.EmitAsync(filler(0));   // the entry still in flight to the consumer
+    var width = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT setting_value::bigint FROM wh_settings WHERE setting_key = 'integrity_epoch_width'");
+    var filled = new List<Guid>();
+    await FillToAsync(h, ((await OriginHeadAsync(h) / width) + 2) * width, n => filler(n + 1), filled);
+    _ = await h.DeliverAsync([.. ids, .. filled], withStreamVersion: true);
     return ids;
   }
 }

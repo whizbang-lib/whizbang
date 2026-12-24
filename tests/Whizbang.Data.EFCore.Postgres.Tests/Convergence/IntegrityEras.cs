@@ -236,7 +236,7 @@ internal static class IntegrityEras {
     new(IntegrityEra.SupersedingHistoryBeforeDeclaration, "SupersedingHistoryReconcileStep (#2110)", "#2110",
       "Events of a type stored before the type was declared superseding: no key, every one counted.",
       EraSide.Consumer,
-      "SELECT count(*) FROM wh_event_store WHERE event_type = '" + ConvergenceEmit.TypeOf<SupersedingProbeEmbedded>() + "' AND supersede_key IS NULL",
+      "SELECT count(*) FROM wh_event_store WHERE event_type = '" + ConvergenceEmit.TypeOf<ItemSettingChanged>() + "' AND supersede_key IS NULL",
       [], nameof(EraFixtures.StoreSupersedingHistoryBeforeItsDeclarationAsync), null,
       "in a real store, against the catalog's declarations; here, against the harness's declared superseding type"),
     new(IntegrityEra.SupersedingPlacesBeforeMigration461, "migration 461", "#2865",

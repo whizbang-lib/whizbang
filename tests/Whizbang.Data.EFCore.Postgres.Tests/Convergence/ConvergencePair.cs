@@ -118,6 +118,7 @@ internal sealed class ConvergencePair : IAsyncDisposable {
       string name, string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
       IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null, bool objectArchives = false,
       IReadOnlyList<Type>? declaredEphemeral = null, bool consumerKeepsOnlyConsumed = false) {
+    RequireOwnedByTheOrigin(consumedTypes, OriginOwnedDomains);
     var clock = new ConvergenceClock(Start);
     var originClock = new ConvergenceSkewedClock(clock);
     var logs = new ConvergenceLogs();
@@ -142,8 +143,26 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   /// owning the contracts' domain, which its checkpoints announce as a deployed origin's do.
   /// </summary>
   public static TwoServiceEngine Engine(ConvergenceClock clock, TimeProvider? originClock = null) =>
-    new(originClock ?? clock, Maintenance: true, DeferDeliveries: true, OriginOwnedDomains: [typeof(ItemStarted).Namespace!],
+    new(originClock ?? clock, Maintenance: true, DeferDeliveries: true, OriginOwnedDomains: OriginOwnedDomains,
       WriterHops: true);
+
+  /// <summary>The domains the live origin owns: the contracts' namespace.</summary>
+  public static IReadOnlyList<string> OriginOwnedDomains { get; } = [typeof(ItemStarted).Namespace!];
+
+  /// <summary>
+  /// Refuses a pair whose consumer consumes a type outside the origin's owned domains, naming the types. An origin with
+  /// owned domains reports only the types inside them (#2814), so the consumer would compare nothing for such a type and a
+  /// run over it would converge whatever the engine does (#3236: an era written with a contract outside the namespace).
+  /// </summary>
+  internal static void RequireOwnedByTheOrigin(IReadOnlyList<string> consumedTypes, IReadOnlyList<string> ownedDomains) {
+    List<string> unowned = [.. consumedTypes.Where(t => !ownedDomains.Any(d =>
+      t.Split(',')[0].Trim().StartsWith(d + ".", StringComparison.Ordinal)))];
+    if (unowned.Count > 0) {
+      throw new InvalidOperationException(
+        $"The origin owns {string.Join(", ", ownedDomains)} and reports no type outside it, so the consumer would compare "
+        + $"nothing for {string.Join(", ", unowned)}: declare the contract in the convergence namespace.");
+    }
+  }
 
   /// <summary>
   /// Provisions a pair from a convergence snapshot (<see cref="ConvergenceSnapshot"/>): the origin's and the consumer's
