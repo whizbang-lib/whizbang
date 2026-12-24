@@ -32,6 +32,24 @@ public sealed record StepStamped(Guid StepId, int Ordinal, Guid? AccountId, stri
 /// <summary>A presence ping: a type a service later declares ephemeral (#2206), after it stored a history of it.</summary>
 public sealed record PresenceNoted(Guid ItemId, int Step);
 
+/// <summary>
+/// #3236: a latest-wins setting of an item, keyed by its name: a type declared superseding after a history of it was stored
+/// and sealed. It sits in the origin's owned domain, so the origin reports it and the consumer's audit compares it.
+/// </summary>
+[Whizbang.Core.Attributes.Superseding]
+public sealed record ItemSettingChanged : IEvent {
+  /// <summary>The item, which is the stream.</summary>
+  [StreamId]
+  public Guid ItemId { get; init; }
+
+  /// <summary>The setting's name, which is the key.</summary>
+  [Whizbang.Core.Attributes.SupersedingKey]
+  public string Name { get; init; } = "";
+
+  /// <summary>The setting's value.</summary>
+  public string Value { get; init; } = "";
+}
+
 /// <summary>How a scenario writes one of the contracts.</summary>
 internal static class ConvergenceEmit {
   private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);

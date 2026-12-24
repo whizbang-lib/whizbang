@@ -3,6 +3,7 @@
 
 using Microsoft.EntityFrameworkCore;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
@@ -164,6 +165,12 @@ internal static class ConvergenceScenarios {
       "a window's redelivery brings events the consumer archived, their deduplication rows past retention, and the "
       + "inbox takes them as new work instead of as events it holds",
       ArchivedHistoryRedeliveredPastTheDeduplicationWindowAsync),
+    new("superseding-history-sealed-before-its-declaration", "#3236",
+      "the superseding reconcile stamps a key on history both sides had already sealed, and the store recorded no touch of an "
+      + "update of the key, so the origin's sealed epoch kept counting the history as plain events. An entry of that epoch "
+      + "reaching the consumer late refolds the consumer's copy from its rows; the origin answers the epoch from its stored fold, "
+      + "so the type fold mismatches while every stream matches: the drill-down names no stream and the seal stops below the epoch",
+      SupersedingHistorySealedBeforeItsDeclarationAsync),
     new("consumer-restored-from-an-earlier-backup", "#3044",
       "everything the origin wrote after the backup's point must be re-sent and accepted",
       ConsumerRestoredFromAnEarlierBackupAsync),
@@ -545,6 +552,50 @@ internal static class ConvergenceScenarios {
     await EraFixtures.FillConsumerToAsync(h, ((copiesAt / WIDTH) + 2) * WIDTH,
       n => ConvergenceEmit.Of(notes, new ConvergenceConsumer.NoteTaken(notes, n)));
     return (pair, shippedBack, stream);
+  }
+
+  /// <summary>
+  /// #3236: events of a type later declared superseding (era "superseding history before its declaration", #2110), each in
+  /// its own stream so no key has an older copy to supersede, stored by the origin and delivered, then filled past by two
+  /// epochs. Both sides seal that epoch, as the earlier release did, and then the release that declares the type superseding
+  /// stamps each event's key (the superseding reconcile): the key changes what the epoch folds (a keyed event is counted as
+  /// its slot), so both sides' sealed epochs must be refolded. Both sides stamp the same keys, so two stale folds would still
+  /// agree; but one entry of that epoch reaches the consumer late, after the stamp, and the store refolds the consumer's
+  /// epoch from its rows at that commit. An origin whose sealed fold still counts the history as plain events answers that
+  /// epoch from the stored fold, so the two never agree again.
+  /// </summary>
+  public static async Task<ConvergencePair> SupersedingHistorySealedBeforeItsDeclarationAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<ItemSettingChanged>(), ConvergenceEmit.TypeOf<EntryAppended>()];
+    // An audit window three epochs wide, as a deployed window is many epochs wide: the epochs it covers whole are answered from
+    // their stored folds. A window one epoch wide starts one past the seal and never covers an epoch whole.
+    var pair = await ConvergencePair.CreateAsync("superseding-history-sealed-before-its-declaration", connectionString, options,
+      types, o => o.MaxAuditWindowSequences = (int)(3 * WIDTH));
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    var delivered = new List<Guid>();
+    var fillers = TrackedGuid.New().Value;
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    // The history sits in epoch 1, which the first audit window covers whole, so the origin answers it from its stored fold;
+    // positions start at 1, so no window covers epoch 0 whole.
+    await EraFixtures.FillToAsync(h, WIDTH + 1, filler, delivered);
+    // Stored as before the declaration: the emit writes no superseding flag and no key.
+    Guid[] streams = [.. Enumerable.Range(0, 3).Select(_ => TrackedGuid.New().Value)];
+    delivered.AddRange(await h.EmitAsync([.. streams.Select(s => ConvergenceEmit.Of(s,
+      new ItemSettingChanged { ItemId = s, Name = "color", Value = "blue" }))]));
+    // One entry of the history's epoch reaches the consumer late, after the upgrade below.
+    var late = (await h.EmitAsync(filler(-1)))[0];
+    await EraFixtures.FillToAsync(h, ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH, filler, delivered);
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    // The earlier release sealed this history on both sides; the release that declares the type superseding then stamps it,
+    // through the reconcile's own entry point.
+    foreach (var store in new[] { h.Origin, h.Consumer }) {
+      _ = await h.CloseDigestEpochsAsync(store);
+      await h.RunMaintenanceStepAsync(store, SupersedingHistoryReconcileStep.FromServices, pass: 0);
+    }
+    // The late entry lands in the consumer's sealed epoch, which the store refolds from the consumer's rows at its commit.
+    _ = await h.DeliverAsync([late], withStreamVersion: true);
+    return pair;
   }
 
   /// <summary>

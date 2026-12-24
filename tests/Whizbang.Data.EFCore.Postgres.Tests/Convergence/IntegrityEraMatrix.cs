@@ -236,7 +236,9 @@ internal static class IntegrityEraMatrix {
     var undeclaredSuperseding = untested("superseding history stored before its declaration", IntegrityMechanism.Folds,
       IntegrityMechanism.Checkpoint, IntegrityMechanism.AuditSealAndReAnswer, IntegrityMechanism.RepairAndRedelivery,
       IntegrityMechanism.Recheck, IntegrityMechanism.PositionFill, IntegrityMechanism.Placement, IntegrityMechanism.Exclusion);
-    row(IntegrityEra.SupersedingHistoryBeforeDeclaration, undeclaredSuperseding[0], undeclaredSuperseding[1], undeclaredSuperseding[2],
+    // #3236: the reconcile stamps keys into epochs both sides sealed before the declaration; the folds must refold them.
+    row(IntegrityEra.SupersedingHistoryBeforeDeclaration, S("superseding-history-sealed-before-its-declaration"),
+      undeclaredSuperseding[1], undeclaredSuperseding[2],
       undeclaredSuperseding[3], undeclaredSuperseding[4], undeclaredSuperseding[5], undeclaredSuperseding[6], undeclaredSuperseding[7]);
 
     var placeless = untested("superseding events stored before their places were recorded", IntegrityMechanism.Folds,
