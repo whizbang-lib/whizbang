@@ -2259,6 +2259,15 @@ public sealed partial class MaintenanceWorker(
     Message = "{Count} exhausted inbox row(s) past max={MaxAttempts} were not concluded: no dead-letter store is configured, "
             + "so they are kept and reported by the stuck-row sentinel")]
   static partial void LogExhaustedNotStored(ILogger logger, int count, int maxAttempts);
+
+  [LoggerMessage(EventId = 91, Level = LogLevel.Warning,
+    Message = "A run-request tick failed; the requests it held are reclaimed once their lease lapses, and the next tick tries again (#3290)")]
+  static partial void LogRunRequestTickFailed(ILogger logger, Exception ex);
+
+  [LoggerMessage(EventId = 92, Level = LogLevel.Information,
+    Message = "A maintenance run request waits for the idle gate ({Reason}); it runs in the first pass the gate admits, or " +
+              "pass SkipIdleGate to run it now (#3290)")]
+  static partial void LogRunRequestWaitsForIdleGate(ILogger logger, HousekeepingCoordinator.Verdict reason);
 }
 
 /// <summary>Configuration for <see cref="MaintenanceWorker"/>.</summary>

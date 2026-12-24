@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Whizbang.Core.Async;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.RunRequests;
@@ -203,15 +202,6 @@ public sealed partial class MaintenanceWorker {
       : [.. requests.SelectMany(r => r.Targets).Distinct(StringComparer.Ordinal)];
 
   private static TimeProvider _clockOf(IServiceProvider sp) => sp.GetService<TimeProvider>() ?? TimeProvider.System;
-
-  [LoggerMessage(EventId = 91, Level = LogLevel.Warning,
-    Message = "A run-request tick failed; the requests it held are reclaimed once their lease lapses, and the next tick tries again (#3290)")]
-  static partial void LogRunRequestTickFailed(ILogger logger, Exception ex);
-
-  [LoggerMessage(EventId = 92, Level = LogLevel.Information,
-    Message = "A maintenance run request waits for the idle gate ({Reason}); it runs in the first pass the gate admits, or " +
-              "pass SkipIdleGate to run it now (#3290)")]
-  static partial void LogRunRequestWaitsForIdleGate(ILogger logger, HousekeepingCoordinator.Verdict reason);
 }
 
 /// <summary>
