@@ -823,6 +823,10 @@ public sealed class StreamIntegrityMetrics {
       _observeRemovedRowFindings,
       description: "Groups whose removed counts have no event behind them (#3074), by shape: held-live (counted as removed while held) or unbalanced (not the sum of the carried parts)");
     _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.removed_row_check_groups_left",
+      _observeRemovedRowCheckGroupsLeft,
+      description: "Groups the walk that checks every group once for a removed count with no event behind it has still to check (#3237): those a removed row or a recorded event names, past its cursor; 0 once the walk is done");
+    _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.doubled_digest_buckets",
       _observeDoubledDigestBuckets,
       description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written); and unwalked, the rolled-off buckets the walk that marks them has still to visit (#3223)");
@@ -1289,6 +1293,26 @@ public sealed class StreamIntegrityMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowStep.cs:TheStep_ChecksEveryGroupOnce_GivesBackRebuildsAndReportsAsync</tests>
   public void UpdateRemovedRowFindings(long heldLive, long unbalanced) =>
     _removedRowFindings = [heldLive, unbalanced];
+
+  private long _removedRowCheckGroupsLeft = -1;   // -1: not known (no pass has read it, or another instance holds the walk)
+
+  /// <summary>
+  /// #3237: publishes how many groups the removed-row walk has still to check, read after each pass, as
+  /// <c>whizbang.stream_integrity.removed_row_check_groups_left</c>. Null (another instance holds the walk) publishes no
+  /// reading.
+  /// </summary>
+  /// <param name="groupsLeft">The groups past the walk's cursor that a removed row or a recorded event names; 0 once the
+  /// walk is done; null when not known.</param>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkPace.cs:ALargeStore_IsWalkedInPassesSetByTheRowsItChecks_AndEachPassReportsWhatIsLeftAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkDriver.cs:AWalkAnotherInstanceHolds_ChecksNothing_AndLeavesTheGaugeUnknownAsync</tests>
+  public void UpdateRemovedRowCheckGroupsLeft(long? groupsLeft) =>
+    Interlocked.Exchange(ref _removedRowCheckGroupsLeft, groupsLeft ?? -1);
+
+  private Measurement<long>[] _observeRemovedRowCheckGroupsLeft() {
+    var left = Interlocked.Read(ref _removedRowCheckGroupsLeft);
+    return left < 0 ? [] : [new Measurement<long>(left)];
+  }
 
   private Measurement<long>[] _observeRemovedRowFindings() {
     var reading = _removedRowFindings;
