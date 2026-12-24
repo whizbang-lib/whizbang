@@ -39,6 +39,15 @@ public class EntityFrameworkCore11LineTests {
     await Assert.That(line.ValidatedNpgsqlExclusiveMaximum).IsEqualTo(new Version(12, 0, 0));
   }
 
+  /// <summary>
+  /// upstream-workaround: dotnet/efcore#40026. EF Core 11.0.1 cannot read a JSON complex collection under native AOT,
+  /// so this line maps a perspective row's scope as one converted value (#3297). Flip with the line's fixed release.
+  /// </summary>
+  [Test]
+  public async Task ReadsJsonComplexCollectionsNatively_IsFalseOnTheEfCore11LineAsync() {
+    await Assert.That(new EntityFrameworkCore11Line().ReadsJsonComplexCollectionsNatively).IsFalse();
+  }
+
   [Test]
   [Arguments("11.0.0", "11.0.0", true)]
   [Arguments("11.9.9", "11.9.9", true)]
