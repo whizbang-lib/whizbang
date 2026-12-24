@@ -12,6 +12,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_origin_position_twin_reask');
 -- RECLAIM: not required: wh_origin_answers_ids holds one row per origin, and the dropped column is sixteen bytes of each.
 ALTER TABLE __SCHEMA__.wh_origin_answers_ids DROP COLUMN IF EXISTS twin_reask_after;
 
+SELECT __SCHEMA__.drop_all_overloads('wh_record_origin_answers_ids');
 -- ── wh_record_origin_answers_ids: 1571's, restored whole ──
 -- <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Fill_AnAnswerAtTheLevelThatNamesIds_RecordsItsOriginOnce_AndOnlyThenAreItsChildrenAskedAsync</tests>

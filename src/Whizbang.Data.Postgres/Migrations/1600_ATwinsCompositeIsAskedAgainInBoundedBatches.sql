@@ -58,6 +58,7 @@ COMMENT ON COLUMN __SCHEMA__.wh_origin_answers_ids.twin_reask_after IS
 '1600 (#3281): where the origin''s pass of asking the twinned composites'' children again stands (wh_origin_position_twin_reask): the last of its unknown rows, by event id, a batch read; the empty id when the origin first answered at level 2 and no batch has run; NULL when no pass is due or the pass ended.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SELECT __SCHEMA__.drop_all_overloads('wh_record_origin_answers_ids');
 -- ── wh_record_origin_answers_ids: 1571's, copied whole; 1600 records the twin re-ask as due and asks nothing itself ──
 -- <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Fill_AnAnswerAtTheLevelThatNamesIds_RecordsItsOriginOnce_AndOnlyThenAreItsChildrenAskedAsync</tests>
