@@ -381,7 +381,42 @@ public class IntegrityHealthLogTests {
     var entry = logger.Entries.Single();
     await Assert.That((entry.EventId, entry.Level)).IsEqualTo((UNHEALTHY_SERVICE, LogLevel.Warning));
     await Assert.That(entry.Message).Contains("5 coverage-gap streams");
+    await Assert.That(entry.Message).DoesNotContain("at least 5").Because("a completed lap's count is exact");
     await Assert.That(entry.Message).Contains(IntegrityHealthReport.DOCS_LINK);
+  }
+
+  [Test]
+  public async Task AServiceWhoseCoverageLapIsInProgress_SaysTheCountIsAFloorAsync() {
+    // #3294: mid-lap the coverage-gap count is what the lap has found so far, so the service has at least that many.
+    var (log, logger) = _log();
+    log.Observe(_healthy(), _start);
+    logger.Entries.Clear();
+    var (integrity, maintenance) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Healthy, "catalog")],
+      ServiceFacts = [
+        new IntegrityHealthFact(IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 100, IntegrityHealthReportTests.RecordedAt),
+        new IntegrityHealthFact(IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS, 1, IntegrityHealthReportTests.RecordedAt),
+      ],
+    });
+    var report = integrity.HealthReport(maintenance);
+
+    log.Observe(report, _start + TimeSpan.FromMinutes(10));
+
+    await Assert.That(report.CoverageGapStreamsAtLeast).IsTrue();
+    await Assert.That(logger.Entries.Single().Message).Contains("at least 100 coverage-gap streams");
+    await Assert.That(IntegrityHealthReport.FirstFactAboveZero(report.ServiceFacts)).IsEqualTo(IntegrityHealthFacts.COVERAGE_GAP_STREAMS)
+      .Because("the flag orders after the count, so the count names the reason");
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      ServiceFacts = [
+        new IntegrityHealthFact(IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 250, IntegrityHealthReportTests.RecordedAt),
+        new IntegrityHealthFact(IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS, 0, IntegrityHealthReportTests.RecordedAt),
+      ],
+    });
+    await Assert.That(integrity.HealthReport(maintenance).CoverageGapStreamsAtLeast).IsFalse()
+      .Because("a completed lap records the flag at 0, and its count is exact");
   }
 
   [Test]

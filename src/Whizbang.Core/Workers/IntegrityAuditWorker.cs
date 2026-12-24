@@ -206,16 +206,6 @@ public sealed partial class IntegrityAuditWorker(
   }
 
   /// <summary>
-  /// The local half of a cycle: one page of coverage gaps, resumed after the previous cycle's page (#2719), each reported,
-  /// and at <see cref="IntegrityRepairMode.AutoRepairCapped"/> a capped rebuild per gap the rebuilder can repair.
-  /// </summary>
-  /// <remarks>
-  /// A gap on a stream the rebuilder refuses as state-based (#2720), judged by the rule the rebuilder itself applies
-  /// (<see cref="Perspectives.PerspectiveRebuildRefusals"/>), and a gap an earlier rebuild left unchanged (#2719, backed
-  /// off by <see cref="PerspectiveGapRepairLedger"/>) spend no budget: each is counted and summarized per perspective for an
-  /// operator, and the budget goes to the next gap.
-  /// </remarks>
-  /// <summary>
   /// One page of the coverage walk (#2913): it reads every stream of the store, in queries of
   /// <see cref="StreamIntegrityOptions.MaxCoverageWalkStreamsPerQuery"/> streams each (#3087), so it is heavy work under the
   /// server-wide admission. Null when a busy server defers it to the next audit, which resumes where the last page ended.
@@ -235,6 +225,22 @@ public sealed partial class IntegrityAuditWorker(
     }
   }
 
+  /// <summary>
+  /// The local half of a cycle: one page of coverage gaps, resumed after the previous cycle's page (#2719), each reported,
+  /// and at <see cref="IntegrityRepairMode.AutoRepairCapped"/> a capped rebuild per gap the rebuilder can repair.
+  /// </summary>
+  /// <remarks>
+  /// A gap on a stream the rebuilder refuses as state-based (#2720), judged by the rule the rebuilder itself applies
+  /// (<see cref="Perspectives.PerspectiveRebuildRefusals"/>), and a gap an earlier rebuild left unchanged (#2719, backed
+  /// off by <see cref="PerspectiveGapRepairLedger"/>) spend no budget: each is counted and summarized per perspective for an
+  /// operator, and the budget goes to the next gap.
+  /// <para>
+  /// #3294: a perspective whose repairable gaps in the walk's current lap pass
+  /// <see cref="StreamIntegrityOptions.CoverageCatchUpThreshold"/> is caught up in bulk instead: one catch-up queued through
+  /// the rebuild handling (<see cref="Perspectives.RebuildMode.CoverageCatchUp"/>), and its gaps spend no budget while it
+  /// runs. Each page logs one line per perspective with a sample of its streams, and the lap's total is the health fact.
+  /// </para>
+  /// </remarks>
   private async Task _auditCoverageAsync(
       IServiceProvider services, IWorkCoordinator coordinator, IDispatcher dispatcher,
       Observability.StreamIntegrityMetrics? metrics, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
@@ -259,10 +265,14 @@ public sealed partial class IntegrityAuditWorker(
       LogNoRebuildHandling(_logger, gaps.Count);
     }
     var repairing = autoRepair && rebuilds is not null;
+    await _settleCatchUpsAsync(services, cancellationToken).ConfigureAwait(false);
     var refused = repairing ? await _stateBasedGapsAsync(services, gaps, cancellationToken).ConfigureAwait(false) : _noRefusals;
-    var decisions = _gapLedger.Plan(gaps, maxGapReports, repairing ? _options.MaxAutoRebuildsPerAudit : 0,
-      gap => refused.Contains((gap.PerspectiveName, gap.StreamId)));
-    var withheld = new Dictionary<(string Perspective, CoverageGapDecision Decision), int>();
+    var plan = _gapLedger.Plan(gaps, maxGapReports, repairing ? _options.MaxAutoRebuildsPerAudit : 0,
+      gap => refused.Contains((gap.PerspectiveName, gap.StreamId)), repairing ? _options.CoverageCatchUpThreshold : 0);
+    foreach (var due in plan.CatchUpsDue) {
+      await _queueCatchUpAsync(rebuilds!, metrics, due, cancellationToken).ConfigureAwait(false);
+    }
+    var decisions = plan.Decisions;
     for (var i = 0; i < gaps.Count; i++) {
       var gap = gaps[i];
       var autoRebuild = decisions[i] == CoverageGapDecision.Rebuild;
@@ -280,51 +290,166 @@ public sealed partial class IntegrityAuditWorker(
         PerspectiveName = gap.PerspectiveName,
         GapStreamId = gap.StreamId,
         EventCount = gap.EventCount,
-        AutoRebuildRequested = autoRebuild,
+        // a gap left to its perspective's bulk catch-up has a rebuild requested too, the catch-up's (#3294)
+        AutoRebuildRequested = autoRebuild || decisions[i] == CoverageGapDecision.CatchingUp,
       }).ConfigureAwait(false);
-      if (decisions[i] is CoverageGapDecision.StateBased or CoverageGapDecision.UnchangedAfterRebuild) {
-        var key = (gap.PerspectiveName, decisions[i]);
-        withheld[key] = withheld.GetValueOrDefault(key) + 1;
-        var reason = _withheldReason(decisions[i]);
-        LogCoverageGapWithheld(_logger, gap.PerspectiveName, gap.StreamId, gap.EventCount, reason);
-      } else {
-        LogCoverageGap(_logger, gap.PerspectiveName, gap.StreamId, gap.EventCount, autoRebuild);
-      }
     }
-    foreach (var ((perspective, decision), count) in withheld) {
-      metrics?.CoverageGapsNeedingOperator.Add(count,
-        new KeyValuePair<string, object?>("perspective", perspective),
-        new KeyValuePair<string, object?>(Observability.StreamIntegrityMetrics.COVERAGE_GAP_REASON_TAG, _withheldTag(decision)));
-      var reason = _withheldReason(decision);
-      LogCoverageGapsNeedOperator(_logger, count, perspective, reason);
+    _reportWithheld(metrics, gaps, decisions);
+    _logCoveragePage(plan.Lap, gaps, decisions);
+    if (plan.Lap.Record) {
+      await _recordCoverageGapStreamsAsync(services, coordinator, plan.Lap, cancellationToken).ConfigureAwait(false);
     }
-    await _recordCoverageGapStreamsAsync(services, coordinator, gaps, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
-  /// #3164: records the streams this page of the coverage walk found a gap in as the service's
+  /// #2719, #2720: the page's gaps reported for an operator instead of rebuilt, counted and logged once per perspective and
+  /// reason.
+  /// </summary>
+  private void _reportWithheld(
+      Observability.StreamIntegrityMetrics? metrics, IReadOnlyList<PerspectiveCoverageGap> gaps,
+      IReadOnlyList<CoverageGapDecision> decisions) {
+    var withheld = gaps.Select((gap, i) => (gap.PerspectiveName, Decision: decisions[i]))
+      .Where(g => g.Decision is CoverageGapDecision.StateBased or CoverageGapDecision.UnchangedAfterRebuild)
+      .GroupBy(g => g);
+    foreach (var group in withheld) {
+      var (perspective, decision) = group.Key;
+      var count = group.Count();
+      metrics?.CoverageGapsNeedingOperator.Add(count,
+        new KeyValuePair<string, object?>("perspective", perspective),
+        new KeyValuePair<string, object?>(Observability.StreamIntegrityMetrics.COVERAGE_GAP_REASON_TAG, _withheldTag(decision)));
+      LogCoverageGapsNeedOperator(_logger, count, perspective, _withheldReason(decision));
+    }
+  }
+
+  /// <summary>
+  /// #3294: one line per perspective on the page, with a sample of its streams, never one per gap; and the lap's total
+  /// per perspective when the page ended the lap.
+  /// </summary>
+  private void _logCoveragePage(
+      CoverageLap lap, IReadOnlyList<PerspectiveCoverageGap> gaps, IReadOnlyList<CoverageGapDecision> decisions) {
+    var pages = new SortedDictionary<string, CoveragePageSummary>(StringComparer.Ordinal);
+    for (var i = 0; i < gaps.Count; i++) {
+      if (!pages.TryGetValue(gaps[i].PerspectiveName, out var summary)) {
+        summary = new CoveragePageSummary();
+        pages[gaps[i].PerspectiveName] = summary;
+      }
+      summary.Add(gaps[i].StreamId, decisions[i]);
+    }
+    var lapGaps = lap.GapsByPerspective.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+    foreach (var (perspective, summary) in pages) {
+      LogCoverageGapsOnPage(_logger, summary.Gaps, perspective, summary.Rebuilt, summary.CatchingUp, summary.Withheld,
+        lapGaps[perspective], string.Join(", ", summary.Sample));
+    }
+    if (lap.Completed) {
+      var byPerspective = lap.GapsByPerspective.Count == 0
+        ? "none"
+        : string.Join(", ", lap.GapsByPerspective.Select(p =>
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{p.Key}={p.Value}")));
+      LogCoverageLapCompleted(_logger, lap.Streams, byPerspective);
+    }
+  }
+
+  /// <summary>The most stream ids one page's per-perspective coverage line names (#3294).</summary>
+  internal const int COVERAGE_LOG_SAMPLE = 5;
+
+  /// <summary>One perspective's gaps on one page of the walk, for its one log line (#3294).</summary>
+  private sealed class CoveragePageSummary {
+    public int Gaps { get; private set; }
+    public int Rebuilt { get; private set; }
+    public int CatchingUp { get; private set; }
+    public int Withheld { get; private set; }
+    public List<Guid> Sample { get; } = [];
+
+    public void Add(Guid stream, CoverageGapDecision decision) {
+      Gaps++;
+      if (Sample.Count < COVERAGE_LOG_SAMPLE) {
+        Sample.Add(stream);
+      }
+      switch (decision) {
+        case CoverageGapDecision.Rebuild:
+          Rebuilt++;
+          break;
+        case CoverageGapDecision.CatchingUp:
+          CatchingUp++;
+          break;
+        case CoverageGapDecision.StateBased or CoverageGapDecision.UnchangedAfterRebuild:
+          Withheld++;
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  /// <summary>
+  /// #3294: queues one bulk catch-up of a perspective past the threshold, through the same rebuild handling a per-stream
+  /// repair uses, which hands it to the rebuild queue; the audit remembers it until it finishes.
+  /// </summary>
+  private async Task _queueCatchUpAsync(
+      Perspectives.IPerspectiveRebuildRequestHandler rebuilds, Observability.StreamIntegrityMetrics? metrics,
+      CoverageCatchUpDue due, CancellationToken cancellationToken) {
+    Guid requestId = TrackedGuid.New();
+    await rebuilds.HandleAsync(new RebuildPerspectiveCommand(
+      PerspectiveNames: [due.PerspectiveName],
+      Mode: Perspectives.RebuildMode.CoverageCatchUp,
+      RequestId: requestId,
+      RequestedBy: Operations.OperationRequesters.INTEGRITY_AUDIT), cancellationToken).ConfigureAwait(false);
+    _gapLedger.CatchUpQueued(due.PerspectiveName, requestId);
+    metrics?.CoverageCatchUpsRequested.Add(1, new KeyValuePair<string, object?>("perspective", due.PerspectiveName));
+    LogCoverageCatchUpQueued(_logger, due.PerspectiveName, due.LapGaps, _options.CoverageCatchUpThreshold,
+      Math.Max(1, _options.CoverageCatchUpBatchStreams), Operations.OperationIds.ForRebuild(requestId, due.PerspectiveName));
+  }
+
+  /// <summary>
+  /// #3294: forgets each queued catch-up the operations ledger no longer shows queued or running, so its perspective may
+  /// have another once its wait is over. A catch-up the ledger does not hold (a host without one ran it in place, or it
+  /// was reaped) is finished too.
+  /// </summary>
+  private async Task _settleCatchUpsAsync(IServiceProvider services, CancellationToken cancellationToken) {
+    var inFlight = _gapLedger.CatchUpsInFlight;
+    if (inFlight.Count == 0) {
+      return;
+    }
+    var ledger = services.GetService<Operations.IOperationLedger>();
+    foreach (var (perspective, requestId) in inFlight) {
+      var operation = ledger is null
+        ? null
+        : await ledger.ReadOperationAsync(Operations.OperationIds.ForRebuild(requestId, perspective), cancellationToken).ConfigureAwait(false);
+      if (operation is { State: Operations.OperationState.Requested or Operations.OperationState.Running }) {
+        continue;
+      }
+      _gapLedger.CatchUpFinished(perspective);
+      var state = operation is null ? "not recorded" : operation.State.ToString();
+      LogCoverageCatchUpFinished(_logger, perspective, state);
+    }
+  }
+
+  /// <summary>
+  /// #3164, #3294: records the streams the walk's lap found a gap in as the service's
   /// <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/> fact, for the health report: what the audit found, never a walk
-  /// of its own. A page found empty records zero. A failed write is logged and costs the report one audit's count; the
-  /// audit goes on.
+  /// of its own. A completed lap records its exact total (zero for a lap that found none), and a lap in progress records
+  /// what it found so far as a floor, with <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/> at 1. A
+  /// failed write is logged and costs the report one audit's count; the audit goes on.
   /// </summary>
   private async Task _recordCoverageGapStreamsAsync(
-      IServiceProvider services, IWorkCoordinator coordinator, IReadOnlyList<PerspectiveCoverageGap> gaps,
-      CancellationToken cancellationToken) {
-    var streams = gaps.Select(g => g.StreamId).Distinct().Count();
+      IServiceProvider services, IWorkCoordinator coordinator, CoverageLap lap, CancellationToken cancellationToken) {
+    var at = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
     try {
-      await coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, streams,
-        (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(), cancellationToken).ConfigureAwait(false);
+      await coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, lap.Streams, at,
+        cancellationToken).ConfigureAwait(false);
+      await coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS,
+        lap.Completed ? 0 : 1, at, cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
-      LogCoverageGapFactNotRecorded(_logger, streams, ex);
+      LogCoverageGapFactNotRecorded(_logger, lap.Streams, ex);
     }
   }
 
   [LoggerMessage(EventId = 102, Level = LogLevel.Warning,
     Message = "Integrity audit found {Streams} coverage-gap stream(s) but could not record the count for the integrity health " +
               "report; the report states the previous audit's count until the next audit records one (#3164)")]
-  private static partial void LogCoverageGapFactNotRecorded(ILogger logger, int streams, Exception ex);
+  private static partial void LogCoverageGapFactNotRecorded(ILogger logger, long streams, Exception ex);
 
   private static readonly IReadOnlySet<(string Perspective, Guid Stream)> _noRefusals = new HashSet<(string, Guid)>();
 
@@ -703,17 +828,37 @@ public sealed partial class IntegrityAuditWorker(
     Message = "Integrity audit: {GapCount} coverage gap(s) found at AutoRepairCapped, but this host has no rebuild handling registered (a data layer registers it), so they are reported and not repaired. Nothing is sent to other services: each one audits its own perspectives.")]
   private static partial void LogNoRebuildHandling(ILogger logger, int gapCount);
 
-  [LoggerMessage(EventId = 94, Level = LogLevel.Debug,
-    Message = "LOCAL coverage gap: perspective '{PerspectiveName}' never folded {EventCount} settled event(s) on stream {GapStreamId}; not auto-rebuilt: {Reason}")]
-  private static partial void LogCoverageGapWithheld(ILogger logger, string perspectiveName, Guid gapStreamId, int eventCount, string reason);
-
   [LoggerMessage(EventId = 95, Level = LogLevel.Warning,
     Message = "Integrity audit: {GapCount} coverage gap(s) on perspective '{PerspectiveName}' were reported for an operator and not auto-rebuilt: {Reason}. The rebuild budget went to other gaps.")]
   private static partial void LogCoverageGapsNeedOperator(ILogger logger, int gapCount, string perspectiveName, string reason);
 
-  [LoggerMessage(EventId = 82, Level = LogLevel.Warning,
-    Message = "LOCAL coverage gap: perspective '{PerspectiveName}' never folded {EventCount} settled event(s) on stream {GapStreamId} (autoRebuild={AutoRebuildRequested})")]
-  static partial void LogCoverageGap(ILogger logger, string perspectiveName, Guid gapStreamId, int eventCount, bool autoRebuildRequested);
+  // EventIds 82 and 94 were one line per coverage gap, retired by #3294 for the one line per perspective per page below.
+
+  [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A source-generated log message: each parameter is a structured field an operator filters or alerts on (the perspective and each of the page's counts), so a parameter object would hide them from the log.")]
+  [LoggerMessage(EventId = 103, Level = LogLevel.Warning,
+    Message = "Integrity audit: {GapCount} LOCAL coverage gap(s) of perspective '{PerspectiveName}' on this page of the coverage " +
+              "walk (settled history it never folded): {Rebuilt} auto-rebuilt one stream each, {CatchingUp} left to its bulk " +
+              "catch-up, {Withheld} for an operator, the rest reported only; {LapGaps} found so far this lap. Sample streams: " +
+              "{SampleStreamIds} (#3294)")]
+  private static partial void LogCoverageGapsOnPage(ILogger logger, int gapCount, string perspectiveName, int rebuilt,
+    int catchingUp, int withheld, long lapGaps, string sampleStreamIds);
+
+  [LoggerMessage(EventId = 104, Level = LogLevel.Information,
+    Message = "Integrity audit completed a lap of the coverage walk: {Streams} stream(s) with coverage gaps; gaps per " +
+              "perspective: {GapsByPerspective} (#3294)")]
+  private static partial void LogCoverageLapCompleted(ILogger logger, long streams, string gapsByPerspective);
+
+  [LoggerMessage(EventId = 105, Level = LogLevel.Warning,
+    Message = "Integrity audit queued a bulk coverage catch-up of perspective '{PerspectiveName}': this lap found {LapGaps} " +
+              "gap(s) a rebuild can repair, more than CoverageCatchUpThreshold ({Threshold}). The rebuild queue rebuilds its " +
+              "gap streams in batches of up to {BatchStreams}, each admitted as heavy work (operation {OperationId}, #3294)")]
+  private static partial void LogCoverageCatchUpQueued(ILogger logger, string perspectiveName, long lapGaps, int threshold,
+    int batchStreams, Guid operationId);
+
+  [LoggerMessage(EventId = 106, Level = LogLevel.Information,
+    Message = "Bulk coverage catch-up of perspective '{PerspectiveName}' is no longer queued or running ({State}); the next " +
+              "lap of the coverage walk measures what is left (#3294)")]
+  private static partial void LogCoverageCatchUpFinished(ILogger logger, string perspectiveName, string state);
 
   [LoggerMessage(EventId = 83, Level = LogLevel.Debug,
     Message = "Integrity manifest requested from origin '{OriginServiceName}' ({OriginServiceId})")]

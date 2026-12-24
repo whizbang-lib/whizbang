@@ -559,7 +559,12 @@ public partial class IntegrityAuditWorkerTests {
     var dispatcher = new CaptureDispatcher();
     var rebuilds = new CaptureRebuildHandler();
     var worker = _buildWorker(coordinator, dispatcher, new CaptureTransport(),
-      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, MaxCoverageGapReportsPerAudit = 100 },
+      // the bulk catch-up off, so the per-stream cap is what is measured (#3294 replaces it past the threshold)
+      new StreamIntegrityOptions {
+        RepairMode = IntegrityRepairMode.AutoRepairCapped,
+        MaxCoverageGapReportsPerAudit = 100,
+        CoverageCatchUpThreshold = 0,
+      },
       rebuilds: rebuilds);
 
     await worker.RunAuditOnceAsync(CancellationToken.None);
@@ -600,8 +605,11 @@ public partial class IntegrityAuditWorkerTests {
 
     await worker.RunAuditOnceAsync(CancellationToken.None);
 
-    await Assert.That(coordinator.HealthFacts).IsEquivalentTo([(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 2L, at)])
-      .Because("the report states the streams the audit's walk found, counted once each, as the service's own fact");
+    await Assert.That(coordinator.HealthFacts).IsEquivalentTo([
+        (Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 2L, at),
+        (Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS, 0L, at)])
+      .Because("the report states the streams the audit's walk found, counted once each, as the service's own fact; the " +
+               "page was short, so the lap is complete and the count exact (#3294)");
   }
 
   [Test]
@@ -611,7 +619,7 @@ public partial class IntegrityAuditWorkerTests {
 
     await worker.RunAuditOnceAsync(CancellationToken.None);
 
-    await Assert.That(coordinator.HealthFacts.Single().Value).IsEqualTo(0L);
+    await Assert.That(coordinator.HealthFacts.Single(f => f.Fact == IntegrityHealthFacts.COVERAGE_GAP_STREAMS).Value).IsEqualTo(0L);
   }
 
   [Test]

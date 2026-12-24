@@ -309,5 +309,14 @@ public enum RebuildMode {
   /// <summary>Truncate active table, replay events in place.</summary>
   InPlace,
   /// <summary>Replay events for specific streams only.</summary>
-  SelectedStreams
+  SelectedStreams,
+  /// <summary>
+  /// Rebuild only the streams the perspective has a coverage gap on (#3294): settled history it should fold and holds no
+  /// cursor for. Run by the rebuild queue as one operation that walks the store for the perspective's gap streams and
+  /// rebuilds them in batches, each admitted as heavy work. The integrity audit queues one for a perspective whose
+  /// backlog passes <c>CoverageCatchUpThreshold</c>; an operator can send it too. A request that names streams rebuilds
+  /// those streams.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  CoverageCatchUp,
 }

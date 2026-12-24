@@ -19,7 +19,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// by rebuilding a few (stream, perspective) pairs per audit, in this service. Liveness: under the per-audit rebuild cap
 /// the gaps reach zero within the cycles the cap allows (the gaps over the cap, rounded up), each cycle repairing as many
 /// as the cap lets it, one stream's history ending in a soft delete among them: its record lives on as a deleted life.
-/// The service hosts two perspectives of the streams (the accounts and the ledgers), so each stream is two gaps.
+/// The service hosts two perspectives of the streams (the accounts and the ledgers), so each stream is two gaps. #3294: a
+/// backlog far past the cap is caught up in bulk through the rebuild queue instead.
 /// </summary>
 /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
 [Category("Integration")]
@@ -88,6 +89,80 @@ public class ConvergenceLocalRebuildTests {
       await Assert.That(await h.RowAsync(stream)).IsNotNull().Because($"{stream} is rebuilt into a live record");
     }
   }
+
+  /// <summary>
+  /// #3294: a coverage backlog far past the per-audit rebuild budget. With the per-audit cap alone, the gaps over the cap
+  /// take one cycle per <see cref="CAP"/> gaps (here 40 cycles for 80 gaps); the bulk catch-up repairs them all in the first
+  /// cycle: the audit queues one catch-up per perspective past the threshold, and the host's rebuild queue worker runs each
+  /// as batches of at most <see cref="CATCH_UP_BATCH"/> gaps. Liveness: no catch-up is left queued or running, every batch
+  /// is a recorded rebuild that succeeded, and the next cycles find nothing to do. Without the catch-up (the threshold
+  /// bypassed) the same run leaves the backlog after the same cycles.
+  /// </summary>
+  [Test]
+  public async Task ABacklogFarOverThePerAuditBudget_IsCaughtUpInBulk_AndReachesNoGapInTheFirstCycleAsync() {
+    var options = new StreamIntegrityOptions {
+      RepairMode = IntegrityRepairMode.AutoRepairCapped,
+      MaxAutoRebuildsPerAudit = CAP,
+      AuditSettleWindowMinutes = 0,
+      CoverageCatchUpThreshold = CATCH_UP_THRESHOLD,
+      CoverageCatchUpBatchStreams = CATCH_UP_BATCH,
+    };
+    // The catch-up runs on the rebuild queue, in its own scope, and reads the options there, as a host's does.
+    await using var h = await CollectiveHarness.CreateAsync(services => {
+      _auditServices(services);
+      services.AddSingleton(Microsoft.Extensions.Options.Options.Create(options));
+    });
+    var streams = new List<Guid>();
+    for (var i = 0; i < 40; i++) {
+      streams.Add((await h.OpenCreditedAsync(i + 1m)).Account);
+    }
+    await h.ExecuteAsync("""
+      INSERT INTO wh_message_associations (message_type, normalized_message_type, association_type, target_name, service_name)
+      SELECT DISTINCT es.event_type, es.event_type, 'perspective', p.name, 'svc-local-rebuild'
+      FROM wh_event_store es CROSS JOIN (VALUES (@accounts), (@ledgers)) AS p(name)
+      ON CONFLICT DO NOTHING
+      """, ("accounts", CollectiveHarness.ACCOUNTS), ("ledgers", CollectiveHarness.LEDGERS));
+    var gaps = new List<long> { await _gapsAsync(h) };
+    var audit = new IntegrityAuditWorker(h.Services.GetRequiredService<IServiceScopeFactory>(),
+      Microsoft.Extensions.Options.Options.Create(options), NullLogger<IntegrityAuditWorker>.Instance);
+    // The host's rebuild queue worker: what runs a queued catch-up.
+    var queue = new RebuildBackgroundWorker(h.Services.GetRequiredService<RebuildBackgroundQueue>(),
+      h.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<RebuildBackgroundWorker>.Instance,
+      Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Operations.OperationLedgerOptions()), null, null);
+
+    const int cycles = 3;
+    for (var cycle = 1; cycle <= cycles; cycle++) {
+      await h.ExecuteAsync("DELETE FROM wh_settings WHERE setting_key = 'integrity_audit_last_run'");
+      await audit.RunAuditOnceAsync(CancellationToken.None);
+      _ = await queue.RunOnceAsync(CancellationToken.None);
+      gaps.Add(await _gapsAsync(h));
+    }
+    var operations = await h.ScalarAsync<string>("""
+      SELECT COALESCE(string_agg(format('%s mode %s streams %s %s rebuilt %s', perspective_name, rebuild_mode,
+        COALESCE(cardinality(stream_ids), 0), state, outcome_rebuilt), '; ' ORDER BY requested_at), 'none')
+      FROM wh_operations
+      """);
+
+    await Assert.That(gaps[0]).IsEqualTo(2L * streams.Count).Because("precondition: every stream is a gap of each perspective");
+    await Assert.That(string.Join(", ", gaps)).IsEqualTo("80, 0, 0, 0")
+      .Because($"the bulk catch-up repairs the whole backlog in the first cycle, where the per-audit cap of {CAP} would take "
+        + $"{gaps[0] / CAP} cycles; gaps after each cycle: [{string.Join(", ", gaps)}]; operations: {operations}");
+    await Assert.That(await h.ScalarAsync<long>("""
+      SELECT count(*) FROM wh_operations WHERE rebuild_mode = 3 AND stream_ids IS NULL AND state = 'succeeded'
+        AND requested_by = 'integrity-audit'
+      """)).IsEqualTo(2L).Because($"one catch-up per perspective past the threshold, each finished: {operations}");
+    await Assert.That(await h.ScalarAsync<long>("SELECT count(*) FROM wh_operations WHERE state <> 'succeeded'")).IsEqualTo(0L)
+      .Because($"liveness: nothing is left queued, running or failed: {operations}");
+    await Assert.That(await h.ScalarAsync<long>(
+      "SELECT count(*) FROM wh_operations WHERE stream_ids IS NOT NULL AND cardinality(stream_ids) > @batch", ("batch", CATCH_UP_BATCH)))
+      .IsEqualTo(0L).Because($"no batch names more streams than the configured batch: {operations}");
+    foreach (var stream in streams) {
+      await Assert.That(await h.RowAsync(stream)).IsNotNull().Because($"{stream} is rebuilt into a live record");
+    }
+  }
+
+  private const int CATCH_UP_THRESHOLD = 10;
+  private const int CATCH_UP_BATCH = 16;
 
   /// <summary>What the audit's local half resolves beside the harness's perspectives: the coordinator its coverage walk
   /// runs on, a dispatcher for its reports, and the rebuild handling with its operations ledger.</summary>

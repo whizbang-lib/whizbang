@@ -18,7 +18,33 @@ internal enum CoverageGapDecision {
 
   /// <summary>Reported for an operator: an earlier auto-rebuild left the gap unchanged, and the audit is backing off (#2719).</summary>
   UnchangedAfterRebuild,
+
+  /// <summary>Left to the bulk catch-up of its perspective, queued now or still running, and spends no budget (#3294).</summary>
+  CatchingUp,
 }
+
+/// <summary>
+/// What one lap of the coverage walk has found so far (#3294): a lap is the pages from the start of the store to its end.
+/// </summary>
+/// <param name="Streams">The distinct streams with a gap the lap has found, each counted once across its pages.</param>
+/// <param name="Completed">True when this page ended the lap, so <paramref name="Streams"/> is its exact total.</param>
+/// <param name="Record">True when the count should be recorded now: always at the end of a lap, and mid-lap only once it is
+/// more than the last completed lap's total (which stands until then), or when no lap has completed yet.</param>
+/// <param name="GapsByPerspective">The gaps the lap has found per perspective, in ordinal name order.</param>
+internal sealed record CoverageLap(
+  long Streams, bool Completed, bool Record, IReadOnlyList<KeyValuePair<string, long>> GapsByPerspective);
+
+/// <summary>A bulk catch-up the audit should queue (#3294): the perspective and the repairable gaps its lap has found.</summary>
+/// <param name="PerspectiveName">The perspective.</param>
+/// <param name="LapGaps">Its gaps this lap a rebuild could still repair.</param>
+internal sealed record CoverageCatchUpDue(string PerspectiveName, long LapGaps);
+
+/// <summary>One page's plan: a decision per gap, the catch-ups to queue, and the lap so far.</summary>
+/// <param name="Decisions">One decision per gap, in page order.</param>
+/// <param name="CatchUpsDue">The bulk catch-ups to queue now, in ordinal perspective order.</param>
+/// <param name="Lap">The lap so far, including this page.</param>
+internal sealed record CoverageGapPlan(
+  IReadOnlyList<CoverageGapDecision> Decisions, IReadOnlyList<CoverageCatchUpDue> CatchUpsDue, CoverageLap Lap);
 
 /// <summary>
 /// The local coverage audit's memory between cycles, kept in the process and never stored (#2719): where the next gap
@@ -29,8 +55,18 @@ internal enum CoverageGapDecision {
 /// forgotten when the pass ends.
 /// </summary>
 /// <remarks>
+/// <para>
 /// A restart, or the maintainer duty moving to another instance, starts the memory over: the cost is one more rebuild of
 /// each unfixable gap, after which the back-off resumes. Nothing durable is written for it.
+/// </para>
+/// <para>
+/// #3294: it also counts each lap of the walk (<see cref="CoverageLap"/>), and decides when a perspective's backlog is past
+/// the catch-up threshold. Such a perspective is caught up in bulk by one queued catch-up, and its gaps spend no per-stream
+/// budget while it runs. A catch-up that finished is not queued again for the perspective until a later lap, then after
+/// 2, 4 ... laps up to <see cref="MAX_CATCH_UP_WAIT_LAPS"/> while each lap still finds it past the threshold, so gaps no
+/// rebuild repairs cannot have the store walked for them every audit. A lap that finds it at or below the threshold resets
+/// the wait.
+/// </para>
 /// </remarks>
 /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerGapEligibilityTests.cs</tests>
@@ -39,11 +75,20 @@ internal sealed class PerspectiveGapRepairLedger {
   /// <summary>The most appearances an unchanged gap is skipped between two rebuilds of it.</summary>
   internal const int MAX_SKIPPED_APPEARANCES = 32;
 
+  /// <summary>The most laps a perspective waits between two bulk catch-ups that each left it past the threshold.</summary>
+  internal const int MAX_CATCH_UP_WAIT_LAPS = 32;
+
   private readonly Lock _lock = new();
   private readonly Dictionary<(string Perspective, Guid Stream), Attempt> _attempts = [];
   private PerspectiveCoverageGap? _resumeAfter;
   private long _pass;
   private long _attemptClock;
+  private readonly Dictionary<string, long> _lapGaps = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, long> _lapRepairable = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, CatchUp> _catchUps = new(StringComparer.Ordinal);
+  private long _lapStreams;
+  private Guid? _lapLastStream;
+  private long? _lastLapStreams;
 
   /// <summary>The gap the next query resumes after; null starts a new pass from the beginning.</summary>
   internal PerspectiveCoverageGap? ResumeAfter {
@@ -63,17 +108,30 @@ internal sealed class PerspectiveGapRepairLedger {
     }
   }
 
+  /// <summary>The bulk catch-ups queued and not yet seen finished, with the request each was queued under.</summary>
+  internal IReadOnlyList<KeyValuePair<string, Guid>> CatchUpsInFlight {
+    get {
+      lock (_lock) {
+        return [.. _catchUps.Where(c => c.Value.InFlight is not null).Select(c => KeyValuePair.Create(c.Key, c.Value.InFlight.GetValueOrDefault()))];
+      }
+    }
+  }
+
   /// <summary>
-  /// Decides each gap of one page and records the page: the rebuilds are the untried gaps first, in page order, then the
-  /// tried ones whose back-off is over, oldest attempt first, up to <paramref name="budget"/>.
+  /// Decides each gap of one page and records the page: the gaps of a perspective caught up in bulk are left to its
+  /// catch-up, and the rebuilds are the untried gaps first, in page order, then the tried ones whose back-off is over,
+  /// oldest attempt first, up to <paramref name="budget"/>.
   /// </summary>
   /// <param name="page">The gaps the query returned, in its order.</param>
   /// <param name="cap">The page size the query was asked for: a full page resumes after its last gap, a short one ends the pass.</param>
   /// <param name="budget">The rebuilds this cycle may request.</param>
   /// <param name="isStateBased">Whether the rebuilder refuses the gap's stream for its perspective.</param>
-  /// <returns>One decision per gap, in page order.</returns>
-  internal IReadOnlyList<CoverageGapDecision> Plan(
-      IReadOnlyList<PerspectiveCoverageGap> page, int cap, int budget, Func<PerspectiveCoverageGap, bool> isStateBased) {
+  /// <param name="catchUpThreshold">The repairable gaps one lap may find of a perspective before it is caught up in bulk;
+  /// 0 or negative queues no catch-up.</param>
+  /// <returns>The page's plan.</returns>
+  internal CoverageGapPlan Plan(
+      IReadOnlyList<PerspectiveCoverageGap> page, int cap, int budget, Func<PerspectiveCoverageGap, bool> isStateBased,
+      int catchUpThreshold = 0) {
     lock (_lock) {
       var decisions = new CoverageGapDecision[page.Count];
       var untried = new List<int>();
@@ -81,14 +139,81 @@ internal sealed class PerspectiveGapRepairLedger {
       for (var i = 0; i < page.Count; i++) {
         decisions[i] = _classify(page[i], isStateBased, untried, retries, i);
       }
+      _tally(page, untried.Concat(retries.Select(r => r.Index)));
+      var due = _catchUpsDue(catchUpThreshold);
+      var catchingUp = _catchUps.Where(c => c.Value.InFlight is not null).Select(c => c.Key)
+        .Concat(due.Select(d => d.PerspectiveName)).ToHashSet(StringComparer.Ordinal);
+      bool leftToCatchUp(int index) {
+        if (!catchingUp.Contains(page[index].PerspectiveName)) {
+          return false;
+        }
+        decisions[index] = CoverageGapDecision.CatchingUp;
+        return true;
+      }
+      untried.RemoveAll(leftToCatchUp);
+      retries.RemoveAll(r => leftToCatchUp(r.Index));
       var chosen = untried.Concat(retries.OrderBy(r => r.LastAttempt).Select(r => r.Index)).Take(Math.Max(0, budget));
       foreach (var index in chosen) {
         decisions[index] = CoverageGapDecision.Rebuild;
         _recordAttempt(page[index]);
       }
-      _endPage(page, cap);
-      return decisions;
+      var lap = _endPage(page, cap, catchUpThreshold);
+      return new CoverageGapPlan(decisions, due, lap);
     }
+  }
+
+  /// <summary>Records that the bulk catch-up of <paramref name="perspectiveName"/> was queued under <paramref name="requestId"/>.</summary>
+  internal void CatchUpQueued(string perspectiveName, Guid requestId) {
+    lock (_lock) {
+      if (!_catchUps.TryGetValue(perspectiveName, out var catchUp)) {
+        catchUp = new CatchUp();
+        _catchUps[perspectiveName] = catchUp;
+      }
+      catchUp.InFlight = requestId;
+    }
+  }
+
+  /// <summary>
+  /// Records that the bulk catch-up of <paramref name="perspectiveName"/> finished: the perspective may have another once
+  /// the wait is over, a lap from now at first and twice as many laps after each catch-up that left it past the threshold.
+  /// </summary>
+  internal void CatchUpFinished(string perspectiveName) {
+    lock (_lock) {
+      if (!_catchUps.TryGetValue(perspectiveName, out var catchUp)) {
+        return;
+      }
+      catchUp.InFlight = null;
+      catchUp.EligibleFromPass = _pass + catchUp.WaitLaps;
+      catchUp.WaitLaps = Math.Min(catchUp.WaitLaps * 2, MAX_CATCH_UP_WAIT_LAPS);
+    }
+  }
+
+  // Adds the page to the lap: its gaps per perspective, those a rebuild could repair, and its streams, a stream the
+  // previous page ended on counted once.
+  private void _tally(IReadOnlyList<PerspectiveCoverageGap> page, IEnumerable<int> repairable) {
+    foreach (var perspective in page.Select(g => g.PerspectiveName)) {
+      _lapGaps[perspective] = _lapGaps.GetValueOrDefault(perspective) + 1;
+    }
+    foreach (var index in repairable) {
+      var perspective = page[index].PerspectiveName;
+      _lapRepairable[perspective] = _lapRepairable.GetValueOrDefault(perspective) + 1;
+    }
+    _lapStreams += page.Select(g => g.StreamId).Distinct().Count(stream => stream != _lapLastStream);
+    if (page.Count > 0) {
+      _lapLastStream = page[^1].StreamId;
+    }
+  }
+
+  // The perspectives past the threshold this lap with no catch-up running and no wait left, in ordinal order.
+  private List<CoverageCatchUpDue> _catchUpsDue(int threshold) {
+    if (threshold <= 0) {
+      return [];
+    }
+    return [.. _lapRepairable
+      .Where(p => p.Value > threshold
+                  && (!_catchUps.TryGetValue(p.Key, out var catchUp) || (catchUp.InFlight is null && _pass >= catchUp.EligibleFromPass)))
+      .OrderBy(p => p.Key, StringComparer.Ordinal)
+      .Select(p => new CoverageCatchUpDue(p.Key, p.Value))];
   }
 
   private CoverageGapDecision _classify(
@@ -125,17 +250,37 @@ internal sealed class PerspectiveGapRepairLedger {
     attempt.SkipsLeft = Math.Min(1 << Math.Min(attempt.Attempts - 1, 30), MAX_SKIPPED_APPEARANCES);
   }
 
-  private void _endPage(IReadOnlyList<PerspectiveCoverageGap> page, int cap) {
+  private CoverageLap _endPage(IReadOnlyList<PerspectiveCoverageGap> page, int cap, int threshold) {
+    var byPerspective = _lapGaps.OrderBy(p => p.Key, StringComparer.Ordinal).ToList();
     if (page.Count >= cap) {
       _resumeAfter = page[^1];
-      return;
+      return new CoverageLap(_lapStreams, Completed: false, Record: _lastLapStreams is not { } last || _lapStreams > last,
+        byPerspective);
     }
     // The pass reached the end of the store: a tried gap it never saw again was repaired.
     _resumeAfter = null;
     foreach (var key in _attempts.Where(a => a.Value.LastSeenPass < _pass).Select(a => a.Key).ToList()) {
       _attempts.Remove(key);
     }
+    // A perspective this lap found at or below the threshold, with no catch-up running, starts its wait over.
+    foreach (var key in _catchUps.Where(c => c.Value.InFlight is null && _lapRepairable.GetValueOrDefault(c.Key) <= threshold)
+                 .Select(c => c.Key).ToList()) {
+      _catchUps.Remove(key);
+    }
+    var lap = new CoverageLap(_lapStreams, Completed: true, Record: true, byPerspective);
+    _lastLapStreams = _lapStreams;
+    _lapStreams = 0;
+    _lapLastStream = null;
+    _lapGaps.Clear();
+    _lapRepairable.Clear();
     _pass++;
+    return lap;
+  }
+
+  private sealed class CatchUp {
+    public Guid? InFlight { get; set; }
+    public long EligibleFromPass { get; set; }
+    public int WaitLaps { get; set; } = 1;
   }
 
   private sealed class Attempt {

@@ -44,10 +44,26 @@ public static class IntegritySealStops {
 /// <docs>resilience/stream-integrity#health-facts</docs>
 public static class IntegrityHealthFacts {
   /// <summary>
-  /// The streams the last coverage walk of the audit found a registered perspective never folded (service-wide): one page
-  /// of the walk, at most <c>MaxCoverageGapReportsPerAudit</c> gaps, never a full walk of the store.
+  /// The streams the audit's coverage walk found a registered perspective never folded (service-wide), counted over a whole
+  /// lap of the walk (#3294): the pages from the start of the store to its end, each counted once. A completed lap records
+  /// its exact total, at the lap's completion. While a lap is in progress the fact is a floor, flagged by
+  /// <see cref="COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/>: what the lap has found so far, recorded only once it is more than
+  /// the last completed lap's total, which stands until then. Before #3294 it counted one page of the walk, at most
+  /// <c>MaxCoverageGapReportsPerAudit</c> gaps, so a backlog of any size read as the cap.
   /// </summary>
+  /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:TheFact_StatesTheLapTotal_AndAtLeastWhileTheLapIsInProgressAsync</tests>
   public const string COVERAGE_GAP_STREAMS = "coverage_gap_streams";
+
+  /// <summary>
+  /// 1 while <see cref="COVERAGE_GAP_STREAMS"/> is a floor: the walk's lap is in progress and has already found more gap
+  /// streams than the last completed lap's total, so the service has at least that many (#3294). 0 once a lap completes
+  /// and the count is its exact total. It is never above zero while <see cref="COVERAGE_GAP_STREAMS"/> is zero, so it
+  /// changes no health state, and it orders after it, so it never names the reason either.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:TheFact_StatesTheLapTotal_AndAtLeastWhileTheLapIsInProgressAsync</tests>
+  public const string COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS = "coverage_gap_streams_lap_in_progress";
 
   /// <summary>
   /// Per origin, the legacy composite children (#3184) whose stream holds the origin's copy of them: duplicates the #2818

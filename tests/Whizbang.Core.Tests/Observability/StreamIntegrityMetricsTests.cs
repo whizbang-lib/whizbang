@@ -47,6 +47,8 @@ public class StreamIntegrityMetricsTests {
     await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_gaps_detected");
     await Assert.That(observed).Contains("whizbang.stream_integrity.repairs_requested");
     await Assert.That(observed).Contains("whizbang.stream_integrity.rebuilds_requested");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_catch_ups_requested");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_catch_up_streams");
     await Assert.That(observed).Contains("whizbang.stream_integrity.manifests_requested");
     await Assert.That(observed).Contains("whizbang.stream_integrity.manifest_chunks_sent");
     await Assert.That(observed).Contains("whizbang.stream_integrity.drill_downs_requested");

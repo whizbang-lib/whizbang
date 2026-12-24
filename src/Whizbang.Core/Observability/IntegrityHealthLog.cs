@@ -119,10 +119,11 @@ public sealed partial class IntegrityHealthLog {
     var facts = _facts(pair.Facts);
     var marks = _marks(pair.ExclusionMarks);
     var coverageGaps = report.CoverageGapStreams;
+    var bound = _bound(report);
     LogPairUnhealthy(_logger, _options.Level, pair.OriginServiceName, pair.OriginServiceId, pair.SealedThrough,
       pair.LatestCommitSequence, pair.UnverifiedSequences, pair.VerifiedPercent, verdict, why, pair.UnhealableBuckets,
       pair.ExhaustedBuckets, pair.UnplacedHeldEvents, pair.AwaitingOperator, pair.StreamsHeld, pair.StreamsHeldCapped,
-      coverageGaps, facts, marks, IntegrityHealthReport.DOCS_LINK);
+      bound, coverageGaps, facts, marks, IntegrityHealthReport.DOCS_LINK);
   }
 
   private void _logService(IntegrityHealthReport report) {
@@ -131,7 +132,8 @@ public sealed partial class IntegrityHealthLog {
     }
     var facts = _facts(report.ServiceFacts);
     var coverageGaps = report.CoverageGapStreams;
-    LogServiceUnhealthy(_logger, _options.Level, coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
+    var bound = _bound(report);
+    LogServiceUnhealthy(_logger, _options.Level, bound, coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
   }
 
   private void _logHealthy(IntegrityHealthReport report) =>
@@ -201,6 +203,9 @@ public sealed partial class IntegrityHealthLog {
       ? "The seal stops because"
       : "No recorded stop holds the seal; the pair is unhealthy because";
 
+  // #3294: the coverage-gap count is a floor while the walk's lap is in progress.
+  private static string _bound(IntegrityHealthReport report) => report.CoverageGapStreamsAtLeast ? "at least " : "";
+
   // The facts as name=value, in the order recorded; "none" when there are none.
   private static string _facts(IReadOnlyList<IntegrityHealthFact> facts) =>
     facts.Count == 0
@@ -216,17 +221,19 @@ public sealed partial class IntegrityHealthLog {
               "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator; a " +
               "blank count was not read yet, never 0); " +
               "the seal holds {StreamsHeld} streams from archiving (capped: {StreamsHeldCapped}); this service has " +
-              "{CoverageGapStreams} coverage-gap streams; facts: {Facts}; {ExclusionMarks}. What to do: {DocsLink} (#3164)")]
+              "{CoverageGapStreamsBound}{CoverageGapStreams} coverage-gap streams; facts: {Facts}; {ExclusionMarks}. What to do: {DocsLink} (#3164)")]
   static partial void LogPairUnhealthy(ILogger logger, LogLevel level, string originServiceName, Guid originServiceId,
     long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string verdict, string reason,
     long unhealableBuckets, long exhaustedBuckets, long? unplacedHeldEvents, long? awaitingOperator, long? streamsHeld,
-    bool streamsHeldCapped, long coverageGapStreams, string facts, string exclusionMarks, string docsLink);
+    bool streamsHeldCapped, string coverageGapStreamsBound, long coverageGapStreams, string facts, string exclusionMarks,
+    string docsLink);
 
   [LoggerMessage(EventId = 31641,
-    Message = "Integrity health: this service is not healthy: {CoverageGapStreams} coverage-gap streams (settled history a " +
-              "registered perspective never folded, as the audit's last coverage walk found); facts: {Facts}. What to do: " +
-              "{DocsLink} (#3164)")]
-  static partial void LogServiceUnhealthy(ILogger logger, LogLevel level, long coverageGapStreams, string facts, string docsLink);
+    Message = "Integrity health: this service is not healthy: {CoverageGapStreamsBound}{CoverageGapStreams} coverage-gap " +
+              "streams (settled history a registered perspective never folded, as the last full lap of the audit's coverage " +
+              "walk found, or at least that many while a lap is in progress); facts: {Facts}. What to do: {DocsLink} (#3164)")]
+  static partial void LogServiceUnhealthy(ILogger logger, LogLevel level, string coverageGapStreamsBound, long coverageGapStreams,
+    string facts, string docsLink);
 
   [LoggerMessage(EventId = 31642, Level = LogLevel.Information,
     Message = "Integrity health: every origin pair is healthy: no seal is pinned or stopped, no held event awaits an operator, " +

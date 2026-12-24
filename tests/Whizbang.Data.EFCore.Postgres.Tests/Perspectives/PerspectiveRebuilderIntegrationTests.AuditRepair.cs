@@ -79,6 +79,68 @@ public partial class PerspectiveRebuilderIntegrationTests {
     await Assert.That(repair.Operation.State).IsEqualTo(Whizbang.Core.Operations.OperationState.Succeeded);
   }
 
+  [Test]
+  public async Task ABacklogPastTheCatchUpThreshold_IsRepairedInBulk_ThroughTheRebuildQueueAsync() {
+    // #3294: more gaps of one perspective than the catch-up threshold (default 50). On the per-stream path one audit
+    // repaired MaxAutoRebuildsPerAudit (default 5) of them, so a backlog of hundreds of thousands took years.
+    var gapStreams = Enumerable.Range(0, 60).Select(_ => Guid.CreateVersion7()).ToList();
+    await using var serviceA = _buildRebuildServices(services => {
+      services.AddScoped<IDispatcher>(sp => new RecordingRebuildDispatcher(sp.GetRequiredService<PublishedEventLog>(), new ServiceWire()));
+      services.AddScoped<IWorkCoordinator>(sp => new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
+        sp.GetRequiredService<WorkCoordinationDbContext>(), JsonContextRegistry.CreateCombinedOptions()));
+      services.AddSingleton(new PostgresArchiveConnection(async ct => {
+        var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+      }, null));
+      services.AddSingleton<Whizbang.Core.Observability.IServiceInstanceProvider>(
+        new Whizbang.Core.Observability.ServiceInstanceProvider(Guid.NewGuid(), "service-a", "test-host", 1));
+      services.AddRebuildCommandHandling();
+    });
+    await using (var appendScope = serviceA.CreateAsyncScope()) {
+      var store = appendScope.ServiceProvider.GetRequiredService<IEventStore>();
+      foreach (var stream in gapStreams) {
+        await _appendEventAsync(store, stream, new RebuildCreditedEvent { StreamId = stream, Amount = 1m });
+      }
+    }
+    foreach (var stream in gapStreams) {
+      await _makeACoverageGapAsync(stream, RebuildBalancePerspectiveName);
+    }
+
+    var worker = new IntegrityAuditWorker(
+      serviceA.GetRequiredService<IServiceScopeFactory>(),
+      Options.Create(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped }),
+      NullLogger<IntegrityAuditWorker>.Instance);
+    await worker.RunAuditOnceAsync(CancellationToken.None);
+    // The rebuild queue's worker runs what the audit queued, as it does on the host.
+    var queueWorker = new RebuildBackgroundWorker(serviceA.GetRequiredService<RebuildBackgroundQueue>(),
+      serviceA.GetRequiredService<IServiceScopeFactory>(), NullLogger<RebuildBackgroundWorker>.Instance,
+      Options.Create(new Whizbang.Core.Operations.OperationLedgerOptions()), null, null);
+    await queueWorker.RunOnceAsync(CancellationToken.None);
+
+    await using var verifyContext = CreateDbContext();
+    var covered = await verifyContext.Set<PerspectiveCursorRecord>().AsNoTracking()
+      .CountAsync(c => gapStreams.Contains(c.StreamId) && c.PerspectiveName == RebuildBalancePerspectiveName);
+    await Assert.That(covered).IsEqualTo(gapStreams.Count)
+      .Because("one audit queues a bulk catch-up of the perspective, and the rebuild queue repairs every gap stream");
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT state FROM wh_operations
+       WHERE requested_by = 'integrity-audit' AND perspective_name = @perspective AND stream_ids IS NULL
+      """;
+    cmd.Parameters.AddWithValue("perspective", RebuildBalancePerspectiveName);
+    var states = new List<string>();
+    await using (var reader = await cmd.ExecuteReaderAsync()) {
+      while (await reader.ReadAsync()) {
+        states.Add(reader.GetString(0));
+      }
+    }
+    await Assert.That(states).IsEquivalentTo(["succeeded"])
+      .Because("the catch-up is one operation of the rebuild queue, recorded in the operations ledger as the audit's");
+  }
+
   /// <summary>Ages and sequences the stream's events past the settle window and associates their type with the perspective.</summary>
   private async Task _makeACoverageGapAsync(Guid stream, string perspective) {
     await using var conn = new NpgsqlConnection(ConnectionString);
