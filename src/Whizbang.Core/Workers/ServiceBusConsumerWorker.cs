@@ -50,7 +50,9 @@ public partial class ServiceBusConsumerWorker(
   MessageProcessingOptions? messageProcessingOptions = null,
   // #2045: the instance's run permit. A host registers this worker itself; the container gives it the one permit
   // whenever the worker pipeline registered it, so it obeys a stand-down, a pause and a stop by default.
-  Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null) : BackgroundService, Whizbang.Core.Startup.IStartupReadinessContributor,
+  Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
+  // #3295: the host's routing; its owned domains decide the echo rules, as the transport consumer's do. Null owns nothing.
+  Microsoft.Extensions.Options.IOptions<Whizbang.Core.Routing.RoutingOptions>? routingOptions = null) : BackgroundService, Whizbang.Core.Startup.IStartupReadinessContributor,
   Whizbang.Core.Startup.IStartAbandonedObserver, Whizbang.Core.RunControl.IObeysRunPermit {
 #pragma warning restore S107
   private readonly ITransport _transport = ArgumentGuard.NotNull(transport);
@@ -91,6 +93,9 @@ public partial class ServiceBusConsumerWorker(
   private readonly IEnvelopeSerializer _envelopeSerializer = envelopeSerializer;
   private readonly IReceptorRegistryQuery _receptorRegistry = receptorRegistry;
   private readonly IReceptorRegistry _runtimeReceptorRegistry = runtimeReceptorRegistry;
+#pragma warning disable CS0414, IDE0052, S4487, S1144 // #3295 skeleton: read by the receive rules
+  private readonly Microsoft.Extensions.Options.IOptions<Whizbang.Core.Routing.RoutingOptions>? _routingOptions = routingOptions;
+#pragma warning restore CS0414, IDE0052, S4487, S1144
   private readonly SemaphoreSlim? _concurrencySemaphore = (messageProcessingOptions?.MaxConcurrentMessages ?? 40) > 0
     ? new SemaphoreSlim(messageProcessingOptions?.MaxConcurrentMessages ?? 40) : null;
   private readonly List<ISubscription> _subscriptions = [];

@@ -283,10 +283,56 @@ namespace Whizbang.Core.Tests.Workers {
 
       await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
 
-      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsNotEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT)
-        .Because("without this service's own id a loopback cannot be told from another service's delivery");
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.OWNED_ECHO)
+        .Because("without this service's own id a loopback cannot be told from another service's delivery, so it is refused "
+          + "as the echo it may be (#3295), never as returned");
       await Assert.That(harness.Coordinator.LocalServiceIdAsks).IsEqualTo(1)
         .Because("an unknown id is asked again, never kept as known");
+    }
+
+    // ===== This service's own event, looped back to it on the wire (#3295) =====
+
+    /// <summary>
+    /// #3295: a loopback of this service's own event, as the transport delivers it: the envelope type wraps the payload's,
+    /// and the envelope names this service as its source. Only this service writes the events it owns, so it already
+    /// stored and handled this one; the copy is an echo, stored settled and never claimed, copied or handled again. The
+    /// echo check compared the envelope type with the event types this service knows, which name the payload, so it
+    /// matched only a bare type name and the loopback was stored live.
+    /// </summary>
+    [Test]
+    public async Task ALoopbackOfThisServicesOwnEvent_AsTheWireNamesIt_IsStoredSettledAsAnOwnedEchoAsync() {
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId);
+      var envelope = _envelope(lastHopService: THIS_SERVICE, sourceServiceId: _thisServiceId);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.OWNED_ECHO);
+    }
+
+    [Test]
+    public async Task ALoopbackFromAProducerThatNamesNoSource_IsAnOwnedEchoTooAsync() {
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId);
+      var envelope = _envelope(lastHopService: THIS_SERVICE);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.OWNED_ECHO)
+        .Because("an owned event is this service's whoever the envelope names, and never received to be handled here");
+    }
+
+    /// <summary>#1401 on the wire: a scheduled own event comes back to be handled here at its time, and is stored live.</summary>
+    [Test]
+    public async Task AScheduledOwnEvent_DeliveredBackToBeHandledHere_IsStoredLiveAsync() {
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId);
+      var envelope = _envelope(lastHopService: THIS_SERVICE, sourceServiceId: _thisServiceId, localDeferred: true);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsNull()
+        .Because("the publish deferred its local run to the delivery, so the delivery is what runs it (#1401)");
     }
 
     [Test]
@@ -317,7 +363,7 @@ namespace Whizbang.Core.Tests.Workers {
     private static string _envelopeTypeOf<T>() =>
       EnvelopeTypeNameHelper.Format(typeof(T).FullName + ", " + typeof(T).Assembly.GetName().Name);
 
-    private static MessageEnvelope<JsonElement> _envelope(string lastHopService, Guid sourceServiceId = default) => new() {
+    private static MessageEnvelope<JsonElement> _envelope(string lastHopService, Guid sourceServiceId = default, bool localDeferred = false) => new() {
       MessageId = MessageId.From(TrackedGuid.New()),
       SourceServiceId = sourceServiceId,
       Payload = JsonElement.Parse("{}"),
@@ -328,7 +374,7 @@ namespace Whizbang.Core.Tests.Workers {
           ServiceName = lastHopService, InstanceId = Guid.Parse("0198f5d2-0000-7000-8000-000000000001"), HostName = "host", ProcessId = 1,
         },
       }],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox, LocalDeferred = localDeferred },
     };
 
     /// <summary>A consumer worker over a transport that hands it one batch, and a coordinator that records each row it stores.</summary>
