@@ -67,6 +67,32 @@ the container's host name from unchanged, while the client it configures still c
 `ReaperFreeContainersDockerClientTests` holds it: a stand-in daemon that never answers, so a start ends only when its own
 client's request timeout gives up, with Testcontainers' default client already built for that endpoint.
 
+## Networks and the dedicated server (#3301)
+
+Two paths were still outside the deadline after #3300:
+
+- **`ReaperFreeContainers.CreateNetworkAsync`** built its network on Testcontainers' default client, so a create on a
+  loaded host gave up at 100 seconds. It now takes the patient endpoint and the start deadline like a container start, a
+  failed create is removed by name, and the failure names the network (`TimeoutException` past the deadline, otherwise
+  `InvalidOperationException`). Testcontainers makes the first system-info request of every client under one
+  process-wide lock (`DockerApiClient.RuntimeInitialized`), so one slow request on a 100-second client holds back every
+  other start in the process, which the stand-in daemon showed: while a held network create waited, the #3300 start
+  cases in the same run timed out too.
+- **`DedicatedPostgresServer`** (EF Core tests) starts its server with the `docker` command, since it needs a fixed host
+  port across a restart and labels the cross-process sweep reads. It waited for "init process complete" and then the
+  next "ready to accept connections". The image writes the first to standard output and the real server's ready line to
+  standard error, and `docker logs --follow` hands the two streams to two pipes read on two threads: when the error
+  reader got the ready line first, the wait missed the only line that would ever end it. A follower that starts late,
+  as every docker command does on a loaded host, gets both backlogs at once, which is when that happens.
+  `PostgresLogReadiness` now counts a ready line only after a "listening on IPv4/IPv6 address" line in the same stream
+  (the init server listens only on its socket), a log that ends first fails the start with its last lines, the start is
+  bounded by `ReaperFreeContainers.DefaultStartDeadline`, and a canceled docker command is killed rather than left to
+  create a container after its test has ended.
+
+The sweep tests (`DedicatedPostgresServerSweepTests`) run the sweep itself against stand-ins that are only created: on
+the loaded build server each docker command took one to two and a half minutes, and starting stand-ins and then a whole
+server was more commands in a row than the five-minute test timeout holds.
+
 ## The trade-off
 
 Without the reaper nothing removes a container when a test process is killed (a hang dump, a canceled job). Docker
