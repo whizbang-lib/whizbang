@@ -1268,9 +1268,9 @@ public sealed class StreamIntegrityMetrics {
     if (marks is null) {
       return null;
     }
-    foreach (var m in marks) {
-      if (m.OriginServiceId == origin) {
-        return new IntegrityExclusionMarks(m.Held, m.Pending, m.Unknown);
+    foreach (var (originServiceId, held, pending, unknown) in marks) {
+      if (originServiceId == origin) {
+        return new IntegrityExclusionMarks(held, pending, unknown);
       }
     }
     return new IntegrityExclusionMarks(0, 0, 0);

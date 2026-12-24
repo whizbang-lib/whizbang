@@ -16,7 +16,7 @@ namespace Whizbang.Core.RunRequests;
 /// The maintenance cycle's tasks and steps are not actions: their names are read from the cycle itself.
 /// </remarks>
 /// <docs>operations/infrastructure/run-on-demand#kinds-and-names</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionRegistrationTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs</tests>
 public interface IRunNowAction {
   /// <summary>The kind it belongs to (<see cref="RunRequestKinds.INTEGRITY"/> or <see cref="RunRequestKinds.WORKER"/>).</summary>
   string Kind { get; }
@@ -39,14 +39,14 @@ public interface IRunNowAction {
 /// <param name="Now">The tick's time.</param>
 /// <param name="CancellationToken">Shutdown.</param>
 /// <docs>operations/infrastructure/run-on-demand#kinds-and-names</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionRegistrationTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs</tests>
 public sealed record RunNowActionContext(IServiceProvider Services, RunRequest Request, DateTimeOffset Now, CancellationToken CancellationToken);
 
 /// <summary>How an action's pass ended (#3290).</summary>
 /// <param name="Outcome">Ran, skipped or refused (a failure is a thrown exception).</param>
 /// <param name="Detail">Why it was skipped or refused, or what it did; optional.</param>
 /// <docs>operations/infrastructure/run-on-demand#reporting-back</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionRegistrationTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs</tests>
 public readonly record struct RunNowActionResult(RunTaskOutcome Outcome, string? Detail = null) {
   /// <summary>The pass ran.</summary>
   /// <param name="detail">What it did, optionally.</param>
@@ -66,7 +66,7 @@ public readonly record struct RunNowActionResult(RunTaskOutcome Outcome, string?
 
 /// <summary>An <see cref="IRunNowAction"/> over a delegate (#3290).</summary>
 /// <docs>operations/infrastructure/run-on-demand#kinds-and-names</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionRegistrationTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs</tests>
 public sealed class RunNowAction : IRunNowAction {
   private readonly Func<RunNowActionContext, Task<RunNowActionResult>> _run;
 

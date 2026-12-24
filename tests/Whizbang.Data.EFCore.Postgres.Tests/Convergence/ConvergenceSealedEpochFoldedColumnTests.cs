@@ -28,16 +28,18 @@ public class ConvergenceSealedEpochFoldedColumnTests : EFCoreTestBase {
 
     var result = await ConvergenceRunner.RunAsync(pair);
 
-    var origin = (Keyed: await _keyedInASealedEpochAsync(pair.Harness.Origin), Stale: await _sealedEpochsWhoseFoldDiffersAsync(pair.Harness.Origin));
-    var consumer = (Keyed: await _keyedInASealedEpochAsync(pair.Harness.Consumer), Stale: await _sealedEpochsWhoseFoldDiffersAsync(pair.Harness.Consumer));
-    var seen = $"origin keyed {origin.Keyed} stale {origin.Stale} [{await _staleEpochsAsync(pair.Harness.Origin)}]; "
-      + $"consumer keyed {consumer.Keyed} stale {consumer.Stale} [{await _staleEpochsAsync(pair.Harness.Consumer)}]; verdict {result.Verdict}";
+    var originKeyed = await _keyedInASealedEpochAsync(pair.Harness.Origin);
+    var originStale = await _sealedEpochsWhoseFoldDiffersAsync(pair.Harness.Origin);
+    var consumerKeyed = await _keyedInASealedEpochAsync(pair.Harness.Consumer);
+    var consumerStale = await _sealedEpochsWhoseFoldDiffersAsync(pair.Harness.Consumer);
+    var seen = $"origin keyed {originKeyed} stale {originStale} [{await _staleEpochsAsync(pair.Harness.Origin)}]; "
+      + $"consumer keyed {consumerKeyed} stale {consumerStale} [{await _staleEpochsAsync(pair.Harness.Consumer)}]; verdict {result.Verdict}";
 
     await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges)
       .Because($"{scenario.Name} converges once {scenario.Issues} lands; until then {scenario.FailsTodayBecause} ({seen})\n{result.Report}");
-    await Assert.That((origin.Keyed, consumer.Keyed)).IsEqualTo((3L, 3L))
+    await Assert.That((originKeyed, consumerKeyed)).IsEqualTo((3L, 3L))
       .Because($"setup: each side's reconcile stamped every event's key into an epoch its lane had sealed ({seen})");
-    await Assert.That((origin.Stale, consumer.Stale)).IsEqualTo((0L, 0L))
+    await Assert.That((originStale, consumerStale)).IsEqualTo((0L, 0L))
       .Because($"every sealed epoch on either side equals a fresh fold of its rows once the stamp is refolded ({seen})\n{result.Report}");
   }
 

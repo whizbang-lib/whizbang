@@ -10,6 +10,10 @@
 <!-- #3176 (2026-12-23, pre-1.0 break under the owner's standing rule): PerspectiveRow<TModel> members are { get; set; },
      none init or required, so the precompiled code EF Core generates for native AOT can assign them. The init setters of
      Id and CreatedAt are gone (an init setter is a different member). Upgrade note in changelog.d/3176.md. -->
+<!-- #3295 (2026-12-24, pre-1.0 break under the owner's standing rule): ServiceBusConsumerWorker takes the host's
+     RoutingOptions as a new optional last constructor parameter, so it applies the same owned-echo rules as the transport
+     consumer. A second constructor with the old signature would make the worker ambiguous to dependency injection.
+     Upgrade note in changelog.d/3295.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
@@ -1729,6 +1733,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Lenses.PerspectiveRow`1.set_Id(System.Guid)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Workers.ServiceBusConsumerWorker.#ctor(Whizbang.Core.Transports.ITransport,Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Workers.ServiceBusConsumerWorker},Whizbang.Core.Messaging.OrderedStreamProcessor,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Whizbang.Core.Messaging.IEnvelopeSerializer,Whizbang.Core.Messaging.IReceptorRegistryQuery,Whizbang.Core.Messaging.IReceptorRegistry,Whizbang.Core.IEventMarkerResolver,Whizbang.Core.IEphemeralModeResolver,Whizbang.Core.Workers.ServiceBusConsumerOptions,Whizbang.Core.Workers.MessageProcessingOptions,Whizbang.Core.RunControl.WhizbangRunPermit)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Workers.ServiceBusConsumerWorker.#ctor(Whizbang.Core.Transports.ITransport,Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Workers.ServiceBusConsumerWorker},Whizbang.Core.Messaging.OrderedStreamProcessor,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Whizbang.Core.Messaging.IEnvelopeSerializer,Whizbang.Core.Messaging.IReceptorRegistryQuery,Whizbang.Core.Messaging.IReceptorRegistry,Whizbang.Core.IEventMarkerResolver,Whizbang.Core.IEphemeralModeResolver,Whizbang.Core.Workers.ServiceBusConsumerOptions,Whizbang.Core.Workers.MessageProcessingOptions,Whizbang.Core.RunControl.WhizbangRunPermit)</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

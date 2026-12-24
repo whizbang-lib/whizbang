@@ -50,7 +50,7 @@ public sealed class RunRequestOptions {
   /// </summary>
   /// <param name="now">The time to judge.</param>
   /// <returns>Whether it is inside the window; false when no window is configured.</returns>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestOptionsTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestRegistrationTests.cs</tests>
   public bool IsInsideMaintenanceWindow(DateTimeOffset now) {
     if (MaintenanceWindowStart is not { } start || MaintenanceWindowDuration <= TimeSpan.Zero) {
       return false;

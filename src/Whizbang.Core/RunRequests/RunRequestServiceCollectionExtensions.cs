@@ -68,7 +68,7 @@ public static class RunRequestServiceCollectionExtensions {
   /// <param name="acceptsOrigin">Whether it can be limited to one origin service.</param>
   /// <returns>The service collection.</returns>
   /// <docs>operations/infrastructure/run-on-demand#kinds-and-names</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionRegistrationTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestRegistrationTests.cs</tests>
   public static IServiceCollection AddRunNowAction(this IServiceCollection services, string kind, string name,
       Func<RunNowActionContext, Task<RunNowActionResult>> run, bool acceptsOrigin = false) {
     ArgumentNullException.ThrowIfNull(services);

@@ -101,7 +101,7 @@ public partial class SealedEpochLateWriteSqlTests {
 
     await _execAsync(conn, $"UPDATE wh_event_store SET event_type = '{OTHER_TYPE}' WHERE event_id = '{renamed}'");
 
-    await Assert.That(await _storedTypesAsync(conn, origin, 1)).IsEquivalentTo(new[] { OTHER_TYPE })
+    await Assert.That(await _storedTypesAsync(conn, origin, 1)).IsEquivalentTo([OTHER_TYPE])
       .Because("the epoch's bucket is the event's new type");
     await Assert.That(await _foldIsFreshAsync(conn, origin, 1)).IsTrue();
   }
@@ -154,7 +154,7 @@ public partial class SealedEpochLateWriteSqlTests {
 
     await _execAsync(conn, $"UPDATE wh_event_store SET supersede_slot_type = '{OTHER_TYPE}' WHERE event_id = '{keyed}'");
 
-    await Assert.That(await _storedTypesAsync(conn, origin, 1)).IsEquivalentTo(new[] { OTHER_TYPE })
+    await Assert.That(await _storedTypesAsync(conn, origin, 1)).IsEquivalentTo([OTHER_TYPE])
       .Because("a keyed event is counted under its slot's type");
     await Assert.That(await _foldIsFreshAsync(conn, origin, 1)).IsTrue();
   }

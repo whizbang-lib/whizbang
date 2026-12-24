@@ -53,7 +53,7 @@ public sealed partial class MaintenanceWorker {
   /// calls it on every instance, and the instance that records a request calls it for itself; only the duty holder claims.
   /// </summary>
   /// <docs>operations/infrastructure/run-on-demand#how-a-request-runs</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/MaintenanceRunRequestTests.cs:ARequestedTick_WakesTheWait_AndTheIntervalsTickStillComesOnTimeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/RunRequests/MaintenanceRunRequestLoopTests.cs:ARequestedTick_WakesTheWait_AndTheIntervalsTickStillComesOnTimeAsync</tests>
   public void RequestImmediateTick() => _runRequested.Set();
 
   /// <summary>Whether a request tick has been asked for and not yet run.</summary>
@@ -63,7 +63,7 @@ public sealed partial class MaintenanceWorker {
   /// Raised after each request tick (#3290): the signal a caller or a test waits on, rather than on time.
   /// </summary>
   /// <docs>operations/infrastructure/run-on-demand#how-a-request-runs</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/MaintenanceRunRequestTests.cs:ARequestedTick_WakesTheWait_AndTheIntervalsTickStillComesOnTimeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/RunRequests/MaintenanceRunRequestLoopTests.cs:ARequestedTick_WakesTheWait_AndTheIntervalsTickStillComesOnTimeAsync</tests>
   public event Action? RequestTickCompleted;
 
   private ISignalSubscription? _subscribeToRunRequests() {

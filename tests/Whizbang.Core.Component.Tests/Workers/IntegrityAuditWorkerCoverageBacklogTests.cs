@@ -256,9 +256,9 @@ public class IntegrityAuditWorkerCoverageBacklogTests {
       Remaining.RemoveAll(g => g.PerspectiveName == perspective && streams?.Contains(g.StreamId) != false);
 
     public (long Streams, long LapInProgress, DateTimeOffset At) Fact() {
-      var streams = _facts[IntegrityHealthFacts.COVERAGE_GAP_STREAMS];
-      var lap = _facts.GetValueOrDefault(LAP_IN_PROGRESS);
-      return (streams.Value, lap.Value, streams.At);
+      var (streams, at) = _facts[IntegrityHealthFacts.COVERAGE_GAP_STREAMS];
+      var (lap, _) = _facts.GetValueOrDefault(LAP_IN_PROGRESS);
+      return (streams, lap, at);
     }
 
     public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(

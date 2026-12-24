@@ -12,7 +12,7 @@ namespace Whizbang.Core.Commands.System;
 /// request id to wait on.
 /// </summary>
 /// <docs>operations/infrastructure/run-on-demand#the-commands</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowCommandTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestRegistrationTests.cs</tests>
 public interface IRunNowCommand : ICommand, IControlPlaneMessage {
   /// <summary>
   /// The request's id, to find its row and its completion event by. Null (the default) keys the request by the command's
@@ -56,7 +56,7 @@ public interface IRunNowCommand : ICommand, IControlPlaneMessage {
 /// </remarks>
 /// <param name="Tasks">The task and step names to run; null or empty runs every task and step.</param>
 /// <docs>operations/infrastructure/run-on-demand#running-maintenance-now</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowCommandTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestRegistrationTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/MaintenanceRunRequestTests.cs</tests>
 [PinnedId("2b7e0c94-61d3-4f8a-9c25-8a4e71d3b6f0")]
 public sealed record RunMaintenanceNowCommand(string[]? Tasks = null) : IRunNowCommand {
@@ -103,7 +103,7 @@ public sealed record RunMaintenanceNowCommand(string[]? Tasks = null) : IRunNowC
 /// <param name="Check">The check to run.</param>
 /// <param name="OriginServiceId">The origin service to limit the check to, or null for every origin.</param>
 /// <docs>operations/infrastructure/run-on-demand#running-integrity-checks-now</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowCommandTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestRegistrationTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs</tests>
 [PinnedId("6f1a9d37-0b4c-4e2e-8d71-c3b5a0e94f28")]
 public sealed record RunIntegrityNowCommand(string Check, Guid? OriginServiceId = null) : IRunNowCommand {
@@ -149,7 +149,7 @@ public sealed record RunIntegrityNowCommand(string Check, Guid? OriginServiceId 
 /// </remarks>
 /// <param name="Workers">The worker names to run (<see cref="RunNowActionNames"/>); at least one.</param>
 /// <docs>operations/infrastructure/run-on-demand#running-other-workers-now</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowCommandTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestRegistrationTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs</tests>
 [PinnedId("d4e86b20-93a7-4c51-b0f6-17c2e9a58d3b")]
 public sealed record RunWorkerNowCommand(string[] Workers) : IRunNowCommand {
