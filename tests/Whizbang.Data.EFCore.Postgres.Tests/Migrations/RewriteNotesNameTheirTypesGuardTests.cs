@@ -29,6 +29,8 @@ public partial class RewriteNotesNameTheirTypesGuardTests {
     ["wh_reconcile_redelivered_bundle_counting_satisfied"] = "refolds only the redelivering origin's lane, which is never this service's own",
     ["wh_integrity_exclude"] = "refolds only received lanes: an exclusion refuses this service's own events",
     ["wh_integrity_unexclude"] = "refolds only received lanes: it reverses exclusions, which never hold this service's own events",
+    ["_wh_integrity_exclusion_restate_lost"] =
+      "refolds only received lanes: it re-states exclusion marks, which never hold this service's own events (#3292)",
     ["_wh_flag_at_most_once_occurrences"] = "a one-time upgrade pass: only migration 214 calls it, while applying, with 214's own definition",
     ["wh_recount_mixed_lane_keys"] = "a one-time upgrade pass: only migration 988 calls it, while applying, with 988's own definition",
   };
