@@ -308,10 +308,11 @@ internal static class ConvergenceScenarios {
   /// without the origin's position; it stored the middle one with the body it rendered from the composite as published: no
   /// account, an empty originating service, and its own send time a few milliseconds off. The origin's copy of the middle
   /// child later reached it through repair, beside its legacy copy. With <paramref name="withSiblings"/> false the consumer
-  /// consumes only the middle child's type and holds only it.
+  /// consumes only the middle child's type and holds only it. #3281: <paramref name="twinnedComposites"/> such composites,
+  /// each in a stream of its own.
   /// </summary>
   public static async Task<ConvergencePair> LegacyChildDuplicateWithADifferentBodyAsync(
-      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool withSiblings) {
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool withSiblings, int twinnedComposites = 1) {
     string[] children = [ConvergenceEmit.TypeOf<StepRecorded>(), ConvergenceEmit.TypeOf<StepStamped>(), ConvergenceEmit.TypeOf<ItemCompleted>()];
     var entry = ConvergenceEmit.TypeOf<EntryAppended>();
     string[] types = withSiblings ? [.. children, entry] : [children[1], entry];
@@ -329,27 +330,32 @@ internal static class ConvergenceScenarios {
     var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
     await EraFixtures.FillToAsync(h, b, filler, delivered);
 
-    var command = TrackedGuid.New().Value;
-    var composite = TrackedGuid.New().Value;
-    var stream = TrackedGuid.New().Value;
-    var stamped = new StepStamped(stream, 1, TrackedGuid.New().Value, "origin-service", ConvergencePair.Start.AddMinutes(-5));
-    var copies = await h.EmitAsync(
-      ConvergenceEmit.Of(stream, new StepRecorded(stream, 0), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 0, children[0])),
-      ConvergenceEmit.Of(stream, stamped, Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 1, children[1])),
-      ConvergenceEmit.Of(stream, new ItemCompleted(stream, 2), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 2, children[2])));
+    List<(Guid Command, Guid Composite, IReadOnlyList<Guid> Copies, StepStamped Stamped)> emitted = [];
+    for (var k = 0; k < twinnedComposites; k++) {
+      var composite = TrackedGuid.New().Value;
+      var stream = TrackedGuid.New().Value;
+      var stamped = new StepStamped(stream, 1, TrackedGuid.New().Value, "origin-service", ConvergencePair.Start.AddMinutes(-5));
+      var copies = await h.EmitAsync(
+        ConvergenceEmit.Of(stream, new StepRecorded(stream, 0), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 0, children[0])),
+        ConvergenceEmit.Of(stream, stamped, Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 1, children[1])),
+        ConvergenceEmit.Of(stream, new ItemCompleted(stream, 2), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 2, children[2])));
+      emitted.Add((TrackedGuid.New().Value, composite, copies, stamped));
+    }
     await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
     _ = await h.DeliverAsync(delivered, withStreamVersion: true);
 
-    // The receiver's rendering: the three fields the origin stamps at store time differ, every other field is equal.
-    var receiverBody = ConvergenceEmit.ReceiverRenderingOf(
-      stamped with { AccountId = null, OriginatingService = "", SentAt = stamped.SentAt.AddTicks(47_000) });
-    List<(int, string, string?)> held = [(1, ConvergenceEmit.OlderBuildOf<StepStamped>(1, 65), receiverBody)];
-    if (withSiblings) {
-      held.Insert(0, (0, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65), null));
-      held.Add((2, ConvergenceEmit.OlderBuildOf<ItemCompleted>(1, 65), null));
+    foreach (var (command, composite, copies, stamped) in emitted) {
+      // The receiver's rendering: the three fields the origin stamps at store time differ, every other field is equal.
+      var receiverBody = ConvergenceEmit.ReceiverRenderingOf(
+        stamped with { AccountId = null, OriginatingService = "", SentAt = stamped.SentAt.AddTicks(47_000) });
+      List<(int, string, string?)> held = [(1, ConvergenceEmit.OlderBuildOf<StepStamped>(1, 65), receiverBody)];
+      if (withSiblings) {
+        held.Insert(0, (0, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65), null));
+        held.Add((2, ConvergenceEmit.OlderBuildOf<ItemCompleted>(1, 65), null));
+      }
+      _ = await EraFixtures.HoldChildrenUnderLegacyIdsWithReceiverBodiesAsync(h, command, composite, [.. copies], held);
+      _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
     }
-    _ = await EraFixtures.HoldChildrenUnderLegacyIdsWithReceiverBodiesAsync(h, command, composite, [.. copies], held);
-    _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
     return pair;
   }

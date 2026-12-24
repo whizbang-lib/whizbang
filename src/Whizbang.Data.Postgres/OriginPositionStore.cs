@@ -134,6 +134,17 @@ public sealed record OriginPositionUnknownResolution(Guid EventId, bool Excluded
   public bool Escalated { get; init; }
 }
 
+/// <summary>
+/// #3281: one batch of an origin's pass of asking the children of its twinned composites again
+/// (<see cref="OriginPositionStore.AskTwinnedChildrenAgainAsync"/>).
+/// </summary>
+/// <param name="OriginServiceId">The origin whose pass the batch ran.</param>
+/// <param name="RowsRead">The origin's unknown rows the batch read, at most the batch's bound.</param>
+/// <param name="MadeDue">The children of twinned composites among them made due at once.</param>
+/// <param name="Finished">True when the batch read fewer rows than it may: the origin's pass ended.</param>
+/// <docs>resilience/legacy-composite-children#the-re-ask-runs-in-bounded-batches</docs>
+public readonly record struct TwinnedChildReaskBatch(Guid OriginServiceId, int RowsRead, int MadeDue, bool Finished);
+
 /// <summary>A rewind the fill asked for and skipped, because nothing at or after its trigger can be read (#2591).</summary>
 /// <param name="StreamId">The stream.</param>
 /// <param name="PerspectiveName">The perspective whose cursor stays where it is.</param>
@@ -618,6 +629,30 @@ public sealed class OriginPositionStore {
         reader.GetFieldValue<DateTimeOffset>(3), reader.GetBoolean(4)));
     }
     return heavy;
+  }
+
+  /// <summary>
+  /// #3281: one batch of the pass that asks the children of an origin's twinned composites again
+  /// (<c>wh_origin_position_twin_reask</c>), which the origin's first answer at
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.SETS_ASIDE_LEGACY_TWINS"/> makes due. The answer only records
+  /// the pass, so its cost does not grow with the unknown rows this service holds for the origin; each batch is its own
+  /// statement, reads at most <paramref name="maxRows"/> of them past the origin's cursor, makes each child of a twinned
+  /// composite among them due at once, and moves the cursor on. A batch that fails leaves the cursor where it was.
+  /// </summary>
+  /// <param name="maxRows">The most of the origin's unknown rows the batch reads; at least one is read.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>What the batch did, or null when no origin's pass is due.</returns>
+  /// <docs>resilience/legacy-composite-children#the-re-ask-runs-in-bounded-batches</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildSqlTests.TwinReask.cs:AFirstAnswerAtTheTwinLevel_FromAnOriginWithMoreUnknownsThanATimeoutAllows_IsApplied_AndTheReaskFinishesInBoundedBatchesAsync</tests>
+  public async Task<TwinnedChildReaskBatch?> AskTwinnedChildrenAgainAsync(int maxRows, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT origin_service_id, rows_read, made_due, finished FROM {_prefix}wh_origin_position_twin_reask($1)", connection);
+    command.Parameters.AddWithValue(maxRows);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+      ? new TwinnedChildReaskBatch(reader.GetGuid(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetBoolean(3))
+      : null;
   }
 
   /// <summary>
