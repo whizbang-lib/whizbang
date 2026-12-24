@@ -126,8 +126,8 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   // Built from IEventTypeProvider on first use, immutable after. Used to pre-filter irrelevant inbox events.
   private HashSet<string>? _knownEventTypeNames;
 
-  // #3246: this service's own id once the store named it; a service's id never changes, so a known one is kept.
-  private System.Runtime.CompilerServices.StrongBox<Guid>? _knownLocalServiceId;
+  // #3246: this service's own id, read once an owned event arrives under an origin, and kept once known.
+  private readonly ReceivedOwnEventLocalId _localServiceId = new();
   private readonly TransportBatchOptions _transportBatchOptions;
   private readonly IWorkChannelWriter _workChannelWriter;
   private readonly Dictionary<TransportDestination, SubscriptionState> _states = [];
@@ -1166,7 +1166,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     if (discardedOnReceive is null) {
       discardedOnReceive = _foreignTargetDiscard(envelope, messageType)
         ?? _ownedEchoDiscard(envelope, envelopeType, messageType,
-             await _localServiceIdForAsync(envelope, envelopeType, scopedProvider, cancellationToken).ConfigureAwait(false));
+             await _localServiceId.ForAsync(envelope, envelopeType, _ownedDomains, scopedProvider, cancellationToken).ConfigureAwait(false));
       if (discardedOnReceive is not null) {
         _countDiscard(discardedOnReceive, messageType);
       }
@@ -1324,62 +1324,27 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       new KeyValuePair<string, object?>("message_type", messageType));
 
   /// <summary>
-  /// Owned events are ALWAYS echo (only the owning service publishes events in its namespace).
-  /// Owned commands may come from other services, so the last-hop service name distinguishes
-  /// echo from cross-service delivery.
+  /// The echo rules for a message of a namespace this service owns (<see cref="ReceiveConsumerGate.EchoOnReceipt"/>, shared
+  /// with <see cref="ServiceBusConsumerWorker"/>): an owned event is this service's own, refused as returned when another
+  /// service sent it back (#3246) and as an echo otherwise; an owned command is an echo only when its last hop is this
+  /// service. Each refusal is logged; a returned event at Warning.
   /// </summary>
-  /// <returns>The reason to store the message settled (<see cref="InboxReceiveDiscard.OWNED_ECHO"/> or
-  /// <see cref="InboxReceiveDiscard.SELF_ECHO"/>), or <see langword="null"/> when it is not an echo (#1720).</returns>
+  /// <returns>The reason to store the message settled, or <see langword="null"/> when it is not an echo (#1720).</returns>
   private string? _ownedEchoDiscard(IMessageEnvelope envelope, string? envelopeType, string messageType, Guid localServiceId) {
-    // A copy whose local handling this service deferred to its delivery (a scheduled publish) comes back to be
-    // handled here, so it is not an echo (#1401)
-    if (_ownedDomains.Count == 0 || envelopeType is null || envelope.DispatchContext.LocalDeferred) {
-      return null;
+    var reason = ReceiveConsumerGate.EchoOnReceipt(envelope, envelopeType, _ownedDomains, _serviceName, _isKnownEventType, localServiceId);
+    switch (reason) {
+      case InboxReceiveDiscard.RETURNED_OWN_EVENT:
+        LogReturnedOwnEventRefused(_logger, envelope.MessageId.Value, messageType, envelope.SourceServiceId,
+          envelope.Hops.Count > 0 ? envelope.Hops[^1].ServiceInstance.ServiceName : ServiceInstanceInfo.Unknown.ServiceName);
+        break;
+      case InboxReceiveDiscard.OWNED_ECHO:
+        LogOwnedEventEchoDiscarded(_logger, messageType);
+        break;
+      case InboxReceiveDiscard.SELF_ECHO:
+        LogSelfEchoDiscarded(_logger, messageType, _serviceName!);
+        break;
     }
-    var ns = TypeNameFormatter.GetPayloadNamespace(envelopeType);
-    if (!_isOwnedNamespace(ns)) {
-      return null;
-    }
-    // #3246: an event of an owned namespace attributed to another service is this service's own event, sent back by a
-    // service that only received it. The event check reads the payload's type: the envelope type the transport names
-    // wraps it, so the bare-name check below never matches a real delivery, and such an event was stored live under the
-    // sender's name.
-    var payloadType = EnvelopeTypeNameHelper.ExtractInnerTypeName(envelopeType) ?? envelopeType;
-    if (_isKnownEventType(payloadType) && ReturnedOwnEvents.IsReturned(envelopeType, envelope.SourceServiceId, localServiceId, _ownedDomains)) {
-      LogReturnedOwnEventRefused(_logger, envelope.MessageId.Value, messageType, envelope.SourceServiceId,
-        envelope.Hops.Count > 0 ? envelope.Hops[^1].ServiceInstance.ServiceName : ServiceInstanceInfo.Unknown.ServiceName);
-      return InboxReceiveDiscard.RETURNED_OWN_EVENT;
-    }
-    if (_isKnownEventType(envelopeType)) {
-      LogOwnedEventEchoDiscarded(_logger, messageType);
-      return InboxReceiveDiscard.OWNED_ECHO;
-    }
-    if (_serviceName is not null && _isSelfEcho(envelope)) {
-      LogSelfEchoDiscarded(_logger, messageType, _serviceName);
-      return InboxReceiveDiscard.SELF_ECHO;
-    }
-    return null;
-  }
-
-  /// <summary>
-  /// #3246: this service's own id, read only for an event of a namespace this service owns that arrives under another
-  /// origin, so the ordinary receive pays nothing; kept once known, and <see cref="Guid.Empty"/> otherwise, which refuses
-  /// nothing (<see cref="ReturnedOwnEvents.IsReturned"/>).
-  /// </summary>
-  private async Task<Guid> _localServiceIdForAsync(
-      IMessageEnvelope envelope, string? envelopeType, IServiceProvider scopedProvider, CancellationToken cancellationToken) {
-    if (_ownedDomains.Count == 0 || !ReturnedOwnEvents.IsOwnType(envelopeType, _ownedDomains) || envelope.SourceServiceId == Guid.Empty) {
-      return Guid.Empty;
-    }
-    if (Volatile.Read(ref _knownLocalServiceId) is { } known) {
-      return known.Value;
-    }
-    var id = await scopedProvider.GetRequiredService<IWorkCoordinator>().GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
-    if (id != Guid.Empty) {
-      // A reference, so a concurrent batch reads the whole id or none of it.
-      Volatile.Write(ref _knownLocalServiceId, new System.Runtime.CompilerServices.StrongBox<Guid>(id));
-    }
-    return id;
+    return reason;
   }
 
   /// <summary>
@@ -1396,13 +1361,11 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <returns><see cref="InboxReceiveDiscard.FOREIGN_TARGET"/> when the message is directed at another service, so
   /// it is stored settled (#1720); otherwise <see langword="null"/>.</returns>
   private string? _foreignTargetDiscard(IMessageEnvelope envelope, string messageType) {
-    var target = envelope.Target;
-    if (target is null || _serviceName is null
-        || string.Equals(target, _serviceName, StringComparison.Ordinal)) {
+    if (ReceiveConsumerGate.ForeignTarget(envelope.Target, _serviceName) is not { } reason) {
       return null;
     }
-    LogForeignTargetDiscarded(_logger, messageType, target, _serviceName);
-    return InboxReceiveDiscard.FOREIGN_TARGET;
+    LogForeignTargetDiscarded(_logger, messageType, envelope.Target!, _serviceName!);
+    return reason;
   }
 
   /// <summary>
@@ -1813,26 +1776,6 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     ILogger logger, Exception exception, Guid messageId, string? envelopeType, MessageFailureReason reason, string? description);
 
   /// <summary>
-  /// Checks if the message originated from this service (self-echo).
-  /// The last hop is the most recent — it identifies the service that dispatched the message.
-  /// </summary>
-  private bool _isSelfEcho(IMessageEnvelope envelope) {
-    if (_serviceName is null || envelope.Hops.Count == 0) {
-      return false;
-    }
-    var lastHop = envelope.Hops[^1];
-    return string.Equals(lastHop.ServiceInstance.ServiceName, _serviceName, StringComparison.OrdinalIgnoreCase);
-  }
-
-  /// <summary>
-  /// Checks if the given namespace is owned by this service.
-  /// Supports hierarchical matching: "A.B" owns "A.B.C.D".
-  /// </summary>
-  private bool _isOwnedNamespace(string? ns) =>
-    // The one hierarchical ownership rule, shared with event-subscription discovery and the integrity local lane.
-    Whizbang.Core.Routing.OwnedNamespaceMatcher.IsOwned(ns, _ownedDomains);
-
-  /// <summary>
   /// Lazily initializes <see cref="_knownEventTypeNames"/> from <see cref="IEventTypeProvider"/>.
   /// Thread-safe: first caller wins; subsequent calls are no-ops.
   /// </summary>
@@ -1843,14 +1786,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     // #2064: the events this service consumes (the consumer registry) are known as well as the ones its perspectives
     // fold. Receive now classifies a receptor-only event as an event, so a perspective-only set would settle every
     // such event as unknown. Empty = no filtering (allow all through).
-    var known = new HashSet<string>(
-      _receptorRegistry.GetConsumedEventTypes().Select(EventTypeMatchingHelper.NormalizeTypeName), StringComparer.Ordinal);
-    var eventTypeProvider = serviceProvider.GetRequiredService<IEventTypeProvider>();
-    if (eventTypeProvider.IsAvailable) {
-      known.UnionWith(eventTypeProvider.GetEventTypes().Select(t => EventTypeMatchingHelper.NormalizeTypeName(
-        TypeNameFormatter.Format(t))));
-    }
-    _knownEventTypeNames = known;
+    _knownEventTypeNames = ReceiveConsumerGate.KnownEventTypeNames(_receptorRegistry, serviceProvider.GetRequiredService<IEventTypeProvider>());
   }
 
   /// <summary>
