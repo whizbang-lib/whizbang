@@ -31,13 +31,24 @@ public sealed class DoubledDigestBucketRepairOptions {
   public int MaxRepairsPerCycle { get; set; } = 100;
 
   /// <summary>
-  /// The most (lane, tenant, type) groups each part of the removed-row work takes per cycle
-  /// (<c>...:DoubledDigestBucketRepair:GroupsPerCycle</c>, default 4): the walk that checks every group once for a removed
-  /// count with no event behind it, the give-back of the events the bucket repair recorded, and the rebuild from the archive
-  /// of a group the give-back cannot decide (#3074). Each reads a group's buckets and the events of its streams that
-  /// carried. At least 1.
+  /// The most (lane, tenant, type) groups the give-back of the events the bucket repair recorded, and the rebuild from the
+  /// archive of a group the give-back cannot decide, each take per cycle (<c>...:DoubledDigestBucketRepair:GroupsPerCycle</c>,
+  /// default 4, #3074). Each reads a group's buckets and the events of its streams that carried. The walk that checks every
+  /// group once is paced by <see cref="RemovedRowCheckRowsPerCycle"/> instead (#3237). At least 1.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs:DoubledDigestBucketRepair_WalksTwoThousandStreams_AndRepairsAHundredBucketsPerCycle_ByDefaultAsync</tests>
   public int GroupsPerCycle { get; set; } = 4;
+
+  /// <summary>
+  /// The budget, in rows, of one cycle of the walk that checks every group once for a removed count with no event behind it
+  /// (<c>...:DoubledDigestBucketRepair:RemovedRowCheckRowsPerCycle</c>, default 10,000, #3237). The walk visits only the
+  /// groups a removed row or a recorded event names, and checks them until their removed rows and recorded events reach the
+  /// budget; a cycle always checks at least one group, whole. So a store is walked in a number of cycles set by how much was
+  /// removed from it, not by how many groups it has. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs:DoubledDigestBucketRepair_WalksTwoThousandStreams_AndRepairsAHundredBucketsPerCycle_ByDefaultAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkPace.cs:ALargeStore_IsWalkedInPassesSetByTheRowsItChecks_AndEachPassReportsWhatIsLeftAsync</tests>
+  public int RemovedRowCheckRowsPerCycle { get; set; } = 10_000;
 }

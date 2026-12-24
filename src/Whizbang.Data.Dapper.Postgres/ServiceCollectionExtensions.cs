@@ -678,6 +678,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<global::Whizbang.Core.Archival.IArchiveStore>(PostgresArchiveStores.Create);
     // #2870: the replicas' repair step and the backfill command's receptor; nothing without replicas.
     services.AddWhizbangArchiveReplicas();
+    // #3290: on-demand runs: the request store and the receptor of the run-now commands.
+    Whizbang.Data.Postgres.RunRequests.RunRequestRegistration.AddWhizbangPostgresRunRequests(services);
     // The maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever archive store
     // is registered.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchiveRestoreRequestStep>(
@@ -693,6 +695,9 @@ public static class ServiceCollectionExtensions {
     // A store's legacy composite children by state, and the operator's cleanup of the duplicates among them (#3184), which
     // queues an integrity exclusion the step below applies.
     services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+    // The operator's cleanup of this service's own events stored as received from another service (#3246), which queues an
+    // integrity exclusion the step below applies. Never run by the framework itself.
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.IReturnedOwnEventCleanup>(PostgresReturnedOwnEventCleanup.FromServices);
     // The drain sends an ordinary composite with each child's origin position, read from this store (#3216).
     services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(

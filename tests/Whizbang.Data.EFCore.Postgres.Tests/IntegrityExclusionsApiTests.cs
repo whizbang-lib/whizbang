@@ -473,6 +473,124 @@ public class IntegrityExclusionsApiTests : EFCoreTestBase {
 
   // ── fixture ──
 
+  // ── #3289 part 2: a mark lives as long as the difference it records ──
+
+  private const string RETIRED_TYPE = "Contracts.RetiredProbe, Contracts";
+
+  /// <summary>
+  /// #3289: an ephemeral event is counted by neither side (the eligibility rule leaves it out of every fold), so a mark on
+  /// it would subtract from the origin's answer an event the origin never counted. It is refused.
+  /// </summary>
+  [Test]
+  public async Task Exclude_RefusesAnEphemeralEvent_WhichNeitherSideCountsAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var ephemeral = await _storeAsync(conn, origin, seq: 1, flags: 8);
+    var counted = await _storeAsync(conn, origin, seq: 2);
+
+    var result = await _exclusions().ExcludeAsync(_request([ephemeral, counted]));
+
+    await Assert.That(result.Outcomes.Select(o => $"{o.Outcome}|{o.Count}").ToList()).IsEquivalentTo([$"{MARKED}|1", "ephemeral|1"]);
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_exclusions WHERE event_id = $1", ephemeral))
+      .IsEqualTo(0L);
+    await Assert.That(await _scalarAsync<int>(conn, "SELECT flags FROM wh_event_store WHERE event_id = $1", ephemeral)).IsEqualTo(8)
+      .Because("a refused event is left exactly as it was");
+  }
+
+  /// <summary>
+  /// #3289: a held mark is not removed when its event's stream is purged: the origin's sealed count keeps the event, so the
+  /// mark is what keeps the two sides agreeing.
+  /// </summary>
+  [Test]
+  public async Task AHeldMark_SurvivesAnOrdinaryPurgeOfItsEventsStreamAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var id = await _storeAsync(conn, origin, seq: 5);
+    _ = await _exclusions().ExcludeAsync(_request([id]));
+    var stream = await _scalarAsync<Guid>(conn, "SELECT stream_id FROM wh_event_store WHERE event_id = $1", id);
+
+    await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(ARRAY[$1]::uuid[], FALSE, gen_random_uuid(), 0, 'operator-1', 'test')", stream);
+
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store WHERE event_id = $1", id)).IsEqualTo(0L)
+      .Because("precondition: the purge removed the event");
+    await Assert.That(await _scalarAsync<short>(conn, "SELECT origin_state FROM wh_integrity_exclusions WHERE event_id = $1", id))
+      .IsEqualTo((short)1).Because("the origin still counts the event; the mark keeps subtracting it from the origin's answer");
+  }
+
+  /// <summary>
+  /// #3289: a mark is removed when the difference it records ends. A retired type is counted by neither side, so once the
+  /// retired-type purge has removed an excluded event of that type, its mark goes with it; a mark of a type still counted,
+  /// and a mark of a retired type whose event is still stored, stay.
+  /// </summary>
+  [Test]
+  public async Task AMarkOfARetiredType_GoesOnceThePurgeRemovedItsEvent_AndEveryOtherMarkStaysAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var retired = await _storeAsync(conn, origin, seq: 1, type: RETIRED_TYPE);
+    var kept = await _storeAsync(conn, origin, seq: 2);
+    _ = await _exclusions().ExcludeAsync(_request([retired, kept]));
+    var names = new[] { "Contracts.RetiredProbe" };
+
+    var beforePurge = await _scalarAsync<int>(conn, "SELECT wh_integrity_exclusion_forget_retired($1, $2)", names, _now);
+    await using var services = new ServiceCollection()
+      .AddSingleton(_connection())
+      .AddSingleton(Options.Create(new RetiredEventTypesOptions { Names = { names[0] } }))
+      .AddSingleton<TimeProvider>(new FakeTimeProvider(_now))
+      .BuildServiceProvider();
+    var cycle = await new RetiredEventTypePurgeStep(NullLogger<RetiredEventTypePurgeStep>.Instance).PurgeAsync(services, CancellationToken.None);
+
+    await Assert.That(beforePurge).IsEqualTo(0).Because("while its event is stored, the event is still in the history the mark describes");
+    await Assert.That(cycle.EventsRetired).IsEqualTo(1L).Because("precondition: the purge removed the retired event");
+    await Assert.That(cycle.MarksForgotten).IsEqualTo(1);
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_exclusions WHERE event_id = $1", retired)).IsEqualTo(0L);
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_exclusions WHERE event_id = $1", kept)).IsEqualTo(1L);
+    var summary = await _exclusions().SummarizeAsync(origin);
+    await Assert.That(summary.Origins.Single().Excluded).IsEqualTo(1L).Because("the origin's counts follow the marks");
+    await Assert.That(await _scalarAsync<long>(conn,
+      "SELECT count(*) FROM wh_integrity_exclusion_log WHERE action = 'forget' AND origin_service_id = $1", origin)).IsEqualTo(1L)
+      .Because("every removal of a mark is in the audit log, with why");
+  }
+
+  /// <summary>
+  /// #3289: the marks are visible per origin and state (held, pending, unknown to the origin), as a gauge the exclusion
+  /// step publishes each cycle, so their growth shows up as a signal.
+  /// </summary>
+  [Test]
+  public async Task TheStep_PublishesTheMarksPerOriginAndStateAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var held = await _storeAsync(conn, origin, seq: 1);
+    var alsoHeld = await _storeAsync(conn, origin, seq: 2);
+    var pending = await _storeAsync(conn, origin, seq: null);
+    var unknown = await _storeAsync(conn, origin, seq: null);
+    await _executeAsync(conn,
+      "INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at) VALUES ($1, $2, $3)", unknown, origin, _now);
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: meters.GetRequiredService<IMeterFactory>()));
+    _ = await _exclusions().ExcludeAsync(_request([held, alsoHeld, pending, unknown]));
+    await using var services = _services(new StreamIntegrityOptions(), metrics);
+
+    var series = new List<string>();
+    var factory = meters.GetRequiredService<IMeterFactory>();
+    using var listener = new MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (instrument.Meter.Scope == factory && instrument.Name == "whizbang.stream_integrity.exclusion_marks") {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      var tagged = tags.ToArray();
+      series.Add($"{tagged.Single(t => t.Key == "origin_service_id").Value}|{tagged.Single(t => t.Key == "state").Value}={value}");
+    });
+    listener.Start();
+
+    _ = await new IntegrityExclusionStep(new ListLogger()).ApplyAsync(services, CancellationToken.None);
+    listener.RecordObservableInstruments();
+
+    await Assert.That(series).IsEquivalentTo([$"{origin}|held=2", $"{origin}|pending=1", $"{origin}|unknown=1"]);
+  }
+
   private PostgresIntegrityExclusions _exclusions(ILogger? logger = null, StreamIntegrityMetrics? metrics = null) =>
     new(_connection(), new StreamIntegrityOptions(), new FakeTimeProvider(_now), THIS_SERVICE, logger ?? new ListLogger(), metrics);
 
@@ -506,15 +624,16 @@ public class IntegrityExclusionsApiTests : EFCoreTestBase {
     return conn;
   }
 
-  private static async Task<Guid> _storeAsync(NpgsqlConnection conn, Guid? origin, long? seq, DateTimeOffset? createdAt = null) {
+  private static async Task<Guid> _storeAsync(NpgsqlConnection conn, Guid? origin, long? seq, DateTimeOffset? createdAt = null,
+      string type = TYPE, int flags = 0) {
     var id = TrackedGuid.New().Value;
     var stream = TrackedGuid.New().Value;
     await _executeAsync(conn, """
       INSERT INTO wh_event_store
         (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version,
          commit_sequence, flags, created_at, origin_service_id, origin_commit_sequence)
-      VALUES ($1, $2, $2, 'TestAggregate', $3, NULL, 1, nextval('wh_commit_seq'), 0, $4, $5, $6)
-      """, id, stream, TYPE, createdAt ?? _now.AddDays(-1), (object?)origin ?? DBNull.Value, (object?)seq ?? DBNull.Value);
+      VALUES ($1, $2, $2, 'TestAggregate', $3, NULL, 1, nextval('wh_commit_seq'), $7, $4, $5, $6)
+      """, id, stream, type, createdAt ?? _now.AddDays(-1), (object?)origin ?? DBNull.Value, (object?)seq ?? DBNull.Value, flags);
     return id;
   }
 

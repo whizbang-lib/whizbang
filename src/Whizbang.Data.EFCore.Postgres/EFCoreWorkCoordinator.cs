@@ -92,6 +92,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_EVENT_TYPES = "p_event_types";
   private const string P_SINCE = "p_since";
   private const string P_UNTIL = "p_until";
+  private const string P_COUNT = "p_count";
   private const string P_STREAMS = "p_streams";
   private const string P_FROM = "p_from";
   private const string P_TO = "p_to";
@@ -2435,7 +2436,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", differenceHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", differenceCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, differenceCount));
       return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }, cancellationToken);
 
@@ -2552,7 +2553,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", differenceHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", differenceCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, differenceCount));
       return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }, cancellationToken);
 
@@ -4537,8 +4538,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // a window comparison, so windowed folds naturally exclude unsequenced rows — matching the
       // answer side; a null window includes them (full history).
       var digestId = DigestRuleSql.DigestIdEs(schema);
-      // #2363: an unwindowed (full history) fold adds what cuts carried, as the bucket does; a window never reaches below
-      // a cut, which removes only sealed, verified history.
+      // #2363: an unwindowed (full history) fold adds what cuts carried, as the bucket does. #2978: a window adds the carried
+      // events the position fill placed inside it, which a cut of received history without positions holds nowhere else.
       cmd.CommandText = $"""
         SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
         FROM (
@@ -4562,6 +4563,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
                  COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval), @p_streams)
           UNION ALL
           {CarriedDigestSql(schema, "d.origin_service_id = @p_origin AND d.stream_id = ANY(@p_streams::uuid[]) AND (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL", byType: false)}
+          UNION ALL
+          {PlacedCarriedWindowSql(schema, "COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval)")}
           UNION ALL
           SELECT COALESCE(p.scope_tenant, ''), p.event_type, p.stream_id,
                  {schema}._wh_digest_lane(p.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
@@ -4605,9 +4608,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>
-  /// The chunk fold of <see cref="ComputeStreamDigestsForChunkAsync"/> over the window, plus the events of the origin this
-  /// store holds in its archive table at their origin positions (read through <c>idx_event_archive_received_position</c>,
-  /// migration 1221). A chunk stream with an object-archive manifest row here, with a superseding event in its archive
+  /// The chunk fold of <see cref="ComputeStreamDigestsForChunkAsync"/> over the window (with the carried events placed
+  /// inside it, #2978), plus the events of the origin this store holds in its archive table at their origin positions (read
+  /// through <c>idx_event_archive_received_position</c>, migration 1221). A chunk stream with an object-archive manifest row here, with a superseding event in its archive
   /// table, or with an archived event that has neither an origin nor a position (#3054), is returned unfoldable and
   /// contributes no digest.
   /// </remarks>
@@ -4666,6 +4669,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
           UNION ALL
           SELECT c_tenant, c_type, c_stream, c_l0, c_l1, 0, c_l2, c_l3
           FROM {schema}._wh_placed_child_corrections(@p_origin, @p_since, @p_until, NULL, NOW() - @p_settle::interval, @p_streams)
+          UNION ALL
+          {PlacedCarriedWindowSql(schema, "NOW() - @p_settle::interval")}
           UNION ALL
           SELECT COALESCE(a.scope->>'t', ''), a.event_type::text, a.stream_id,
                  {schema}._wh_digest_lane(a.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
@@ -5223,7 +5228,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_GENERATION, generation));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
 
@@ -5308,7 +5313,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_seal", pin.Seal));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", pin.FoldLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", pin.FoldHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", pin.FoldCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, pin.FoldCount));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xlo", pin.ExclusionLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xhi", pin.ExclusionHi));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xcount", pin.ExclusionCount));
@@ -5414,11 +5419,35 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reason", reason));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
   }
+
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_integrity_record_answer_chunk</c> (migration 1640): the answer's row read and written by
+  /// primary key under its row lock, and the origin's day-old rows pruned.</remarks>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "Implements IWorkCoordinator.IntegrityRecordAnswerChunkAsync, whose parameters are one chunk of one answer.")]
+  public Task<IntegrityAnswerChunkRecorded> IntegrityRecordAnswerChunkAsync(
+      Guid originServiceId, Guid answerId, int chunkIndex, int chunkCount, long from, long until, DateTimeOffset at,
+      CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT completed, earlier_incomplete FROM {BuildSchemaQualifiedName(schema, "wh_integrity_record_answer_chunk")}(@p_origin, @p_answer, @p_index, @p_count, @p_from, @p_until, @p_at)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_answer", answerId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_index", chunkIndex));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, chunkCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      return new IntegrityAnswerChunkRecorded(reader.GetBoolean(0), reader.GetBoolean(1));
+    }, cancellationToken);
 
   /// <inheritdoc />
   /// <remarks>One upsert of <c>wh_integrity_health_facts</c> (<c>wh_integrity_record_health_fact</c>, migration 1420).</remarks>
@@ -7637,6 +7666,35 @@ public class EFCoreWorkCoordinator<TDbContext>(
       """;
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
   }
+
+  /// <summary>
+  /// #2978: the carried events of the chunk's streams from <c>@p_origin</c> that the position fill placed inside a window
+  /// <c>[@p_since, @p_until)</c>, each folded by the id its digest counts (<c>digest_id</c>) at its placed position. A
+  /// stream archived here whose received events had no origin position when it was cut holds them only so, and a window
+  /// fold that left them out read the stream as missing every event the origin counts there. Nothing when the window is
+  /// the whole history (both bounds null): that fold adds what the cut carried from the bucket instead
+  /// (<see cref="CarriedDigestSql"/>), which already counts them. Read by stream and placed position
+  /// (<c>idx_unplaced_carried_events_placed</c>, migration 1173).
+  /// </summary>
+  /// <param name="schema">The validated schema name.</param>
+  /// <param name="settledCutoff">The SQL the stored events' settle filter compares <c>created_at</c> with: a carried event
+  /// is settled by when it was received, as the stored event it was.</param>
+  /// <returns>The SELECT, ready to UNION ALL with the chunk fold.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-the-carried-events-placed-in-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedCarriedWindowFoldSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceArchivedStreamWindowTests.cs:AStreamArchivedHere_ItsCarriedEventsPlacedInTheWindow_IsNeverRecordedAsADeficit_AcrossAuditsAsync</tests>
+#pragma warning disable S2077, RCS1158 // Validated schema constant, every value bound; shared by every generic instantiation.
+  internal static string PlacedCarriedWindowSql(string schema, string settledCutoff) =>
+    "SELECT u.scope_tenant, u.event_type, u.stream_id, " +
+    $"{schema}._wh_digest_lane(u.digest_id, 0), {schema}._wh_digest_lane(u.digest_id, 1), 1, " +
+    $"{schema}._wh_digest_lane(u.digest_id, 2), {schema}._wh_digest_lane(u.digest_id, 3) " +
+    $"FROM {schema}.wh_unplaced_carried_events u " +
+    "WHERE u.origin_service_id = @p_origin AND u.stream_id = ANY(@p_streams::uuid[]) " +
+    "AND NOT ((@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL) " +
+    "AND u.placed_position >= COALESCE(@p_since::bigint, 0) " +
+    "AND u.placed_position < COALESCE(@p_until::bigint, 9223372036854775807) " +
+    $"AND u.created_at < {settledCutoff}";
+#pragma warning restore S2077, RCS1158
 
   /// <summary>
   /// The carried part of the stream digest buckets a recomputed fold adds to its live events (#2363): what cuts removed

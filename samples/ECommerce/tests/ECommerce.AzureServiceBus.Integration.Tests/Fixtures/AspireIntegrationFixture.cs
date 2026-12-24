@@ -441,6 +441,7 @@ public sealed class AspireIntegrationFixture : IAsyncDisposable {
         runtimeReceptorRegistry: sp.GetRequiredService<IReceptorRegistry>(),
         eventMarkerResolver: sp.GetRequiredService<IEventMarkerResolver>(),
         ephemeralModeResolver: sp.GetRequiredService<IEphemeralModeResolver>(),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
         options: consumerOptions
       )
     );
@@ -585,6 +586,7 @@ public sealed class AspireIntegrationFixture : IAsyncDisposable {
         runtimeReceptorRegistry: sp.GetRequiredService<IReceptorRegistry>(),
         eventMarkerResolver: sp.GetRequiredService<IEventMarkerResolver>(),
         ephemeralModeResolver: sp.GetRequiredService<IEphemeralModeResolver>(),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
         options: consumerOptions
       )
     );

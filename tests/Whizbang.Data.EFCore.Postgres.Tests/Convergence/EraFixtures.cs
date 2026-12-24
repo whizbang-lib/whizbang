@@ -153,6 +153,43 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// #3266, #3292: the origin loses events it delivered with their positions, before it seals their epoch and with no purge
+  /// or position record (a manual cleanup, a lost write, a restore apart from its log): its rows go, and its streams' buckets
+  /// are refolded from what it still holds, so its fold of the epoch no longer counts them. The consumer still holds them.
+  /// </summary>
+  public static async Task LoseOnTheOriginAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    var lost = events.ToArray();
+    var streams = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT count(DISTINCT stream_id) FROM wh_event_store WHERE event_id = ANY(@e)", ("e", lost));
+    if (streams == 0) {
+      throw new InvalidOperationException("the origin holds none of the events to lose");
+    }
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      CREATE TEMP TABLE _lost_streams ON COMMIT DROP AS SELECT DISTINCT stream_id FROM wh_event_store WHERE event_id = ANY(@e);
+      DELETE FROM wh_event_store WHERE event_id = ANY(@e);
+      DELETE FROM wh_stream_digests WHERE stream_id IN (SELECT stream_id FROM _lost_streams);
+      SELECT _wh_fold_stream_digests(
+        array_agg(COALESCE(s.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid)),
+        array_agg(COALESCE(s.scope ->> 't', '')), array_agg(s.event_type), array_agg(s.stream_id), array_agg(s.event_id), 'fold', NOW())
+      FROM wh_event_store s WHERE s.stream_id IN (SELECT stream_id FROM _lost_streams);
+      """, ("e", lost));
+  }
+
+  /// <summary>
+  /// #3292, the marks a release before 1596 wrote: an operator's exclusion of a positioned copy marked it held at the
+  /// origin's position it carries (state 1), whatever the origin had answered of it. That is the only difference from what
+  /// the exclusion writes today, so the fixture excludes through the engine and restates the marks held, with the origin's
+  /// counts recomputed from them as 663 left them.
+  /// </summary>
+  public static async Task ExcludeAsAnEarlierReleaseDidAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    await ExcludeByOperatorAsync(h, events);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_integrity_exclusions SET origin_state = 1 WHERE event_id = ANY(@e) AND origin_commit_sequence IS NOT NULL;
+      SELECT _wh_integrity_exclusion_recount(ARRAY(SELECT DISTINCT origin_service_id FROM wh_integrity_exclusions WHERE event_id = ANY(@e)), NOW());
+      """, ("e", events.ToArray()));
+  }
+
+  /// <summary>
   /// Era "streams archived before their history arrived" (#2993): the consumer archives a stream through the engine's
   /// archive store while it still lacks some of the origin's events of it.
   /// </summary>
@@ -630,13 +667,25 @@ internal static class EraFixtures {
   }
 
   /// <summary>
-  /// The migrations an upgrade from a release before round 11's digest repairs applies, in order, to a store that never ran
-  /// them: the doubled-bucket mark (1312), what gives the doubled events' removal back, and the walk of the rolled-off
-  /// buckets alone (1520, #3223).
+  /// The migrations an upgrade from a release before round 11's digest repairs applies, in run order, to a store that never
+  /// ran them: the doubled-bucket mark (1312), what gives the doubled events' removal back (1319), the walk of the
+  /// rolled-off buckets alone (1520, #3223), and every later migration that redefines what they define, found as the
+  /// migration runner finds them (<see cref="MigrationRedefinitionClosure"/> over each file's
+  /// <see cref="MigrationObjectExtractor"/> objects). So the replay ends every object on the definition production runs:
+  /// 1442's group check and give-back, 1621's walk (#3237), and whatever a later file redefines next.
   /// </summary>
-  internal static readonly string[] DigestRepairUpgrade = [
+  internal static readonly string[] DigestRepairUpgrade = _withLaterDefinitions([
     "1312_ABucketAnOlderRestoreCountedTwiceIsRepaired", "1319_ARestoredEventsRemovalIsGivenBackWhereItsCutPutIt",
-    "1520_TheDoubledBucketWalkVisitsOnlyRolledOffBuckets"];
+    "1520_TheDoubledBucketWalkVisitsOnlyRolledOffBuckets"]);
+
+  /// <summary><paramref name="upgrade"/> and every later migration sharing an object with it, to the fixed point, in run
+  /// order: the set the migration runner re-runs when it runs these.</summary>
+  private static string[] _withLaterDefinitions(string[] upgrade) {
+    var migrations = new PostgresMigrationProvider().GetMigrations();
+    var closure = MigrationRedefinitionClosure.Expand(
+      [.. migrations.Select(m => (m.Name, (IReadOnlyCollection<string>)MigrationObjectExtractor.Extract(m.Sql).Objects))], upgrade);
+    return [.. migrations.Select(m => m.Name).Where(closure.Contains)];
+  }
 
   /// <summary>
   /// Era "received without positions, archived, then restored under the legacy uncarry" (#3074, the epoch half of #3072):
@@ -804,14 +853,24 @@ internal static class EraFixtures {
   }
 
   /// <summary>
-  /// Era "superseding history before its declaration" (#2110): events of a type the engine's registry declares superseding,
-  /// stored with no superseding flag and no key, as before the type was declared, on the origin and the consumer alike.
-  /// Returns the events.
+  /// Era "superseding history before its declaration" (#2110): events of a type the engine's registry declares superseding
+  /// (<see cref="ItemSettingChanged"/>, a contract of the origin's owned domain, so the audit compares it), stored with no
+  /// superseding flag and no key, as before the type was declared, on the origin and the consumer alike. History stored
+  /// before a declaration is old, so the store is filled two epochs past it and the first closure seals its epoch before the
+  /// declaring release's reconcile stamps it (#3236). One entry of that epoch has not reached the consumer yet: a repair of
+  /// it that lands after the stamp refolds the consumer's sealed epoch from its rows. Returns the history's events.
   /// </summary>
   public static async Task<Guid[]> StoreSupersedingHistoryBeforeItsDeclarationAsync(TwoServiceHarness h, Guid stream) {
-    var ids = await h.EmitAsync([.. Enumerable.Range(1, 2).Select(n => ConvergenceEmit.Of(stream,
-      new SupersedingProbeEmbedded { DocumentId = stream, Model = "model-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture) }))]);
-    _ = await h.DeliverAsync(ids, withStreamVersion: true);
+    var ids = await h.EmitAsync([.. Enumerable.Range(1, 2).Select(n => ConvergenceEmit.Of(stream, new ItemSettingChanged {
+      ItemId = stream, Name = "setting-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture), Value = "value-a" }))]);
+    var fillers = TrackedGuid.New().Value;
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    _ = await h.EmitAsync(filler(0));   // the entry still in flight to the consumer
+    var width = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT setting_value::bigint FROM wh_settings WHERE setting_key = 'integrity_epoch_width'");
+    var filled = new List<Guid>();
+    await FillToAsync(h, ((await OriginHeadAsync(h) / width) + 2) * width, n => filler(n + 1), filled);
+    _ = await h.DeliverAsync([.. ids, .. filled], withStreamVersion: true);
     return ids;
   }
 }

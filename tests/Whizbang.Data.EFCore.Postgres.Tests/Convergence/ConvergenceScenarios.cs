@@ -3,6 +3,7 @@
 
 using Microsoft.EntityFrameworkCore;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
@@ -75,6 +76,11 @@ internal static class ConvergenceScenarios {
     new("legacy-child-excluded-after-placement", "#2962, #2991, #3015, #3016, #3035",
       "the position walk re-reads the placed children every lap (#3015, #3016)",
       LegacyChildExcludedAfterPlacementAsync),
+    new("legacy-children-sent-back-to-their-origin", "#3246",
+      "the origin's inbox dispatch stores the children of the consumer's bundle, which are its own events under the ids the "
+      + "consumer derived, as received from the consumer: a second copy of its history in the consumer's lane there "
+      + "(OwnEventHeldAsReceived)",
+      LegacyChildrenSentBackToTheirOriginAsync),
     new("legacy-children-beside-a-duplicate-not-yet-excluded", "#2818, #3184",
       "the consumer holds the origin's copy of a legacy child beside the child, and nothing excludes the child until the "
       + "origin has answered it unknown three times, asked once a day",
@@ -164,10 +170,58 @@ internal static class ConvergenceScenarios {
       "a window's redelivery brings events the consumer archived, their deduplication rows past retention, and the "
       + "inbox takes them as new work instead of as events it holds",
       ArchivedHistoryRedeliveredPastTheDeduplicationWindowAsync),
+    new("superseding-history-sealed-before-its-declaration", "#3236",
+      "the superseding reconcile stamps a key on history both sides had already sealed, and the store recorded no touch of an "
+      + "update of the key, so the origin's sealed epoch kept counting the history as plain events. An entry of that epoch "
+      + "reaching the consumer late refolds the consumer's copy from its rows; the origin answers the epoch from its stored fold, "
+      + "so the type fold mismatches while every stream matches: the drill-down names no stream and the seal stops below the epoch",
+      SupersedingHistorySealedBeforeItsDeclarationAsync),
     new("consumer-restored-from-an-earlier-backup", "#3044",
       "everything the origin wrote after the backup's point must be re-sent and accepted",
       ConsumerRestoredFromAnEarlierBackupAsync),
+    new(SEALED_EPOCH_RICHER_THAN_ONE_CHUNK, "#3293",
+      "the seal stops for good at the start of the sealed epoch that holds more owned (tenant, type) buckets than one "
+      + "manifest chunk carries: the origin shortens the window no further than the epoch, its answer goes out in several "
+      + "chunks, and the consumer certifies only a one-chunk answer (EpochAnswerOverOneChunk)",
+      SealedEpochRicherThanOneChunkAsync),
   ];
+
+  /// <summary>The #3293 scenario's name.</summary>
+  public const string SEALED_EPOCH_RICHER_THAN_ONE_CHUNK = "sealed-epoch-richer-than-one-chunk";
+
+  /// <summary>The digests one manifest chunk carries in the #3293 scenario: fewer than its epoch's buckets.</summary>
+  public const int CHUNK_DIGESTS = 3;
+
+  /// <summary>
+  /// #3293: an origin's history of one entry type, epoch width 10, the manifest chunk lowered to
+  /// <see cref="CHUNK_DIGESTS"/> digests: fillers of one tenant, then eight entries of eight tenants at B+1 to B+8 (eight
+  /// owned buckets in the sealed epoch [B, B+10)), then fillers past the next epoch. Everything is delivered with its position
+  /// and stream version, so the two sides agree and only the epoch's answer in several chunks can stop the seal.
+  /// </summary>
+  public static async Task<ConvergencePair> SealedEpochRicherThanOneChunkAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync(SEALED_EPOCH_RICHER_THAN_ONE_CHUNK, connectionString, options, types, o => {
+      o.MaxAuditWindowSequences = (int)WIDTH;
+      o.MaxDigestsPerManifest = CHUNK_DIGESTS;
+    });
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    var fillers = TrackedGuid.New().Value;
+    var delivered = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b, filler, delivered);
+    for (var n = 1; n <= 8; n++) {
+      var stream = TrackedGuid.New().Value;
+      delivered.Add(await EraFixtures.EmitAtAsync(h,
+        ConvergenceEmit.Of(stream, new EntryAppended(stream, n)) with { Tenant = $"tenant-{n}" }, b + n));
+    }
+    await EraFixtures.FillToAsync(h, b + (2 * WIDTH) + 2, filler, delivered);
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    return pair;
+  }
 
   /// <summary>
   /// An origin purged short-lived item streams by their disposition before it kept per-event positions (before migration
@@ -288,6 +342,21 @@ internal static class ConvergenceScenarios {
   }
 
   /// <summary>
+  /// #3246: the legacy children of <see cref="LegacyChildrenAsync"/>, which the consumer holds under the ids it derived, are
+  /// sent back to the origin: a consumer on a release before #2032 answered a repair with every event it held of the stream,
+  /// all named as its own (<see cref="TwoServiceHarness.SendBackToTheOriginAsync"/>). The origin receives the bundle on this
+  /// release, through its own inbox dispatch, so it must refuse every child (they are of its own types) and end holding none
+  /// of its own events as received from the consumer, while the consumer's side converges as the legacy children's does.
+  /// </summary>
+  public static async Task<ConvergencePair> LegacyChildrenSentBackToTheirOriginAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, _, _, held) = await _legacyChildrenAsync("legacy-children-sent-back-to-their-origin", connectionString, options);
+    pair.OwnHistoryStaysOwn = true;
+    _ = await pair.Harness.SendBackToTheOriginAsync(held);
+    return pair;
+  }
+
+  /// <summary>
   /// #3184: the legacy children of <see cref="LegacyChildrenAsync"/>, with the origin's copy of the middle child delivered
   /// beside the consumer's legacy copy of it, as a repair delivers it, and that copy not excluded yet: the shape the #2818
   /// rule excludes once the origin has answered it unknown three times, and the operator's cleanup excludes at once. The
@@ -308,10 +377,11 @@ internal static class ConvergenceScenarios {
   /// without the origin's position; it stored the middle one with the body it rendered from the composite as published: no
   /// account, an empty originating service, and its own send time a few milliseconds off. The origin's copy of the middle
   /// child later reached it through repair, beside its legacy copy. With <paramref name="withSiblings"/> false the consumer
-  /// consumes only the middle child's type and holds only it.
+  /// consumes only the middle child's type and holds only it. #3281: <paramref name="twinnedComposites"/> such composites,
+  /// each in a stream of its own.
   /// </summary>
   public static async Task<ConvergencePair> LegacyChildDuplicateWithADifferentBodyAsync(
-      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool withSiblings) {
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool withSiblings, int twinnedComposites = 1) {
     string[] children = [ConvergenceEmit.TypeOf<StepRecorded>(), ConvergenceEmit.TypeOf<StepStamped>(), ConvergenceEmit.TypeOf<ItemCompleted>()];
     var entry = ConvergenceEmit.TypeOf<EntryAppended>();
     string[] types = withSiblings ? [.. children, entry] : [children[1], entry];
@@ -329,27 +399,32 @@ internal static class ConvergenceScenarios {
     var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
     await EraFixtures.FillToAsync(h, b, filler, delivered);
 
-    var command = TrackedGuid.New().Value;
-    var composite = TrackedGuid.New().Value;
-    var stream = TrackedGuid.New().Value;
-    var stamped = new StepStamped(stream, 1, TrackedGuid.New().Value, "origin-service", ConvergencePair.Start.AddMinutes(-5));
-    var copies = await h.EmitAsync(
-      ConvergenceEmit.Of(stream, new StepRecorded(stream, 0), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 0, children[0])),
-      ConvergenceEmit.Of(stream, stamped, Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 1, children[1])),
-      ConvergenceEmit.Of(stream, new ItemCompleted(stream, 2), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 2, children[2])));
+    List<(Guid Command, Guid Composite, IReadOnlyList<Guid> Copies, StepStamped Stamped)> emitted = [];
+    for (var k = 0; k < twinnedComposites; k++) {
+      var composite = TrackedGuid.New().Value;
+      var stream = TrackedGuid.New().Value;
+      var stamped = new StepStamped(stream, 1, TrackedGuid.New().Value, "origin-service", ConvergencePair.Start.AddMinutes(-5));
+      var copies = await h.EmitAsync(
+        ConvergenceEmit.Of(stream, new StepRecorded(stream, 0), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 0, children[0])),
+        ConvergenceEmit.Of(stream, stamped, Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 1, children[1])),
+        ConvergenceEmit.Of(stream, new ItemCompleted(stream, 2), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 2, children[2])));
+      emitted.Add((TrackedGuid.New().Value, composite, copies, stamped));
+    }
     await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
     _ = await h.DeliverAsync(delivered, withStreamVersion: true);
 
-    // The receiver's rendering: the three fields the origin stamps at store time differ, every other field is equal.
-    var receiverBody = ConvergenceEmit.ReceiverRenderingOf(
-      stamped with { AccountId = null, OriginatingService = "", SentAt = stamped.SentAt.AddTicks(47_000) });
-    List<(int, string, string?)> held = [(1, ConvergenceEmit.OlderBuildOf<StepStamped>(1, 65), receiverBody)];
-    if (withSiblings) {
-      held.Insert(0, (0, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65), null));
-      held.Add((2, ConvergenceEmit.OlderBuildOf<ItemCompleted>(1, 65), null));
+    foreach (var (command, composite, copies, stamped) in emitted) {
+      // The receiver's rendering: the three fields the origin stamps at store time differ, every other field is equal.
+      var receiverBody = ConvergenceEmit.ReceiverRenderingOf(
+        stamped with { AccountId = null, OriginatingService = "", SentAt = stamped.SentAt.AddTicks(47_000) });
+      List<(int, string, string?)> held = [(1, ConvergenceEmit.OlderBuildOf<StepStamped>(1, 65), receiverBody)];
+      if (withSiblings) {
+        held.Insert(0, (0, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65), null));
+        held.Add((2, ConvergenceEmit.OlderBuildOf<ItemCompleted>(1, 65), null));
+      }
+      _ = await EraFixtures.HoldChildrenUnderLegacyIdsWithReceiverBodiesAsync(h, command, composite, [.. copies], held);
+      _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
     }
-    _ = await EraFixtures.HoldChildrenUnderLegacyIdsWithReceiverBodiesAsync(h, command, composite, [.. copies], held);
-    _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
     return pair;
   }
@@ -545,6 +620,50 @@ internal static class ConvergenceScenarios {
     await EraFixtures.FillConsumerToAsync(h, ((copiesAt / WIDTH) + 2) * WIDTH,
       n => ConvergenceEmit.Of(notes, new ConvergenceConsumer.NoteTaken(notes, n)));
     return (pair, shippedBack, stream);
+  }
+
+  /// <summary>
+  /// #3236: events of a type later declared superseding (era "superseding history before its declaration", #2110), each in
+  /// its own stream so no key has an older copy to supersede, stored by the origin and delivered, then filled past by two
+  /// epochs. Both sides seal that epoch, as the earlier release did, and then the release that declares the type superseding
+  /// stamps each event's key (the superseding reconcile): the key changes what the epoch folds (a keyed event is counted as
+  /// its slot), so both sides' sealed epochs must be refolded. Both sides stamp the same keys, so two stale folds would still
+  /// agree; but one entry of that epoch reaches the consumer late, after the stamp, and the store refolds the consumer's
+  /// epoch from its rows at that commit. An origin whose sealed fold still counts the history as plain events answers that
+  /// epoch from the stored fold, so the two never agree again.
+  /// </summary>
+  public static async Task<ConvergencePair> SupersedingHistorySealedBeforeItsDeclarationAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<ItemSettingChanged>(), ConvergenceEmit.TypeOf<EntryAppended>()];
+    // An audit window three epochs wide, as a deployed window is many epochs wide: the epochs it covers whole are answered from
+    // their stored folds. A window one epoch wide starts one past the seal and never covers an epoch whole.
+    var pair = await ConvergencePair.CreateAsync("superseding-history-sealed-before-its-declaration", connectionString, options,
+      types, o => o.MaxAuditWindowSequences = (int)(3 * WIDTH));
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    var delivered = new List<Guid>();
+    var fillers = TrackedGuid.New().Value;
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    // The history sits in epoch 1, which the first audit window covers whole, so the origin answers it from its stored fold;
+    // positions start at 1, so no window covers epoch 0 whole.
+    await EraFixtures.FillToAsync(h, WIDTH + 1, filler, delivered);
+    // Stored as before the declaration: the emit writes no superseding flag and no key.
+    Guid[] streams = [.. Enumerable.Range(0, 3).Select(_ => TrackedGuid.New().Value)];
+    delivered.AddRange(await h.EmitAsync([.. streams.Select(s => ConvergenceEmit.Of(s,
+      new ItemSettingChanged { ItemId = s, Name = "color", Value = "blue" }))]));
+    // One entry of the history's epoch reaches the consumer late, after the upgrade below.
+    var late = (await h.EmitAsync(filler(-1)))[0];
+    await EraFixtures.FillToAsync(h, ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH, filler, delivered);
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    // The earlier release sealed this history on both sides; the release that declares the type superseding then stamps it,
+    // through the reconcile's own entry point.
+    foreach (var store in new[] { h.Origin, h.Consumer }) {
+      _ = await h.CloseDigestEpochsAsync(store);
+      await h.RunMaintenanceStepAsync(store, SupersedingHistoryReconcileStep.FromServices, pass: 0);
+    }
+    // The late entry lands in the consumer's sealed epoch, which the store refolds from the consumer's rows at its commit.
+    _ = await h.DeliverAsync([late], withStreamVersion: true);
+    return pair;
   }
 
   /// <summary>

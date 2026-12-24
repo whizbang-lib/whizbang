@@ -200,6 +200,7 @@ public class ServiceBusConsumerWorkerReceptorDenialTests {
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
         options: new ServiceBusConsumerOptions { Subscriptions = [new TopicSubscription("test-topic", "test-sub")] });
       h._cts = new CancellationTokenSource();
       await h.Worker.StartAsync(h._cts.Token);

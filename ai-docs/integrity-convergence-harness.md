@@ -59,6 +59,12 @@ remaining blocker, so the next layer is found without a deploy.
   reconciles it; answers that name what they cannot bring (#2703's types not served, #3052's purged streams) arrive that
   way. The harness's consumer store returned before the reconcile when a bundle had no rows, so such answers never
   reached the ledger.
+- **The wire runs one way, except the reverse path** (#3246). `TwoServiceHarness.SendBackToTheOriginAsync` sends events
+  the consumer holds back to the origin as a consumer before #2032 answered a repair: one redelivery bundle naming the
+  consumer, received through the origin's real `InboxDispatchWorker` and its claim's emit chain. A scenario that uses it
+  sets `ConvergencePair.OwnHistoryStaysOwn`, so the census names any of the origin's own events its store ends holding as
+  received from the consumer (`OwnEventHeldAsReceived`). Copies an earlier release stored there are an era, written by
+  `EraFixtures.ShipCopiesBackToTheOriginAsync`, and that pair leaves the flag off.
 - **Era fixtures write what the earlier release wrote, whole** (#3037). `ArchiveBeforeCutsCarriedTheirDigestAsync` once
   only zeroed the carried columns, leaving the events in the bucket and in their epochs' removed rows: a shape no release
   wrote, which double-counted on restore. A pre-460 archive removed the buckets, recorded nothing removed and refolded
@@ -99,8 +105,29 @@ remaining blocker, so the next layer is found without a deploy.
   a stream only after the pair has run once: before that its events carry no positions. A stream archived by a release
   before cuts carried (460) is written by hand (`ArchiveAsAnEarlierReleaseDidAsync`), since today's archive carries its
   digest and refuses a stream above the sealed end.
+- **A pair run again judges only its own run** (#3292). A test that changes the pair between runs (an operator's
+  exclusion, a deploy repair) calls `RunAsync` again, and its cycles are numbered from 1 again. The liveness checks
+  read only the lines the run itself logged; reading the pair's whole log counted the first run's warnings, under the
+  same cycle numbers, as the second run's.
+- **A stream the consumer purged is a cut, as an archive is** (#3289). `wh_purge_streams` carries the digest of what it
+  removes, and a received event's purge keeps no position of its own, so the census reads the origin's events of a stream
+  with the consumer's whole-stream purge marker (`perspective_name = '*'`) as held as cut, not as never received.
 - **No hand-written JSON or type names.** Contracts are real records in `ConvergenceContracts.cs`; names come from
   `TypeNameFormatter`.
+- **A scenario's types must sit in the origin's owned domain** (#3236). The harness origin owns the convergence namespace
+  (`OriginOwnedDomains`), and an origin with owned domains reports only the types inside them (#2814), so a contract
+  declared elsewhere (the SQL tests' `SupersedingProbeEmbedded`) is compared by nothing and its scenario converges
+  whatever the engine does. Declare the contract in `ConvergenceContracts.cs`. `ConvergencePair.CreateAsync` refuses a
+  consumed type outside the owned domains, naming it (`ConvergencePairOwnershipTests`); the superseding-history era was
+  written that way until round 19.
+- **A stored sealed fold is read only by a window that covers its epoch whole** (#3236). A window starts one past the seal
+  and positions start at 1, so with `MaxAuditWindowSequences` equal to the epoch width no window covers an epoch whole and
+  every answer is folded from the rows: a stale stored fold is never seen. A scenario about stored folds uses a window
+  several epochs wide, as a deployed window is, and keeps its history out of epoch 0.
+- **Replays end every object on its last word.** An era fixture that replays migrations on a store that never ran them
+  replays them as the runner would (`MigrationRedefinitionClosure`, as `EraFixtures.DigestRepairUpgrade` does), never a
+  hand list: a later migration redefining a replayed function is otherwise left out, and the harness runs a definition
+  production does not (`EraFixturesUpgradeReplayTests`).
 
 ## Adding things
 

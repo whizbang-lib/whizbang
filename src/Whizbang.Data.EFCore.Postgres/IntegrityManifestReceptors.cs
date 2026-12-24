@@ -402,6 +402,11 @@ public sealed partial class IntegrityManifestRequestReceptor(
     // only an answer can carry the watermark, and silence would freeze the asker's seal forever
     // on a quiet type. The legacy path never reaches here empty.
     var totalChunks = Math.Max(1, (digests.Count + options.MaxDigestsPerManifest - 1) / options.MaxDigestsPerManifest);
+    // #3293: a windowed type-level answer in several chunks (one sealed epoch richer than one chunk, which no shortening
+    // narrows) names itself and each chunk's place, so the asker certifies its window once every chunk of it matched. An id
+    // per answer, never per request: an ask delivered twice is answered twice, maybe from two folds.
+    var assembles = answeredWindowed && message.Level == ManifestLevel.Types && totalChunks > 1;
+    Guid? answerId = assembles ? TrackedGuid.New() : null;
     var offset = 0;
     do {
       var chunk = digests.Skip(offset).Take(options.MaxDigestsPerManifest).ToList();
@@ -452,6 +457,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
         RuleFingerprint = rules,
         RequestId = message.RequestId,
         TraceParent = IntegrityTracing.CurrentTraceParent,
+        AnswerId = answerId,
+        ChunkIndex = assembles ? offset / options.MaxDigestsPerManifest : null,
+        AnswerDigestCount = assembles ? digests.Count : null,
       }, new IntegrityWireAddress(message.RequesterService, message.Topic, originServiceId), cancellationToken)
         .ConfigureAwait(false);
       chunks += sent.Parts;
@@ -658,8 +666,9 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// <summary>
   /// #2813: a type-level window whose answer would take more than one chunk, shortened by halves from its start until
   /// the answer (the digests this origin reports) fits one: no more digests than a chunk holds, and (#3215) a message the
-  /// transport takes (<paramref name="fitsOne"/>). Chunks carry no assembly protocol, and a partial set must
-  /// never seal, so only a one-chunk answer seals its window; a type-rich origin's whole window never did. Shortening at
+  /// transport takes (<paramref name="fitsOne"/>). A one-chunk answer seals its window on its own; a type-rich origin's whole
+  /// window never did. A window this cannot narrow enough (one sealed epoch) goes out in chunks that name their answer, and
+  /// the asker certifies it once every chunk of that answer matched (#3293). Shortening at
   /// the origin keeps the consumer stateless: a lost, skipped or reordered answer is simply asked again. The fold is
   /// repeated at most once per halving, each over half the positions of the last. The window is answered as it was when
   /// it is one position wide, or when the engine cannot fold the shorter window or has nothing settled in it.
@@ -1874,8 +1883,11 @@ public sealed partial class IntegrityManifestReceptor(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, TypeLevelScope scope,
       CancellationToken cancellationToken) {
     var compared = await _compareTypeLevelAsync(services, options, message, scope, cancellationToken).ConfigureAwait(false);
-    // #2865: a narrowed answer covers part of a window the walk already went on from: it never walks on itself.
-    if (!compared || message.ChunkCount != 1 || message.ComputedThrough is not long through || message.NarrowingUntil is not null) {
+    // #2865: a narrowed answer covers part of a window the walk already went on from: it never walks on itself. #3293: an
+    // answer in several chunks walks on once, from the chunk that completed it.
+    var whole = message.ChunkCount == 1 || compared == TypeCompared.Assembled;
+    if (compared == TypeCompared.NotCompared || !whole || message.ComputedThrough is not long through
+        || message.NarrowingUntil is not null) {
       return;
     }
     var coordinator = services.GetRequiredService<IWorkCoordinator>();
@@ -1980,7 +1992,7 @@ public sealed partial class IntegrityManifestReceptor(
   private static partial void LogStreamStartUnsettled(ILogger logger, Guid streamId, string originServiceName, string reason);
 
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "The type-level compare matches each type's roll-up, applies the settle window, sorts the mismatches into bulk-backfill candidates and drill-down requests, applies the repair grant cap over the candidates, and addresses each drill-down to its origin's request topic. The stages share the mismatch set they narrow.")]
-  private async Task<bool> _compareTypeLevelAsync(
+  private async Task<TypeCompared> _compareTypeLevelAsync(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, TypeLevelScope scope,
       CancellationToken cancellationToken) {
     var (types, settle, pendingExclusions, originReports) = scope;
@@ -1996,7 +2008,7 @@ public sealed partial class IntegrityManifestReceptor(
       // not that the window matches: nothing is remembered and nothing healed, so the next audit asks again.
       if ((await coordinator.GetIntegrityAnnouncedHeadAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false) ?? -1) >= start) {
         await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: false, cancellationToken).ConfigureAwait(false);
-        return true;
+        return TypeCompared.Compared;
       }
       if (start <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
         await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: true, cancellationToken).ConfigureAwait(false);
@@ -2004,7 +2016,7 @@ public sealed partial class IntegrityManifestReceptor(
         await _healTypeLanesThroughAsync(services, coordinator, message.OriginServiceId, start, cancellationToken)
           .ConfigureAwait(false);
       }
-      return true;
+      return TypeCompared.Compared;
     }
     IReadOnlyList<StreamDigest> local;
     if (message.ComputedThrough is long windowEnd) {
@@ -2017,7 +2029,7 @@ public sealed partial class IntegrityManifestReceptor(
         cancellationToken).ConfigureAwait(false);
       if (windowedLocal is null) {
         LogWindowedCompareUnsupported(logger, message.OriginServiceName);
-        return false;
+        return TypeCompared.NotCompared;
       }
       local = windowedLocal.Digests;
     } else {
@@ -2122,7 +2134,7 @@ public sealed partial class IntegrityManifestReceptor(
     if (message.Recheck) {
       // #2723: a re-check of type lanes repair gave up on is a compare over the type's whole history: the heal above is all
       // it does. It never seals, drills down or asks for a repair; the audit and the drain do those.
-      return true;
+      return TypeCompared.Compared;
     }
     if (mismatched.Count == 0 && !undecided && completedByHeld.Count > 0) {
       // #3014 (owner's decision 2A): a seal never passes an event nobody positioned, placed or excluded. Held events that
@@ -2135,18 +2147,22 @@ public sealed partial class IntegrityManifestReceptor(
       // #2588: nothing to repair, and nothing proven either: the window is not sealed. #2865: the part of it below the
       // undecided bucket's events may still be proven.
       await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken).ConfigureAwait(false);
-      return true;
+      return TypeCompared.Compared;
     }
     if (mismatched.Count == 0) {
       // #80-C seal advance — only when the whole window PROVABLY passed: every bucket matched,
-      // the answer was one complete chunk, and no resume cursor was pending. Chunks carry no
-      // assembly protocol, so a multi-chunk window can never be certified from one chunk — it
-      // still compared and repaired above, it just does not move the seal. #2813: the origin shortens a type-level window
-      // until its answer fits one chunk, so only an origin that predates that answers a window in several.
+      // the answer was one complete chunk, and no resume cursor was pending. #2813: the origin shortens a type-level window
+      // until its answer fits one chunk. #3293: a window it cannot narrow enough (one sealed epoch) comes in chunks that
+      // name their answer; it is certified from the chunk that completes the answer, every chunk of it having matched, and
+      // never from a partial set.
       // #2107: a quiet answer verifies its window only when this service holds nothing there either; and the window must
       // start at or below the seal, or sealing it would certify the history beneath it unverified (a seal reset while a
       // continuation was in flight). #2814: what this service holds there counts only in the types the origin reports.
-      var verifiedWhole = windowed && message.ChunkCount == 1 && message.ResumeAfterStreamId is null
+      // #3293: or the answer came in several chunks, each naming its answer, and this chunk was the last of them to match.
+      var assembled = windowed && message.ChunkCount > 1
+        && await _completesItsAnswerAsync(services, coordinator, message, cancellationToken).ConfigureAwait(false);
+      var outcome = assembled ? TypeCompared.Assembled : TypeCompared.Compared;
+      var verifiedWhole = windowed && (message.ChunkCount == 1 || assembled) && message.ResumeAfterStreamId is null
           // #2927: what this service holds there counts without the cut prefix it left out, so a window wholly inside
           // history the origin cut is quiet on both sides.
           && (message.Digests.Count > 0 || !localByBucket.Values.Any(d => originReports(d.EventType)));
@@ -2169,7 +2185,7 @@ public sealed partial class IntegrityManifestReceptor(
           // full, so no match is remembered and no type lane is healed; what is left of the window is narrowed in turn.
           await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, through, cancellationToken)
             .ConfigureAwait(false);
-          return true;
+          return outcome;
         }
         // #2349: the window above the seal matched in full; the next audit skips the ask while nothing moves.
         await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: true, cancellationToken)
@@ -2179,7 +2195,7 @@ public sealed partial class IntegrityManifestReceptor(
           await _healTypeLanesThroughAsync(services, coordinator, message.OriginServiceId, through, cancellationToken)
             .ConfigureAwait(false);
         }
-        return true;
+        return outcome;
       }
       if (verifiedWhole && message.OriginGeneration is long generation) {
         // #3051: a window above the seal that verified on its own, as a sealing window must: kept beside the seal, against
@@ -2189,14 +2205,14 @@ public sealed partial class IntegrityManifestReceptor(
         await coordinator.IntegrityKeepVerifiedRangeAsync(message.OriginServiceId, generation, keptFrom, keptUntil, cancellationToken)
           .ConfigureAwait(false);
         LogVerifiedAboveSealKept(logger, message.OriginServiceName, keptFrom, keptUntil);
-        return true;
+        return outcome;
       }
       if (windowed) {
         // #2865: a quiet answer over what this service holds there is not proven; the part below what it holds may be. A
         // window that could not seal for another reason (several chunks, a start above the seal) narrows nothing.
         await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken).ConfigureAwait(false);
       }
-      return true;   // every type roll-up matches: the whole subscribed surface is provably complete.
+      return TypeCompared.Compared;   // every type roll-up matches: the whole subscribed surface is provably complete.
     }
     if (windowed) {
       // #2349: a window that disagrees is under repair; forgetting the last match makes the next audit ask again.
@@ -2207,7 +2223,7 @@ public sealed partial class IntegrityManifestReceptor(
       // #3266: what this service holds more of than the origin folded in a sealed epoch is asked of the origin by id.
       await _askAboutSurplusAsync(coordinator, options, message, mismatchedBuckets, cancellationToken).ConfigureAwait(false);
       if (message.NarrowingUntil is not null) {
-        return true;   // #2865: the window this part narrows already drilled down and repaired; the part asks for nothing again.
+        return TypeCompared.Compared;   // #2865: the window this part narrows already drilled down and repaired; the part asks for nothing again.
       }
       // #3052: a type whose difference here is exactly what this service recorded as lost (streams the origin purged before
       // they arrived) is not drilled down again: every stream it would name is recorded already. The window stays unsealed.
@@ -2221,13 +2237,13 @@ public sealed partial class IntegrityManifestReceptor(
         LogMismatchIsRecordedLoss(logger, message.OriginServiceName, recorded, lossSince, lossUntil);
       }
       if (mismatched.Count == 0) {
-        return true;
+        return TypeCompared.Compared;
       }
     }
 
     var sender = _resolveSender(services, options);
     if (sender is null) {
-      return true;   // no drill-down infrastructure: the mismatch re-audits next cycle.
+      return TypeCompared.Compared;   // no drill-down infrastructure: the mismatch re-audits next cycle.
     }
     var (transport, serializer, _, requester, topic) = sender;
 
@@ -2317,7 +2333,7 @@ public sealed partial class IntegrityManifestReceptor(
       .OrderBy(t => _lastDrilled.TryGetValue((message.OriginServiceId, t), out var at) ? at : DateTimeOffset.MinValue)
       .Take(Math.Max(0, options.MaxDrillDownTypesPerAudit)).ToList();
     if (drillDown.Count == 0) {
-      return true;
+      return TypeCompared.Compared;
     }
     var drilledAt = DateTimeOffset.UtcNow;
     foreach (var t in drillDown) {
@@ -2329,7 +2345,7 @@ public sealed partial class IntegrityManifestReceptor(
     var originRequestTopic = services.GetService<IntegrityGapTracker>()?.GetRequestTopic(message.OriginServiceId);
     if (string.IsNullOrEmpty(originRequestTopic)) {
       LogDrillDownSkippedNoOriginTopic(logger, message.OriginServiceName, drillDown.Count);
-      return true;
+      return TypeCompared.Compared;
     }
     var since = message.SinceSequence ?? 0;
     Guid? resumeAfter = null;
@@ -2367,7 +2383,7 @@ public sealed partial class IntegrityManifestReceptor(
     services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()?.DrillDownsRequested.Add(1,
       new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
     LogDrillDown(logger, drillDown.Count, mismatched.Count, message.OriginServiceName);
-    return true;
+    return TypeCompared.Compared;
   }
 
   /// <summary>
@@ -2840,6 +2856,67 @@ public sealed partial class IntegrityManifestReceptor(
   /// covered so far (null when unknown).
   /// </summary>
   private sealed record TypeWindowAsk(long Since, long? Until, int Window, long? WidthHint, long? PositionsWalked, long? NarrowingUntil = null);
+
+  /// <summary>What a type-level compare did, for the walk that follows it.</summary>
+  private enum TypeCompared {
+    /// <summary>Nothing was compared (the engine cannot fold the window).</summary>
+    NotCompared,
+    /// <summary>The answer was compared.</summary>
+    Compared,
+    /// <summary>#3293: the answer came in several chunks and this one completed it: every chunk matched.</summary>
+    Assembled,
+  }
+
+  /// <summary>
+  /// #3293: records that this matched chunk of a windowed type-level answer in several chunks matched, and says whether it
+  /// was the last of its answer's chunks to match (<see cref="IWorkCoordinator.IntegrityRecordAnswerChunkAsync"/>), so the
+  /// window is certified once, from it. A chunk that names no answer (an origin that predates it, or a part the transport
+  /// limit split further) or a place outside its count cannot complete one; it, and a chunk that finds an earlier answer for
+  /// the same window never completed, records the seal stop <see cref="IntegritySealStops.EPOCH_ANSWER_OVER_ONE_CHUNK"/> at
+  /// the seal when the window holds it, so the health report names the real cause.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.ChunkAssembly.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceChunkedEpochTests.cs</tests>
+  private async Task<bool> _completesItsAnswerAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, IntegrityManifest message, CancellationToken cancellationToken) {
+    var since = message.SinceSequence.GetValueOrDefault();
+    var through = message.ComputedThrough.GetValueOrDefault();
+    var now = _clock(services).GetUtcNow();
+    if (message.AnswerId is Guid answer && message.ChunkIndex is int index && index >= 0 && index < message.ChunkCount) {
+      var recorded = await coordinator.IntegrityRecordAnswerChunkAsync(
+        message.OriginServiceId, answer, index, message.ChunkCount, since, through, now, cancellationToken).ConfigureAwait(false);
+      if (recorded.Completed) {
+        LogAnswerAssembled(logger, message.OriginServiceName, message.ChunkCount, since, through);
+        return true;
+      }
+      if (!recorded.EarlierIncomplete) {
+        return false;   // the rest of the answer is still coming in
+      }
+    }
+    var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
+    if (since <= seal && seal < through) {
+      LogAnswerOverOneChunk(logger, message.OriginServiceName, seal, through, message.ChunkCount, message.AnswerDigestCount);
+      await coordinator.IntegrityRecordSealStopAsync(message.OriginServiceId, IntegritySealStops.EPOCH_ANSWER_OVER_ONE_CHUNK, seal,
+        through, now, cancellationToken).ConfigureAwait(false);
+    }
+    return false;
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': every one of the {ChunkCount} chunks of the answer for the window " +
+              "[{Since}, {Through}) matched, so the window is certified from them (#3293)")]
+  private static partial void LogAnswerAssembled(ILogger logger, string originServiceName, int chunkCount, long since, long through);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': the window [{Since}, {Through}) matched, but its answer came in " +
+              "{ChunkCount} manifest chunks holding {AnswerDigests} digests (blank: the origin does not say) and cannot be " +
+              "certified from them: the origin predates answers assembled across chunks, a chunk was split further to fit the " +
+              "transport, or an earlier answer for the window never had every chunk compared. The seal stops there " +
+              "(epoch_answer_over_one_chunk); upgrade the origin, or raise Whizbang:StreamIntegrity:MaxDigestsPerManifest on " +
+              "it above the digest count while one answer still fits a transport message (#3293)")]
+  private static partial void LogAnswerOverOneChunk(
+    ILogger logger, string originServiceName, long since, long through, int chunkCount, int? answerDigests);
 
   /// <summary>
   /// #2865: narrows a window toward its first unproven position, so the seal advances through the longest fully proven

@@ -119,6 +119,10 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     ("wh_partition_partman", "1533_PgPartmanSplitsOneIntervalPerPass", ["1470_PgPartmanSplitsDefaultPartitionBeforeCreateParent"],
       "#3220: copied from 1470, its loop over every conflicting interval in epoch-second steps replaced by one interval's "
       + "split per pass in interval arithmetic"),
+    ("wh_record_origin_answers_ids", "1600_ATwinsCompositeIsAskedAgainInBoundedBatches", ["1571_AnOldOriginsUnknownBesideATwinDoesNotCount"],
+      "#3281: copied from 1571, its re-ask of every twinned composite's children inside the answer's transaction replaced by "
+      + "a cursor the same write records as due; wh_origin_position_twin_reask asks them again in bounded batches, by the same "
+      + "twin rule, and wakes the walk"),
   ];
 
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>

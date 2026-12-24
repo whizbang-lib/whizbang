@@ -73,6 +73,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityUnplaceableArchivedStreamsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegrityHealthAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordSealStopAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityRecordAnswerChunkAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordHealthFactAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordUncomparableStreamsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordSettledIdentityDifferencesAsync)] = INTEGRITY,

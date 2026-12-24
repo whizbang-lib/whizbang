@@ -208,6 +208,21 @@ public class IntegrityWireRulesTests {
     await Assert.That(IntegrityWireRules.SplitManifest(halves[0])).IsNull();
   }
 
+  /// <summary>
+  /// #3293: a chunk of an answer in several chunks names the answer and its place in it; halved further to fit the
+  /// transport, its two parts would both claim that place. Neither names the answer, so they compare but can never complete
+  /// it, and the window is not certified from a part (it records its own seal stop instead).
+  /// </summary>
+  [Test]
+  public async Task ATypeLevelChunkThatNamesItsAnswer_IsHalvedIntoPartsThatNameNone_SoNoPartCompletesItAsync() {
+    var answer = _answer() with { Digests = [_digest(), _digest()], ChunkCount = 3, AnswerId = TrackedGuid.New(), ChunkIndex = 1, AnswerDigestCount = 6 };
+
+    var halves = IntegrityWireRules.SplitManifest(answer)!;
+
+    await Assert.That(halves.Select(h => (h.AnswerId, h.ChunkIndex, h.ChunkCount))).IsEquivalentTo([((Guid?)null, (int?)null, 4), (null, null, 4)]);
+    await Assert.That(halves.All(h => h.AnswerDigestCount == 6)).IsTrue().Because("the parts still say how large the answer was");
+  }
+
   // ===== origin positions =====
 
   [Test]

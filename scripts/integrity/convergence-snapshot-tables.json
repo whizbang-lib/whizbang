@@ -64,6 +64,7 @@
     },
     { "name": "wh_inbox_state", "order": "message_id", "scrub": { "error": "redact" }, "churn": ["instance_id", "lease_expiry", "attempts"] },
     { "name": "wh_consumed_types", "order": "event_type", "scrub": { "event_type": "type" }, "churn": ["backfill_requested_at"] },
+    { "name": "wh_integrity_answer_chunks", "order": "origin_service_id, answer_id", "churn": ["matched_chunks", "first_recorded_at"] },
     {
       "name": "wh_integrity_answer_progress", "order": "origin_service_id, answer_id",
       "scrub": { "lane_tenants": "tenantArray", "lane_types": "typeArray", "lane_states": "keep" }, "churn": ["last_touched"]
@@ -206,7 +207,7 @@
         "wh_notify_state", "wh_signal_cursors", "wh_signals", "wh_offload_claims", "wh_unique_emission_claims", "wh_request_response",
         "wh_sequences", "wh_multi_stream_runs", "wh_multi_stream_run_streams", "wh_schedules", "wh_schedule_runs", "wh_message_associations",
         "wh_routes", "wh_consumer_directory", "wh_subscription_backfills", "wh_sealed_epoch_touches", "wh_sealed_epoch_refold_queue",
-        "wh_mixed_stream_allowances", "wh_advisory_ledger"
+        "wh_mixed_stream_allowances", "wh_advisory_ledger", "wh_run_requests"
       ]
     },
     {

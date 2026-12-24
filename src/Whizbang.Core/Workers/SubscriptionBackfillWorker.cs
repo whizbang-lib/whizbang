@@ -87,6 +87,24 @@ public sealed partial class SubscriptionBackfillWorker(
   /// </summary>
   /// <returns>Whether a backfill is running (#2346); without one the loop waits longer before the next tick.</returns>
   internal async Task<bool> TickAsync(double elapsedSeconds, DateTimeOffset now, CancellationToken cancellationToken) {
+    return await _tickAsync(elapsedSeconds, now, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// One pacing tick now, with a full bucket (#3290): the waiting backfills are asked for their next window at once, up to
+  /// the concurrency limit, still on the maintainer's turn and under the idle gate. An operator's run request calls it.
+  /// </summary>
+  /// <param name="cancellationToken">Shutdown.</param>
+  /// <returns>Whether a backfill is running.</returns>
+  /// <docs>operations/infrastructure/run-on-demand#running-other-workers-now</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs:EachWorkerName_RunsItsWorkersPass_OnTheDutyHolderAsync</tests>
+  public Task<bool> RunOnceAsync(CancellationToken cancellationToken) =>
+    _tickAsync(FULL_BUCKET_SECONDS, _time.GetUtcNow(), cancellationToken);
+
+  // An hour of refill: more than any bucket holds, so the tick is limited by the window and the concurrency alone.
+  private const double FULL_BUCKET_SECONDS = 3600;
+
+  private async Task<bool> _tickAsync(double elapsedSeconds, DateTimeOffset now, CancellationToken cancellationToken) {
     if (!SubscriptionBackfillGate.ShouldRequestBackfill(_options.BackfillOnSubscriptionGrowth, _options.RepairMode)) {
       return false;
     }

@@ -90,7 +90,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
   /// <inheritdoc />
   public async Task<IntegrityExclusionResult> ExcludeAsync(IntegrityExclusionRequest request, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(request);
-    _requireWhoAndWhy(request.Reason, request.RequestedBy);
+    RequireWhoAndWhy(request.Reason, request.RequestedBy);
     var hasIds = request.EventIds is { Count: > 0 };
     if (hasIds == (request.Selection is not null)) {
       throw new ArgumentException("Name the events to exclude either by EventIds or by Selection, not both and not neither.", nameof(request));
@@ -120,7 +120,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
   /// <inheritdoc />
   public async Task<IntegrityExclusionResult> UnexcludeAsync(IntegrityUnexclusionRequest request, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(request);
-    _requireWhoAndWhy(request.Reason, request.RequestedBy);
+    RequireWhoAndWhy(request.Reason, request.RequestedBy);
     var ways = (request.EventIds is { Count: > 0 } ? 1 : 0) + (request.RequestId is null ? 0 : 1) + (request.OriginServiceId is null ? 0 : 1);
     if (ways != 1 || (request.EventTypes is not null && request.OriginServiceId is null)) {
       throw new ArgumentException(
@@ -224,7 +224,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
     }
   }
 
-  private static void _requireWhoAndWhy(string reason, string requestedBy) {
+  internal static void RequireWhoAndWhy(string reason, string requestedBy) {
     if (string.IsNullOrWhiteSpace(reason)) {
       throw new ArgumentException("A reason is required: it is recorded on every mark and in the audit log.", nameof(reason));
     }

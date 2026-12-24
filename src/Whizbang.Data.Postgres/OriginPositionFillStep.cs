@@ -48,6 +48,14 @@ public readonly record struct OriginPositionFillCycle(int Batches, long Requeste
   /// </summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public IReadOnlyList<string> FailedSources { get; init; } = [];
+
+  /// <summary>
+  /// #3281: children of twinned composites the cycle made due at once, in the bounded batches of the pass an origin's first
+  /// answer at the level that sets a legacy twin aside makes due (<see cref="OriginPositionStore.AskTwinnedChildrenAgainAsync"/>).
+  /// Zero once every such pass has ended.
+  /// </summary>
+  /// <docs>resilience/legacy-composite-children#the-re-ask-runs-in-bounded-batches</docs>
+  public int TwinnedChildrenAskedAgain { get; init; }
 }
 
 /// <summary>What one maintenance tick's position walk did (#3217).</summary>
@@ -279,8 +287,15 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     metrics?.UpdateIdentityUnresolved(unresolved);
     _nameUnannouncedOrigins(unresolved, options.UnannouncedOriginWarnAfter, now, services.GetService<OriginNotices>() ?? _notices);
 
+    // Round 11: one source's failure costs that source the cycle, never the walk or the version asks after it.
+    var failures = new SourceFailures(_logger, metrics);
+    // #3281: an origin's first answer at the twin level records only that its twinned composites' children are to be
+    // asked again; the cycle asks them here, in batches of a bounded size, each its own statement, before the walk, so the
+    // walk asks the children they made due. It needs no wire: it is this service's own bookkeeping.
+    var twinnedChildrenAskedAgain = await failures.TryAsync(TWINNED_CHILDREN,
+      () => _askTwinnedChildrenAgainAsync(store, options, cancellationToken)).ConfigureAwait(false);
     if (await _wireAsync(services, integrity, store, cancellationToken).ConfigureAwait(false) is not { } wire) {
-      return _skipped(NO_WIRE);
+      return _withFailures(_skipped(NO_WIRE) with { TwinnedChildrenAskedAgain = twinnedChildrenAskedAgain }, failures);
     }
     var origins = wire.Origins;
     var clock = wire.Clock;
@@ -295,8 +310,6 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     // #2588: the pending exclusions are asked first, through the same exchange: until its origin says where it holds an
     // excluded event, the event's buckets are undecided. Then the held rows the walk reaches.
     var exclusions = new IntegrityExclusionStore(PostgresArchiveConnection.For(services));
-    // Round 11: one source's failure costs that source the cycle, never the walk or the version asks after it.
-    var failures = new SourceFailures(_logger, metrics);
     var sources = new AskSources(exclusions, store, options, clock, failures);
     // #3217: the re-ask sources (exclusions, places, placed children) take their batches from a budget of their own,
     // MaxBatchesPerCycle, and the position walk from `budget`. They shared one budget, re-asks first, so a large re-ask
@@ -313,9 +326,29 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     _reportRepeats(sources, metrics);
     var versionsRequested = await _askStreamVersionsAsync(wire, options, sources.PlacementReasked, metrics, failures,
       services.GetService<OriginNotices>() ?? _notices, cancellationToken).ConfigureAwait(false);
-    var cycle = _ended(walk, status) with { StreamVersionsRequested = versionsRequested };
-    // A clean cycle keeps the default empty list, so it equals one described without failures.
-    return failures.Failed.Count == 0 ? cycle : cycle with { FailedSources = failures.Failed };
+    var cycle = _ended(walk, status) with {
+      StreamVersionsRequested = versionsRequested,
+      TwinnedChildrenAskedAgain = twinnedChildrenAskedAgain,
+    };
+    return _withFailures(cycle, failures);
+  }
+
+  // A clean cycle keeps the default empty list, so it equals one described without failures.
+  private static OriginPositionFillCycle _withFailures(OriginPositionFillCycle cycle, SourceFailures failures) =>
+    failures.Failed.Count == 0 ? cycle : cycle with { FailedSources = failures.Failed };
+
+  // #3281: the batches of the twin re-ask one cycle runs: at most MaxBatchesPerCycle of MaxRowsReadPerBatch rows each,
+  // until no origin's pass is due. Returns the children they made due.
+  private static async Task<int> _askTwinnedChildrenAgainAsync(OriginPositionStore store, OriginPositionFillOptions options,
+      CancellationToken cancellationToken) {
+    var madeDue = 0;
+    for (var batch = 0; batch < options.MaxBatchesPerCycle; batch++) {
+      if (await store.AskTwinnedChildrenAgainAsync(options.MaxRowsReadPerBatch, cancellationToken).ConfigureAwait(false) is not { } done) {
+        break;
+      }
+      madeDue += done.MadeDue;
+    }
+    return madeDue;
   }
 
   // What one cycle's batches are taken with (#3217): the wire, the tally, the ordinary budget of an origin that answers
@@ -644,6 +677,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
   }
 
   // The ask sources' names: the source tag of StreamIntegrityMetrics.OriginPositionFillSourceFailures, in the cycle's order.
+  private const string TWINNED_CHILDREN = "twinned-children";
   private const string EXCLUSIONS = "exclusions";
   private const string PLACES = "places";
   private const string PLACED_CHILDREN = "placed-children";
@@ -664,16 +698,21 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     /// <summary>The sources that failed this cycle, in the order they failed.</summary>
     public List<string> Failed { get; } = [];
 
-    public async Task<OriginPositionAsk?> TryAsync(string source, Func<Task<OriginPositionAsk?>> ask) {
+    public Task<OriginPositionAsk?> TryAsync(string source, Func<Task<OriginPositionAsk?>> ask) => _tryAsync(source, ask, null);
+
+    // #3281: a source that counts what it did rather than taking an ask; zero when it failed.
+    public Task<int> TryAsync(string source, Func<Task<int>> work) => _tryAsync(source, work, 0);
+
+    private async Task<T> _tryAsync<T>(string source, Func<Task<T>> work, T failed) {
       try {
-        return await ask().ConfigureAwait(false);
+        return await work().ConfigureAwait(false);
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {
         Failed.Add(source);
         metrics?.OriginPositionFillSourceFailures.Add(1, new KeyValuePair<string, object?>("source", source));
         LogSourceFailed(logger, source, ex);
-        return null;
+        return failed;
       }
     }
   }

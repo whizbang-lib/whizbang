@@ -432,6 +432,8 @@ public static class PostgresDriverExtensions {
         // TURNKEY: #2870: the archive replicas' repair step and the backfill command's receptor; nothing without replicas.
         // <docs>fundamentals/events/archive-store#repairing-replicas</docs>
         selector.Services.AddWhizbangArchiveReplicas();
+        // #3290: on-demand runs: the request store and the receptor of the run-now commands.
+        Whizbang.Data.Postgres.RunRequests.RunRequestRegistration.AddWhizbangPostgresRunRequests(selector.Services);
         // TURNKEY: the maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever
         // archive store is registered, under the maintainer duty.
         // <docs>fundamentals/events/archive-store#restore-requests</docs>
@@ -614,6 +616,10 @@ public static class PostgresDriverExtensions {
         // (#3184), which queues an integrity exclusion the step below applies. Never run by the framework itself.
         // <docs>resilience/legacy-composite-children</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+        // TURNKEY: the operator's cleanup of this service's own events stored as received from another service (#3246),
+        // which queues an integrity exclusion the step below applies. Never run by the framework itself.
+        // <docs>resilience/stream-integrity#an-event-this-service-wrote-comes-back</docs>
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IReturnedOwnEventCleanup>(PostgresReturnedOwnEventCleanup.FromServices);
         // TURNKEY: the drain sends an ordinary composite with each child's origin position, read from this store (#3216).
         // <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);

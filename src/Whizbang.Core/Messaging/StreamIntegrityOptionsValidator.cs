@@ -40,6 +40,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the new deficit buckets one comparison adds to the paced repair drain, and a bound below one admits nothing to repair (#2931)");
     _atLeastOne(failures, "MaxCoverageWalkStreamsPerQuery", options.MaxCoverageWalkStreamsPerQuery,
       "it is the streams one query of the coverage walk visits, and a page below one stream walks nothing (#3087)");
+    _atLeastOne(failures, "CoverageCatchUpBatchStreams", options.CoverageCatchUpBatchStreams,
+      "it is the gaps one batch of a bulk coverage catch-up reads, and a batch below one repairs nothing (#3294)");
     _atLeastOne(failures, "ControlMessageTimeToLiveMinutes", options.ControlMessageTimeToLiveMinutes,
       "it is how long a directed integrity request lives at the broker, and below a minute it expires before its addressee reads it (#2078)");
     _notNegative(failures, "ControlMessageHeadroomBytes", options.ControlMessageHeadroomBytes,
@@ -168,7 +170,9 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
     _atLeastOne(failures, "DoubledDigestBucketRepair:MaxRepairsPerCycle", options.DoubledDigestBucketRepair.MaxRepairsPerCycle,
       "it bounds the doubled buckets one maintenance cycle repairs, and a bound below one repairs none (#3072)");
     _atLeastOne(failures, "DoubledDigestBucketRepair:GroupsPerCycle", options.DoubledDigestBucketRepair.GroupsPerCycle,
-      "it bounds the groups one maintenance cycle checks, gives back and rebuilds removed rows for, and a bound below one takes none (#3074)");
+      "it bounds the groups one maintenance cycle gives back and rebuilds removed rows for, and a bound below one takes none (#3074)");
+    _atLeastOne(failures, "DoubledDigestBucketRepair:RemovedRowCheckRowsPerCycle", options.DoubledDigestBucketRepair.RemovedRowCheckRowsPerCycle,
+      "it is the rows one maintenance cycle's removed-row walk checks, and a budget below one sets no pace (#3237)");
     _atLeastOne(failures, "Exclusions:BatchSize", options.Exclusions.BatchSize,
       "it is the events one maintenance batch marks or unmarks, and a batch below one applies nothing (#2588)");
     _positive(failures, "Exclusions:LogRetention", options.Exclusions.LogRetention,
