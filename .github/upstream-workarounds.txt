@@ -59,5 +59,17 @@ dotnet/efcore#40022 | ai-docs/efcore-aot-support.md | the non-generic row class 
 dotnet/efcore#40023 | ai-docs/efcore-aot-support.md | the array-instead-of-List<string> rule
 dotnet/efcore#39428 | ai-docs/efcore-aot-support.md | the rule against branching on a captured variable inside a precompiled chain
 
+# EF Core's query precompiler under native AOT (#3176): the generated configuration has Entity Framework reach the generic
+# row's members and the document's collections through their properties, where the precompiler's accessors are not used.
+dotnet/efcore#40022 | src/Whizbang.Core/Lenses/PerspectiveRow.cs | nothing required: the members may stay settable, but the reason in the class remarks goes
+dotnet/efcore#40022 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Snippets/EFCoreSnippets.cs | the UsePropertyAccessMode calls on the row's members (Id, Data, Metadata, Scope, CreatedAt, UpdatedAt, Version) in both perspective snippets
+dotnet/efcore#40022 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCorePerspectiveConfigurationGenerator.cs | the UsePropertyAccessMode call on DeletedAt in the key configuration
+dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Snippets/EFCoreSnippets.cs | the PerspectivePropertyAccess.UseProperties calls on the scope and the data document, and the DATA_PROPERTY_ACCESS placeholder
+dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCorePerspectiveConfigurationGenerator.cs | the PropertyAccessPaths discovery and the UseProperties statement it emits
+dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/PerspectiveInfo.cs | the PropertyAccessPaths members
+dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectivePropertyAccess.cs | the class
+dotnet/efcore#40023 | src/Whizbang.Generators.Shared/Models/CollectionMemberDiscovery.cs | the class
+dotnet/efcore#40023 | src/Whizbang.Generators/PerspectiveModelCollectionSetterAnalyzer.cs | the analyzer and WHIZ206 (retire the ID in diagnostic-ids.txt and DiagnosticDescriptors.RETIRED_IDS)
+
 # The Azure Service Bus emulator, in the ECommerce sample's integration tests.
 Azure/azure-service-bus-emulator-installer#51 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the conversion of the Testcontainers AMQP connection string to the Service Bus form

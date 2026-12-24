@@ -128,13 +128,13 @@ jobs:
         if: inputs.artifact-name != ''
         run: pwsh scripts/Run-Tests.ps1 -Mode Integration -Configuration Release -Tag Integration -NoBuild -ModuleCoverage -ReportTrx -HangDumpTimeout 10m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
         env:
-          TESTCONTAINERS_RYUK_DISABLED: 'false'
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
 
       - name: Run General Integration Tests (built here)
         if: inputs.artifact-name == ''
         run: pwsh scripts/Run-Tests.ps1 -Mode Integration -ModuleCoverage -Configuration Release -Tag Integration -ReportTrx -HangDumpTimeout 10m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
         env:
-          TESTCONTAINERS_RYUK_DISABLED: 'false'
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
 
       # The drift guard: a Docker Hub image the manifest does not list was pulled unmirrored.
       - name: Check pulled images against the CI image manifest

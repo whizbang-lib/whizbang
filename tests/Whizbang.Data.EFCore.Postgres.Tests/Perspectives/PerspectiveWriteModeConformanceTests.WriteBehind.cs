@@ -92,9 +92,10 @@ public partial class PerspectiveWriteModeConformanceTests {
 
   [Test]
   public async Task WriteBehind_ACrash_LosesOnlyTheHeldModels_AndTheStreamReplaysFromItsCheckpointAsync() {
-    // The instance holding a model dies: its rows' leases are released as an abandoned instance's are, another instance
-    // claims the stream and applies it from the checkpoint the held batch never moved. When the first instance's flush
-    // runs anyway, it meets the other's row and applies nothing twice.
+    // The instance holding a model dies: it stops beating, a peer's reap finds it past its liveness window and releases
+    // everything it held (its work rows' leases and its streams' ownership), another instance claims the stream and
+    // applies it from the checkpoint the held batch never moved. When the first instance's flush runs anyway, it meets
+    // the other's row and applies nothing twice.
     var ct = CancellationToken.None;
     await using var conn = await _openAsync(ct);
     var stream = _streams(1)[0];
@@ -110,7 +111,14 @@ public partial class PerspectiveWriteModeConformanceTests {
     await Assert.That(await _scalarAsync<long>(conn,
       "SELECT count(*) FROM wh_perspective_cursors WHERE stream_id = @id AND last_event_id IS NOT NULL", stream, ct)).IsEqualTo(0L)
       .Because("a held batch never moves its checkpoint");
-    await _executeAsync("UPDATE wh_perspective_events SET instance_id = NULL, lease_expiry = NULL WHERE stream_id = @id", stream);
+    // #3273: releasing only the work rows' leases is not a crash. The instance still beats and still owns the stream in
+    // the ledger, and a live owner keeps its stream, so no other instance may claim it. The reap is what a crash leads
+    // to: the instance's heartbeat ages past its window, and the stale-instance cleanup releases what it held.
+    await _executeAsync(
+      "UPDATE wh_service_instances SET last_heartbeat_at = NOW() - INTERVAL '1 hour' WHERE instance_id = @id",
+      crashed.InstanceProvider.InstanceId);
+    await Assert.That(await _reapStaleInstancesAsync(conn, ct)).Contains(crashed.InstanceProvider.InstanceId)
+      .Because("the crashed instance is past its liveness window, so the reap releases its leases and its streams");
 
     await using (var survivor = _compose(PerspectiveWriteMode.SetBased)) {
       await survivor.RegisterAsync(conn, ct);
@@ -120,6 +128,18 @@ public partial class PerspectiveWriteModeConformanceTests {
 
     await crashed.PerspectiveWorker.FlushWriteBehindAsync(ct);
     await _assertLedgerAsync(conn, stream, balance: 10, postings: 1, owner: "a", ct);
+  }
+
+  /// <summary>Runs the stale-instance reap a live peer's heartbeat runs; returns the instances it reaped.</summary>
+  private static async Task<List<Guid>> _reapStaleInstancesAsync(NpgsqlConnection conn, CancellationToken ct) {
+    await using var command = conn.CreateCommand();
+    command.CommandText = "SELECT deleted_instance_id FROM cleanup_stale_instances(NOW())";
+    var reaped = new List<Guid>();
+    await using var reader = await command.ExecuteReaderAsync(ct);
+    while (await reader.ReadAsync(ct)) {
+      reaped.Add(reader.GetGuid(0));
+    }
+    return reaped;
   }
 
   /// <summary>The ledger writes the suite's flush policy was handed for one stream.</summary>

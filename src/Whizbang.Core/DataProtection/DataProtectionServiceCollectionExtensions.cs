@@ -44,6 +44,7 @@ public static class DataProtectionServiceCollectionExtensions {
         DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
         KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
         IndexKeyStore = sp.GetRequiredService<SubjectKeyStoreBacking>().Store,
+        Conversions = sp.GetRequiredService<ProtectedStorageConversions>(),
       };
       sp.GetRequiredService<SubjectDataProtectionMetrics>().ObserveKeyFetchWaits(() => leases.BlockingFetches);
       return leases;
@@ -141,7 +142,8 @@ public static class DataProtectionServiceCollectionExtensions {
       sp.GetRequiredService<ISubjectStreamLocator>(), sp.GetRequiredService<ISubjectErasureRows>(),
       sp.GetRequiredService<IServiceScopeFactory>(),
       sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
-      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureCascade>>()));
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureCascade>>(),
+      sp.GetService<ProtectedStorageConversions>()));
     services.TryAddSingleton(sp => {
       var metrics = sp.GetRequiredService<SubjectDataProtectionMetrics>();
       var follower = new SubjectErasureFollower(
@@ -174,9 +176,12 @@ public static class DataProtectionServiceCollectionExtensions {
   internal static void AddProtectedPayloadDefaults(IServiceCollection services) {
     services.TryAddSingleton<IFieldCipher, AesGcmFieldCipher>();
     services.TryAddSingleton(sp => Options.Create(DataProtectionOptions.Read(sp.GetService<IConfiguration>())));
+    // #3186: the members not settled in the form this service writes, one set for the service, filled by the drivers.
+    services.TryAddSingleton(static _ => new ProtectedStorageConversions());
     services.TryAddSingleton(sp => new ProtectedPayloadLeases(sp.GetService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()) {
       DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
       KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
+      Conversions = sp.GetRequiredService<ProtectedStorageConversions>(),
     });
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Startup.IStartupStep, SubjectKeyStoreStartupStep>(
       sp => new SubjectKeyStoreStartupStep(

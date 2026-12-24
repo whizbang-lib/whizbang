@@ -56,7 +56,9 @@ public sealed class EFCorePerspectiveQuerySource<TModel, TContext>(
     // #2918: the rows this read materializes open their sealed members with the service's keys.
     ProtectedDocumentMembers.UseKeysOf(context);
     // The protected-member guard, against the service's default storage now that its keys are named (#2918).
-    query = PerspectiveProtectedQuery.Guard(typeof(TModel), query, EFCorePerspectiveQuerySourceParts.DefaultStorage(ProtectedDocuments.Current));
+    // #3186: a member whose rows are not settled in the form the service writes is guarded as sealed.
+    query = PerspectiveProtectedQuery.Guard(typeof(TModel), query, EFCorePerspectiveQuerySourceParts.DefaultStorage(ProtectedDocuments.Current),
+      conversions: EFCorePerspectiveQuerySourceParts.Conversions(ProtectedDocuments.Current));
     var connection = (NpgsqlConnection)context.Database.GetDbConnection();
     var opened = connection.State != ConnectionState.Open;
     if (opened) {
@@ -97,6 +99,9 @@ internal static class EFCorePerspectiveQuerySourceParts {
   /// <summary>How a protected member is stored when the service names no default: sealed.</summary>
   internal static ProtectedStorage DefaultStorage(ProtectedPayloadLeases? current) =>
     current?.DefaultProjectionStorage ?? ProtectedStorage.Ciphertext;
+
+  /// <summary>The members not settled in the service's stored form (#3186), or none when the read runs outside a service.</summary>
+  internal static ProtectedStorageConversions? Conversions(ProtectedPayloadLeases? current) => current?.Conversions;
 
   /// <summary>A model's time to live as the request takes it: none when the registry has none (a negative value).</summary>
   internal static int? ExpiresAfter(int ttlSeconds) => ttlSeconds >= 0 ? ttlSeconds : null;

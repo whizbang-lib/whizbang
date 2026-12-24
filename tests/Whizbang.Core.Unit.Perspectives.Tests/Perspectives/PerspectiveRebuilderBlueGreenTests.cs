@@ -449,7 +449,8 @@ public partial class PerspectiveRebuilderBlueGreenTests {
         FakeSwapper? swapper, BlueGreenRebuildOptions? options = null, FakeCollectives? collectives = null, bool withInfo = true,
         IDutyElector? elector = null, TimeProvider? time = null,
         Microsoft.Extensions.Logging.ILogger<PerspectiveRebuilder>? logger = null, IPerspectiveCheckpointCompleter? completer = null,
-        IPerspectiveRebuildRequestHandler? requests = null) {
+        IPerspectiveRebuildRequestHandler? requests = null, IPerspectiveRewriteSettlement? settlement = null,
+        IWorkCoordinator? coordinator = null) {
       Runner = new RecordingRunner();
       var services = new ServiceCollection();
       services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(Runner, withInfo));
@@ -474,6 +475,12 @@ public partial class PerspectiveRebuilderBlueGreenTests {
       }
       if (requests is not null) {
         services.AddSingleton(requests);
+      }
+      if (settlement is not null) {
+        services.AddSingleton(settlement);
+      }
+      if (coordinator is not null) {
+        services.AddSingleton(coordinator);
       }
       var provider = services.BuildServiceProvider();
       Rebuilder = new PerspectiveRebuilder(provider.GetRequiredService<IServiceScopeFactory>(),

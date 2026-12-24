@@ -22,6 +22,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 /// depended on what other tests were doing.
 /// </para>
 /// <para>
+/// <b>The superseded-row-version fence too.</b> After a rewrite, the schema pass waits for every writing transaction
+/// older than it in any database of the server, because while one runs every new snapshot, an index build's included,
+/// still sees the rows the rewrite superseded. On the shared container a full run held one past the wait's budget, and
+/// the index built next met the old rendering. Its tests run here as well, and refuse any other server the same way.
+/// </para>
+/// <para>
 /// <b>Gravity.</b> The server is started with the setting <see cref="SETTING"/> = <see cref="DEDICATED"/>, and the
 /// horizon wait reads it from the connection it is given and refuses any other server, naming
 /// <see cref="EFCoreTestBase.UsesTheCleanupHorizonServer"/>. A new test that waits for the horizon on the shared

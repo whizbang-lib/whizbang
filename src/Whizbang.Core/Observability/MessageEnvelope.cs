@@ -29,12 +29,31 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
 
   /// <summary>
   /// Context describing how this message was dispatched (mode + source).
-  /// Required for new envelopes. Deserialization of v1 envelopes uses <see cref="MessageDispatchContext.Default"/>.
+  /// Required for new envelopes. An envelope with no dispatch context (a v1 envelope, or an occurrence the temporal
+  /// engine fires) has the v1 context, Outbox from Local, the original cascade behavior. The setter keeps it when it
+  /// is given null: the .NET 10 System.Text.Json source generator assigns every required member again after the
+  /// constructor, from the same arguments, so an absent "dc" reached here as null over the constructor's default
+  /// and every receptor stage that reads the dispatch mode threw (#3276).
   /// </summary>
   /// <docs>fundamentals/dispatcher/routing#dispatch-context</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs:V1Envelope_RequiredMembersReassignedFromAbsentArguments_KeepsTheDefaultDispatchContextAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:AScheduledFire_IsReadByTheOutboxDrain_WithTheV1DispatchContextAsync</tests>
   [JsonPropertyName("dc")]
-  public required MessageDispatchContext DispatchContext { get; init; }
+  public required MessageDispatchContext DispatchContext {
+    get => _dispatchContext;
+    init => _dispatchContext = value ?? _v1DispatchContext;
+  }
+
+  // Assigned by the required setter on every construction path; the v1 context until then.
+  private readonly MessageDispatchContext _dispatchContext = _v1DispatchContext;
+
+  // One instance for every v1 envelope: the context is an immutable record (init-only members), so sharing it shares
+  // no state, and an envelope does not allocate a context only for the setter to replace it.
+  private static readonly MessageDispatchContext _v1DispatchContext = new() {
+    Mode = Dispatch.DispatchModes.Outbox,
+    Source = Messaging.MessageSource.Local
+  };
 
   /// <summary>
   /// Unique identifier for this specific message.
@@ -340,12 +359,9 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     Payload = payload;
     Hops = hops;
     Version = version;
-    // v1 envelopes (pre-DispatchContext) default to Outbox/Local — the original cascade behavior.
+    // v1 envelopes (pre-DispatchContext) take the v1 context; the setter supplies it for a null.
     // Explicit fallback tests: tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs
-    DispatchContext = dispatchContext ?? new MessageDispatchContext {
-      Mode = Dispatch.DispatchModes.Outbox,
-      Source = Messaging.MessageSource.Local
-    };
+    DispatchContext = dispatchContext!;
   }
 
   /// <summary>

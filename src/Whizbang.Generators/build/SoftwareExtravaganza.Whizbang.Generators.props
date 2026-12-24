@@ -46,6 +46,8 @@
     <CompilerVisibleProperty Include="WhizbangTableNameSuffixesToStrip" Exclude="@(CompilerVisibleProperty)" />
     <CompilerVisibleProperty Include="WhizbangGuidInterceptionEnabled" Exclude="@(CompilerVisibleProperty)" />
     <CompilerVisibleProperty Include="WhizbangQueryComposingAttributes" Exclude="@(CompilerVisibleProperty)" />
+    <!-- WHIZ206 reports only in a native AOT build; the SDK's own AOT analyzer may declare it too, hence the Exclude (#3176). -->
+    <CompilerVisibleProperty Include="EnableAotAnalyzer" Exclude="@(CompilerVisibleProperty)" />
   </ItemGroup>
 
   <!-- Rename platform (P0/P1): surface the committed pinned-type ledger to the analyzer + generators as an

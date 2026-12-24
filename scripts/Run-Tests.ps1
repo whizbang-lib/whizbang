@@ -575,10 +575,16 @@ if ($script:TestFrameworks.Count -eq 0) {
     Write-Error "Could not read TargetFrameworks from Directory.Build.props (dotnet msbuild -getProperty)."
     exit 1
 }
-# -Framework narrows the run to one of them: CI runs each framework of a release build as its own job (#2427).
+# -Framework narrows the run to one of them: CI runs each framework of a release build as its own job (#2427). It may
+# also name a release framework the development build does not target: a test project that always targets every
+# release framework (the EF Core suite, #3167) has a leg on each of them on every branch. Only projects that target
+# the framework are selected for it (Test-ProjectTargetsFramework), so nothing else runs on that leg.
 if ($Framework) {
-    if ($Framework -notin $script:TestFrameworks) {
-        Exit-RefusedParameters "-Framework $Framework is not one this build targets ($($script:TestFrameworks -join ';'))."
+    $releaseFrameworks = @(((& dotnet msbuild (Join-Path $repoRoot 'Directory.Build.props') -getProperty:WhizbangReleaseTargetFrameworks 2>$null) | Out-String).Trim() -split ';' |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $knownFrameworks = @($script:TestFrameworks + $releaseFrameworks | Select-Object -Unique)
+    if ($Framework -notin $knownFrameworks) {
+        Exit-RefusedParameters "-Framework $Framework is not one this build or a release targets ($($knownFrameworks -join ';'))."
     }
     $script:TestFrameworks = @($Framework)
 }

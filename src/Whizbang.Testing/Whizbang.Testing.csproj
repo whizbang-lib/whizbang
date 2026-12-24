@@ -25,6 +25,8 @@
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
     <!-- The wait bound (#3113) is asserted on its inputs, without a running test of the shape each case needs. -->
     <InternalsVisibleTo Include="Whizbang.Testing.Tests" />
+    <!-- A failed container start is swept again at process exit (#3275); the sweep is asserted against real Docker. -->
+    <InternalsVisibleTo Include="Whizbang.Testing.Integration.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />

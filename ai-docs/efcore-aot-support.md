@@ -60,9 +60,22 @@ is not a workaround to reach for.
 `.github/upstream-workarounds.txt`, so the weekly upstream check says when its rule can go):
 
 - dotnet/efcore#40022: an entity type that is generic, or derives from a generic class, gets `UnsafeAccessor` names
-  with a backtick and the precompiled code does not compile (CS1056). Query a non-generic row class.
-- dotnet/efcore#40023: a `List<string>` property gets a by-value field accessor that throws
-  `BadImageFormatException` at run time. Use an array in what a precompiled query materializes.
+  with a backtick and the precompiled code does not compile (CS1056). Masked (#3176): every `PerspectiveRow<TModel>`
+  member is `{ get; set; }` and the generated configuration sets `PropertyAccessMode.Property` on each one, so no
+  accessor is declared for them. Per member, never model-wide: model-wide property access reaches every `init` member of
+  a consumer's model, which precompiled code cannot assign (CS8852). A mapped *field* of the row cannot be masked this
+  way (a field has no property): the soft-delete key `_deletedId` (#3063) still produces a backtick accessor, measured
+  in a native publish; see #3176 for the open decision.
+- dotnet/efcore#40023: a `List<T>` reached through its backing field gets a by-value field accessor that throws
+  `BadImageFormatException` at run time. Masked (#3176): the generated configuration sets `PropertyAccessMode.Property`
+  on every collection in the document that has a non-init setter (`PerspectivePropertyAccess.UseProperties`, paths
+  from `CollectionMemberDiscovery`), and WHIZ206 asks for a public setter on a get-only or init-only
+  collection in a native AOT build. Models keep `List<T>`; no array rule.
+- Not masked, recorded for the native work (measured 2026-12-22, EF Core 10.0.16): dotnet/efcore#40026, a JSON complex
+  collection makes a native read throw "Model building is not supported when publishing with NativeAOT". The mapped
+  perspective row always has one, `Scope.Extensions`, so a row stored on the mapped path cannot be read by a native
+  executable until that is fixed or worked around; a row stored opaquely (polymorphic models) converts its scope and is
+  not affected.
 - dotnet/efcore#39428: the precompiler folds a conditional on a captured variable using a stand-in default value and
   drops a SQL branch, so a null-switched predicate returns different rows natively than under the JIT. Do not branch
   on a captured variable inside a precompiled chain; choose the chain outside it.

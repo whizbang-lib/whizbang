@@ -14,6 +14,7 @@ using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
+using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
@@ -363,10 +364,19 @@ public class ContainmentTypeEligibilityProbeTests {
   [SuppressMessage("Style", "IDE0060:Remove unused parameter",
     Justification = "As RCS1163: required by [Timeout] and supplied by the framework.")]
   public async Task ANonUtcOffset_CannotBeAParameterAtAllAsync(CancellationToken cancellationToken) {
-    await Assert.That(async () => await _scalarAsync(
+    Exception? thrown = null;
+    try {
+      await _scalarAsync(
         $"SELECT count(*) FROM {TABLE} WHERE data @> jsonb_build_object('Shifted', @p)",
-        ("p", new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.FromMinutes(330)))))
-      .Throws<ArgumentException>();
+        ("p", new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.FromMinutes(330))));
+    } catch (Exception e) {
+      thrown = e;
+    }
+
+    // Npgsql 10 throws ArgumentException, Npgsql 11 an InvalidCastException around it (#3167).
+    await Assert.That(thrown).IsNotNull();
+    await Assert.That(EntityFrameworkCoreLineExpectations.NonUtcOffsetParameterException.IsInstanceOfType(thrown)).IsTrue()
+      .Because(thrown!.ToString());
   }
 
   /// <summary>

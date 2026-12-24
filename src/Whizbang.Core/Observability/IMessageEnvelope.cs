@@ -31,7 +31,7 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   /// <summary>
   /// Context describing how this message was dispatched (mode + source).
   /// Used by ReceptorInvoker to prevent double-firing across lifecycle stages.
-  /// Defaults to <see cref="MessageDispatchContext.Default"/> for v1 envelopes.
+  /// The v1 context (Outbox from Local) for an envelope stored without one.
   /// </summary>
   /// <docs>fundamentals/dispatcher/routing#dispatch-context</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs</tests>

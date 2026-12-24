@@ -116,6 +116,35 @@ public class PerspectiveProtectedQueryTests {
   }
 
   [Test]
+  public async Task AMemberConvertingToPlaintext_IsGuardedAsSealed_UntilItsRowsAreRewrittenAsync() {
+    // #3186: Nickname is stored as plaintext now, but its rows may still hold the envelope an earlier storage wrote.
+    var conversions = new ProtectedStorageConversions();
+    conversions.Replace([(typeof(GuardedModel), "Nickname")]);
+    var compare = _filter(new QueryComparison(_data("Nickname"), QueryComparisonOperator.Equal, "ada"));
+    var order = new PerspectiveQuery(null, [new QueryMemberOrder(_data("Nickname"), Descending: false)]);
+
+    await Assert.That(() => PerspectiveProtectedQuery.Guard(typeof(GuardedModel), compare, ProtectedStorage.Ciphertext, conversions: conversions))
+      .Throws<ProtectedDataException>();
+    await Assert.That(() => PerspectiveProtectedQuery.Guard(typeof(GuardedModel), order, ProtectedStorage.Ciphertext, conversions: conversions))
+      .Throws<ProtectedDataException>();
+
+    conversions.Replace([]);
+
+    await Assert.That(PerspectiveProtectedQuery.Guard(typeof(GuardedModel), compare, ProtectedStorage.Ciphertext, conversions: conversions))
+      .IsSameReferenceAs(compare).Because("once its rows are rewritten the member is queried as any other");
+  }
+
+  [Test]
+  public async Task AServiceDefaultChangedToPlaintext_IsGuardedAsSealed_WhileTheMemberConvertsAsync() {
+    var conversions = new ProtectedStorageConversions();
+    conversions.Replace([(typeof(GuardedModel), "Email")]);
+    var match = _filter(new QueryTextMatch(_data("Email"), QueryTextMatchKind.Contains, "a"));
+
+    await Assert.That(() => PerspectiveProtectedQuery.Guard(typeof(GuardedModel), match, ProtectedStorage.Plaintext, conversions: conversions))
+      .Throws<ProtectedDataException>();
+  }
+
+  [Test]
   public async Task NullArguments_AreRefusedAsync() {
     await Assert.That(() => PerspectiveProtectedQuery.Guard(null!, PerspectiveQuery.All, ProtectedStorage.Ciphertext)).Throws<ArgumentNullException>();
     await Assert.That(() => PerspectiveProtectedQuery.Guard(typeof(GuardedModel), null!, ProtectedStorage.Ciphertext)).Throws<ArgumentNullException>();

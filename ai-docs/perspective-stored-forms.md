@@ -255,6 +255,36 @@ Interval arithmetic rather than `to_timestamp(n / 1e6)`, which goes through a do
 the last microsecond. A date key is the same number at midnight UTC; a duration is
 `n * INTERVAL '1 microsecond'` with no epoch.
 
+## Protected members: plaintext or ciphertext, and a ledger of which (#3186)
+
+A `[Protected]` member of a perspective model is stored as plaintext or as a sealed envelope (`Storage` on the
+member, else `Whizbang:DataProtection:DefaultProjectionStorage`). Changing it changes only what is written next. The
+readers accept both forms for every member, so a row read whole is never wrong; what breaks is the database doing the
+work: projecting the member (an envelope handed back as the value), filtering or ordering on it (ciphertext compared).
+
+`wh_perspective_protected_forms` (migration 1561) records each table and member's form, a generation per change, and
+`settled_at`. `ProtectedStorageConversions` (on `ProtectedPayloadLeases.Conversions`) is the in-process set of members
+not settled in the form this instance writes; `PerspectiveProtectedQuery.Guard` and `ProtectedQueryRewriter` treat each
+as ciphertext (opened on read, refused for filter and sort). The rules, and why:
+
+- **Toward ciphertext is recorded at once**; toward plaintext waits until no other live instance writes ciphertext.
+  Sealing is the safe direction: every instance that reads the record stops querying the member in the database.
+- **A rebuild is queued, and settles, only while every live instance writes the recorded form.** Each instance declares
+  its forms in `wh_perspective_protected_form_declarations`; a live instance without a declaration (an earlier
+  release) holds both. A rebuild done while another form is still being written would be overwritten after it.
+- **Settlement is by generation, not time.** `IPerspectiveRewriteSettlement.BeginAsync` reads the generations before a
+  whole rebuild replays anything; the settle matches them, so a change made mid-rebuild is never taken as rewritten.
+  Blue-green settles after its swap; in place, only when no stream was refused (a refused row is left as it was).
+- **The rebuild goes on the existing background rebuild queue** (`RebuildBackgroundQueue`, requester
+  `protected-storage`), so it survives a restart and runs on one instance.
+- **The reconcile also runs on an interval** (`PerspectiveProtectedFormsWorker`): that is how a deferred rebuild
+  starts once a mixed fleet is gone, and how an instance started before a change toward ciphertext learns of it.
+- **The erasure cascade treats an unsettled member as plaintext**: rows written before a change toward ciphertext may
+  still hold the value in the clear, which destroying the key does not erase.
+
+What is not covered: an instance of a release before 1561 cannot read the record, so while it is live after a change
+toward ciphertext it may still project or filter the member in the database (its row reads stay correct).
+
 ## Tolerance, and when it goes
 
 Readers are strict about units and, for now, tolerant of renderings: a rendering is read as the value

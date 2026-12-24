@@ -12,7 +12,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using Testcontainers.ServiceBus;
 using Whizbang.Core;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Lenses;
@@ -35,16 +34,13 @@ namespace ECommerce.Integration.Tests.Fixtures;
 public sealed class IntegrationTestFixture : IAsyncDisposable {
   private string? _fixtureDatabaseName;  // Unique database name for this fixture instance
   private string? _connectionString;  // Connection string pointing to the fixture's unique database
-  private readonly ServiceBusContainer _serviceBusContainer;
+  // The emulator, its SQL Server and their network, started with no resource reaper (#3275).
+  private ServiceBusEmulatorContainers? _containers;
   private bool _isInitialized;
   private IHost? _inventoryHost;
   private IHost? _bffHost;
 
   public IntegrationTestFixture() {
-    _serviceBusContainer = new ServiceBusBuilder(ServiceBusEmulatorImages.EMULATOR)
-      .WithAcceptLicenseAgreement(true)
-      .Build();
-
     Console.WriteLine("[IntegrationTestFixture] Using SharedPostgresContainer for PostgreSQL");
   }
 
@@ -90,7 +86,7 @@ public sealed class IntegrationTestFixture : IAsyncDisposable {
 
     // Initialize SharedPostgresContainer and start Service Bus container
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
-    await _serviceBusContainer.StartAsync(cancellationToken);
+    _containers = await ServiceBusEmulatorContainers.StartAsync(configPath: null, cancellationToken);
 
     // Create a unique database for this fixture instance
     _fixtureDatabaseName = $"fixture_{Guid.NewGuid():N}";
@@ -108,7 +104,7 @@ public sealed class IntegrationTestFixture : IAsyncDisposable {
     _connectionString = builder.ConnectionString;
 
     // Get Service Bus connection string
-    var serviceBusConnection = _serviceBusContainer.GetConnectionString();
+    var serviceBusConnection = _containers.Emulator.GetConnectionString();
 
     // Create service hosts (but don't start them yet)
     _inventoryHost = _createInventoryHost(_connectionString, serviceBusConnection);
@@ -364,7 +360,9 @@ public sealed class IntegrationTestFixture : IAsyncDisposable {
       }
 
       // Stop and dispose Service Bus container (not PostgreSQL - that's shared)
-      await _serviceBusContainer.DisposeAsync();
+      if (_containers is not null) {
+        await _containers.DisposeAsync();
+      }
     }
   }
 }

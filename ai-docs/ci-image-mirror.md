@@ -3,8 +3,10 @@
 GitHub-hosted runners pull from Docker Hub anonymously, and Docker Hub rate-limits anonymous pulls per
 IP. Runners share IPs, so any suite could fail with `toomanyrequests: You have reached your
 unauthenticated pull rate limit` (or a 500 from `auth.docker.io`) through no fault of the change under
-test. When the Testcontainers reaper (`testcontainers/ryuk`) fails to pull, every Testcontainers fixture
-fails with it, even ones whose own image comes from MCR.
+test. When the Testcontainers reaper (`testcontainers/ryuk`) failed to pull, every Testcontainers fixture
+failed with it, even ones whose own image comes from MCR. No fixture starts the reaper since #3275
+(`test-containers.md`), and CI sets `TESTCONTAINERS_RYUK_DISABLED: 'true'`; its manifest line stays until that
+is settled on `develop`.
 
 CI therefore pulls every Docker Hub image it needs from a copy in GHCR,
 `ghcr.io/whizbang-lib/ci-mirror/<docker hub name>:<tag>`. Local runs are unchanged and pull from
