@@ -46,8 +46,10 @@ public static class RunRequestServiceCollectionExtensions {
       });
     });
     services.TryAddSingleton(sp => new RunRequestExecutor(
-      sp.GetRequiredService<IOptions<RunRequestOptions>>(), sp.GetService<ILogger<RunRequestExecutor>>()));
-    services.TryAddSingleton(sp => new RunRequestIntake(sp, sp.GetService<ILogger<RunRequestIntake>>()));
+      sp.GetRequiredService<IOptions<RunRequestOptions>>(),
+      sp.GetService<ILogger<RunRequestExecutor>>() ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<RunRequestExecutor>.Instance));
+    services.TryAddSingleton(sp => new RunRequestIntake(sp,
+      sp.GetService<ILogger<RunRequestIntake>>() ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<RunRequestIntake>.Instance));
     services.TryAddSingleton<IRunRequestAuthorizer, DefaultRunRequestAuthorizer>();
     services.AddMaintenanceTickStep<RunRequestTickStep>();
     _addIntegrityActions(services);

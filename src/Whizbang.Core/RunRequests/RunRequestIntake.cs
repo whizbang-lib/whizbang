@@ -3,7 +3,6 @@
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Commands.System;
 using Whizbang.Core.RunControl;
@@ -31,9 +30,9 @@ namespace Whizbang.Core.RunRequests;
 /// </remarks>
 /// <docs>operations/infrastructure/run-on-demand#how-a-request-runs</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestIntakeTests.cs</tests>
-internal sealed partial class RunRequestIntake(IServiceProvider services, ILogger<RunRequestIntake>? logger = null) {
+internal sealed partial class RunRequestIntake(IServiceProvider services, ILogger<RunRequestIntake> logger) {
   private readonly IServiceProvider _services = services ?? throw new ArgumentNullException(nameof(services));
-  private readonly ILogger _logger = logger ?? (ILogger)NullLogger.Instance;
+  private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
   /// <summary>Records the request <paramref name="command"/> carries.</summary>
   /// <param name="command">The command.</param>

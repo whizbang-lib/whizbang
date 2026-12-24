@@ -355,7 +355,9 @@ public sealed class RunRequestExecutorTests {
   public async Task TheExecutor_RefusesNullsAsync() {
     await using var host = new RunRequestHost();
 
-    await Assert.That(() => new RunRequestExecutor(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => new RunRequestExecutor(null!, host.ExecutorLogger)).Throws<ArgumentNullException>();
+    await Assert.That(() => new RunRequestExecutor(Microsoft.Extensions.Options.Options.Create(new RunRequestOptions()), null!))
+      .Throws<ArgumentNullException>();
     await Assert.That(() => host.Executor.RunPendingAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
     await Assert.That(() => host.Executor.AnyWaitingForIdleGateAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
     await Assert.That(() => (Task)host.Executor.ClaimWaitingForIdleGateAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();

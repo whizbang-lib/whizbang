@@ -3,7 +3,6 @@
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Observability;
@@ -31,9 +30,9 @@ namespace Whizbang.Core.RunRequests;
 /// </remarks>
 /// <docs>operations/infrastructure/run-on-demand#how-a-request-runs</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestExecutorTests.cs</tests>
-internal sealed partial class RunRequestExecutor(IOptions<RunRequestOptions> options, ILogger<RunRequestExecutor>? logger = null) {
+internal sealed partial class RunRequestExecutor(IOptions<RunRequestOptions> options, ILogger<RunRequestExecutor> logger) {
   private readonly RunRequestOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
-  private readonly ILogger _logger = logger ?? (ILogger)NullLogger.Instance;
+  private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
   /// <summary>Claims and runs the requests that run at once. Returns how many it ran.</summary>
   public async Task<int> RunPendingAsync(IServiceProvider services, CancellationToken ct) {

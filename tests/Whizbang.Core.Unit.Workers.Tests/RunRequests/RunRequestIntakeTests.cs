@@ -312,7 +312,8 @@ public sealed class RunRequestIntakeTests {
 
     await Assert.That(() => host.Intake.SubmitAsync((IRunNowCommand)null!, CancellationToken.None)).Throws<ArgumentNullException>();
     await Assert.That(() => host.Intake.SubmitAsync((RunRequestSubmission)null!, CancellationToken.None)).Throws<ArgumentNullException>();
-    await Assert.That(() => new RunRequestIntake(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => new RunRequestIntake(null!, host.IntakeLogger)).Throws<ArgumentNullException>();
+    await Assert.That(() => new RunRequestIntake(host.Provider, null!)).Throws<ArgumentNullException>();
   }
 
   private sealed class RejectingAuthorizer : IRunRequestAuthorizer {
