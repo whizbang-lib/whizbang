@@ -223,7 +223,8 @@ namespace Whizbang.Core.Tests.Workers {
         .Because("this service's own event under another service's name is refused: stored settled, never copied or handled");
       await Assert.That(meter.GetByName("whizbang.transport.inbox.messages_discarded").Single(m => m.Value > 0).Tags["reason"])
         .IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
-      var refusal = logger.Collector.GetSnapshot().Single(r => r.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+      var refusal = logger.Collector.GetSnapshot().Single(r => r.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+        && r.Message.Contains("this service's own event", StringComparison.Ordinal));
       await Assert.That(refusal.Message).Contains(_otherServiceId.ToString(), StringComparison.Ordinal).Because("it says from whom");
       await Assert.That(refusal.Message).Contains(OTHER_SERVICE, StringComparison.Ordinal);
       await Assert.That(refusal.Message).Contains(envelope.MessageId.Value.ToString(), StringComparison.Ordinal)
@@ -242,9 +243,25 @@ namespace Whizbang.Core.Tests.Workers {
       await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
 
       await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
-      var refusal = logger.Collector.GetSnapshot().Single(r => r.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+      var refusal = logger.Collector.GetSnapshot().Single(r => r.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+        && r.Message.Contains("this service's own event", StringComparison.Ordinal));
       await Assert.That(refusal.Message).Contains(_otherServiceId.ToString(), StringComparison.Ordinal)
         .Because("with no hop to name the sender, the origin the event is attributed to still says from whom");
+    }
+
+    [Test]
+    public async Task ThisServicesId_OnceKnown_IsAskedOnce_ForEveryReturnedEventAsync() {
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId);
+      var first = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+      var second = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+
+      await harness.DeliverBatchAsync((first, _envelopeTypeOf<OwnedShipmentEvent>()), (second, _envelopeTypeOf<OwnedShipmentEvent>()));
+
+      await Assert.That(harness.ReasonFor(first.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
+      await Assert.That(harness.ReasonFor(second.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
+      await Assert.That(harness.Coordinator.LocalServiceIdAsks).IsEqualTo(1)
+        .Because("a service's own id never changes, so a known one is kept");
     }
 
     [Test]
@@ -328,7 +345,9 @@ namespace Whizbang.Core.Tests.Workers {
 
       public string? ReasonFor(Guid messageId) => Coordinator.StoredMessages.Single(m => m.MessageId == messageId).DiscardedOnReceive;
 
-      public async Task DeliverAsync(IMessageEnvelope envelope, string envelopeType) {
+      public Task DeliverAsync(IMessageEnvelope envelope, string envelopeType) => DeliverBatchAsync((envelope, envelopeType));
+
+      public async Task DeliverBatchAsync(params (IMessageEnvelope Envelope, string EnvelopeType)[] messages) {
         var transport = new HandingTransport();
         var options = new TransportConsumerOptions();
         options.Destinations.Add(new TransportDestination("shipping-topic"));
@@ -373,7 +392,7 @@ namespace Whizbang.Core.Tests.Workers {
         await worker.StartAsync(cts.Token);
         try {
           await transport.Subscribed.WaitAsync(TimeSpan.FromSeconds(10));
-          await transport.HandAsync([new TransportMessage(envelope, envelopeType)]);
+          await transport.HandAsync([.. messages.Select(m => new TransportMessage(m.Envelope, m.EnvelopeType))]);
         } finally {
           await cts.CancelAsync();
           await worker.StopAsync(CancellationToken.None);

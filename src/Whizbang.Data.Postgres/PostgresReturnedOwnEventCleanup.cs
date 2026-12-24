@@ -63,9 +63,61 @@ public sealed partial class PostgresReturnedOwnEventCleanup : IReturnedOwnEventC
   }
 
   /// <inheritdoc />
-  public Task<ReturnedOwnEventCleanupResult> ClearAsync(ReturnedOwnEventCleanupRequest request, CancellationToken cancellationToken = default) {
+  public async Task<ReturnedOwnEventCleanupResult> ClearAsync(ReturnedOwnEventCleanupRequest request, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(request);
-    _ = (_database, _exclusions, _ownedDomains, _logger, _prefix);
-    return Task.FromResult(new ReturnedOwnEventCleanupResult());
+    PostgresIntegrityExclusions.RequireWhoAndWhy(request.Reason, request.RequestedBy);
+    var ownTypes = await _ownTypesAsync(cancellationToken).ConfigureAwait(false);
+    if (ownTypes.Count == 0) {
+      // Nothing to select by: a selection with no types would name every type, never none.
+      LogNothingToSelect(_logger, request.RequestedBy, _ownedDomains.Count);
+      return new ReturnedOwnEventCleanupResult();
+    }
+    var result = await _exclusions.ExcludeAsync(new IntegrityExclusionRequest {
+      Reason = request.Reason,
+      RequestedBy = request.RequestedBy,
+      DryRun = !request.Apply,
+      Selection = new IntegrityExclusionSelection { OriginServiceId = request.OriginServiceId, EventTypes = ownTypes },
+    }, cancellationToken).ConfigureAwait(false);
+    if (request.Apply) {
+      LogQueued(_logger, request.OriginServiceId, ownTypes.Count, request.RequestedBy, request.Reason, result.RequestId);
+    } else {
+      var wouldExclude = result.Outcomes.Where(o => o.Outcome == "marked").Sum(o => o.Count);
+      LogReported(_logger, wouldExclude, request.OriginServiceId, ownTypes.Count, request.RequestedBy, result.Capped);
+    }
+    return new ReturnedOwnEventCleanupResult {
+      OwnTypes = ownTypes,
+      Applied = request.Apply,
+      RequestId = result.RequestId,
+      Capped = result.Capped,
+      Outcomes = result.Outcomes,
+    };
   }
+
+  // The stored type names whose namespace this service owns, in order. The store's types are read a type at a time from
+  // the type-led index, so the read costs the number of types whatever the store's size.
+  private async Task<List<string>> _ownTypesAsync(CancellationToken cancellationToken) {
+    if (_ownedDomains.Count == 0) {
+      return [];
+    }
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    var stored = await MisattributedOriginCorrectionStep.LocalLaneTypesAsync(connection, _prefix, cancellationToken).ConfigureAwait(false);
+    return [.. stored.Where(t => ReturnedOwnEvents.IsOwnType(t, _ownedDomains)).Order(StringComparer.Ordinal)];
+  }
+
+  [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
+    Message = "Returned own event cleanup queued as integrity exclusion request {RequestId} (origin {OriginServiceId}, {TypeCount} " +
+              "own type(s)), asked by '{RequestedBy}': {Reason}. The maintenance step excludes this service's own events stored " +
+              "as received from another service in bounded batches; unexclude by the request id to reverse it (#3246)")]
+  static partial void LogQueued(ILogger logger, Guid? originServiceId, int typeCount, string requestedBy, string reason, Guid? requestId);
+
+  [LoggerMessage(EventId = 2, Level = LogLevel.Information,
+    Message = "Returned own event cleanup report (origin {OriginServiceId}, {TypeCount} own type(s)), asked by '{RequestedBy}': " +
+              "{Count} event(s) of this service's own types stored as received from another service would be excluded " +
+              "(capped: {Capped}); nothing was changed. Apply it to exclude them (#3246)")]
+  static partial void LogReported(ILogger logger, int count, Guid? originServiceId, int typeCount, string requestedBy, bool capped);
+
+  [LoggerMessage(EventId = 3, Level = LogLevel.Information,
+    Message = "Returned own event cleanup asked by '{RequestedBy}' selected nothing: this service owns {DomainCount} domain(s) " +
+              "and the store holds none of their types (#3246)")]
+  static partial void LogNothingToSelect(ILogger logger, string requestedBy, int domainCount);
 }

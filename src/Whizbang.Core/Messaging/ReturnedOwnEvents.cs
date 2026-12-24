@@ -39,8 +39,9 @@ public static class ReturnedOwnEvents {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReturnedOwnEventsTests.cs:IsOwnType_ATypeOfAnOwnedNamespace_InEveryFormTheFrameworkWrites_IsOwnAsync</tests>
   public static bool IsOwnType(string? typeName, IReadOnlyCollection<string> ownedDomains) {
     ArgumentNullException.ThrowIfNull(ownedDomains);
-    _ = typeName;
-    return false;
+    // The payload's namespace in every form: an envelope type names its payload's, a stored or wire name its own.
+    return ownedDomains.Count > 0 && !string.IsNullOrEmpty(typeName)
+      && OwnedNamespaceMatcher.IsOwned(TypeNameFormatter.GetPayloadNamespace(typeName), ownedDomains);
   }
 
   /// <summary>
@@ -57,7 +58,7 @@ public static class ReturnedOwnEvents {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReturnedOwnEventsTests.cs:IsReturned_AnOwnEventUnderAnotherOrigin_IsRefusedAsync</tests>
   public static bool IsReturned(string? typeName, Guid attributedOrigin, Guid localServiceId, IReadOnlyCollection<string> ownedDomains) {
     ArgumentNullException.ThrowIfNull(ownedDomains);
-    _ = (typeName, attributedOrigin, localServiceId);
-    return false;
+    return localServiceId != Guid.Empty && attributedOrigin != Guid.Empty && attributedOrigin != localServiceId
+      && IsOwnType(typeName, ownedDomains);
   }
 }

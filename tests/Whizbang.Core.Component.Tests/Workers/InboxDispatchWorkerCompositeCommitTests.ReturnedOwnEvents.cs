@@ -21,6 +21,9 @@ using Whizbang.ReturnedOwnFixtures.Origin;
 namespace Whizbang.ReturnedOwnFixtures.Origin {
   /// <summary>An event of the namespace the receiving service owns: only it writes one.</summary>
   internal sealed record StepApproved(string Id) : Whizbang.Core.IEvent;
+
+  /// <summary>A command of the namespace the receiving service owns: another service may send one.</summary>
+  internal sealed record ApproveStep(string Id) : Whizbang.Core.ICommand;
 }
 
 namespace Whizbang.ReturnedOwnFixtures.Consumer {
@@ -242,6 +245,75 @@ namespace Whizbang.Core.Tests.Workers {
       await Assert.That(second.NewInboxMessages!.Count).IsEqualTo(1);
       await Assert.That(h.Coordinator.LocalServiceIdAsks).IsEqualTo(1)
         .Because("a service's own id never changes, so a known one is kept");
+
+      await cts.CancelAsync();
+      await h.Worker.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task OrdinaryComposite_AServiceThatOwnsNoDomain_KeepsEveryChild_AndNeverAsksForItsIdAsync() {
+      using var h = _harness(new Composite(new StepApproved("a")), routing: new RoutingOptions());
+      h.Coordinator.LocalServiceId = _localService;
+      using var cts = new CancellationTokenSource();
+      await h.Worker.StartAsync(cts.Token);
+
+      await h.Inbox.WriteAsync(_compositeFrom(_consumerService), cts.Token);
+      var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+
+      await Assert.That(commit.NewInboxMessages!.Count).IsEqualTo(1).Because("a service that owns nothing writes nothing of its own");
+      await Assert.That(h.Coordinator.LocalServiceIdAsks).IsEqualTo(0);
+
+      await cts.CancelAsync();
+      await h.Worker.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task OrdinaryComposite_WithNoOrigin_IsThisServicesOwn_AndNeverAsksForItsIdAsync() {
+      using var h = _harness(new Composite(new StepApproved("a")), routing: _ownsOriginContracts());
+      h.Coordinator.LocalServiceId = _localService;
+      using var cts = new CancellationTokenSource();
+      await h.Worker.StartAsync(cts.Token);
+
+      await h.Inbox.WriteAsync(_compositeFrom(Guid.Empty), cts.Token);
+      var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+
+      await Assert.That(commit.NewInboxMessages!.Count).IsEqualTo(1)
+        .Because("a child with no origin is filed in this service's own lane, as the receive chain files it");
+      await Assert.That(h.Coordinator.LocalServiceIdAsks).IsEqualTo(0);
+
+      await cts.CancelAsync();
+      await h.Worker.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task OrdinaryComposite_ACommandOfThisServicesNamespace_FromAnotherService_IsKeptAsync() {
+      using var h = _harness(new Composite(new ApproveStep("a"), new StepApproved("b")), routing: _ownsOriginContracts());
+      h.Coordinator.LocalServiceId = _localService;
+      using var cts = new CancellationTokenSource();
+      await h.Worker.StartAsync(cts.Token);
+
+      await h.Inbox.WriteAsync(_compositeFrom(_consumerService), cts.Token);
+      var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+
+      await Assert.That(commit.NewInboxMessages!.Single().MessageType).Contains(nameof(ApproveStep), StringComparison.Ordinal)
+        .Because("another service may send this service a command of its own namespace; only its events are this service's alone");
+
+      await cts.CancelAsync();
+      await h.Worker.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task OrdinaryComposite_WithoutTheCompositeMeter_StillRefusesAsync() {
+      using var h = _harness(new Composite(new StepApproved("a"), new NoteAdded("b")), routing: _ownsOriginContracts(),
+        compositeMetrics: false);
+      h.Coordinator.LocalServiceId = _localService;
+      using var cts = new CancellationTokenSource();
+      await h.Worker.StartAsync(cts.Token);
+
+      await h.Inbox.WriteAsync(_compositeFrom(_consumerService), cts.Token);
+      var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+
+      await Assert.That(commit.NewInboxMessages!.Count).IsEqualTo(1);
 
       await cts.CancelAsync();
       await h.Worker.StopAsync(CancellationToken.None);

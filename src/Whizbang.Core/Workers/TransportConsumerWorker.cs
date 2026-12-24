@@ -125,6 +125,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   // Lazily-built set of event type names this service handles (has perspectives or receptors for).
   // Built from IEventTypeProvider on first use, immutable after. Used to pre-filter irrelevant inbox events.
   private HashSet<string>? _knownEventTypeNames;
+
+  // #3246: this service's own id once the store named it; a service's id never changes, so a known one is kept.
+  private System.Runtime.CompilerServices.StrongBox<Guid>? _knownLocalServiceId;
   private readonly TransportBatchOptions _transportBatchOptions;
   private readonly IWorkChannelWriter _workChannelWriter;
   private readonly Dictionary<TransportDestination, SubscriptionState> _states = [];
@@ -1161,7 +1164,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     // #1720: a message for another service, or this service's own echo, is stored settled with the reason, never
     // dropped unstored. A message already skipped for having no consumer keeps that reason.
     if (discardedOnReceive is null) {
-      discardedOnReceive = _foreignTargetDiscard(envelope, messageType) ?? _ownedEchoDiscard(envelope, envelopeType, messageType);
+      discardedOnReceive = _foreignTargetDiscard(envelope, messageType)
+        ?? _ownedEchoDiscard(envelope, envelopeType, messageType,
+             await _localServiceIdForAsync(envelope, envelopeType, scopedProvider, cancellationToken).ConfigureAwait(false));
       if (discardedOnReceive is not null) {
         _countDiscard(discardedOnReceive, messageType);
       }
@@ -1325,7 +1330,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// </summary>
   /// <returns>The reason to store the message settled (<see cref="InboxReceiveDiscard.OWNED_ECHO"/> or
   /// <see cref="InboxReceiveDiscard.SELF_ECHO"/>), or <see langword="null"/> when it is not an echo (#1720).</returns>
-  private string? _ownedEchoDiscard(IMessageEnvelope envelope, string? envelopeType, string messageType) {
+  private string? _ownedEchoDiscard(IMessageEnvelope envelope, string? envelopeType, string messageType, Guid localServiceId) {
     // A copy whose local handling this service deferred to its delivery (a scheduled publish) comes back to be
     // handled here, so it is not an echo (#1401)
     if (_ownedDomains.Count == 0 || envelopeType is null || envelope.DispatchContext.LocalDeferred) {
@@ -1334,6 +1339,16 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     var ns = TypeNameFormatter.GetPayloadNamespace(envelopeType);
     if (!_isOwnedNamespace(ns)) {
       return null;
+    }
+    // #3246: an event of an owned namespace attributed to another service is this service's own event, sent back by a
+    // service that only received it. The event check reads the payload's type: the envelope type the transport names
+    // wraps it, so the bare-name check below never matches a real delivery, and such an event was stored live under the
+    // sender's name.
+    var payloadType = EnvelopeTypeNameHelper.ExtractInnerTypeName(envelopeType) ?? envelopeType;
+    if (_isKnownEventType(payloadType) && ReturnedOwnEvents.IsReturned(envelopeType, envelope.SourceServiceId, localServiceId, _ownedDomains)) {
+      LogReturnedOwnEventRefused(_logger, envelope.MessageId.Value, messageType, envelope.SourceServiceId,
+        envelope.Hops.Count > 0 ? envelope.Hops[^1].ServiceInstance.ServiceName : ServiceInstanceInfo.Unknown.ServiceName);
+      return InboxReceiveDiscard.RETURNED_OWN_EVENT;
     }
     if (_isKnownEventType(envelopeType)) {
       LogOwnedEventEchoDiscarded(_logger, messageType);
@@ -1344,6 +1359,27 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       return InboxReceiveDiscard.SELF_ECHO;
     }
     return null;
+  }
+
+  /// <summary>
+  /// #3246: this service's own id, read only for an event of a namespace this service owns that arrives under another
+  /// origin, so the ordinary receive pays nothing; kept once known, and <see cref="Guid.Empty"/> otherwise, which refuses
+  /// nothing (<see cref="ReturnedOwnEvents.IsReturned"/>).
+  /// </summary>
+  private async Task<Guid> _localServiceIdForAsync(
+      IMessageEnvelope envelope, string? envelopeType, IServiceProvider scopedProvider, CancellationToken cancellationToken) {
+    if (_ownedDomains.Count == 0 || !ReturnedOwnEvents.IsOwnType(envelopeType, _ownedDomains) || envelope.SourceServiceId == Guid.Empty) {
+      return Guid.Empty;
+    }
+    if (Volatile.Read(ref _knownLocalServiceId) is { } known) {
+      return known.Value;
+    }
+    var id = await scopedProvider.GetRequiredService<IWorkCoordinator>().GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
+    if (id != Guid.Empty) {
+      // A reference, so a concurrent batch reads the whole id or none of it.
+      Volatile.Write(ref _knownLocalServiceId, new System.Runtime.CompilerServices.StrongBox<Guid>(id));
+    }
+    return id;
   }
 
   /// <summary>
@@ -1708,6 +1744,17 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <summary>Logs that a self-echo command was discarded (owned command from this service arriving back via transport).</summary>
   /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
+  /// <docs>resilience/stream-integrity#an-event-this-service-wrote-comes-back</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerStoresBeforeSkippingTests.cs:AnOwnEventAttributedToAnotherService_IsStoredSettled_AsReturned_AndLoggedNamingTheSenderAsync</tests>
+  [LoggerMessage(
+    Level = LogLevel.Warning,
+    Message = "Received message {MessageId} ({MessageType}) is this service's own event attributed to origin {Origin}, sent by " +
+              "{SenderService}, which only received it; it was refused and stored settled, never handled or copied into the " +
+              "event store: this service's own events are never stored as another service's (#3246)"
+  )]
+  private static partial void LogReturnedOwnEventRefused(
+    ILogger logger, Guid messageId, string messageType, Guid origin, string senderService);
+
   [LoggerMessage(
     Level = LogLevel.Debug,
     Message = "Self-echo stored settled without processing: {MessageType} from {ServiceName}"

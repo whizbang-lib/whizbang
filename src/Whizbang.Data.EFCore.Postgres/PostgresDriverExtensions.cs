@@ -614,6 +614,10 @@ public static class PostgresDriverExtensions {
         // (#3184), which queues an integrity exclusion the step below applies. Never run by the framework itself.
         // <docs>resilience/legacy-composite-children</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+        // TURNKEY: the operator's cleanup of this service's own events stored as received from another service (#3246),
+        // which queues an integrity exclusion the step below applies. Never run by the framework itself.
+        // <docs>resilience/stream-integrity#an-event-this-service-wrote-comes-back</docs>
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IReturnedOwnEventCleanup>(PostgresReturnedOwnEventCleanup.FromServices);
         // TURNKEY: the drain sends an ordinary composite with each child's origin position, read from this store (#3216).
         // <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);

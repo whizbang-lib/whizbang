@@ -232,6 +232,23 @@ public class ReturnedOwnEventCleanupApiTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Clear_OverAConnectionThatNamesNoSchema_ReadsTheConnectionsOwnAsync() {
+    await using var conn = await _openAsync();
+    var store = await _seedAsync(conn);
+    var unqualified = new PostgresArchiveConnection(async ct => {
+      var connection = new NpgsqlConnection(ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    }, null);
+
+    var result = await new PostgresReturnedOwnEventCleanup(unqualified, _exclusions(new StreamIntegrityOptions()), [OWNED_DOMAIN],
+      new ListLogger()).ClearAsync(new ReturnedOwnEventCleanupRequest { RequestedBy = OPERATOR, OriginServiceId = store.Other });
+
+    await Assert.That(result.OwnTypes).IsEquivalentTo([SESSION_ENDED, STEP_APPROVED]);
+    await Assert.That(result.Outcomes).IsEquivalentTo([new IntegrityExclusionOutcome(store.Other, MARKED, 1)]);
+  }
+
+  [Test]
   public async Task Constructor_RejectsMissingDependenciesAsync() {
     var exclusions = _exclusions(new StreamIntegrityOptions());
     string[] owned = [OWNED_DOMAIN];

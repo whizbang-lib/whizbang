@@ -228,7 +228,8 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
 
   private static Harness _harness(ICompositeEvent composite, IMessageDiscardPolicy? discardPolicy = null, Exception? commitFailure = null, bool withCoordinator = true,
       StreamIntegrityOptions? integrityOptions = null, Microsoft.Extensions.Logging.ILogger<InboxDispatchWorker>? logger = null,
-      RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null, IReceptorInvoker? receptorInvoker = null) {
+      RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null, IReceptorInvoker? receptorInvoker = null,
+      bool compositeMetrics = true) {
     var coordinator = new RecordingCoordinator { FailWith = commitFailure };
     var factory = new TestMeterFactory();
     var services = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new FakeEnvelopeSerializer());
@@ -269,7 +270,7 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
       generationProvider: new DefaultGenerationProvider(),
       claimOptions: Options.Create(new ClaimWorkerOptions()),
       timeProvider: timeProvider,
-      compositeMetrics: metrics);
+      compositeMetrics: compositeMetrics ? metrics : null);
     return new Harness(worker, inbox, commitChannel, failures, coordinator, metrics, factory);
   }
 
