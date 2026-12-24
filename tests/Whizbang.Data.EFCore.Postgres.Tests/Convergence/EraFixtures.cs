@@ -630,14 +630,25 @@ internal static class EraFixtures {
   }
 
   /// <summary>
-  /// The migrations an upgrade from a release before round 11's digest repairs applies, in order, to a store that never ran
-  /// them: the doubled-bucket mark (1312), what gives the doubled events' removal back, the walk of the rolled-off
-  /// buckets alone (1520, #3223), and the removed-row walk paced by the rows it checks (1621, #3237), which redefines the
-  /// walk 1319 defines.
+  /// The migrations an upgrade from a release before round 11's digest repairs applies, in run order, to a store that never
+  /// ran them: the doubled-bucket mark (1312), what gives the doubled events' removal back (1319), the walk of the
+  /// rolled-off buckets alone (1520, #3223), and every later migration that redefines what they define, found as the
+  /// migration runner finds them (<see cref="MigrationRedefinitionClosure"/> over each file's
+  /// <see cref="MigrationObjectExtractor"/> objects). So the replay ends every object on the definition production runs:
+  /// 1442's group check and give-back, 1621's walk (#3237), and whatever a later file redefines next.
   /// </summary>
-  internal static readonly string[] DigestRepairUpgrade = [
+  internal static readonly string[] DigestRepairUpgrade = _withLaterDefinitions([
     "1312_ABucketAnOlderRestoreCountedTwiceIsRepaired", "1319_ARestoredEventsRemovalIsGivenBackWhereItsCutPutIt",
-    "1520_TheDoubledBucketWalkVisitsOnlyRolledOffBuckets", "1621_TheRemovedRowAuditIsPacedByTheRowsItChecks"];
+    "1520_TheDoubledBucketWalkVisitsOnlyRolledOffBuckets"]);
+
+  /// <summary><paramref name="upgrade"/> and every later migration sharing an object with it, to the fixed point, in run
+  /// order: the set the migration runner re-runs when it runs these.</summary>
+  private static string[] _withLaterDefinitions(string[] upgrade) {
+    var migrations = new PostgresMigrationProvider().GetMigrations();
+    var closure = MigrationRedefinitionClosure.Expand(
+      [.. migrations.Select(m => (m.Name, (IReadOnlyCollection<string>)MigrationObjectExtractor.Extract(m.Sql).Objects))], upgrade);
+    return [.. migrations.Select(m => m.Name).Where(closure.Contains)];
+  }
 
   /// <summary>
   /// Era "received without positions, archived, then restored under the legacy uncarry" (#3074, the epoch half of #3072):
