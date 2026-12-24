@@ -155,6 +155,9 @@ internal static class ConvergenceRunner {
   /// <summary>Runs <paramref name="pair"/> to its fixed point and takes its census.</summary>
   public static async Task<ConvergenceResult> RunAsync(ConvergencePair pair, ConvergenceRunOptions? options = null) {
     options ??= new ConvergenceRunOptions();
+    // A pair run again (a scenario that changes it between runs) numbers its cycles from 1 again: only the lines this run
+    // logged are judged, or an earlier run's warnings and escalations count against this one under the same cycle numbers.
+    var firstLine = pair.Logs.Entries.Count;
     var log = new List<string>();
     var liveness = LivenessFinding.None;
     var state = await PairState.ReadAsync(pair);
@@ -241,7 +244,8 @@ internal static class ConvergenceRunner {
     if (pastTheBound.Count > 0) {
       liveness |= LivenessFinding.AskedPastTheBound;
     }
-    var escalations = pair.Logs.Entries
+    var thisRun = pair.Logs.Entries.Skip(firstLine).ToList();
+    var escalations = thisRun
       .Where(e => e.Level >= LogLevel.Warning && e.Message.Contains("until an operator excludes them", StringComparison.Ordinal))
       .GroupBy(e => e.Message).Where(g => g.Select(e => e.Cycle).Distinct().Count() > 1)
       .Select(g => $"{g.Select(e => e.Cycle).Distinct().Count()} cycles: {g.Key}").ToList();
@@ -259,7 +263,7 @@ internal static class ConvergenceRunner {
     }
     // #3010: a warning logged again in cycles that moved nothing; a disturbed cycle is never one of them.
     var stillCycles = cycles.Where(c => !c.Progressed && c.Cycle > options.Disturbed).Select(c => c.Cycle).ToHashSet();
-    var warned = ConvergenceWarnings.Find(pair.Logs.Entries, stillCycles, ConvergenceWarnings.Allowlist).Select(w => w.ToString()).ToList();
+    var warned = ConvergenceWarnings.Find(thisRun, stillCycles, ConvergenceWarnings.Allowlist).Select(w => w.ToString()).ToList();
     if (warned.Count > 0) {
       liveness |= LivenessFinding.WarnsWithoutProgress;
     }
