@@ -5421,6 +5421,30 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call of <c>wh_integrity_record_answer_chunk</c> (migration 1640): the answer's row read and written by
+  /// primary key under its row lock, and the origin's day-old rows pruned.</remarks>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "Implements IWorkCoordinator.IntegrityRecordAnswerChunkAsync, whose parameters are one chunk of one answer.")]
+  public Task<IntegrityAnswerChunkRecorded> IntegrityRecordAnswerChunkAsync(
+      Guid originServiceId, Guid answerId, int chunkIndex, int chunkCount, long from, long until, DateTimeOffset at,
+      CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT completed, earlier_incomplete FROM {BuildSchemaQualifiedName(schema, "wh_integrity_record_answer_chunk")}(@p_origin, @p_answer, @p_index, @p_count, @p_from, @p_until, @p_at)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_answer", answerId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_index", chunkIndex));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", chunkCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      return new IntegrityAnswerChunkRecorded(reader.GetBoolean(0), reader.GetBoolean(1));
+    }, cancellationToken);
+
+  /// <inheritdoc />
   /// <remarks>One upsert of <c>wh_integrity_health_facts</c> (<c>wh_integrity_record_health_fact</c>, migration 1420).</remarks>
   public Task IntegrityRecordHealthFactAsync(
       Guid originServiceId, string fact, long value, DateTimeOffset at, CancellationToken cancellationToken = default) {

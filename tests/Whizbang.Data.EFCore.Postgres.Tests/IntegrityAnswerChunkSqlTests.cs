@@ -138,12 +138,16 @@ public class IntegrityAnswerChunkSqlTests : EFCoreTestBase {
   public async Task RecordingAChunk_HoldsItsAnswersRowUntilItsTransactionEnds_SoTwoLastChunksCannotBothCompleteAsync() {
     var origin = (Guid)TrackedGuid.New();
     var answer = (Guid)TrackedGuid.New();
+    // The answer's row exists (its first chunk committed). The same chunk is recorded again in a transaction still open: it
+    // changes nothing, so only the read of the row under its lock (FOR UPDATE) can hold it, and the second call to decide an
+    // answer's last chunk waits for the first.
+    await _coordinator().IntegrityRecordAnswerChunkAsync(origin, answer, 0, 3, 0, 100, _at);
     await using var holder = new NpgsqlConnection(ConnectionString);
     await holder.OpenAsync();
     await using var tx = await holder.BeginTransactionAsync();
     await using (var record = holder.CreateCommand()) {
       record.Transaction = tx;
-      record.CommandText = "SELECT * FROM wh_integrity_record_answer_chunk(@o, @a, 0, 2, 0, 100, @at)";
+      record.CommandText = "SELECT * FROM wh_integrity_record_answer_chunk(@o, @a, 0, 3, 0, 100, @at)";
       record.Parameters.AddWithValue("o", origin);
       record.Parameters.AddWithValue("a", answer);
       record.Parameters.AddWithValue("at", _at);

@@ -21,7 +21,7 @@ namespace Whizbang.Core.Messaging;
 /// list, so the asker settles nothing from it), then the proof of what the requester wrote, then a stream-level page is
 /// halved, then the announced cut floors are halved (a floor left out only holds a seal, never masks a gap), and last a
 /// type-level answer is halved (it then compares but does not seal: the origin shortens its window to fit one message
-/// first).</item>
+/// first, and the halves of a chunk that named its answer name none, #3293).</item>
 /// <item><see cref="RequestOriginPositions"/>: the asked events are halved, each half carrying the held events under its
 /// own composite prefixes.</item>
 /// <item><see cref="OriginPositionsAnswer"/>: the answered events are halved; each is applied on its own.</item>
@@ -237,7 +237,9 @@ public static class IntegrityWireRules {
 
   private static IntegrityManifest _withDigests(IntegrityManifest answer, List<StreamDigest> digests, int chunks, bool streamLevel) {
     if (!streamLevel) {
-      return answer with { Digests = digests, ChunkCount = chunks };
+      // #3293: both parts would claim the chunk's place in its answer, so neither names the answer: they compare, and the
+      // window records its seal stop instead of being certified from a part.
+      return answer with { Digests = digests, ChunkCount = chunks, AnswerId = null, ChunkIndex = null };
     }
     var streams = digests.Select(d => d.StreamId).ToHashSet();
     List<StreamCutFloor>? floors = answer.CutFloors is null ? null : [.. answer.CutFloors.Where(f => streams.Contains(f.StreamId))];

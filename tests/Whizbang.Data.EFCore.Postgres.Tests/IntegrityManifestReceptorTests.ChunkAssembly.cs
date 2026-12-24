@@ -131,13 +131,14 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
-  public async Task ManifestReceptor_AChunkPlacedOutsideItsCount_IsNotAssembled_AndStopsTheSealAsync() {
+  public async Task ManifestReceptor_AChunkPlacedOutsideItsCountOrNowhere_IsNotAssembled_AndStopsTheSealAsync() {
     var digests = _tenantBuckets(6);
     var (coordinator, _, receptor) = _consumer(seal: 0, local: digests);
     var chunks = _chunkedAnswer(coordinator, digests, chunks: 2);
 
     await receptor.HandleAsync(chunks[0] with { ChunkIndex = 2 });
     await receptor.HandleAsync(chunks[1] with { ChunkIndex = -1 });
+    await receptor.HandleAsync(chunks[1] with { ChunkIndex = null });
 
     await Assert.That(coordinator.AnswerChunks).IsEmpty().Because("a place outside the answer's count names no chunk of it");
     await Assert.That(coordinator.SealAdvancedTo).IsNull();

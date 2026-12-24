@@ -313,11 +313,11 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public Guid? ResumeAfterStreamId { get; init; }
 
   /// <summary>
-  /// #80-C: total chunks in this answer (0 = a legacy answer that never said). Chunks carry no
-  /// assembly protocol, so a receiver can only certify a window it provably saw ALL of — the seal
-  /// advances only on a single-chunk (<c>ChunkCount == 1</c>) clean window. Multi-chunk windows
-  /// still compare and repair; they just never certify. #2813: an origin shortens a windowed type-level answer until it
-  /// fits one chunk, so every such window can seal.
+  /// #80-C: total chunks in this answer (0 = a legacy answer that never said). A receiver certifies only a window it
+  /// provably saw ALL of: the seal advances on a single-chunk (<c>ChunkCount == 1</c>) clean window, or (#3293) on a
+  /// windowed type-level answer in several chunks once every chunk of the one answer its <see cref="AnswerId"/> names
+  /// matched. Other multi-chunk windows still compare and repair; they just never certify. #2813: an origin shortens a
+  /// windowed type-level answer until it fits one chunk, and on its epoch grid no further than one epoch.
   /// </summary>
   public int ChunkCount { get; init; }
 

@@ -115,10 +115,11 @@ public sealed partial class IntegrityHealthLog {
       return;
     }
     var why = _why(pair);
+    var verdict = _verdict(pair);
     var facts = _facts(pair.Facts);
     var coverageGaps = report.CoverageGapStreams;
     LogPairUnhealthy(_logger, _options.Level, pair.OriginServiceName, pair.OriginServiceId, pair.SealedThrough,
-      pair.LatestCommitSequence, pair.UnverifiedSequences, pair.VerifiedPercent, why, pair.UnhealableBuckets,
+      pair.LatestCommitSequence, pair.UnverifiedSequences, pair.VerifiedPercent, verdict, why, pair.UnhealableBuckets,
       pair.ExhaustedBuckets, pair.UnplacedHeldEvents, pair.AwaitingOperator, pair.StreamsHeld, pair.StreamsHeldCapped,
       coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
   }
@@ -144,6 +145,12 @@ public sealed partial class IntegrityHealthLog {
       "its first unproven position lies inside one of the origin's sealed epochs, which no narrower window can compare (sealed_epoch)",
     [IntegritySealStops.HELD_EVENTS] =
       "the window above it matches only with events held without the origin's position that could not be placed in it (held_events)",
+    [IntegritySealStops.EPOCH_ANSWER_OVER_ONE_CHUNK] =
+      "the window it stands at matched, but the origin's answer for it came in more than one manifest chunk and could not be " +
+      "certified from them: the origin predates answers assembled across chunks, a chunk was split further to fit the " +
+      "transport, or an earlier answer for the window never had every chunk compared; upgrade the origin, or raise " +
+      "Whizbang:StreamIntegrity:MaxDigestsPerManifest on it above the epoch's digest count (logged when the stop is recorded) " +
+      "while one answer still fits a transport message (epoch_answer_over_one_chunk)",
     [IntegrityPairReport.AWAITING_OPERATOR] = "events held without the origin's position were escalated to an operator and are still unsettled (awaiting_operator)",
     [IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES] =
       "legacy composite children held without the origin's position have the origin's copy beside them in their streams: " +
@@ -178,6 +185,14 @@ public sealed partial class IntegrityHealthLog {
       : why;
   }
 
+  // #3293: how the reason is introduced. Only a pin or a recorded stop holds the seal, so only they are "why the seal stops";
+  // a pair unhealthy for anything else says so, and that no recorded stop holds the seal, so an operator does not chase a
+  // fact that stops nothing.
+  private static string _verdict(IntegrityPairReport pair) =>
+    pair.Reason == IntegrityPairReport.PINNED || pair.StopReason is not null
+      ? "The seal stops because"
+      : "No recorded stop holds the seal; the pair is unhealthy because";
+
   // The facts as name=value, in the order recorded; "none" when there are none.
   private static string _facts(IReadOnlyList<IntegrityHealthFact> facts) =>
     facts.Count == 0
@@ -188,14 +203,14 @@ public sealed partial class IntegrityHealthLog {
   [LoggerMessage(EventId = 31640,
     Message = "Integrity health: data from origin '{OriginServiceName}' ({OriginServiceId}) is not verified past its seal, which " +
               "stands at {SealedThrough} against the origin's last checkpoint at {LatestCommitSequence}: {UnverifiedSequences} " +
-              "sequences unverified ({VerifiedPercent}% verified). The seal stops because {Reason}. Repair gave up on " +
+              "sequences unverified ({VerifiedPercent}% verified). {Verdict} {Reason}. Repair gave up on " +
               "{UnhealableBuckets} unhealable and {ExhaustedBuckets} exhausted discrepancies at or above the seal; " +
               "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator; a " +
               "blank count was not read yet, never 0); " +
               "the seal holds {StreamsHeld} streams from archiving (capped: {StreamsHeldCapped}); this service has " +
               "{CoverageGapStreams} coverage-gap streams; facts: {Facts}. What to do: {DocsLink} (#3164)")]
   static partial void LogPairUnhealthy(ILogger logger, LogLevel level, string originServiceName, Guid originServiceId,
-    long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string reason,
+    long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string verdict, string reason,
     long unhealableBuckets, long exhaustedBuckets, long? unplacedHeldEvents, long? awaitingOperator, long? streamsHeld,
     bool streamsHeldCapped, long coverageGapStreams, string facts, string docsLink);
 
