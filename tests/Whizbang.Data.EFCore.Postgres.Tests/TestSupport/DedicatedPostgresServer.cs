@@ -140,21 +140,18 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
     var args = since is null ? new[] { "logs", "--follow", _name } : ["logs", "--follow", "--since", since, _name];
     using var logs = Process.Start(_startInfo(args)) ?? throw new InvalidOperationException("docker logs did not start");
     var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var seenAfter = after is null;
-    void read(string? line) {
+    var readiness = new PostgresLogReadiness();
+    void read(LogStream stream, string? line) {
       if (line is null) {
         return;
       }
-      lock (ready) {
-        if (!seenAfter && line.Contains(after!, StringComparison.Ordinal)) {
-          seenAfter = true;
-        } else if (seenAfter && line.Contains(READY, StringComparison.Ordinal)) {
-          ready.TrySetResult();
-        }
+      var isReady = after is null ? line.Contains(READY, StringComparison.Ordinal) : readiness.Observe(stream, line);
+      if (isReady) {
+        ready.TrySetResult();
       }
     }
-    logs.OutputDataReceived += (_, e) => read(e.Data);
-    logs.ErrorDataReceived += (_, e) => read(e.Data);
+    logs.OutputDataReceived += (_, e) => read(LogStream.StandardOutput, e.Data);
+    logs.ErrorDataReceived += (_, e) => read(LogStream.StandardError, e.Data);
     logs.BeginOutputReadLine();
     logs.BeginErrorReadLine();
     try {
