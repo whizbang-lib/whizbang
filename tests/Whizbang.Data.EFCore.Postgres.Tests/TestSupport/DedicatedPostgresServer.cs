@@ -82,6 +82,18 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
     return server;
   }
 
+  /// <summary>Starts a server within <paramref name="startDeadline"/>.</summary>
+  /// <param name="startDeadline">How long the start may take in all.</param>
+  /// <param name="timeProvider">The clock the deadline runs on.</param>
+  /// <param name="ct">The caller's cancellation.</param>
+  /// <param name="settings">Server settings as <c>name=value</c>.</param>
+  /// <returns>The running server, which the caller disposes.</returns>
+  internal static Task<DedicatedPostgresServer> StartAsync(
+      TimeSpan startDeadline, TimeProvider timeProvider, CancellationToken ct, params string[] settings) {
+    _ = (startDeadline, timeProvider); // RED: not honored yet
+    return StartAsync(ct, settings);
+  }
+
   /// <summary>
   /// Removes the dedicated servers on this Docker host that a process on this machine started and that process is gone.
   /// </summary>
