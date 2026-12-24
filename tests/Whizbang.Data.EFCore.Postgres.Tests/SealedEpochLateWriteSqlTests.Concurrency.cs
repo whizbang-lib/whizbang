@@ -52,8 +52,10 @@ public partial class SealedEpochLateWriteSqlTests {
       try {
         await using var workerConn = await _openAsync();
         await using var tx = await workerConn.BeginTransactionAsync();
-        await _execAsync(workerConn, "SET LOCAL lock_timeout = '50ms'");
-        await _storeThroughTheInboxChainAsync(workerConn, instances[i], TrackedGuid.New().Value, origin, originSequence: 3 + i);
+        // The bound covers the chain and the commit, which this asserts never wait; the inbox row it stages first is setup,
+        // and its insert can wait on an ordinary lock (a relation extension) when the host is loaded.
+        await _storeThroughTheInboxChainAsync(workerConn, instances[i], TrackedGuid.New().Value, origin, originSequence: 3 + i,
+          chainLockTimeout: "50ms");
         await tx.CommitAsync();
       } catch (Exception ex) {
         errors.Add(ex);
@@ -165,8 +167,10 @@ public partial class SealedEpochLateWriteSqlTests {
       try {
         await using var workerConn = await _openAsync();
         await using var tx = await workerConn.BeginTransactionAsync();
-        await _execAsync(workerConn, "SET LOCAL lock_timeout = '50ms'");
-        await _storeThroughTheInboxChainAsync(workerConn, instances[i], TrackedGuid.New().Value, origin, originSequence: 3 + i);
+        // The bound covers the chain and the commit, which this asserts never wait; the inbox row it stages first is setup,
+        // and its insert can wait on an ordinary lock (a relation extension) when the host is loaded.
+        await _storeThroughTheInboxChainAsync(workerConn, instances[i], TrackedGuid.New().Value, origin, originSequence: 3 + i,
+          chainLockTimeout: "50ms");
         await tx.CommitAsync();
       } catch (Exception ex) {
         errors.Add(ex);

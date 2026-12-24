@@ -421,9 +421,10 @@ public partial class SealedEpochLateWriteSqlTests : EFCoreTestBase {
   }
 
   /// <summary>Stores one received event the way the receive path does: an inbox row leased to the instance, then the
-  /// inbox emit chain.</summary>
+  /// inbox emit chain. Given <paramref name="chainLockTimeout"/>, the transaction's lock timeout is set once the inbox row is
+  /// staged, so it bounds the chain and the commit, never the setup's own insert.</summary>
   private static async Task _storeThroughTheInboxChainAsync(NpgsqlConnection conn, Guid instance, Guid messageId, Guid origin,
-      long originSequence) {
+      long originSequence, string? chainLockTimeout = null) {
     await using (var cmd = conn.CreateCommand()) {
       cmd.CommandText = """
         WITH m AS (
@@ -444,6 +445,9 @@ public partial class SealedEpochLateWriteSqlTests : EFCoreTestBase {
       cmd.Parameters.AddWithValue("seq", originSequence);
       cmd.Parameters.AddWithValue("inst", instance);
       await cmd.ExecuteNonQueryAsync();
+    }
+    if (chainLockTimeout is not null) {
+      await _execAsync(conn, $"SET LOCAL lock_timeout = '{chainLockTimeout}'");
     }
     await using var chain = conn.CreateCommand();
     chain.CommandText = "SELECT _emit_event_store_chain_for_inbox(@inst, NOW() + INTERVAL '5 minutes', NOW(), 10000)";
