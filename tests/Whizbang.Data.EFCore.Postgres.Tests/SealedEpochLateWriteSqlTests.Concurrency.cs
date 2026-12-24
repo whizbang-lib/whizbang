@@ -16,11 +16,14 @@ using Whizbang.Core.ValueObjects;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 public partial class SealedEpochLateWriteSqlTests {
+  /// <summary>The first key of the lock each burst member takes for itself (the second is the member's number).</summary>
+  private const int MEMBER_LOCK = 3205;
+
   /// <summary>
   /// #3205: concurrent commits writing into one sealed digest epoch (for example, a burst of inbox batches) must never
-  /// block on the epoch's advisory lock at commit and hit <c>55P03: lock_timeout</c>. While another transaction holds
-  /// the epoch's lock, concurrent commits queue their refold and commit immediately; draining the queue once leaves the
-  /// stored fold matching the canonical fold with every committed event counted.
+  /// block on the epoch's advisory lock at commit. While another transaction holds the epoch's lock, concurrent commits
+  /// queue their refold and commit immediately; draining the queue once leaves the stored fold matching the canonical fold
+  /// with every committed event counted.
   /// </summary>
   [Test]
   public async Task ConcurrentBatches_IntoOneHeldSealedEpoch_NeverHitLockTimeout_AndDrainToExactFoldAsync() {
@@ -45,29 +48,12 @@ public partial class SealedEpochLateWriteSqlTests {
     await using var holderTx = await holder.BeginTransactionAsync();
     await _execAsync(holder, $"SELECT pg_advisory_xact_lock(_wh_digest_epoch_lock_key('{origin}', 0))");
 
-    var errors = new ConcurrentBag<Exception>();
-    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var tasks = Enumerable.Range(0, batches).Select(async i => {
-      await gate.Task;
-      try {
-        await using var workerConn = await _openAsync();
-        await using var tx = await workerConn.BeginTransactionAsync();
-        // The bound covers the chain and the commit, which this asserts never wait; the inbox row it stages first is setup,
-        // and its insert can wait on an ordinary lock (a relation extension) when the host is loaded.
-        await _storeThroughTheInboxChainAsync(workerConn, instances[i], TrackedGuid.New().Value, origin, originSequence: 3 + i,
-          chainLockTimeout: "50ms");
-        await tx.CommitAsync();
-      } catch (Exception ex) {
-        errors.Add(ex);
-      }
-    }).ToArray();
-
-    gate.SetResult();
-    await Task.WhenAll(tasks);
+    var errors = await _burstWhileTheEpochIsHeldAsync(holder, [.. Enumerable.Range(0, batches)],
+      (c, i) => _storeThroughTheInboxChainAsync(c, instances[i], TrackedGuid.New().Value, origin, originSequence: 3 + i));
     await holderTx.CommitAsync();
 
     await Assert.That(errors).IsEmpty()
-      .Because("concurrent commits into a sealed epoch must never wait on pg_advisory_xact_lock or fail with 55P03 lock_timeout");
+      .Because("concurrent commits into a sealed epoch must never wait on the epoch's lock another transaction holds");
     await _assertQueuedAndStaleAsync(conn, origin, 0, storedCount: 2L, rows: batches);
 
     // Draining queued sealed-epoch refolds reconciles the epoch once for the entire burst.
@@ -96,27 +82,12 @@ public partial class SealedEpochLateWriteSqlTests {
     await using var holderTx = await holder.BeginTransactionAsync();
     await _execAsync(holder, $"SELECT pg_advisory_xact_lock(_wh_digest_epoch_lock_key('{_zero}', 0))");
 
-    var errors = new ConcurrentBag<Exception>();
-    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var tasks = Enumerable.Range(0, writers).Select(async i => {
-      await gate.Task;
-      try {
-        await using var workerConn = await _openAsync();
-        await using var tx = await workerConn.BeginTransactionAsync();
-        await _execAsync(workerConn, "SET LOCAL lock_timeout = '50ms'");
-        _ = await _insertAsync(workerConn, origin: null, originSequence: null, commitSequence: 3 + i, settled: true);
-        await tx.CommitAsync();
-      } catch (Exception ex) {
-        errors.Add(ex);
-      }
-    }).ToArray();
-
-    gate.SetResult();
-    await Task.WhenAll(tasks);
+    var errors = await _burstWhileTheEpochIsHeldAsync(holder, [.. Enumerable.Range(0, writers)],
+      async (c, i) => _ = await _insertAsync(c, origin: null, originSequence: null, commitSequence: 3 + i, settled: true));
     await holderTx.CommitAsync();
 
     await Assert.That(errors).IsEmpty()
-      .Because("concurrent commits into a sealed local epoch must never hit lock_timeout");
+      .Because("concurrent commits into a sealed local epoch must never wait on the epoch's lock another transaction holds");
     await _assertQueuedAndStaleAsync(conn, _zero, 0, storedCount: 2L, rows: writers);
     await Assert.That(await _generationAsync(conn)).IsEqualTo(generationBefore)
       .Because("setup: the generation moves when the deferred refold runs, not before");
@@ -133,9 +104,8 @@ public partial class SealedEpochLateWriteSqlTests {
   /// <summary>
   /// #3205, #3219: a burst of inbox batches into one sealed epoch, with no lock held from outside it: the first member's own
   /// commit-time refold holds the epoch's lock while the rest commit. Every other member commits without waiting and queues
-  /// its refold, and the first member's refold leaves the exact digest and an empty queue. The member holds the lock until every other member has finished, so
-  /// a commit that waited for the lock would fail on its lock_timeout every run, never only when the folds happened to be
-  /// slow.
+  /// its refold, and the first member's refold leaves the exact digest and an empty queue. The first member holds the lock
+  /// until every other member has committed, so a commit that waited for the lock would close a cycle with it, never pass.
   /// </summary>
   [Test]
   public async Task ConcurrentBurst_IntoOneSealedEpoch_NeverHitsLockTimeout_AndEndsWithExactDigestAsync() {
@@ -160,25 +130,8 @@ public partial class SealedEpochLateWriteSqlTests {
     await _storeThroughTheInboxChainAsync(first, instances[0], TrackedGuid.New().Value, origin, originSequence: 3);
     await _execAsync(first, $"SELECT pg_advisory_xact_lock(_wh_digest_epoch_lock_key('{origin}', 0))");
 
-    var errors = new ConcurrentBag<Exception>();
-    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var tasks = Enumerable.Range(1, batches - 1).Select(async i => {
-      await gate.Task;
-      try {
-        await using var workerConn = await _openAsync();
-        await using var tx = await workerConn.BeginTransactionAsync();
-        // The bound covers the chain and the commit, which this asserts never wait; the inbox row it stages first is setup,
-        // and its insert can wait on an ordinary lock (a relation extension) when the host is loaded.
-        await _storeThroughTheInboxChainAsync(workerConn, instances[i], TrackedGuid.New().Value, origin, originSequence: 3 + i,
-          chainLockTimeout: "50ms");
-        await tx.CommitAsync();
-      } catch (Exception ex) {
-        errors.Add(ex);
-      }
-    }).ToArray();
-
-    gate.SetResult();
-    await Task.WhenAll(tasks);
+    var errors = await _burstWhileTheEpochIsHeldAsync(first, [.. Enumerable.Range(1, batches - 1)],
+      (c, i) => _storeThroughTheInboxChainAsync(c, instances[i], TrackedGuid.New().Value, origin, originSequence: 3 + i));
 
     await Assert.That(errors).IsEmpty()
       .Because("a commit into a sealed epoch whose lock another burst member holds queues its refold instead of waiting");
@@ -191,6 +144,46 @@ public partial class SealedEpochLateWriteSqlTests {
     await Assert.That(await _storedCountAsync(conn, origin, 0)).IsEqualTo(2L + batches);
     await Assert.That(await _foldIsFreshAsync(conn, origin, 0)).IsTrue();
     await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_sealed_epoch_refold_queue")).IsEqualTo(0L);
+  }
+
+  /// <summary>
+  /// Runs each member's <paramref name="write"/> and commit in a transaction of its own while <paramref name="holder"/>
+  /// holds the epoch's lock, and returns what failed. Nothing is bounded by a timeout. Each member first takes a lock of
+  /// its own and says so; once every member holds one, the holder waits for each member's transaction to end, through that
+  /// lock. A member that commits without touching the epoch's lock ends its transaction, so the holder goes on. A member
+  /// whose write or commit waited on the epoch's lock would wait on the holder while the holder waits on it: Postgres's
+  /// deadlock detector breaks that cycle with 40P01 in one of them, which this returns. So a commit that waits fails the
+  /// test every run, whatever the host's load, and never hangs it.
+  /// </summary>
+  private async Task<List<Exception>> _burstWhileTheEpochIsHeldAsync(
+      NpgsqlConnection holder, IReadOnlyList<int> members, Func<NpgsqlConnection, int, Task> write) {
+    var errors = new ConcurrentBag<Exception>();
+    var holding = members.ToDictionary(m => m, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+    var tasks = members.Select(async m => {
+      try {
+        await using var member = await _openAsync();
+        await using var tx = await member.BeginTransactionAsync();
+        await _execAsync(member, $"SELECT pg_advisory_xact_lock({MEMBER_LOCK}, {m})");
+        holding[m].TrySetResult();
+        await write(member, m);
+        await tx.CommitAsync();
+      } catch (Exception ex) {
+        errors.Add(ex);
+      } finally {
+        holding[m].TrySetResult();
+      }
+    }).ToArray();
+
+    await Task.WhenAll(holding.Values.Select(h => h.Task));
+    try {
+      foreach (var m in members) {
+        await _execAsync(holder, $"SELECT pg_advisory_xact_lock({MEMBER_LOCK}, {m})");
+      }
+    } catch (PostgresException ex) {
+      errors.Add(ex);
+    }
+    await Task.WhenAll(tasks);
+    return [.. errors];
   }
 
   /// <summary>Before the drain: the commits queued their refolds (one row each, one epoch) and the fold counts none of
