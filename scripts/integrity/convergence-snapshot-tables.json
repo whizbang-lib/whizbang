@@ -64,6 +64,7 @@
     },
     { "name": "wh_inbox_state", "order": "message_id", "scrub": { "error": "redact" }, "churn": ["instance_id", "lease_expiry", "attempts"] },
     { "name": "wh_consumed_types", "order": "event_type", "scrub": { "event_type": "type" }, "churn": ["backfill_requested_at"] },
+    { "name": "wh_integrity_answer_chunks", "order": "origin_service_id, answer_id", "churn": ["matched_chunks", "first_recorded_at"] },
     {
       "name": "wh_integrity_answer_progress", "order": "origin_service_id, answer_id",
       "scrub": { "lane_tenants": "tenantArray", "lane_types": "typeArray", "lane_states": "keep" }, "churn": ["last_touched"]
