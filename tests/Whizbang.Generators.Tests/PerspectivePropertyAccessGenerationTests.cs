@@ -127,16 +127,26 @@ public class PerspectivePropertyAccessGenerationTests {
   }
 
   [Test]
-  public async Task TheRowsDocuments_UseTheirProperties_AndTheScopesCollectionsDoTooAsync() {
+  public async Task TheRowsDocuments_UseTheirPropertiesAsync() {
     var output = await _generateAsync(MAPPED);
 
     await Assert.That(output).Contains($"d{PROPERTY};", StringComparison.Ordinal);
     await Assert.That(output).Contains($"m{PROPERTY};", StringComparison.Ordinal);
-    await Assert.That(output).Contains($"s{PROPERTY};", StringComparison.Ordinal);
+  }
+
+  /// <summary>
+  /// upstream-workaround: dotnet/efcore#40026. The scope is mapped by the library for the EF Core line the consumer
+  /// builds against (#3297): one converted value where a native read cannot meet a complex collection, the complex
+  /// property elsewhere. Its property access is set there (PerspectiveScopeMappingTests).
+  /// </summary>
+  [Test]
+  public async Task TheRowsScope_IsMappedByTheLibraryForTheEfCoreLineAsync() {
+    var output = await _generateAsync(MAPPED);
+
     await Assert.That(output).Contains(
-      "global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectivePropertyAccess.UseProperties(s, \"AllowedPrincipals\", \"Extensions\");",
-      StringComparison.Ordinal)
-      .Because("the scope's principals are a List<string> and its extensions a list of complex values");
+      "global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveScopeMapping.Map(entity);", StringComparison.Ordinal);
+    await Assert.That(output).DoesNotContain("entity.ComplexProperty(e => e.Scope", StringComparison.Ordinal)
+      .Because("a complex scope holds a complex collection, which a native AOT read cannot materialize");
   }
 
   [Test]

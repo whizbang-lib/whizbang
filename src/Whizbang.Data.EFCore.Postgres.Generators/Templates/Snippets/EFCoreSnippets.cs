@@ -69,12 +69,11 @@ public class EFCoreSnippets {
         m.ToJson("metadata");
         m.UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       });
-      entity.ComplexProperty(e => e.Scope, s => {
-        s.ToJson("scope");
-        s.UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
-        s.ComplexCollection(p => p.Extensions, ex => ex.HasJsonPropertyName("ex"));
-        global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectivePropertyAccess.UseProperties(s, "AllowedPrincipals", "Extensions");
-      });
+      // upstream-workaround: dotnet/efcore#40026. The scope's extensions are a JSON complex collection, which EF Core 10
+      // and 11 cannot read in a native AOT executable, so the library maps the scope for the EF Core line this builds
+      // against: one converted jsonb value while the line cannot, the complex property once its fixed release can
+      // (#3297). Remove the call, and map the scope as a complex property here again, once every line reads it natively.
+      global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveScopeMapping.Map(entity);
 
       // System fields
       entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
