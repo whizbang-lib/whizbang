@@ -41,6 +41,7 @@ public class ReturnedOwnEventCleanupApiTests : EFCoreTestBase {
   private const string OPERATOR = "operator-a";
   private const string THIS_SERVICE = "origin-svc";
   private const string MARKED = "marked";
+  private const string EPHEMERAL = "ephemeral";
   private const int FLAG_EPHEMERAL = 8;
 
   private static readonly DateTimeOffset _storedAt = new(2026, 6, 15, 9, 0, 0, TimeSpan.Zero);
@@ -48,7 +49,7 @@ public class ReturnedOwnEventCleanupApiTests : EFCoreTestBase {
 
   /// <summary>The shapes a consumer sent back, and the rows beside them the cleanup must leave alone.</summary>
   private sealed record Store(Guid Consumer, Guid Other, Guid ChildUnderConsumersId, Guid OwnEventUnderOwnId, Guid ConsumersEvent,
-    Guid OtherOriginsOwnEvent, Guid LocalOwnEvent);
+    Guid OtherOriginsOwnEvent, Guid LocalOwnEvent, Guid EphemeralOwnEvent);
 
   private static async Task<Store> _seedAsync(NpgsqlConnection conn) {
     var consumer = TrackedGuid.New().Value;
@@ -56,16 +57,19 @@ public class ReturnedOwnEventCleanupApiTests : EFCoreTestBase {
     // A composite's child under the id the consumer derived for it, flagged as a composite's child (NoRebroadcast).
     var child = CompositeChildIdentity.ForChild(Guid.CreateVersion7(_storedAt), 0, STEP_APPROVED);
     await _storeAsync(conn, child, consumer, STEP_APPROVED, originSequence: null, flags: 4);
-    // An ephemeral event of this service under its own id, with the consumer's position, its own copy long removed.
+    // An event of this service under its own id, with the consumer's position, its own copy long removed.
     var ownId = Guid.CreateVersion7(_storedAt.AddMinutes(1));
-    await _storeAsync(conn, ownId, consumer, SESSION_ENDED, originSequence: 41, flags: FLAG_EPHEMERAL);
+    await _storeAsync(conn, ownId, consumer, SESSION_ENDED, originSequence: 41, flags: 0);
+    // An ephemeral one the consumer sent back too: neither side counts an ephemeral event, so it is never marked (#3289).
+    var ephemeral = Guid.CreateVersion7(_storedAt.AddMinutes(5));
+    await _storeAsync(conn, ephemeral, consumer, SESSION_ENDED, originSequence: 43, flags: FLAG_EPHEMERAL);
     var consumersEvent = Guid.CreateVersion7(_storedAt.AddMinutes(2));
     await _storeAsync(conn, consumersEvent, consumer, NOTE_ADDED, originSequence: 42, flags: 0);
     var othersCopy = Guid.CreateVersion7(_storedAt.AddMinutes(3));
     await _storeAsync(conn, othersCopy, other, SESSION_ENDED, originSequence: 7, flags: 0);
     var local = Guid.CreateVersion7(_storedAt.AddMinutes(4));
     await _storeAsync(conn, local, null, SESSION_ENDED, originSequence: null, flags: 0);
-    return new Store(consumer, other, child, ownId, consumersEvent, othersCopy, local);
+    return new Store(consumer, other, child, ownId, consumersEvent, othersCopy, local, ephemeral);
   }
 
   // ── report ──
@@ -84,9 +88,10 @@ public class ReturnedOwnEventCleanupApiTests : EFCoreTestBase {
     await Assert.That(result.Capped).IsFalse();
     await Assert.That(result.Outcomes).IsEquivalentTo([
       new IntegrityExclusionOutcome(store.Consumer, MARKED, 2),
+      new IntegrityExclusionOutcome(store.Consumer, EPHEMERAL, 1),
       new IntegrityExclusionOutcome(store.Other, MARKED, 1),
-    ]).Because("the composite child and the plain event the consumer sent back, and the other origin's copy; never the "
-      + "consumer's own event, and never this service's own lane");
+    ]).Because("the composite child and the plain event the consumer sent back, and the other origin's copy; the ephemeral "
+      + "copy is refused, since neither side counts it; never the consumer's own event, and never this service's own lane");
     await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_integrity_exclusions")).IsEqualTo(0L);
     await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_integrity_exclusion_requests")).IsEqualTo(0L)
       .Because("report-only is the default: nothing is excluded and nothing is queued");
@@ -212,7 +217,10 @@ public class ReturnedOwnEventCleanupApiTests : EFCoreTestBase {
     var result = await PostgresReturnedOwnEventCleanup.FromServices(services).ClearAsync(
       new ReturnedOwnEventCleanupRequest { RequestedBy = OPERATOR, OriginServiceId = store.Consumer });
 
-    await Assert.That(result.Outcomes).IsEquivalentTo([new IntegrityExclusionOutcome(store.Consumer, MARKED, 2)]);
+    await Assert.That(result.Outcomes).IsEquivalentTo([
+      new IntegrityExclusionOutcome(store.Consumer, MARKED, 2),
+      new IntegrityExclusionOutcome(store.Consumer, EPHEMERAL, 1),
+    ]);
     await Assert.That(logger.Entries).IsNotEmpty().Because("the host's logger is used");
   }
 
