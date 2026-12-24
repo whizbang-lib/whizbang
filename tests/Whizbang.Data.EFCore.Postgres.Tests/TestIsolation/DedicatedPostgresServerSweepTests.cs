@@ -6,6 +6,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
@@ -15,8 +16,16 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
 /// one started on the same machine, and a server whose process is still running is left alone (#3257).
 /// </summary>
 /// <remarks>
+/// <para>
 /// A test session removes its server when it ends; a process that is killed never gets there, and the container keeps
 /// running with nothing to stop it. One was found still running two hours after its test process was killed.
+/// </para>
+/// <para>
+/// The cases run the sweep a start runs first (<see cref="DedicatedPostgresServer.SweepAbandonedAsync"/>) against
+/// containers that are only created, never started: the sweep reads labels and removes, and that is all it needs. They
+/// once started a whole server after running stand-ins, and on a loaded build server, where every docker command took a
+/// minute or more, that many commands in a row passed the five-minute test timeout (#3301).
+/// </para>
 /// </remarks>
 /// <code-under-test>tests/Whizbang.Data.EFCore.Postgres.Tests/TestSupport/DedicatedPostgresServer.cs</code-under-test>
 [Category("Integration")]
@@ -24,35 +33,42 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
 public class DedicatedPostgresServerSweepTests {
   [Test]
   [Timeout(300000)]
-  public async Task StartingAServer_RemovesOneWhoseProcessIsGone_AndKeepsOneWhoseProcessIsRunningAsync(
+  public async Task TheSweep_RemovesOneWhoseProcessIsGone_AndKeepsOneWhoseProcessIsRunningAsync(
       CancellationToken cancellationToken) {
     var goneProcess = await _theIdOfAProcessThatHasEndedAsync(cancellationToken);
-    var abandoned = await _runLabeledAsync($"{Environment.MachineName}:{goneProcess}", cancellationToken);
-    var live = await _runLabeledAsync($"{Environment.MachineName}:{Environment.ProcessId}", cancellationToken);
+    var abandonedName = _standInName();
+    var liveName = _standInName();
     try {
-      await using var server = await DedicatedPostgresServer.StartAsync(cancellationToken);
+      await Task.WhenAll(
+        _createLabeledAsync(abandonedName, $"{Environment.MachineName}:{goneProcess}", cancellationToken),
+        _createLabeledAsync(liveName, $"{Environment.MachineName}:{Environment.ProcessId}", cancellationToken));
 
-      await Assert.That(await _existsAsync(abandoned, cancellationToken)).IsFalse()
+      await DedicatedPostgresServer.SweepAbandonedAsync(cancellationToken);
+
+      var left = await _standInsLeftAsync(cancellationToken);
+      await Assert.That(left).DoesNotContain(abandonedName)
         .Because("its process is gone, so nothing will ever remove it but the next start");
-      await Assert.That(await _existsAsync(live, cancellationToken)).IsTrue()
+      await Assert.That(left).Contains(liveName)
         .Because("its process is still running and removes it itself");
     } finally {
-      await _dockerAsync(CancellationToken.None, "rm", "--force", abandoned, live);
+      await _dockerAsync(allowFailure: true, CancellationToken.None, "rm", "--force", abandonedName, liveName);
     }
   }
 
   [Test]
   [Timeout(300000)]
-  public async Task StartingAServer_KeepsOneOwnedByAnotherMachineAsync(CancellationToken cancellationToken) {
+  public async Task TheSweep_KeepsOneOwnedByAnotherMachineAsync(CancellationToken cancellationToken) {
     var goneProcess = await _theIdOfAProcessThatHasEndedAsync(cancellationToken);
-    var elsewhere = await _runLabeledAsync($"another-machine-{Guid.NewGuid():N}:{goneProcess}", cancellationToken);
+    var elsewhereName = _standInName();
     try {
-      await using var server = await DedicatedPostgresServer.StartAsync(cancellationToken);
+      await _createLabeledAsync(elsewhereName, $"another-machine-{TrackedGuid.New().Value:N}:{goneProcess}", cancellationToken);
 
-      await Assert.That(await _existsAsync(elsewhere, cancellationToken)).IsTrue()
+      await DedicatedPostgresServer.SweepAbandonedAsync(cancellationToken);
+
+      await Assert.That(await _standInsLeftAsync(cancellationToken)).Contains(elsewhereName)
         .Because("a process id means nothing on another machine sharing the Docker host, so it is not ours to judge");
     } finally {
-      await _dockerAsync(CancellationToken.None, "rm", "--force", elsewhere);
+      await _dockerAsync(allowFailure: true, CancellationToken.None, "rm", "--force", elsewhereName);
     }
   }
 
@@ -66,19 +82,24 @@ public class DedicatedPostgresServerSweepTests {
     return process.Id;
   }
 
-  /// <summary>A stand-in container carrying the owner label a dedicated server gets; it only sleeps.</summary>
-  private static async Task<string> _runLabeledAsync(string owner, CancellationToken cancellationToken) {
-    var name = $"whizbang-dedicated-sweep-{Guid.NewGuid():N}";
-    await _dockerAsync(cancellationToken, "run", "--detach", "--name", name,
+  private static string _standInName() => $"whizbang-dedicated-sweep-{TrackedGuid.New().Value:N}";
+
+  /// <summary>
+  /// A stand-in carrying the labels a dedicated server gets, created and never started: the sweep lists every container
+  /// with the label, whatever its state, and nothing runs in it to stop.
+  /// </summary>
+  private static Task _createLabeledAsync(string name, string owner, CancellationToken cancellationToken) =>
+    _dockerAsync(allowFailure: false, cancellationToken, "create", "--name", name,
       "--label", DedicatedPostgresServer.LABEL, "--label", $"{DedicatedPostgresServer.OWNER_LABEL}={owner}",
-      "--entrypoint", "sleep", CiImages.Resolve(CiImages.PGVECTOR), "infinity");
-    return name;
-  }
+      CiImages.Resolve(CiImages.PGVECTOR));
 
-  private static async Task<bool> _existsAsync(string name, CancellationToken cancellationToken) =>
-    (await _dockerAsync(cancellationToken, "ps", "--all", "--quiet", "--filter", $"name=^{name}$")).Trim().Length > 0;
+  /// <summary>The names of the stand-ins on the Docker host, in one listing.</summary>
+  private static async Task<string[]> _standInsLeftAsync(CancellationToken cancellationToken) =>
+    (await _dockerAsync(allowFailure: false, cancellationToken, "ps", "--all", "--filter", $"label={DedicatedPostgresServer.LABEL}",
+      "--format", "{{.Names}}"))
+      .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-  private static async Task<string> _dockerAsync(CancellationToken cancellationToken, params string[] args) {
+  private static async Task<string> _dockerAsync(bool allowFailure, CancellationToken cancellationToken, params string[] args) {
     var info = new ProcessStartInfo(DockerExecutable.PathOrThrow) {
       RedirectStandardOutput = true,
       RedirectStandardError = true,
@@ -88,9 +109,18 @@ public class DedicatedPostgresServerSweepTests {
       info.ArgumentList.Add(arg);
     }
     using var process = Process.Start(info)!;
-    var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-    await process.StandardError.ReadToEndAsync(cancellationToken);
-    await process.WaitForExitAsync(cancellationToken);
-    return output;
+    // Both streams are read while the command runs, so neither pipe can fill and block it.
+    var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+    var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
+    try {
+      await process.WaitForExitAsync(cancellationToken);
+    } catch (OperationCanceledException) {
+      process.Kill(entireProcessTree: true);
+      throw;
+    }
+    if (process.ExitCode != 0 && !allowFailure) {
+      throw new InvalidOperationException($"docker {string.Join(' ', args)} failed: {await error}");
+    }
+    return await output;
   }
 }
