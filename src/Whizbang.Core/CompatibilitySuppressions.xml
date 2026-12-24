@@ -11,8 +11,9 @@
      none init or required, so the precompiled code EF Core generates for native AOT can assign them. The init setters of
      Id and CreatedAt are gone (an init setter is a different member). Upgrade note in changelog.d/3176.md. -->
 <!-- #3295 (2026-12-24, pre-1.0 break under the owner's standing rule): ServiceBusConsumerWorker takes the host's
-     RoutingOptions as a new optional last constructor parameter, so it applies the same owned-echo rules as the transport
-     consumer. A second constructor with the old signature would make the worker ambiguous to dependency injection.
+     RoutingOptions as a new required constructor parameter, so it applies the same owned-echo rules as the transport
+     consumer and no construction site can leave them out (WHIZ501). A second constructor with the old signature would
+     make the worker ambiguous to dependency injection.
      Upgrade note in changelog.d/3295.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>

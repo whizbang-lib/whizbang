@@ -185,8 +185,8 @@ namespace Whizbang.Core.Tests.Workers {
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
-        options: new ServiceBusConsumerOptions { Subscriptions = [new TopicSubscription("test-topic", "test-sub")] },
-        routingOptions: Options.Create(routing));
+        routingOptions: Options.Create(routing),
+        options: new ServiceBusConsumerOptions { Subscriptions = [new TopicSubscription("test-topic", "test-sub")] });
       using var cts = new CancellationTokenSource();
       await worker.StartAsync(cts.Token);
       try {

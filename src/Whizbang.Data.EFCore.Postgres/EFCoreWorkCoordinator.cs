@@ -92,6 +92,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_EVENT_TYPES = "p_event_types";
   private const string P_SINCE = "p_since";
   private const string P_UNTIL = "p_until";
+  private const string P_COUNT = "p_count";
   private const string P_STREAMS = "p_streams";
   private const string P_FROM = "p_from";
   private const string P_TO = "p_to";
@@ -2435,7 +2436,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", differenceHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", differenceCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, differenceCount));
       return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }, cancellationToken);
 
@@ -2552,7 +2553,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", differenceHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", differenceCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, differenceCount));
       return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }, cancellationToken);
 
@@ -5227,7 +5228,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_GENERATION, generation));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
 
@@ -5312,7 +5313,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_seal", pin.Seal));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", pin.FoldLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", pin.FoldHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", pin.FoldCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, pin.FoldCount));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xlo", pin.ExclusionLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xhi", pin.ExclusionHi));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xcount", pin.ExclusionCount));
@@ -5418,7 +5419,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reason", reason));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
@@ -5439,9 +5440,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_answer", answerId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_index", chunkIndex));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", chunkCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, chunkCount));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);

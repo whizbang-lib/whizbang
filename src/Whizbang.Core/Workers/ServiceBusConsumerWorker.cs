@@ -46,13 +46,14 @@ public partial class ServiceBusConsumerWorker(
   IReceptorRegistry runtimeReceptorRegistry,
   IEventMarkerResolver eventMarkerResolver,
   IEphemeralModeResolver ephemeralModeResolver,
+  // #3295: the host's routing; its owned domains decide the echo rules, as the transport consumer's do. Required, so a
+  // construction site cannot leave the echo rules out unseen (WHIZ501); the container always has one.
+  Microsoft.Extensions.Options.IOptions<Whizbang.Core.Routing.RoutingOptions> routingOptions,
   ServiceBusConsumerOptions? options = null,
   MessageProcessingOptions? messageProcessingOptions = null,
   // #2045: the instance's run permit. A host registers this worker itself; the container gives it the one permit
   // whenever the worker pipeline registered it, so it obeys a stand-down, a pause and a stop by default.
-  Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
-  // #3295: the host's routing; its owned domains decide the echo rules, as the transport consumer's do. Null owns nothing.
-  Microsoft.Extensions.Options.IOptions<Whizbang.Core.Routing.RoutingOptions>? routingOptions = null) : BackgroundService, Whizbang.Core.Startup.IStartupReadinessContributor,
+  Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null) : BackgroundService, Whizbang.Core.Startup.IStartupReadinessContributor,
   Whizbang.Core.Startup.IStartAbandonedObserver, Whizbang.Core.RunControl.IObeysRunPermit {
 #pragma warning restore S107
   private readonly ITransport _transport = ArgumentGuard.NotNull(transport);
@@ -94,7 +95,7 @@ public partial class ServiceBusConsumerWorker(
   private readonly IReceptorRegistryQuery _receptorRegistry = receptorRegistry;
   private readonly IReceptorRegistry _runtimeReceptorRegistry = runtimeReceptorRegistry;
   // #3295: the receive rules' inputs, as the transport consumer holds them.
-  private readonly IReadOnlySet<string> _ownedDomains = routingOptions?.Value.OwnedDomains ?? new HashSet<string>();
+  private readonly IReadOnlySet<string> _ownedDomains = ArgumentGuard.NotNull(routingOptions).Value.OwnedDomains;
   private readonly ReceivedOwnEventLocalId _localServiceId = new();
   private HashSet<string>? _knownEventTypeNames;
   private readonly SemaphoreSlim? _concurrencySemaphore = (messageProcessingOptions?.MaxConcurrentMessages ?? 40) > 0

@@ -109,11 +109,9 @@ internal sealed class PerspectiveGapRepairLedger {
   }
 
   /// <summary>The bulk catch-ups queued and not yet seen finished, with the request each was queued under.</summary>
-  internal IReadOnlyList<KeyValuePair<string, Guid>> CatchUpsInFlight {
-    get {
-      lock (_lock) {
-        return [.. _catchUps.Where(c => c.Value.InFlight is not null).Select(c => KeyValuePair.Create(c.Key, c.Value.InFlight.GetValueOrDefault()))];
-      }
+  internal IReadOnlyList<KeyValuePair<string, Guid>> CatchUpsInFlight() {
+    lock (_lock) {
+      return [.. _catchUps.Where(c => c.Value.InFlight is not null).Select(c => KeyValuePair.Create(c.Key, c.Value.InFlight.GetValueOrDefault()))];
     }
   }
 

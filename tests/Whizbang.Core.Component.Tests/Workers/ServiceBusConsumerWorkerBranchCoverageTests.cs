@@ -339,6 +339,7 @@ public class ServiceBusConsumerWorkerBranchCoverageTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options ?? new ServiceBusConsumerOptions {
         Subscriptions = [new TopicSubscription("branch-topic", "branch-sub")]
       },

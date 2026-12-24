@@ -121,6 +121,7 @@ public class ServiceBusConsumerWorkerFlagDerivationTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(new FakeCatalog()),
       ephemeralModeResolver: new EphemeralModeResolver(new FakeCatalog()),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: new ServiceBusConsumerOptions {
         Subscriptions = [new TopicSubscription("flags-topic", "flags-sub")]
       });

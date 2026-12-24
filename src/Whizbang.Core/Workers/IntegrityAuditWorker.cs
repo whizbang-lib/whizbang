@@ -129,6 +129,9 @@ public sealed partial class IntegrityAuditWorker(
   /// <summary>The ask reason of an audit asked for on demand (#3290).</summary>
   internal const string ON_REQUEST_ASK_REASON = "on_request";
 
+  // The metric tag that names the perspective a coverage measurement is about.
+  private const string PERSPECTIVE_TAG = "perspective";
+
   /// <summary>#3290: an audit an operator asked for, limited to one origin or not.</summary>
   private sealed record AuditOnRequest(Guid? OriginServiceId);
 
@@ -276,9 +279,9 @@ public sealed partial class IntegrityAuditWorker(
     for (var i = 0; i < gaps.Count; i++) {
       var gap = gaps[i];
       var autoRebuild = decisions[i] == CoverageGapDecision.Rebuild;
-      metrics?.CoverageGapsDetected.Add(1, new KeyValuePair<string, object?>("perspective", gap.PerspectiveName));
+      metrics?.CoverageGapsDetected.Add(1, new KeyValuePair<string, object?>(PERSPECTIVE_TAG, gap.PerspectiveName));
       if (autoRebuild) {
-        metrics?.RebuildsRequested.Add(1, new KeyValuePair<string, object?>("perspective", gap.PerspectiveName));
+        metrics?.RebuildsRequested.Add(1, new KeyValuePair<string, object?>(PERSPECTIVE_TAG, gap.PerspectiveName));
         await rebuilds!.HandleAsync(new RebuildPerspectiveCommand(
           PerspectiveNames: [gap.PerspectiveName],
           IncludeStreamIds: [gap.StreamId],
@@ -315,7 +318,7 @@ public sealed partial class IntegrityAuditWorker(
       var (perspective, decision) = group.Key;
       var count = group.Count();
       metrics?.CoverageGapsNeedingOperator.Add(count,
-        new KeyValuePair<string, object?>("perspective", perspective),
+        new KeyValuePair<string, object?>(PERSPECTIVE_TAG, perspective),
         new KeyValuePair<string, object?>(Observability.StreamIntegrityMetrics.COVERAGE_GAP_REASON_TAG, _withheldTag(decision)));
       LogCoverageGapsNeedOperator(_logger, count, perspective, _withheldReason(decision));
     }
@@ -395,7 +398,7 @@ public sealed partial class IntegrityAuditWorker(
       RequestId: requestId,
       RequestedBy: Operations.OperationRequesters.INTEGRITY_AUDIT), cancellationToken).ConfigureAwait(false);
     _gapLedger.CatchUpQueued(due.PerspectiveName, requestId);
-    metrics?.CoverageCatchUpsRequested.Add(1, new KeyValuePair<string, object?>("perspective", due.PerspectiveName));
+    metrics?.CoverageCatchUpsRequested.Add(1, new KeyValuePair<string, object?>(PERSPECTIVE_TAG, due.PerspectiveName));
     LogCoverageCatchUpQueued(_logger, due.PerspectiveName, due.LapGaps, _options.CoverageCatchUpThreshold,
       Math.Max(1, _options.CoverageCatchUpBatchStreams), Operations.OperationIds.ForRebuild(requestId, due.PerspectiveName));
   }
@@ -406,7 +409,7 @@ public sealed partial class IntegrityAuditWorker(
   /// was reaped) is finished too.
   /// </summary>
   private async Task _settleCatchUpsAsync(IServiceProvider services, CancellationToken cancellationToken) {
-    var inFlight = _gapLedger.CatchUpsInFlight;
+    var inFlight = _gapLedger.CatchUpsInFlight();
     if (inFlight.Count == 0) {
       return;
     }

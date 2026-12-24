@@ -144,7 +144,7 @@ public class PerspectiveGapRepairLedgerTests {
     var first = ledger.Plan(backlog(), cap: 10, budget: 5, _ => false, catchUpThreshold: 2);
     ledger.CatchUpQueued("OrdersPerspective", requestId);
     var running = ledger.Plan(backlog(), cap: 10, budget: 5, _ => false, catchUpThreshold: 2);
-    await Assert.That(ledger.CatchUpsInFlight).IsEquivalentTo([KeyValuePair.Create("OrdersPerspective", requestId)]);
+    await Assert.That(ledger.CatchUpsInFlight()).IsEquivalentTo([KeyValuePair.Create("OrdersPerspective", requestId)]);
 
     ledger.CatchUpFinished("OrdersPerspective");
     var dueAgain = new List<int>();
@@ -163,7 +163,7 @@ public class PerspectiveGapRepairLedgerTests {
       .Because("the gaps a running catch-up covers spend no per-stream budget");
     await Assert.That(dueAgain).IsEquivalentTo([1, 4, 9], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("a catch-up that left the perspective past the threshold waits 1, 2, 4 ... laps before the next");
-    await Assert.That(ledger.CatchUpsInFlight).IsEmpty();
+    await Assert.That(ledger.CatchUpsInFlight()).IsEmpty();
   }
 
   [Test]
