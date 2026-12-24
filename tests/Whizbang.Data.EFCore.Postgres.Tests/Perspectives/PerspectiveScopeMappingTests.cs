@@ -95,6 +95,9 @@ public class PerspectiveScopeMappingTests {
     await Assert.That(scope!.ComplexType.GetContainerColumnName()).IsEqualTo("scope");
     var extensions = scope.ComplexType.FindComplexProperty(nameof(PerspectiveScope.Extensions));
     await Assert.That(extensions!.IsCollection).IsTrue();
+    await Assert.That(extensions.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property);
+    await Assert.That(scope.ComplexType.FindProperty(nameof(PerspectiveScope.AllowedPrincipals))!.GetPropertyAccessMode())
+      .IsEqualTo(PropertyAccessMode.Property);
   }
 
   /// <summary>The overload the generated configuration calls maps for the line the build runs against.</summary>

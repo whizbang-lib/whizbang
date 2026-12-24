@@ -90,3 +90,4 @@ dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Sni
 dotnet/efcore#40026 | ai-docs/efcore-aot-support.md | the converted scope section and its limitation
 dotnet/efcore#40026 | tests/Whizbang.Data.EFCore.Postgres.Tests/EntityFrameworkCoreLines/ | the ReadsJsonComplexCollectionsNatively tests: flip the fixed line's to true
 dotnet/efcore#40026 | tests/Whizbang.Generators.Tests/PerspectivePropertyAccessGenerationTests.cs | TheRowsScope_IsMappedByTheLibraryForTheEfCoreLineAsync: expect the complex scope mapping again
+dotnet/efcore#40026 | tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/PerspectivePropertyAccessTests.cs | EveryMemberOfTheRow_UsesItsPropertyAsync: the scope is a complex property again, with its collections
