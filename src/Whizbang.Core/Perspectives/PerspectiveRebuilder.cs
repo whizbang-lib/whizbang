@@ -843,7 +843,7 @@ public sealed partial class PerspectiveRebuilder(
   /// <summary>
   /// The event types this perspective folds, widened by the source types of upcasters that change an event's
   /// type into one of them, each under every name it is stored by (its former names from the message type catalog);
-  /// null when the registry carries no event-type metadata for the perspective (rare — incomplete registration),
+  /// null when the registry carries no event-type metadata for the perspective (rare: an incomplete registration),
   /// which means every stream.
   /// </summary>
   private static IReadOnlyList<string>? _effectiveEventTypes(

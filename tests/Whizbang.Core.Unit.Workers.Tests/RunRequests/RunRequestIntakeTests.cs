@@ -298,7 +298,7 @@ public sealed class RunRequestIntakeTests {
     services.AddSingleton<IRunRequestStore>(store);
     services.AddWhizbangRunRequests();
     await using var provider = services.BuildServiceProvider();
-    var before = DateTimeOffset.UtcNow;
+    var before = DateTimeOffset.UtcNow; // review-checks:allow the test covers the fallback to the system clock when no TimeProvider is registered; it asserts only that the stamp is not earlier than the call
 
     var submitted = await provider.GetRequiredService<RunRequestIntake>().SubmitAsync(RunRequestHost.Maintenance(_request), CancellationToken.None);
 

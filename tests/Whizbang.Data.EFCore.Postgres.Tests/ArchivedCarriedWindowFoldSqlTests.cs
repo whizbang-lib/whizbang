@@ -85,7 +85,7 @@ public class ArchivedCarriedWindowFoldSqlTests : EFCoreTestBase {
     var (coordinator, conn, origin, type) = await _arrangeAsync();
     var (stream, events) = await _archivedStreamAsync(conn, origin, type);
     // Received a minute ago and placed at 13: the origin's settled fold cannot count it yet either.
-    await _carryAsync(conn, TrackedGuid.New().Value, origin, type, stream, placedPosition: 13, receivedAt: DateTimeOffset.UtcNow.AddMinutes(-1));
+    await _carryAsync(conn, TrackedGuid.New().Value, origin, type, stream, placedPosition: 13, receivedAt: (await DatabaseClock.NowAsync(conn)).AddMinutes(-1));
 
     var fold = await coordinator.ComputeStreamDigestsForChunkAsync(origin, [stream], 10, 20, TimeSpan.FromMinutes(10));
     var counting = await coordinator.ComputeStreamDigestsForChunkCountingArchivedAsync(origin, [stream], 10, 20, TimeSpan.FromMinutes(10));

@@ -98,7 +98,7 @@ public sealed partial class OrphanInboxJanitor : BackgroundService {
 
     var handledTypeNames = await _collectHandledTypeNamesAsync(scope.ServiceProvider, coordinator, stoppingToken);
     if (handledTypeNames.Count == 0) {
-      _logger.LogInformation("OrphanInboxJanitor skipped: no locally-handled types — refusing to purge to avoid emptying the inbox during cold start");
+      _logger.LogInformation("OrphanInboxJanitor skipped: no locally-handled types, so it refuses to purge to avoid emptying the inbox during cold start");
       return 0;
     }
 

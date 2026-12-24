@@ -281,7 +281,7 @@ public sealed class MaintenanceRunRequestTests {
           return interval.Task.WaitAsync(ct);
         }
         secondWait.TrySetResult();
-        return Task.Delay(Timeout.Infinite, ct);
+        return new TaskCompletionSource().Task.WaitAsync(ct);
       },
     };
     var requestTick = new TaskCompletionSource();
@@ -319,7 +319,7 @@ public sealed class MaintenanceRunRequestTests {
       host.WorkerLogger) {
       DelayAsync = (_, ct) => {
         reachedWait.TrySetResult();
-        return Task.Delay(Timeout.Infinite, ct);
+        return new TaskCompletionSource().Task.WaitAsync(ct);
       },
     };
     var requestTick = new TaskCompletionSource();
@@ -349,7 +349,7 @@ public sealed class MaintenanceRunRequestTests {
       host.WorkerLogger) {
       DelayAsync = (_, ct) => {
         reachedWait.TrySetResult();
-        return Task.Delay(Timeout.Infinite, ct);
+        return new TaskCompletionSource().Task.WaitAsync(ct);
       },
     };
     using var ticked = new SemaphoreSlim(0);

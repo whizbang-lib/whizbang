@@ -240,7 +240,7 @@ public sealed class RunRequestExecutorTests {
     var services = new ServiceCollection();
     services.AddSingleton<IDispatcher>(dispatcher);
     await using var provider = services.BuildServiceProvider();
-    var before = DateTimeOffset.UtcNow;
+    var before = DateTimeOffset.UtcNow; // review-checks:allow the test covers the fallback to the system clock when no TimeProvider is registered; it asserts only that the stamp is not earlier than the call
 
     await RunRequestExecutor.ReportAsync(provider,
       new RunRequest { RequestId = _request, Kind = RunRequestKinds.WORKER, TargetRole = "maintainer", Status = RunRequestStatus.Done },

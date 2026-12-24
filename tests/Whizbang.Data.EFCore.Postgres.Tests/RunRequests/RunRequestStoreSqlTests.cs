@@ -263,7 +263,8 @@ public class RunRequestStoreSqlTests : EFCoreTestBase {
   [Test]
   public async Task AFinishedRequest_RollsOffPastTheQueuesRetention_AndAnOpenOneStaysAsync() {
     var store = _store();
-    var now = DateTimeOffset.UtcNow;
+    // One instant drives both the submissions and the sweep, so no clock is read.
+    var now = new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
     await store.SubmitAsync(_maintenance(_id(90)) with { RefusedBecause = "old refusal" }, now.AddDays(-10), CancellationToken.None);
     await store.SubmitAsync(_maintenance(_id(91)) with { RefusedBecause = "recent refusal" }, now.AddDays(-1), CancellationToken.None);
     await store.SubmitAsync(_maintenance(_id(92)) with { SkipIdleGate = true }, now.AddDays(-30), CancellationToken.None);
