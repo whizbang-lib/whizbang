@@ -842,8 +842,9 @@ public sealed partial class PerspectiveRebuilder(
 
   /// <summary>
   /// The event types this perspective folds, widened by the source types of upcasters that change an event's
-  /// type into one of them; null when the registry carries no event-type metadata for the perspective (rare —
-  /// incomplete registration), which means every stream.
+  /// type into one of them, each under every name it is stored by (its former names from the message type catalog);
+  /// null when the registry carries no event-type metadata for the perspective (rare — incomplete registration),
+  /// which means every stream.
   /// </summary>
   private static IReadOnlyList<string>? _effectiveEventTypes(
       IServiceProvider sp, IPerspectiveRunnerRegistry registry, string perspectiveName) {
@@ -856,14 +857,16 @@ public sealed partial class PerspectiveRebuilder(
     // input feed this perspective on rebuild — but such a stream has none of the perspective's
     // own subscribed types, so the scoping below would skip it. Widen the scope with those
     // upcasters' source-type names (scoped to upcasters whose target this perspective subscribes
-    // to). Empty for the common no-type-change case, so the query shape is unchanged there.
-    var extraNames = sp.GetService<EventUpcasterPipeline>()?.ExtraInputTypeNamesFor(relevantEventTypes);
-    if (extraNames is not { Count: > 0 }) {
-      return relevantEventTypes;
-    }
-    var widened = new List<string>(relevantEventTypes);
-    widened.AddRange(extraNames);
-    return widened;
+    // to). Empty for the common no-type-change case.
+    var extraNames = sp.GetService<EventUpcasterPipeline>()?.ExtraInputTypeNamesFor(relevantEventTypes) ?? [];
+    // #3288: a type renamed through the pinned-type ledger keeps its former name on every event stored before the
+    // rename, and the JSON registry applies those events as the current type. A stream holding only such events is
+    // one of this perspective's streams, so each name is read under every name it is stored by, as the mixed-stream
+    // allowance reads them. Without a catalog, or a former name, each name stands alone.
+    var catalog = sp.GetService<IMessageTypeCatalog>();
+    return [.. relevantEventTypes.Concat(extraNames)
+      .SelectMany(name => MixedStreamAllowance.StoredNames(name, catalog))
+      .Distinct(StringComparer.Ordinal)];
   }
 
   /// <summary>

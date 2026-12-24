@@ -38,6 +38,12 @@ public static class OrphanInboxJanitorExtensions {
     services.AddSingleton(new HandledReceptorTypeSnapshot(receptorTypes));
     services.TryAddWhizbangDefaults();
     services.AddWhizbangWorker<OrphanInboxJanitor>();
+    // #3290: the purge can be run again on demand, by name, wherever the janitor is registered.
+    Whizbang.Core.RunRequests.RunRequestServiceCollectionExtensions.AddRunNowAction(services,
+      Whizbang.Core.RunRequests.RunRequestKinds.WORKER, Whizbang.Core.RunRequests.RunNowActionNames.ORPHAN_INBOX_JANITOR, async c => {
+        var purged = await c.Services.GetRequiredService<OrphanInboxJanitor>().PurgeOnceAsync(c.CancellationToken).ConfigureAwait(false);
+        return Whizbang.Core.RunRequests.RunNowActionResult.Ran($"{purged} orphan inbox rows purged");
+      });
     return services;
   }
 

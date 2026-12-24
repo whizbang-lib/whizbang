@@ -75,32 +75,44 @@ public sealed partial class OrphanInboxJanitor : BackgroundService {
   /// </remarks>
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     try {
-      using var scope = _services.CreateScope();
-      var coordinator = scope.ServiceProvider.GetService<IWorkCoordinator>();
-      if (coordinator is null) {
-        _logger.LogDebug("OrphanInboxJanitor skipped: no IWorkCoordinator registered");
-        return;
-      }
-
-      var handledTypeNames = await _collectHandledTypeNamesAsync(scope.ServiceProvider, coordinator, stoppingToken);
-      if (handledTypeNames.Count == 0) {
-        _logger.LogInformation("OrphanInboxJanitor skipped: no locally-handled types — refusing to purge to avoid emptying the inbox during cold start");
-        return;
-      }
-
-      var purged = await coordinator.PurgeOrphanInboxAsync(handledTypeNames, stoppingToken);
-      if (purged.Count == 0) {
-        _logger.LogInformation("OrphanInboxJanitor: no orphan inbox rows to purge ({HandledTypeCount} handled types)", handledTypeNames.Count);
-      } else {
-        _logger.LogInformation("OrphanInboxJanitor: purged {PurgedCount} orphan inbox rows ({HandledTypeCount} handled types)",
-          purged.Count, handledTypeNames.Count);
-        foreach (var group in purged.GroupBy(p => p.MessageType)) {
-          _logger.LogInformation("  → {Count}× {MessageType}", group.Count(), group.Key);
-        }
-      }
+      _ = await PurgeOnceAsync(stoppingToken).ConfigureAwait(false);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       _logger.LogError(ex, "OrphanInboxJanitor startup sweep failed; service continues");
     }
+  }
+
+  /// <summary>
+  /// One purge now (#3290): the startup sweep, run again on demand by an operator's run request on the duty holder.
+  /// </summary>
+  /// <param name="stoppingToken">Shutdown.</param>
+  /// <returns>How many orphan inbox rows were purged; 0 when there is no coordinator or no locally handled type.</returns>
+  /// <docs>operations/infrastructure/run-on-demand#running-other-workers-now</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs:TheOrphanInboxJanitor_IsANameOnlyWhereTheJanitorIsRegisteredAsync</tests>
+  public async Task<int> PurgeOnceAsync(CancellationToken stoppingToken) {
+    using var scope = _services.CreateScope();
+    var coordinator = scope.ServiceProvider.GetService<IWorkCoordinator>();
+    if (coordinator is null) {
+      _logger.LogDebug("OrphanInboxJanitor skipped: no IWorkCoordinator registered");
+      return 0;
+    }
+
+    var handledTypeNames = await _collectHandledTypeNamesAsync(scope.ServiceProvider, coordinator, stoppingToken);
+    if (handledTypeNames.Count == 0) {
+      _logger.LogInformation("OrphanInboxJanitor skipped: no locally-handled types — refusing to purge to avoid emptying the inbox during cold start");
+      return 0;
+    }
+
+    var purged = await coordinator.PurgeOrphanInboxAsync(handledTypeNames, stoppingToken);
+    if (purged.Count == 0) {
+      _logger.LogInformation("OrphanInboxJanitor: no orphan inbox rows to purge ({HandledTypeCount} handled types)", handledTypeNames.Count);
+    } else {
+      _logger.LogInformation("OrphanInboxJanitor: purged {PurgedCount} orphan inbox rows ({HandledTypeCount} handled types)",
+        purged.Count, handledTypeNames.Count);
+      foreach (var group in purged.GroupBy(p => p.MessageType)) {
+        _logger.LogInformation("  → {Count}× {MessageType}", group.Count(), group.Key);
+      }
+    }
+    return purged.Count;
   }
 
   private async Task<List<string>> _collectHandledTypeNamesAsync(

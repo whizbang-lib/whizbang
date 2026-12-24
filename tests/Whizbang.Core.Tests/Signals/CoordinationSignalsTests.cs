@@ -43,6 +43,9 @@ public class CoordinationSignalsTests {
     await Assert.That(RowsCommittedSignal.Targeting).IsEqualTo(SignalTargeting.Broadcast);
     await Assert.That(MultiStreamWorkSignal.DeliveryClass).IsEqualTo(SignalDeliveryClass.BestEffort);
     await Assert.That(MultiStreamWorkSignal.Targeting).IsEqualTo(SignalTargeting.Broadcast);
+    await Assert.That(Whizbang.Core.RunRequests.RunRequestSubmittedSignal.DeliveryClass).IsEqualTo(SignalDeliveryClass.BestEffort)
+      .Because("a run request's doorbell is a wake; the maintenance interval is its backstop");
+    await Assert.That(Whizbang.Core.RunRequests.RunRequestSubmittedSignal.Targeting).IsEqualTo(SignalTargeting.Broadcast);
     await Assert.That(WorkOrphanedSignal.DeliveryClass).IsEqualTo(SignalDeliveryClass.BestEffort);
     await Assert.That(WorkOrphanedSignal.Targeting).IsEqualTo(SignalTargeting.Targeted)
       .Because("the reap wakes each live instance on its own channel");
@@ -73,6 +76,8 @@ public class CoordinationSignalsTests {
       (typeof(WorkOrphanedSignal), "orphan"),
       (typeof(DeadLetterReadySignal), "deadletter"),
       (typeof(NewerVersionOnlineSignal), "newer-version-online"),
+      // #3290: a recorded run request wakes every instance's maintenance worker.
+      (typeof(Whizbang.Core.RunRequests.RunRequestSubmittedSignal), "run-request"),
     ];
     foreach (var (type, wire) in expected) {
       var entry = all.SingleOrDefault(e => e.SignalType == type);

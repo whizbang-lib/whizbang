@@ -243,6 +243,13 @@ public static class PostgresNotificationsServiceCollectionExtensions {
     services.TryAddSingleton<PgDurableSignalRetentionWorker>();
     // Hosted to start at Accept commands (#1636).
     services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp => sp.GetRequiredService<PgDurableSignalRetentionWorker>());
+    // #3290: one retention sweep on demand, by name.
+    Whizbang.Core.RunRequests.RunRequestServiceCollectionExtensions.AddRunNowAction(services,
+      Whizbang.Core.RunRequests.RunRequestKinds.WORKER, Whizbang.Core.RunRequests.RunNowActionNames.DURABLE_SIGNAL_RETENTION, static async c => {
+        var deleted = await c.Services.GetRequiredService<PgDurableSignalRetentionWorker>().SweepOnceAsync(c.CancellationToken)
+          .ConfigureAwait(false);
+        return Whizbang.Core.RunRequests.RunNowActionResult.Ran($"{deleted} signals removed");
+      });
 
     // Duty election (#966 phase 3, #2044): every duty is held by role assignment; a vote decides,
     // the row is the role, with an epoch that fences exclusive work. A host's own elector is left alone.

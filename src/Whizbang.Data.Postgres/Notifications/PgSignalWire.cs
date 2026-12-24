@@ -52,6 +52,9 @@ internal static class PgSignalWire {
   /// <summary>The subject key store's erasure feed has new entries (#2980); the payload is the feed's head sequence.</summary>
   internal const string SUBJECT_ERASED_CHANNEL = "wh_subject_erased";
 
+  /// <summary>A run request was recorded (#3290); the payload is its id.</summary>
+  internal const string RUN_REQUEST_CHANNEL = "wh_run_request";
+
   /// <summary>One signal type's channel and its rebuild from a payload.</summary>
   /// <param name="SignalType">The signal type.</param>
   /// <param name="Channel">The channel it travels on.</param>
@@ -69,6 +72,7 @@ internal static class PgSignalWire {
     _payload<Whizbang.Core.Locks.LockWaiterParkedSignal>(LOCK_WAITERS_CHANNEL),
     _payload<Whizbang.Core.Addressing.AddressedRetirementConfirmedSignal>(ADDRESSED_RETIREMENT_CONFIRMED_CHANNEL),
     _payload<Whizbang.Core.DataProtection.SubjectErasedSignal>(SUBJECT_ERASED_CHANNEL),
+    _doorbell<Whizbang.Core.RunRequests.RunRequestSubmittedSignal>(RUN_REQUEST_CHANNEL),
   ];
 
   /// <summary>The binding for <paramref name="signalType"/>, or null when it travels on the bus's own channels.</summary>

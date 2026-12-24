@@ -116,6 +116,10 @@ internal static class ConvergenceCensus {
     var held = await _heldAsync(consumer, h.OriginId);
     var seal = await h.SealAsync();
     var archived = await _guidsAsync(consumer, "SELECT stream_id FROM wh_stream_lifecycle WHERE state = 'Archived'");
+    // #3289: a stream this side purged whole is a cut, as an archive is: wh_purge_streams carries the digest of what it
+    // removes, so the origin's windows compare against it. A received event's purge keeps no position of its own (1175
+    // keeps those of events written here), so the events it removed are held as cut, at the origin's positions.
+    var purgedHere = await _guidsAsync(consumer, "SELECT stream_id FROM wh_stream_purge_markers WHERE perspective_name = '*'");
     var excluded = await _mapAsync(consumer,
       "SELECT event_id, format('excluded (origin state %s)', origin_state) FROM wh_integrity_exclusions WHERE origin_service_id = @o", h.OriginId);
     var unknown = await _mapAsync(consumer,
@@ -169,6 +173,9 @@ internal static class ConvergenceCensus {
           continue;
         }
         blockers.Add(_legacyItem(o, legacy, held, excluded, unknown));
+        continue;
+      }
+      if (purgedHere.Contains(o.Stream)) {
         continue;
       }
       blockers.Add(new CensusItem(

@@ -112,6 +112,26 @@ public sealed partial class IntegrityAuditWorker(
   public Task RunAuditOnceAsync(CancellationToken cancellationToken) =>
     _runAuditCoreAsync(forceFullCompare: false, forceRecheck: false, cancellationToken);
 
+  /// <summary>
+  /// One audit cycle an operator asked for now (#3290): it takes no cycle claim, asks every origin (or only
+  /// <paramref name="originServiceId"/>) whether or not its window moved, and leaves the every-Nth counter alone. It still
+  /// runs only on the maintainer and only when the idle gate admits it.
+  /// </summary>
+  /// <param name="fullHistoryCompare">Run the full-history compare in this cycle (when it is enabled).</param>
+  /// <param name="originServiceId">The one origin to ask, or null for every origin.</param>
+  /// <param name="cancellationToken">Shutdown.</param>
+  /// <returns>The cycle.</returns>
+  /// <docs>operations/infrastructure/run-on-demand#running-integrity-checks-now</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/IntegrityAuditOnRequestTests.cs</tests>
+  public Task RunOnRequestAsync(bool fullHistoryCompare, Guid? originServiceId, CancellationToken cancellationToken) =>
+    _runAuditCoreAsync(forceFullCompare: fullHistoryCompare, forceRecheck: false, cancellationToken, new AuditOnRequest(originServiceId));
+
+  /// <summary>The ask reason of an audit asked for on demand (#3290).</summary>
+  internal const string ON_REQUEST_ASK_REASON = "on_request";
+
+  /// <summary>#3290: an audit an operator asked for, limited to one origin or not.</summary>
+  private sealed record AuditOnRequest(Guid? OriginServiceId);
+
   /// <inheritdoc />
   /// <remarks>#80-D: the scheduled idle-time entry point. The cycle claim still applies, so a
   /// just-swept service's next steady audit is naturally deduped too.</remarks>
@@ -342,7 +362,8 @@ public sealed partial class IntegrityAuditWorker(
   /// not a cold start, and retrying sooner would never help.
   /// </summary>
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "One audit cycle runs the local half (verification, epoch drift, gap reports, optional rebuild) and the cross-service half (ask each reachable origin), and its return value distinguishes a cycle that asked nobody from a deployment with nobody to ask. Both halves feed that one answer.")]
-  private async Task<bool> _runAuditCoreAsync(bool forceFullCompare, bool forceRecheck, CancellationToken cancellationToken) {
+  private async Task<bool> _runAuditCoreAsync(bool forceFullCompare, bool forceRecheck, CancellationToken cancellationToken,
+      AuditOnRequest? onRequest = null) {
     // #2910: on the maintainer, the sweep runs on a heavy maintenance-lane slot, recycled after it.
     await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, $"{nameof(IntegrityAuditWorker)}.Audit", cancellationToken).ConfigureAwait(false);
     using var priorityScope = Whizbang.Core.Priority.PriorityContext.Enter(Whizbang.Core.Priority.WorkPriority.BACKGROUND);   // system work nobody waits on: everything dispatched here inherits background
@@ -372,7 +393,9 @@ public sealed partial class IntegrityAuditWorker(
     // results, multiplied load. Half the interval: replicas starting together dedupe, and the
     // next legitimate cycle is never blocked by its own previous claim.
     var claimWindow = TimeSpan.FromMinutes(Math.Max(1, _options.AuditIntervalMinutes) / 2.0);
-    if (!await coordinator.TryClaimIntegrityAuditCycleAsync(claimWindow, cancellationToken).ConfigureAwait(false)) {
+    // #3290: an audit an operator asked for runs on the one instance that claimed the request, so it takes no cycle claim:
+    // the claim would refuse it whenever the scheduled cycle ran in the last half interval, which is when a fix is checked.
+    if (onRequest is null && !await coordinator.TryClaimIntegrityAuditCycleAsync(claimWindow, cancellationToken).ConfigureAwait(false)) {
       LogAuditCycleAlreadyClaimed(_logger, claimWindow.TotalMinutes);
       return false;
     }
@@ -390,8 +413,9 @@ public sealed partial class IntegrityAuditWorker(
     // Each runs when its schedule fires (forced), or on every Nth cycle when its schedule is not registered on the
     // temporal engine (hosts without the engine). Otherwise the heaviest work would run on both cadences.
     var schedule = services.GetService<IntegritySweepScheduleState>();
-    var cycle = Interlocked.Increment(ref _cycleCount);
-    var counterDue = _options.FullSweepEveryNthAudit > 0 && cycle % _options.FullSweepEveryNthAudit == 0;
+    // #3290: an audit asked for on demand is not one of the counted cycles, so it neither runs nor moves the every-Nth checks.
+    var counterDue = onRequest is null && _options.FullSweepEveryNthAudit > 0
+      && Interlocked.Increment(ref _cycleCount) % _options.FullSweepEveryNthAudit == 0;
     var sweep = _options.FullHistoryCompare.Enabled && (forceFullCompare || (counterDue && schedule?.CronActive != true));
     var recheck = _options.SealRecheck.Enabled && (forceRecheck || (counterDue && schedule?.SealRecheckCronActive != true));
     if (sweep) {
@@ -503,6 +527,10 @@ public sealed partial class IntegrityAuditWorker(
         LogManifestRequestSkippedNoTopic(_logger, originName, originId);
         continue;
       }
+      // #3290: an audit asked for one origin asks only that origin.
+      if (onRequest?.OriginServiceId is { } onlyOrigin && originId != onlyOrigin) {
+        continue;
+      }
       // #2349: the window above the seal changes only when the origin emits (its checkpoint position moves), this service
       // receives (the highest position held moves), history is rewritten (the generation or the seal moves) or a verified
       // window advances the seal. While none of those moved since the last full match, the ask would fold the same window
@@ -525,6 +553,9 @@ public sealed partial class IntegrityAuditWorker(
         .ConfigureAwait(false);
       if (!sweep && startQuestions.Count > 0) {
         reason = STREAM_STARTS_ASK_REASON;
+      } else if (!sweep && onRequest is not null) {
+        // #3290: an audit asked for now asks now; skipping an unchanged window would leave a local fix unconfirmed.
+        reason = ON_REQUEST_ASK_REASON;
       } else if (!sweep && maxSkip > TimeSpan.Zero) {
         var decision = await coordinator.IntegrityDecideOriginAskAsync(originId, auditClock.GetUtcNow(), maxSkip, cancellationToken)
           .ConfigureAwait(false);

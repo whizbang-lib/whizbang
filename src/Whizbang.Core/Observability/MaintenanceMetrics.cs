@@ -139,7 +139,7 @@ public sealed class MaintenanceMetrics {
                    + "At Whizbang:Workers:Maintenance:FailedCyclesBeforeError the failure is logged as an error");
     Passes = meter.CreatePassiveCounter<long>(
       "whizbang.maintenance.passes",
-      description: "Maintenance passes this process ran; tagged by trigger (FirstAfterStart, Interval) and admission (Settled, Unmeasured, ForcedAfterDeferrals, Ungated)");
+      description: "Maintenance passes this process ran; tagged by trigger (FirstAfterStart, Interval, OnDemand) and admission (Settled, Unmeasured, ForcedAfterDeferrals, Ungated, PassedOver)");
     // A cycle's pass is first-after-start or on the interval; a direct run is not a pass and is not counted.
     Whizbang.Core.Workers.MaintenanceRunTrigger[] cycleTriggers =
       [Whizbang.Core.Workers.MaintenanceRunTrigger.FirstAfterStart, Whizbang.Core.Workers.MaintenanceRunTrigger.Interval];

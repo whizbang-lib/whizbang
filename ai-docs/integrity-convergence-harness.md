@@ -99,6 +99,13 @@ remaining blocker, so the next layer is found without a deploy.
   a stream only after the pair has run once: before that its events carry no positions. A stream archived by a release
   before cuts carried (460) is written by hand (`ArchiveAsAnEarlierReleaseDidAsync`), since today's archive carries its
   digest and refuses a stream above the sealed end.
+- **A pair run again judges only its own run** (#3292). A test that changes the pair between runs (an operator's
+  exclusion, a deploy repair) calls `RunAsync` again, and its cycles are numbered from 1 again. The liveness checks
+  read only the lines the run itself logged; reading the pair's whole log counted the first run's warnings, under the
+  same cycle numbers, as the second run's.
+- **A stream the consumer purged is a cut, as an archive is** (#3289). `wh_purge_streams` carries the digest of what it
+  removes, and a received event's purge keeps no position of its own, so the census reads the origin's events of a stream
+  with the consumer's whole-stream purge marker (`perspective_name = '*'`) as held as cut, not as never received.
 - **No hand-written JSON or type names.** Contracts are real records in `ConvergenceContracts.cs`; names come from
   `TypeNameFormatter`.
 
