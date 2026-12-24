@@ -5,8 +5,8 @@ using System.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;

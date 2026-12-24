@@ -28,7 +28,7 @@ internal sealed class PostgresLogReadiness {
   private const string READY = "database system is ready to accept connections";
   private const string LISTENING_ON_IPV4 = "listening on IPv4 address";
   private const string LISTENING_ON_IPV6 = "listening on IPv6 address";
-  private readonly object _lock = new();
+  private readonly Lock _lock = new();
   private bool _outputListensOnTcp;
   private bool _errorListensOnTcp;
 
