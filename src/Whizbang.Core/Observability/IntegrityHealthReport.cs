@@ -47,6 +47,16 @@ public sealed record IntegrityHealthReport {
   /// <summary>The <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/> fact; 0 when none was recorded.</summary>
   public long CoverageGapStreams => ServiceFacts.FirstOrDefault(f => f.Name == IntegrityHealthFacts.COVERAGE_GAP_STREAMS).Value;
 
+  /// <summary>
+  /// True while <see cref="CoverageGapStreams"/> is a floor (#3294): the coverage walk's lap is in progress and has found at
+  /// least that many, recorded by <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/>; false once a lap
+  /// completed, when it is the lap's exact total.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthLogTests.cs:AServiceWhoseCoverageLapIsInProgress_SaysTheCountIsAFloorAsync</tests>
+  public bool CoverageGapStreamsAtLeast =>
+    ServiceFacts.Any(f => f.Name == IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS && f.Value > 0);
+
   /// <summary>True when no fact recorded for the service is above zero.</summary>
   public bool ServiceHealthy => FirstFactAboveZero(ServiceFacts) is null;
 

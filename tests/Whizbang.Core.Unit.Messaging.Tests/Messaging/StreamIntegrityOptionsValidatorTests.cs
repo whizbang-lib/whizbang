@@ -74,6 +74,18 @@ public class StreamIntegrityOptionsValidatorTests {
   }
 
   [Test]
+  [Arguments(0)]
+  [Arguments(-5)]
+  public async Task Validate_ACoverageCatchUpBatchBelowOneStream_FailsNamingTheKeyAsync(int streams) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { CoverageCatchUpBatchStreams = streams });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("a batch below one stream repairs nothing, so a bulk catch-up would walk the store for nothing (#3294)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:CoverageCatchUpBatchStreams");
+  }
+
+  [Test]
   public async Task Validate_ACoverageWalkPageOfOneStream_SucceedsAsync() {
     var result = new StreamIntegrityOptionsValidator().Validate(null, new StreamIntegrityOptions { MaxCoverageWalkStreamsPerQuery = 1 });
 

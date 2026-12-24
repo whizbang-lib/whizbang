@@ -92,6 +92,22 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>LOCAL rebuilds dispatched for coverage gaps. Tagged by perspective.</summary>
   public PassiveCounter<long> RebuildsRequested { get; }
 
+  /// <summary>
+  /// #3294: bulk coverage catch-ups the audit queued, one per perspective whose repairable gaps in a lap of the walk passed
+  /// <c>CoverageCatchUpThreshold</c>. Tagged by perspective.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/StreamIntegrityMetricsTests.cs</tests>
+  public PassiveCounter<long> CoverageCatchUpsRequested { get; }
+
+  /// <summary>
+  /// #3294: gap streams a bulk coverage catch-up handed to its batches' rebuilds. Tagged by perspective. Its rate is the
+  /// catch-up's repair rate; flat while a catch-up is queued means the queue or the heavy-work admission is holding it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageCatchUpTests.cs:ACatchUp_RebuildsThePerspectivesGapStreams_InBatchesOfTheConfiguredSize_UntilTheWalkEndsAsync</tests>
+  public PassiveCounter<long> CoverageCatchUpStreams { get; }
+
   /// <summary>Manifest requests sent to origins by the audit worker. Tagged by origin, sweep and reason (#2349:
   /// nothing_remembered, moved, bound_reached, every_cycle or sweep; #3044: stream_starts, an ask made for the stream start
   /// questions it carries).</summary>
@@ -648,6 +664,12 @@ public sealed class StreamIntegrityMetrics {
     RebuildsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.rebuilds_requested",
       description: "LOCAL rebuilds dispatched for coverage gaps; tagged by perspective");
+    CoverageCatchUpsRequested = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_catch_ups_requested",
+      description: "Bulk coverage catch-ups the audit queued for a perspective past CoverageCatchUpThreshold; tagged by perspective");
+    CoverageCatchUpStreams = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_catch_up_streams",
+      description: "Gap streams a bulk coverage catch-up handed to its batches' rebuilds; tagged by perspective");
     ManifestsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.manifests_requested",
       description: "Manifest requests sent to origins; tagged by origin, sweep and reason (why the audit asked)");

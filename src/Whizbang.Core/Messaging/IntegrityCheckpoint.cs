@@ -742,6 +742,32 @@ public sealed class StreamIntegrityOptions {
   public int MaxCoverageWalkStreamsPerQuery { get; set; } = 50;
 
   /// <summary>
+  /// Phase L (#3294): a perspective whose coverage gaps in the current lap of the walk pass this many (default 50) is
+  /// repaired by one bulk catch-up instead of <see cref="MaxAutoRebuildsPerAudit"/> streams an audit. The catch-up is one
+  /// operation of the rebuild queue (<see cref="Perspectives.RebuildMode.CoverageCatchUp"/>): it walks the store for the
+  /// perspective's gap streams and rebuilds them in batches of <see cref="CoverageCatchUpBatchStreams"/>, each batch
+  /// admitted as heavy work. Only gaps a rebuild could still repair count: a state-based stream or a gap an earlier rebuild
+  /// left unchanged does not. Applies at <see cref="IntegrityRepairMode.AutoRepairCapped"/> only; 0 or negative turns the
+  /// bulk path off, so every gap takes the per-stream path. At the default an audit repaired 5 gaps an hour, about 120 a
+  /// day, so a backlog of hundreds of thousands would have taken years.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:AStoreWithFarMoreGapsThanTheBudget_IsFullyRepaired_WithinABoundedNumberOfAuditsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:ASmallGapCount_StillTakesThePerStreamPathAsync</tests>
+  public int CoverageCatchUpThreshold { get; set; } = 50;
+
+  /// <summary>
+  /// Phase L (#3294): the coverage gaps one batch of a bulk catch-up reads from the walk (default 500, at least 1; host
+  /// start fails otherwise), and so the most streams one of its rebuilds names: the rebuild command's own size guidance
+  /// (<see cref="Commands.System.RebuildPerspectiveCommand.DEFAULT_STREAMS_PER_COMMAND"/>). Each batch is one heavy-work
+  /// admission, so a busy server defers the rest to a later catch-up instead of starving live work.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageCatchUpBatchBelowOneStream_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageCatchUpTests.cs:ACatchUp_RebuildsThePerspectivesGapStreams_InBatchesOfTheConfiguredSize_UntilTheWalkEndsAsync</tests>
+  public int CoverageCatchUpBatchStreams { get; set; } = Commands.System.RebuildPerspectiveCommand.DEFAULT_STREAMS_PER_COMMAND;
+
+  /// <summary>
   /// Hard cap on divergence REPORTS published per manifest comparison (default 100). The sibling
   /// of <see cref="MaxCoverageGapReportsPerAudit"/>, and it exists for the identical reason: each
   /// report is a durable outbox write, so an unbounded per-stream loop is thousands of sequential

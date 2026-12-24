@@ -40,6 +40,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the new deficit buckets one comparison adds to the paced repair drain, and a bound below one admits nothing to repair (#2931)");
     _atLeastOne(failures, "MaxCoverageWalkStreamsPerQuery", options.MaxCoverageWalkStreamsPerQuery,
       "it is the streams one query of the coverage walk visits, and a page below one stream walks nothing (#3087)");
+    _atLeastOne(failures, "CoverageCatchUpBatchStreams", options.CoverageCatchUpBatchStreams,
+      "it is the gaps one batch of a bulk coverage catch-up reads, and a batch below one repairs nothing (#3294)");
     _atLeastOne(failures, "ControlMessageTimeToLiveMinutes", options.ControlMessageTimeToLiveMinutes,
       "it is how long a directed integrity request lives at the broker, and below a minute it expires before its addressee reads it (#2078)");
     _notNegative(failures, "ControlMessageHeadroomBytes", options.ControlMessageHeadroomBytes,

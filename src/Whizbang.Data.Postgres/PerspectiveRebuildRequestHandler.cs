@@ -148,7 +148,8 @@ public sealed partial class PerspectiveRebuildRequestHandler(
         return;
       }
     }
-    if (streamFilter is null && mode == RebuildMode.BlueGreen && routing.Queue is not null) {
+    // #3294: a coverage catch-up walks the store for the perspective's gap streams in batches, so it is one queued job too
+    if (streamFilter is null && mode is (RebuildMode.BlueGreen or RebuildMode.CoverageCatchUp) && routing.Queue is not null) {
       if (await routing.Queue.EnqueueAsync(request, cancellationToken)) {
         LogRebuildQueued(logger, perspectiveName, operationId);
       } else {
@@ -156,7 +157,7 @@ public sealed partial class PerspectiveRebuildRequestHandler(
       }
       return;
     }
-    await _rebuildHereAsync(rebuilder, request, routing.Ledger, cancellationToken);
+    await _rebuildHereAsync(rebuilder, request, routing.Ledger, routing.Services, cancellationToken);
   }
 
   /// <summary>
@@ -165,10 +166,11 @@ public sealed partial class PerspectiveRebuildRequestHandler(
   /// otherwise is finished as failed and the error still reaches the caller.
   /// </summary>
   private async Task _rebuildHereAsync(
-      IPerspectiveRebuilder rebuilder, OperationRequest request, IOperationLedgerStore? ledger, CancellationToken cancellationToken) {
+      IPerspectiveRebuilder rebuilder, OperationRequest request, IOperationLedgerStore? ledger, IServiceProvider services,
+      CancellationToken cancellationToken) {
     if (ledger is null) {
       LogPerspectiveRebuildStarting(logger, request.PerspectiveName, request.Mode, request.StreamIds?.Count);
-      _logRebuildResult(request.PerspectiveName, await RebuildOperation.RunAsync(rebuilder, request, cancellationToken));
+      _logRebuildResult(request.PerspectiveName, await RebuildOperation.RunAsync(services, rebuilder, request, cancellationToken));
       return;
     }
     if (!await ledger.RequestAsync(request, OperationStart.RunHere, cancellationToken)) {
@@ -178,7 +180,7 @@ public sealed partial class PerspectiveRebuildRequestHandler(
     LogPerspectiveRebuildStarting(logger, request.PerspectiveName, request.Mode, request.StreamIds?.Count);
     RebuildResult result;
     try {
-      result = await RebuildOperation.RunAsync(rebuilder, request, cancellationToken);
+      result = await RebuildOperation.RunAsync(services, rebuilder, request, cancellationToken);
     } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
       await ledger.ReleaseAsync(request.OperationId, CancellationToken.None);
       throw;

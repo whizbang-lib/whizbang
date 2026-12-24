@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -34,6 +35,9 @@ public class IntegrityAuditWorkerCoverageBacklogTests {
   // The per-gap warning the audit logged for every gap of every page, and the line that replaces it.
   private const int PER_GAP_LINE = 82;
   private const int PER_PERSPECTIVE_LINE = 103;
+  private const int LAP_LINE = 104;
+  private const int QUEUED_LINE = 105;
+  private const int FINISHED_LINE = 106;
 
   [Test]
   public async Task AStoreWithFarMoreGapsThanTheBudget_IsFullyRepaired_WithinABoundedNumberOfAuditsAsync() {
@@ -120,6 +124,116 @@ public class IntegrityAuditWorkerCoverageBacklogTests {
       .Because("the line carries a sample of the streams, not all of them");
   }
 
+  [Test]
+  public async Task AQueuedCatchUp_IsNotQueuedAgainWhileTheLedgerShowsItQueuedOrRunning_AndIsForgottenOnceFinishedAsync() {
+    // The rebuild queue runs the catch-up later, so the gaps stay until it does; the audit reads the ledger for its state.
+    var coordinator = new BacklogCoordinator([.. Enumerable.Range(0, 300).Select(_ => _gap(ORDERS))]);
+    var ledger = new StateLedger();
+    using var harness = new Harness(coordinator, new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped },
+      ledger: ledger, repairsCatchUps: false);
+
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);   // page 1 of 3: queued
+    var catchUp = harness.Rebuilds.Requests.Single();
+    ledger.States[Whizbang.Core.Operations.OperationIds.ForRebuild(catchUp.RequestId!.Value, ORDERS)] =
+      Whizbang.Core.Operations.OperationState.Requested;
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);   // page 2: still queued
+    ledger.States[Whizbang.Core.Operations.OperationIds.ForRebuild(catchUp.RequestId!.Value, ORDERS)] =
+      Whizbang.Core.Operations.OperationState.Running;
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);   // page 3: still running
+    var whileRunning = harness.Rebuilds.Requests.Count;
+    ledger.States[Whizbang.Core.Operations.OperationIds.ForRebuild(catchUp.RequestId!.Value, ORDERS)] =
+      Whizbang.Core.Operations.OperationState.Succeeded;
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);   // finished; the empty page ends the lap it waits
+    var afterFinish = harness.Rebuilds.Requests.Count;
+    var perStreamBeforeTheWait = harness.Rebuilds.Requests.Count(r => r.IncludeStreamIds is not null);
+    for (var audit = 0; audit < 3; audit++) {
+      await harness.Worker.RunAuditOnceAsync(CancellationToken.None);   // the wait is over: the gaps it left get another
+    }
+
+    await Assert.That(catchUp.Mode).IsEqualTo(Whizbang.Core.Perspectives.RebuildMode.CoverageCatchUp);
+    await Assert.That(whileRunning).IsEqualTo(1).Because("a catch-up the ledger shows queued or running is never queued again");
+    await Assert.That(afterFinish).IsEqualTo(1).Because("a finished catch-up waits a lap, so the next lap measures what it left");
+    await Assert.That(harness.Rebuilds.Requests.Count(r => r.Mode == Whizbang.Core.Perspectives.RebuildMode.CoverageCatchUp)).IsEqualTo(2);
+    await Assert.That(perStreamBeforeTheWait).IsEqualTo(0).Because("while a catch-up is queued or running its gaps spend no budget");
+    await Assert.That(harness.Rebuilds.Requests.Count(r => r.IncludeStreamIds is not null)).IsEqualTo(10)
+      .Because("while the perspective waits out the lap after a catch-up that left it past the threshold, its gaps take " +
+               "the per-stream path, 5 an audit for the two audits of the wait");
+    await Assert.That(harness.Logger.Count(QUEUED_LINE)).IsEqualTo(2);
+    await Assert.That(harness.Logger.Messages(FINISHED_LINE)[0]).Contains("Succeeded");
+    await Assert.That(harness.Logger.Messages(FINISHED_LINE)[1]).Contains("not recorded")
+      .Because("a catch-up the ledger does not hold is not running");
+    await Assert.That(harness.Logger.Messages(LAP_LINE).Single()).Contains($"{ORDERS}=300");
+  }
+
+  [Test]
+  public async Task AReportOnlyAudit_QueuesNoCatchUp_HoweverLargeTheBacklogAsync() {
+    var coordinator = new BacklogCoordinator([.. Enumerable.Range(0, 300).Select(_ => _gap(ORDERS))]);
+    using var harness = new Harness(coordinator, new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.ReportOnly });
+
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(harness.Rebuilds.Requests).IsEmpty().Because("report-only repairs nothing, in bulk or per stream");
+  }
+
+  [Test]
+  public async Task WithTheThresholdOff_EveryGapTakesThePerStreamPathAsync() {
+    var coordinator = new BacklogCoordinator([.. Enumerable.Range(0, 300).Select(_ => _gap(ORDERS))]);
+    using var harness = new Harness(coordinator,
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, CoverageCatchUpThreshold = 0 });
+
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(harness.Rebuilds.Requests.Count).IsEqualTo(5);
+    await Assert.That(harness.Rebuilds.Requests.All(r => r.IncludeStreamIds is not null)).IsTrue();
+  }
+
+  [Test]
+  public async Task WithMetrics_EachQueuedCatchUpIsCountedPerPerspectiveAsync() {
+    var coordinator = new BacklogCoordinator([.. Enumerable.Range(0, 120).Select(_ => _gap(ORDERS))]);
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()));
+    var counted = new List<(long Value, string? Perspective)>();
+    using var listener = new MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (ReferenceEquals(instrument.Meter, metrics.CoverageCatchUpsRequested.Meter)
+            && instrument.Name == "whizbang.stream_integrity.coverage_catch_ups_requested") {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      string? perspective = null;
+      foreach (var tag in tags) {
+        if (tag.Key == "perspective") {
+          perspective = tag.Value as string;
+        }
+      }
+      counted.Add((value, perspective));
+    });
+    listener.Start();
+    using var harness = new Harness(coordinator, new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped },
+      metrics: metrics);
+
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);
+    listener.RecordObservableInstruments();
+
+    await Assert.That(counted.Sum(c => c.Value)).IsEqualTo(1L);
+    await Assert.That(counted.Where(c => c.Value > 0).Select(c => c.Perspective).Distinct().Single()).IsEqualTo(ORDERS);
+  }
+
+  [Test]
+  public async Task AGapOnAStateBasedStream_StaysOnTheOperatorsLine_AndCountsTowardNoCatchUpAsync() {
+    var gaps = Enumerable.Range(0, 60).Select(_ => _gap(ORDERS)).ToList();
+    var coordinator = new BacklogCoordinator(gaps) { StateBased = [.. gaps.Select(g => g.StreamId)] };
+    using var harness = new Harness(coordinator, new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped });
+
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(harness.Rebuilds.Requests).IsEmpty()
+      .Because("a rebuild refuses a state-based stream, so neither path asks for one");
+    await Assert.That(harness.Logger.Messages(PER_PERSPECTIVE_LINE).Single()).Contains("60 for an operator");
+  }
+
   private static PerspectiveCoverageGap _gap(string perspective) =>
     new() { StreamId = TrackedGuid.New().Value, PerspectiveName = perspective, EventCount = 3 };
 
@@ -130,6 +244,11 @@ public class IntegrityAuditWorkerCoverageBacklogTests {
   private sealed class BacklogCoordinator(IReadOnlyList<PerspectiveCoverageGap> gaps) : NoOpWorkCoordinator, IWorkCoordinator {
     public List<PerspectiveCoverageGap> Remaining { get; } =
       [.. gaps.OrderBy(g => g.StreamId).ThenBy(g => g.PerspectiveName, StringComparer.Ordinal)];
+    public HashSet<Guid> StateBased { get; init; } = [];
+
+    public Task<IReadOnlyCollection<Guid>> GetStateBasedStreamIdsAsync(
+        IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) =>
+      Task.FromResult<IReadOnlyCollection<Guid>>([.. streamIds.Where(StateBased.Contains)]);
     private readonly Dictionary<string, (long Value, DateTimeOffset At)> _facts = [];
 
 
@@ -159,13 +278,17 @@ public class IntegrityAuditWorkerCoverageBacklogTests {
     }
   }
 
-  private sealed class CaptureRebuildHandler(BacklogCoordinator coordinator) : Whizbang.Core.Perspectives.IPerspectiveRebuildRequestHandler {
+  private sealed class CaptureRebuildHandler(BacklogCoordinator coordinator, bool repairsCatchUps)
+      : Whizbang.Core.Perspectives.IPerspectiveRebuildRequestHandler {
     public List<RebuildPerspectiveCommand> Requests { get; } = [];
 
     /// <summary>A rebuild of named streams repairs them; one that names no stream (a catch-up run by the rebuild
     /// queue) repairs every gap of its perspective.</summary>
     public ValueTask HandleAsync(RebuildPerspectiveCommand message, CancellationToken cancellationToken = default) {
       Requests.Add(message);
+      if (message.IncludeStreamIds is null && !repairsCatchUps) {
+        return ValueTask.CompletedTask;   // queued: the rebuild queue runs it later
+      }
       foreach (var perspective in message.PerspectiveNames!) {
         coordinator.Rebuilt(perspective, message.IncludeStreamIds);
       }
@@ -194,17 +317,40 @@ public class IntegrityAuditWorkerCoverageBacklogTests {
     }
   }
 
+  /// <summary>An operations ledger that answers the state a test set for an operation, and nothing for the rest.</summary>
+  private sealed class StateLedger : Whizbang.Core.Operations.IOperationLedger {
+    public Dictionary<Guid, Whizbang.Core.Operations.OperationState> States { get; } = [];
+
+    public Task<Whizbang.Core.Operations.OperationRecord?> ReadOperationAsync(Guid operationId, CancellationToken cancellationToken) =>
+      Task.FromResult(States.TryGetValue(operationId, out var state)
+        ? new Whizbang.Core.Operations.OperationRecord(operationId, Whizbang.Core.Operations.OperationKinds.PERSPECTIVE_REBUILD,
+            ORDERS, Whizbang.Core.Perspectives.RebuildMode.CoverageCatchUp, null, "integrity-audit", state, 1, null, null,
+            DateTimeOffset.UnixEpoch, null, null, null)
+        : null);
+
+    public Task<Whizbang.Core.Operations.StreamRebuildRecord?> ReadLastStreamRebuildAsync(
+        string perspectiveName, Guid streamId, CancellationToken cancellationToken) =>
+      Task.FromResult<Whizbang.Core.Operations.StreamRebuildRecord?>(null);
+  }
+
   private sealed class Harness : IDisposable {
     private readonly ServiceProvider _services;
 
-    public Harness(BacklogCoordinator coordinator, StreamIntegrityOptions options, TimeProvider? clock = null) {
-      Rebuilds = new CaptureRebuildHandler(coordinator);
+    public Harness(BacklogCoordinator coordinator, StreamIntegrityOptions options, TimeProvider? clock = null,
+        Whizbang.Core.Operations.IOperationLedger? ledger = null, bool repairsCatchUps = true, StreamIntegrityMetrics? metrics = null) {
+      Rebuilds = new CaptureRebuildHandler(coordinator, repairsCatchUps);
       var services = new ServiceCollection();
       services.AddScoped<IWorkCoordinator>(_ => coordinator);
       services.AddSingleton<IDispatcher>(new CaptureDispatcher());
       services.AddSingleton<Whizbang.Core.Perspectives.IPerspectiveRebuildRequestHandler>(Rebuilds);
       if (clock is not null) {
         services.AddSingleton(clock);
+      }
+      if (ledger is not null) {
+        services.AddSingleton(ledger);
+      }
+      if (metrics is not null) {
+        services.AddSingleton(metrics);
       }
       _services = services.BuildServiceProvider();
       Worker = new IntegrityAuditWorker(_services.GetRequiredService<IServiceScopeFactory>(), Options.Create(options), Logger);
