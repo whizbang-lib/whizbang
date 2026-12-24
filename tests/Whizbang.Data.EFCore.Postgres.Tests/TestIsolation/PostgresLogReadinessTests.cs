@@ -78,4 +78,23 @@ public class PostgresLogReadinessTests {
     await Assert.That(_readAll(readiness, LogStream.StandardError, _server)).IsTrue()
       .Because("a restart runs no init, so the log from the restart on holds only the real server");
   }
+
+  [Test]
+  public async Task TheServer_IsReady_WhenItsOwnLogGoesToStandardOutputAsync() {
+    var readiness = new PostgresLogReadiness();
+
+    await Assert.That(_readAll(readiness, LogStream.StandardOutput, _server)).IsTrue()
+      .Because("which stream the image sends the real server's log to is the image's choice, not the rule's");
+  }
+
+  [Test]
+  public async Task AReadyLine_DoesNotCount_ForAServerListeningOnTcpInTheOtherStreamAsync() {
+    var readiness = new PostgresLogReadiness();
+
+    var listening = readiness.Observe(LogStream.StandardError, _server[0]);
+    var temporaryReady = readiness.Observe(LogStream.StandardOutput, _temporaryServer[1]);
+
+    await Assert.That(listening || temporaryReady).IsFalse()
+      .Because("a ready line belongs to the server whose own stream it is in");
+  }
 }

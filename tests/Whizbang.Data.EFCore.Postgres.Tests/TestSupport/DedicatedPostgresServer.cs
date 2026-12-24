@@ -31,7 +31,6 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   private static readonly string _image = CiImages.Resolve(CiImages.PGVECTOR);
   private const string USER = "whizbang_user";
   private const string DATABASE = "whizbang_dedicated";
-  private const string READY = "database system is ready to accept connections";
 
   /// <summary>The label every dedicated server carries, so the sweep finds them.</summary>
   internal const string LABEL = "whizbang.dedicated-postgres";
@@ -73,8 +72,8 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
     _ = await _dockerAsync(ct, [.. run, .. settings.SelectMany(static s => new[] { "-c", s })]);
     try {
       // The image's first start initializes the data directory on a temporary, socket-only server and then starts
-      // the real one: ready is the first "ready" line after the init completes.
-      await server._waitForLogAsync(null, "PostgreSQL init process complete", ct);
+      // the real one: ready is the real server's ready line (PostgresLogReadiness).
+      await server._waitForLogAsync(null, ct);
     } catch {
       // A server that never came up is still a container; it goes with the failure.
       await server.DisposeAsync();
@@ -133,10 +132,10 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   public async Task RestartAsync(CancellationToken ct) {
     _ = await _dockerAsync(ct, "restart", "--time", "5", _name);
     var started = (await _dockerAsync(ct, "inspect", "--format", "{{.State.StartedAt}}", _name)).Trim();
-    await _waitForLogAsync(started, null, ct);
+    await _waitForLogAsync(started, ct);
   }
 
-  private async Task _waitForLogAsync(string? since, string? after, CancellationToken ct) {
+  private async Task _waitForLogAsync(string? since, CancellationToken ct) {
     var args = since is null ? new[] { "logs", "--follow", _name } : ["logs", "--follow", "--since", since, _name];
     using var logs = Process.Start(_startInfo(args)) ?? throw new InvalidOperationException("docker logs did not start");
     var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -145,8 +144,7 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
       if (line is null) {
         return;
       }
-      var isReady = after is null ? line.Contains(READY, StringComparison.Ordinal) : readiness.Observe(stream, line);
-      if (isReady) {
+      if (readiness.Observe(stream, line)) {
         ready.TrySetResult();
       }
     }
