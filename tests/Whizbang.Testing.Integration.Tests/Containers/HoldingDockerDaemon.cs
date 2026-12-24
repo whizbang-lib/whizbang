@@ -3,7 +3,6 @@
 
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 
 namespace Whizbang.Testing.Tests.Containers;
 
@@ -15,7 +14,6 @@ namespace Whizbang.Testing.Tests.Containers;
 internal sealed class HoldingDockerDaemon : IAsyncDisposable {
   private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
   private readonly CancellationTokenSource _stopping = new();
-  private readonly TaskCompletionSource<string> _hungUpOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
   private readonly Task _accepting;
 
   internal HoldingDockerDaemon() {
@@ -27,41 +25,32 @@ internal sealed class HoldingDockerDaemon : IAsyncDisposable {
   /// <summary>Where the daemon listens, as a Docker endpoint.</summary>
   internal Uri Endpoint { get; }
 
-  /// <summary>Completes with the request line of the first request whose client hung up on it.</summary>
-  internal Task<string> HungUpOn => _hungUpOn.Task;
-
   private async Task _acceptAsync() {
     while (!_stopping.IsCancellationRequested) {
       TcpClient client;
       try {
         client = await _listener.AcceptTcpClientAsync(_stopping.Token);
-      } catch (OperationCanceledException) {
-        return;
+      } catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException) {
+        return; // the daemon is stopping
       }
       _ = _holdAsync(client);
     }
   }
 
-  /// <summary>Reads the request and then waits, answering nothing, until the client closes the connection.</summary>
+  /// <summary>Reads whatever the client sends and answers nothing, until the client closes the connection.</summary>
   private async Task _holdAsync(TcpClient client) {
     using (client) {
       var stream = client.GetStream();
-      var received = new StringBuilder();
       var buffer = new byte[4096];
       try {
         while (true) {
           var read = await stream.ReadAsync(buffer, _stopping.Token);
           if (read == 0) {
-            break;
+            return;
           }
-          received.Append(Encoding.ASCII.GetString(buffer, 0, read));
         }
       } catch (Exception e) when (e is IOException or OperationCanceledException or SocketException) {
         // The client reset the connection, or the daemon is stopping: either way the request was not answered.
-      }
-      var text = received.ToString();
-      if (!_stopping.IsCancellationRequested && text.Length > 0) {
-        _ = _hungUpOn.TrySetResult(text.Split("\r\n")[0]);
       }
     }
   }

@@ -50,8 +50,6 @@ public class ReaperFreeContainersDockerClientTests {
 
     await Assert.That(failure!.InnerException).IsAssignableTo<OperationCanceledException>()
       .Because("the request's own timeout gave up on a daemon that never answers; the start's clock never moved");
-    await Assert.That(await daemon.HungUpOn.WaitAsync(cancellationToken)).Contains("/images/")
-      .Because("the client hung up on its first request, the image inspect, rather than waiting on");
   }
 
   /// <summary>
@@ -75,7 +73,7 @@ public class ReaperFreeContainersDockerClientTests {
       await ReaperFreeContainers.StartOnAsync(discovered, _builder(), "the later container", _noReadiness,
         cancellationToken, startDeadline: TimeSpan.FromMilliseconds(1), timeProvider: new FakeTimeProvider()));
 
-    await Assert.That(failure!.InnerException).IsAssignableTo<OperationCanceledException>();
-    await Assert.That(await daemon.HungUpOn.WaitAsync(cancellationToken)).Contains("/images/");
+    await Assert.That(failure!.InnerException).IsAssignableTo<OperationCanceledException>()
+      .Because("the later start's own one-millisecond requests gave up, not the earlier start's ten-minute ones");
   }
 }

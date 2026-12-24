@@ -15,7 +15,7 @@ Every Testcontainers resource a test or sample starts goes through
 | **A failed start leaves nothing** | Each start labels its container `whizbang.test.container-start=<unique>`. On any failure the container is disposed and everything with that label is removed, including a container whose create the Docker client gave up on and so never learned the id of. |
 | **Readiness by a real round trip** | `StartAsync` takes a readiness callback (a query, an HTTP request, a key listing) and returns only once it has answered. A listening port or a log line is not readiness. |
 | **A failure surfaces once, with its cause** | The failure names the resource and keeps the cause as the inner exception: `TimeoutException` when the start deadline passed, `InvalidOperationException` otherwise; the caller's own cancellation is rethrown as it is. A `SharedTestResource<T>` starts once: the first test gets the failure itself, every later test fails at once naming it. |
-| **Docker gets as long as the start does** | Every Docker API request may run as long as the start deadline (`PatientDockerEndpoint`), not Docker.DotNet's default 100 seconds. |
+| **Docker gets as long as the start does** | Every Docker API request may run as long as the start deadline (`PatientDockerEndpoint`), not Docker.DotNet's default 100 seconds. The endpoint is marked with the timeout so Testcontainers' per-process client cache gives each deadline a client of its own (#3300). |
 
 The build enforces the entry point: **WHIZ615** (`src/Whizbang.TestAnalyzers`, loaded by every test and sample
 project) is an error on any `Build()` of a Testcontainers builder (`IAbstractBuilder`, so module builders and
@@ -49,6 +49,23 @@ deadline is therefore 15 minutes, and a shared resource's start keeps running wh
 Tests whose own `[Timeout]` passes during a cold pull still fail; pre-pulling the fixture images before the tests run
 (in `scripts/Run-Tests.ps1`, outside every test timeout) is the remaining step and is not done here, since it adds a pull
 to every leg.
+
+## Why the patient endpoint did not work at first (#3300)
+
+After #3275 five pooler tests still failed together on a loaded build server, three of them at exactly 1m 40s: Docker.DotNet's
+100-second request timeout, which `PatientDockerEndpoint` was meant to replace. Testcontainers keeps one Docker client per
+endpoint address for the whole process (`DockerApiClient`'s static cache, keyed by `IDockerEndpointAuthenticationConfiguration.Endpoint`),
+created by whichever resource is built first. Every `new ContainerBuilder(...)` builds one first: `ContainerBuilder.Init()`
+calls `WithPortForwarding()`, whose `PortForwardingContainer` is built in a static constructor on the discovered endpoint
+with the default timeout. So the discovered address always held a 100-second client before any start, and a patient
+endpoint under the same address got that client. A container create that took more than 100 seconds on a busy daemon was
+given up on, the start failed minutes before its own deadline, and the create could still complete on the daemon.
+
+The patient endpoint now reports the discovered address with a query naming its request timeout
+(`?whizbang-request-timeout=<ticks>`): a cache key of its own per deadline, with the scheme and host Testcontainers reads
+the container's host name from unchanged, while the client it configures still connects to the discovered address.
+`ReaperFreeContainersDockerClientTests` holds it: a stand-in daemon that never answers, so a start ends only when its own
+client's request timeout gives up, with Testcontainers' default client already built for that endpoint.
 
 ## The trade-off
 
