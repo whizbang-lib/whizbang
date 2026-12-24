@@ -104,7 +104,9 @@ remaining blocker, so the next layer is found without a deploy.
 - **A scenario's types must sit in the origin's owned domain** (#3236). The harness origin owns the convergence namespace
   (`OriginOwnedDomains`), and an origin with owned domains reports only the types inside them (#2814), so a contract
   declared elsewhere (the SQL tests' `SupersedingProbeEmbedded`) is compared by nothing and its scenario converges
-  whatever the engine does. Declare the contract in `ConvergenceContracts.cs`.
+  whatever the engine does. Declare the contract in `ConvergenceContracts.cs`. `ConvergencePair.CreateAsync` refuses a
+  consumed type outside the owned domains, naming it (`ConvergencePairOwnershipTests`); the superseding-history era was
+  written that way until round 19.
 - **A stored sealed fold is read only by a window that covers its epoch whole** (#3236). A window starts one past the seal
   and positions start at 1, so with `MaxAuditWindowSequences` equal to the epoch width no window covers an epoch whole and
   every answer is folded from the rows: a stale stored fold is never seen. A scenario about stored folds uses a window
