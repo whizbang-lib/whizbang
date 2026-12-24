@@ -153,6 +153,43 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// #3266, #3292: the origin loses events it delivered with their positions, before it seals their epoch and with no purge
+  /// or position record (a manual cleanup, a lost write, a restore apart from its log): its rows go, and its streams' buckets
+  /// are refolded from what it still holds, so its fold of the epoch no longer counts them. The consumer still holds them.
+  /// </summary>
+  public static async Task LoseOnTheOriginAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    var lost = events.ToArray();
+    var streams = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT count(DISTINCT stream_id) FROM wh_event_store WHERE event_id = ANY(@e)", ("e", lost));
+    if (streams == 0) {
+      throw new InvalidOperationException("the origin holds none of the events to lose");
+    }
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      CREATE TEMP TABLE _lost_streams ON COMMIT DROP AS SELECT DISTINCT stream_id FROM wh_event_store WHERE event_id = ANY(@e);
+      DELETE FROM wh_event_store WHERE event_id = ANY(@e);
+      DELETE FROM wh_stream_digests WHERE stream_id IN (SELECT stream_id FROM _lost_streams);
+      SELECT _wh_fold_stream_digests(
+        array_agg(COALESCE(s.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid)),
+        array_agg(COALESCE(s.scope ->> 't', '')), array_agg(s.event_type), array_agg(s.stream_id), array_agg(s.event_id), 'fold', NOW())
+      FROM wh_event_store s WHERE s.stream_id IN (SELECT stream_id FROM _lost_streams);
+      """, ("e", lost));
+  }
+
+  /// <summary>
+  /// #3292, the marks a release before 1596 wrote: an operator's exclusion of a positioned copy marked it held at the
+  /// origin's position it carries (state 1), whatever the origin had answered of it. That is the only difference from what
+  /// the exclusion writes today, so the fixture excludes through the engine and restates the marks held, with the origin's
+  /// counts recomputed from them as 663 left them.
+  /// </summary>
+  public static async Task ExcludeAsAnEarlierReleaseDidAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    await ExcludeByOperatorAsync(h, events);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_integrity_exclusions SET origin_state = 1 WHERE event_id = ANY(@e) AND origin_commit_sequence IS NOT NULL;
+      SELECT _wh_integrity_exclusion_recount(ARRAY(SELECT DISTINCT origin_service_id FROM wh_integrity_exclusions WHERE event_id = ANY(@e)), NOW());
+      """, ("e", events.ToArray()));
+  }
+
+  /// <summary>
   /// Era "streams archived before their history arrived" (#2993): the consumer archives a stream through the engine's
   /// archive store while it still lacks some of the origin's events of it.
   /// </summary>
