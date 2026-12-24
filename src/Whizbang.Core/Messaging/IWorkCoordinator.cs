@@ -4572,6 +4572,35 @@ public interface IWorkCoordinator {
     Task.CompletedTask;
 
   /// <summary>
+  /// #3293: records that one chunk of an origin's answer in several chunks matched: chunk <paramref name="chunkIndex"/> of
+  /// the <paramref name="chunkCount"/> chunks of answer <paramref name="answerId"/>, over the window
+  /// [<paramref name="from"/>, <paramref name="until"/>). Returns <see cref="IntegrityAnswerChunkRecorded.Completed"/> true
+  /// to exactly one call per answer, the one whose chunk was the last of them to match, so the window is certified once,
+  /// whatever order the chunks arrive in and whichever instance compares each. A chunk recorded twice counts once; a chunk
+  /// whose count or window differs from the answer's first is not counted; an answer whose first chunk was recorded more
+  /// than a day before <paramref name="at"/> is forgotten and never completes. Default: records nothing and never completes,
+  /// so a window answered in several chunks is not certified, as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="answerId">The answer's id (<see cref="IntegrityManifest.AnswerId"/>).</param>
+  /// <param name="chunkIndex">The chunk's place in the answer, from 0.</param>
+  /// <param name="chunkCount">How many chunks the answer has; at least 2.</param>
+  /// <param name="from">The window's start.</param>
+  /// <param name="until">The window's exclusive end.</param>
+  /// <param name="at">When the chunk was compared.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether this chunk completed the answer, and whether an earlier answer for the window is still incomplete.</returns>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnswerChunkSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordAnswerChunkAsync_WithoutProviderSupport_NeverCompletesAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One chunk of one answer: the origin, the answer and the chunk's place in it, the window it covers, the clock and cancellation.")]
+  Task<IntegrityAnswerChunkRecorded> IntegrityRecordAnswerChunkAsync(
+    Guid originServiceId, Guid answerId, int chunkIndex, int chunkCount, long from, long until, DateTimeOffset at,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult(default(IntegrityAnswerChunkRecorded));
+
+  /// <summary>
   /// #3164: records a health fact, a named count of something that needs an operator's attention, for the origin
   /// (<see cref="Guid.Empty"/>: the whole service), the later replacing the earlier. The health report, its gauges and the
   /// SQL report state every fact recorded; a count above zero makes its pair (or the service) unhealthy. This is the

@@ -557,6 +557,32 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public Guid? RequestId { get; init; }
 
   /// <summary>
+  /// #3293: the id of the one answer this chunk is part of, on every chunk of a windowed type-level answer that goes out in
+  /// more than one (<see cref="ChunkCount"/> above 1), with the chunk's own <see cref="ChunkIndex"/>. The asker records each
+  /// chunk that matched under this id and certifies the window once every chunk of the answer matched: an id per answer, not
+  /// per request, so chunks of two answers to one request (an ask the inbox delivered twice) never complete each other.
+  /// Null on a one-chunk answer, on a part the transport limit split further (<see cref="IntegrityWireRules"/>), and from an
+  /// origin that predates the field; such a window is certified from one chunk only, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  public Guid? AnswerId { get; init; }
+
+  /// <summary>
+  /// #3293: with <see cref="AnswerId"/>, this chunk's place in its answer, from 0 to <see cref="ChunkCount"/> less one.
+  /// Null whenever <see cref="AnswerId"/> is.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  public int? ChunkIndex { get; init; }
+
+  /// <summary>
+  /// #3293: with <see cref="AnswerId"/>, how many digests the whole answer holds across its chunks, so an asker that cannot
+  /// certify the window says how far over one chunk it is. Null whenever <see cref="AnswerId"/> is, and on the parts of a
+  /// chunk the transport limit split further, which keep the count of the answer they came from.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  public int? AnswerDigestCount { get; init; }
+
+  /// <summary>
   /// #2365: the W3C <c>traceparent</c> of the origin's answer span, itself in the request's trace. The receiver's work on
   /// this answer starts under it. Null from an origin with no span, or one that predates the field.
   /// </summary>
@@ -603,6 +629,18 @@ public sealed record ScheduledIntegritySweep : ICommand {
   /// <docs>resilience/stream-integrity#full-history-compare</docs>
   public Whizbang.Core.Workers.IntegrityCheck? Check { get; init; }
 }
+
+/// <summary>
+/// #3293: what recording one matched chunk of an answer in several chunks found
+/// (<see cref="IWorkCoordinator.IntegrityRecordAnswerChunkAsync"/>).
+/// </summary>
+/// <param name="Completed">True only for the call whose chunk was the answer's last to match: every chunk of the answer has
+/// now matched, so its window is certified, and no other call for that answer returns true.</param>
+/// <param name="EarlierIncomplete">True when another answer for the same window of the same origin was recorded and has not
+/// completed: an earlier answer for the window was never certified, so the window stopped the seal at least once.</param>
+/// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnswerChunkSqlTests.cs</tests>
+public readonly record struct IntegrityAnswerChunkRecorded(bool Completed, bool EarlierIncomplete);
 
 /// <summary>
 /// #2262: what an origin vouches about its history since a generation: every rewrite of its own lane after

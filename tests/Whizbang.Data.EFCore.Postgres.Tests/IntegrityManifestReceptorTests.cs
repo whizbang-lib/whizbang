@@ -3825,6 +3825,30 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(ArchivedChunkFold);
     }
 
+    /// <summary>#3293: each matched chunk of an answer in several chunks the receptor recorded, in order.</summary>
+    public List<(Guid Answer, int Index, int Count, long From, long Until)> AnswerChunks { get; } = [];
+    private readonly Dictionary<Guid, (int Count, long From, long Until, HashSet<int> In)> _answerChunks = [];
+
+    /// <summary>#3293: the store's assembly, in memory: an answer completes once, on its last distinct chunk.</summary>
+    public Task<IntegrityAnswerChunkRecorded> IntegrityRecordAnswerChunkAsync(
+        Guid originServiceId, Guid answerId, int chunkIndex, int chunkCount, long from, long until, DateTimeOffset at,
+        CancellationToken cancellationToken = default) {
+      AnswerChunks.Add((answerId, chunkIndex, chunkCount, from, until));
+      var earlier = _answerChunks.Any(a => a.Key != answerId && a.Value.From == from && a.Value.Until == until);
+      if (!_answerChunks.TryGetValue(answerId, out var answer)) {
+        answer = (chunkCount, from, until, []);
+        _answerChunks[answerId] = answer;
+      }
+      if (answer.Count != chunkCount || answer.From != from || answer.Until != until || !answer.In.Add(chunkIndex)
+          || answer.In.Count < chunkCount) {
+        return Task.FromResult(new IntegrityAnswerChunkRecorded(false, earlier));
+      }
+      foreach (var done in _answerChunks.Where(a => a.Value.From == from && a.Value.Until == until).Select(a => a.Key).ToList()) {
+        _answerChunks.Remove(done);
+      }
+      return Task.FromResult(new IntegrityAnswerChunkRecorded(true, false));
+    }
+
     /// <summary>#3164: the seal stops the receptor recorded, for the health report.</summary>
     public List<(Guid Origin, string Reason, long From, long Until, DateTimeOffset At)> SealStops { get; } = [];
 
