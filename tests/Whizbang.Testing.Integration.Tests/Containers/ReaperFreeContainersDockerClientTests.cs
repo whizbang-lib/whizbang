@@ -94,10 +94,13 @@ public class ReaperFreeContainersDockerClientTests {
 
     await Assert.That(failure!.InnerException).IsAssignableTo<OperationCanceledException>()
       .Because("the request's own timeout gave up on a daemon that never answers; the create's clock never moved");
-    await Assert.That(failure.Message).Contains("network");
+    await Assert.That(failure.Message).StartsWith($"The network labeled {ReaperFreeContainers.START_LABEL}=");
   }
 
-  /// <summary>A create still unanswered when its deadline passes fails with a timeout that names what it was creating.</summary>
+  /// <summary>
+  /// A create still unanswered when its deadline passes fails with a timeout that names the network by its start label:
+  /// a network that was never created has no name Testcontainers will report.
+  /// </summary>
   [Test]
   [Timeout(60_000)] // a hang guard only: the create ends when the fake clock passes its deadline
   public async Task ANetworkCreate_PastItsDeadline_FailsWithATimeoutNamingTheNetworkAsync(CancellationToken cancellationToken) {
@@ -106,12 +109,12 @@ public class ReaperFreeContainersDockerClientTests {
     var clock = new FakeTimeProvider();
     var deadline = TimeSpan.FromMinutes(10);
 
-    var creating = ReaperFreeContainers.CreateNetworkOnAsync(discovered, new NetworkBuilder().WithName("whizbang-held-network"),
-      cancellationToken, createDeadline: deadline, timeProvider: clock);
+    var creating = ReaperFreeContainers.CreateNetworkOnAsync(discovered, new NetworkBuilder(), cancellationToken,
+      createDeadline: deadline, timeProvider: clock);
     clock.Advance(deadline);
 
     var failure = await Assert.ThrowsAsync<TimeoutException>(async () => await creating);
-    await Assert.That(failure!.Message).Contains("whizbang-held-network").And.Contains(deadline.ToString());
+    await Assert.That(failure!.Message).Contains(ReaperFreeContainers.START_LABEL).And.Contains(deadline.ToString());
   }
 
   [Test]

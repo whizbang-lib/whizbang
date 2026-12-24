@@ -123,34 +123,60 @@ public static class ReaperFreeContainers {
     }
   }
 
-  /// <summary>Creates the network <paramref name="builder"/> describes, with no reaper; dispose the result to delete it.</summary>
+  /// <summary>
+  /// Creates the network <paramref name="builder"/> describes, with no reaper, its Docker requests allowed as long as
+  /// <see cref="DefaultStartDeadline"/>; dispose the result to delete it.
+  /// </summary>
   /// <param name="builder">The network, unbuilt.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>The created network.</returns>
-  public static async Task<ReaperFreeNetwork> CreateNetworkAsync(NetworkBuilder builder, CancellationToken cancellationToken) {
-    ArgumentNullException.ThrowIfNull(builder);
-    TestcontainersSettings.ResourceReaperEnabled = false;
-    var network = builder.WithCleanUp(false).Build();
-    await network.CreateAsync(cancellationToken);
-    return new ReaperFreeNetwork(network);
-  }
+  /// <remarks>
+  /// A create is bounded the way a start is: by its own deadline (<see cref="PatientDockerEndpoint"/>), not by the
+  /// 100-second request timeout of Testcontainers' default client, which a create on a loaded host can outlast (#3301).
+  /// A create that fails is removed by its label, since the daemon can still complete one its client gave up on, and the
+  /// failure names the network: a <see cref="TimeoutException"/> when the deadline passed, otherwise an
+  /// <see cref="InvalidOperationException"/>. A caller's own cancellation is rethrown as it is.
+  /// </remarks>
+  public static Task<ReaperFreeNetwork> CreateNetworkAsync(NetworkBuilder builder, CancellationToken cancellationToken) =>
+    CreateNetworkOnAsync(TestcontainersSettings.OS.DockerEndpointAuthConfig, builder, cancellationToken);
 
   /// <summary>
   /// <see cref="CreateNetworkAsync"/> on the Docker endpoint <paramref name="discovered"/> rather than the one
   /// Testcontainers discovered, so a test can stand a daemon of its own in front of the create.
   /// </summary>
   internal static async Task<ReaperFreeNetwork> CreateNetworkOnAsync(
-      IDockerEndpointAuthenticationConfiguration discovered,
+      IDockerEndpointAuthenticationConfiguration? discovered,
       NetworkBuilder builder,
       CancellationToken cancellationToken,
       TimeSpan? createDeadline = null,
       TimeProvider? timeProvider = null) {
     ArgumentNullException.ThrowIfNull(builder);
-    _ = (createDeadline, timeProvider); // RED: not used yet
     TestcontainersSettings.ResourceReaperEnabled = false;
-    var network = builder.WithCleanUp(false).WithDockerEndpoint(discovered).Build();
-    await network.CreateAsync(cancellationToken);
-    return new ReaperFreeNetwork(network);
+    var allowed = createDeadline ?? DefaultStartDeadline;
+    var start = TrackedGuid.New().Value.ToString("N");
+    var network = builder
+      .WithCleanUp(false)
+      .WithLabel(START_LABEL, start)
+      .WithDockerEndpoint(PatientDockerEndpoint.Wrap(discovered, allowed)!)
+      .Build();
+    using var expiry = new CancellationTokenSource(allowed, timeProvider ?? TimeProvider.System);
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
+    try {
+      await network.CreateAsync(deadline.Token);
+      return new ReaperFreeNetwork(network);
+    } catch (Exception failure) {
+      await _removeLabeledNetworksAsync(start);
+      await network.DisposeAsync();
+      if (cancellationToken.IsCancellationRequested) {
+        throw;
+      }
+      // A network that was never created has no name to read yet; its label is what identifies it.
+      var which = $"The network labeled {START_LABEL}={start}";
+      if (expiry.IsCancellationRequested) {
+        throw new TimeoutException($"{which} was not created within {allowed}: {failure.Message}", failure);
+      }
+      throw new InvalidOperationException($"{which} was not created: {failure.Message}", failure);
+    }
   }
 
   /// <summary>
@@ -186,12 +212,21 @@ public static class ReaperFreeContainers {
     }
   }
 
-  private static async Task _removeLabeledAsync(string start) {
+  private static Task _removeLabeledAsync(string start) => _removeEverythingLabeledAsync("ps -aq", "rm -f", start);
+
+  /// <summary>
+  /// Removes the networks carrying a failed create's label: the daemon can still complete a create its client gave up
+  /// on. Runs without the create's token, which may be the deadline that just passed.
+  /// </summary>
+  private static Task _removeLabeledNetworksAsync(string start) => _removeEverythingLabeledAsync("network ls -q", "network rm", start);
+
+  /// <summary>Lists what carries the start's label with <paramref name="list"/> and removes it with <paramref name="remove"/>.</summary>
+  private static async Task _removeEverythingLabeledAsync(string list, string remove, string start) {
     var left = await ProcessRunner.RunAsync(
-      DockerExecutable.PathOrThrow, $"ps -aq --filter label={START_LABEL}={start}", CancellationToken.None);
+      DockerExecutable.PathOrThrow, $"{list} --filter label={START_LABEL}={start}", CancellationToken.None);
     var ids = left.StandardOutput.Split(['\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     if (ids.Length > 0) {
-      _ = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, $"rm -f {string.Join(' ', ids)}", CancellationToken.None);
+      _ = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, $"{remove} {string.Join(' ', ids)}", CancellationToken.None);
     }
   }
 }
