@@ -97,7 +97,7 @@ internal readonly record struct TwoServiceTally(int RepairRequests, int Reports,
 /// is pumped until both sides are quiet; nothing waits on a clock.
 /// </summary>
 /// <remarks>Taken from the cleanup-and-integrity matrix's two-store harness (#2342); the two are to be merged into one.</remarks>
-internal sealed class TwoServiceHarness : IAsyncDisposable {
+internal sealed partial class TwoServiceHarness : IAsyncDisposable {
   public const string ORIGIN_NAME = "origin-svc";
   public const string CONSUMER_NAME = "consumer-svc";
   public const string ORIGIN_REQUEST_TOPIC = "origin.requests";

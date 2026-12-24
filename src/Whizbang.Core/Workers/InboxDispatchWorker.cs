@@ -70,6 +70,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   private readonly WorkCompletionMeter? _completionMeter;
   private readonly IInboxHandlerCommitChannel _handlerCommitChannel;
   private readonly Whizbang.Core.Observability.CompositeMetrics? _compositeMetrics;
+  // #3246: this service's own id once the store named it; a service's id never changes, so a known one is kept.
+  private System.Runtime.CompilerServices.StrongBox<Guid>? _knownLocalServiceId;
   private readonly IFailureChannel _failureChannel;
   private readonly InboxDispatchWorkerOptions _options;
   private readonly WorkCoordinatorOptions _coordinatorOptions;
@@ -1157,6 +1159,58 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     }
   }
 
+  /// <summary>
+  /// #3246: refuses the children of an expansion that are this service's own events attributed to another service
+  /// (<see cref="ReturnedOwnEvents"/>): a consumer that answered a repair, or re-published, with events it only received
+  /// names itself as their origin, and stored they are a second copy of this service's history in that consumer's lane.
+  /// A refused child is not stored and not reconciled; the refusal is counted and logged at Warning, naming the origin
+  /// and the first event refused. This service's own id is read from the store only when a child of an owned type arrives
+  /// under an origin, and kept once known, so the ordinary path pays nothing; while it is unknown nothing is refused.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-this-service-wrote-comes-back</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCompositeCommitTests.ReturnedOwnEvents.cs:Redelivery_FromAConsumer_RefusesThisServicesOwnEvents_AChildUnderTheConsumersIdAndAPlainEventUnderItsOwnAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCompositeCommitTests.ReturnedOwnEvents.cs:OrdinaryComposite_AttributedToThisService_KeepsEveryChildAsync</tests>
+  private async Task<CompositeInboxFanout.FanoutResult> _refuseReturnedOwnEventsAsync(
+      CompositeInboxFanout.FanoutResult result, InboxWork work, IServiceProvider scopeProvider, CancellationToken ct) {
+    var ownedDomains = scopeProvider.GetOptionsValue<RoutingOptions>()?.OwnedDomains;
+    if (ownedDomains is not { Count: > 0 }
+        || !result.Children.Any(c => c.IsEvent && c.SourceServiceId != Guid.Empty && ReturnedOwnEvents.IsOwnType(c.MessageType, ownedDomains))) {
+      return result;
+    }
+    var localServiceId = await _localServiceIdAsync(scopeProvider, ct).ConfigureAwait(false);
+    var kept = new List<InboxMessage>(result.Children.Count);
+    List<InboxMessage>? refused = null;
+    foreach (var child in result.Children) {
+      if (child.IsEvent && ReturnedOwnEvents.IsReturned(child.MessageType, child.SourceServiceId, localServiceId, ownedDomains)) {
+        (refused ??= []).Add(child);
+      } else {
+        kept.Add(child);
+      }
+    }
+    if (refused is null) {
+      return result;
+    }
+    _compositeMetrics?.ChildrenReturnedOwn.Add(refused.Count);
+    LogReturnedOwnEventsRefused(_logger, refused.Count, work.MessageId, refused[0].SourceServiceId, refused[0].MessageId, refused[0].MessageType);
+    return result with { Children = kept };
+  }
+
+  /// <summary>#3246: this service's own id, read from the store once it is known; <see cref="Guid.Empty"/> until then.</summary>
+  private async Task<Guid> _localServiceIdAsync(IServiceProvider scopeProvider, CancellationToken ct) {
+    if (Volatile.Read(ref _knownLocalServiceId) is { } known) {
+      return known.Value;
+    }
+    if (scopeProvider.GetService<IWorkCoordinator>() is not { } coordinator) {
+      return Guid.Empty;
+    }
+    var id = await coordinator.GetLocalServiceIdAsync(ct).ConfigureAwait(false);
+    if (id != Guid.Empty) {
+      // A reference, so a concurrent dispatch reads the whole id or none of it.
+      Volatile.Write(ref _knownLocalServiceId, new System.Runtime.CompilerServices.StrongBox<Guid>(id));
+    }
+    return id;
+  }
+
   /// <summary>Reports the children of a redelivery bundle stored under their type's true owner (#2116).</summary>
   private void _recordReattributed(
       CompositeInboxFanout.FanoutResult result, RedeliveryComposite bundle, InboxWork work, IServiceProvider scopeProvider) {
@@ -1238,6 +1292,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       : null;
     var (result, fannedOut) = _expandComposite(composite, work, scopeProvider, pre.Directive, compositeTypeName, hasConsumer, ownerOf);
     if (result.Outcome == CompositeInboxFanout.FanoutOutcome.Expanded) {
+      // #3246: this service's own events among the children, attributed to the service that sent them back, are refused.
+      result = await _refuseReturnedOwnEventsAsync(result, work, scopeProvider, ct).ConfigureAwait(false);
       _recordExpansion(result, fannedOut);
       if (composite is RedeliveryComposite redelivered) {
         _recordReattributed(result, redelivered, work, scopeProvider);
@@ -1708,6 +1764,12 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
             + "rows and cannot see it coming.")]
   static partial void LogCompositeExceedsConsumerBudget(
     ILogger logger, string compositeType, int childCount, int budget, int chunks);
+
+  [LoggerMessage(EventId = 91, Level = LogLevel.Warning,
+    Message = "Composite {CompositeMessageId} carried {Count} event(s) of this service's own types attributed to origin {Origin}, " +
+              "which only received them (first {EventId}, {EventType}); they were refused and not stored: this service's own " +
+              "events are never stored as another service's (#3246)")]
+  static partial void LogReturnedOwnEventsRefused(ILogger logger, int count, Guid compositeMessageId, Guid origin, Guid eventId, string eventType);
 
   [LoggerMessage(EventId = 86, Level = LogLevel.Warning,
     Message = "Redelivery bundle {CompositeMessageId} names origin {BundleOrigin}, which does not own the type of {Count} of its " +

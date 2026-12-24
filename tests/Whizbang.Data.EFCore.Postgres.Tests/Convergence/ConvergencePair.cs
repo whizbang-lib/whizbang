@@ -46,6 +46,13 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   /// <summary>The cycle the runner is in; maintenance steps see it as their pass.</summary>
   public int Cycle { get; set; }
 
+  /// <summary>
+  /// #3246: the origin receives, on this release, what the consumer sends back, so its store must end holding none of its
+  /// own events as received from the consumer: the census names any it holds (<see cref="BlockerKind.OwnEventHeldAsReceived"/>).
+  /// Off for a pair whose history models copies an earlier release stored there.
+  /// </summary>
+  public bool OwnHistoryStaysOwn { get; set; }
+
   /// <summary>#3045: the CONFIRMED gap warnings logged for a window the consumer held completely (<see cref="ConvergenceGapAlarms"/>).</summary>
   public List<string> FalseGapAlarms { get; } = [];
 

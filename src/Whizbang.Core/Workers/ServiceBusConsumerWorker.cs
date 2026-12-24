@@ -50,7 +50,9 @@ public partial class ServiceBusConsumerWorker(
   MessageProcessingOptions? messageProcessingOptions = null,
   // #2045: the instance's run permit. A host registers this worker itself; the container gives it the one permit
   // whenever the worker pipeline registered it, so it obeys a stand-down, a pause and a stop by default.
-  Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null) : BackgroundService, Whizbang.Core.Startup.IStartupReadinessContributor,
+  Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
+  // #3295: the host's routing; its owned domains decide the echo rules, as the transport consumer's do. Null owns nothing.
+  Microsoft.Extensions.Options.IOptions<Whizbang.Core.Routing.RoutingOptions>? routingOptions = null) : BackgroundService, Whizbang.Core.Startup.IStartupReadinessContributor,
   Whizbang.Core.Startup.IStartAbandonedObserver, Whizbang.Core.RunControl.IObeysRunPermit {
 #pragma warning restore S107
   private readonly ITransport _transport = ArgumentGuard.NotNull(transport);
@@ -91,6 +93,10 @@ public partial class ServiceBusConsumerWorker(
   private readonly IEnvelopeSerializer _envelopeSerializer = envelopeSerializer;
   private readonly IReceptorRegistryQuery _receptorRegistry = receptorRegistry;
   private readonly IReceptorRegistry _runtimeReceptorRegistry = runtimeReceptorRegistry;
+  // #3295: the receive rules' inputs, as the transport consumer holds them.
+  private readonly IReadOnlySet<string> _ownedDomains = routingOptions?.Value.OwnedDomains ?? new HashSet<string>();
+  private readonly ReceivedOwnEventLocalId _localServiceId = new();
+  private HashSet<string>? _knownEventTypeNames;
   private readonly SemaphoreSlim? _concurrencySemaphore = (messageProcessingOptions?.MaxConcurrentMessages ?? 40) > 0
     ? new SemaphoreSlim(messageProcessingOptions?.MaxConcurrentMessages ?? 40) : null;
   private readonly List<ISubscription> _subscriptions = [];
@@ -311,7 +317,8 @@ public partial class ServiceBusConsumerWorker(
       await SecurityContextHelper.EstablishFullContextAsync(envelope, scopedProvider, ct);
       var strategy = scopedProvider.GetRequiredService<IWorkCoordinatorStrategy>();
       LogProcessingMessage(_logger, envelope.MessageId);
-      var discardedOnReceive = _discardedOnReceive(envelope, envelopeType, scopedProvider);
+      var discardedOnReceive = _discardedOnReceive(envelope, envelopeType, scopedProvider)
+        ?? await _directedOrEchoAsync(envelope, envelopeType, scopedProvider, ct);
 
       // Serialize and deduplicate via per-message flush
       var myWork = await _serializeAndDeduplicateAsync(envelope, envelopeType, discardedOnReceive, strategy, scopedProvider, ct);
@@ -371,6 +378,45 @@ public partial class ServiceBusConsumerWorker(
     LogDroppedUnsubscribedType(_logger, envelope.MessageId, unconsumedType);
     return InboxReceiveDiscard.NO_LOCAL_CONSUMER;
   }
+
+  /// <summary>
+  /// #3295: the transport consumer's other receive rules, from the same gate (<see cref="ReceiveConsumerGate"/>): a message
+  /// directed at another service is stored settled as <see cref="InboxReceiveDiscard.FOREIGN_TARGET"/>, and a message of a
+  /// namespace this service owns as the echo it is (<see cref="ReceiveConsumerGate.EchoOnReceipt"/>): this service's own
+  /// event as returned when another service sent it back (#3246, logged at Warning) and as an owned echo otherwise, and its
+  /// own command as a self echo when its last hop is this service. A scheduled own event is handled at its delivery (#1401).
+  /// </summary>
+  /// <returns>The reason to store the message settled, or <see langword="null"/>.</returns>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerWorkerEchoTests.cs</tests>
+  private async Task<string?> _directedOrEchoAsync(
+      IMessageEnvelope envelope, string? envelopeType, IServiceProvider scopedProvider, CancellationToken ct) {
+    var serviceName = ReceiveConsumerGate.KnownServiceName(scopedProvider.GetService<IServiceInstanceProvider>());
+    var reason = ReceiveConsumerGate.ForeignTarget(envelope.Target, serviceName);
+    if (reason is null && _ownedDomains.Count > 0) {
+      var known = _knownEventTypeNames ??= ReceiveConsumerGate.KnownEventTypeNames(
+        _receptorRegistry, scopedProvider.GetRequiredService<IEventTypeProvider>());
+      var localServiceId = await _localServiceId.ForAsync(envelope, envelopeType, _ownedDomains, scopedProvider, ct).ConfigureAwait(false);
+      reason = ReceiveConsumerGate.EchoOnReceipt(envelope, envelopeType, _ownedDomains, serviceName,
+        t => known.Contains(EventTypeMatchingHelper.NormalizeTypeName(t)), localServiceId);
+    }
+    if (reason == InboxReceiveDiscard.RETURNED_OWN_EVENT) {
+      LogReturnedOwnEventRefused(_logger, envelope.MessageId, envelopeType!, envelope.SourceServiceId);
+    } else if (reason is not null) {
+      LogStoredSettledOnReceive(_logger, envelope.MessageId, reason);
+    }
+    return reason;
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Received message {MessageId} ({EnvelopeType}) is this service's own event attributed to origin {Origin}, which " +
+              "only received it; it was refused and stored settled, never handled or copied into the event store: this " +
+              "service's own events are never stored as another service's (#3246)")]
+  private static partial void LogReturnedOwnEventRefused(ILogger logger, MessageId messageId, string envelopeType, Guid origin);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Received message {MessageId} stored settled without processing: {Reason}")]
+  private static partial void LogStoredSettledOnReceive(ILogger logger, MessageId messageId, string reason);
 
   /// <summary>
   /// #2091: framework control or minted traffic addressed to another service, or consumed by nothing here, is

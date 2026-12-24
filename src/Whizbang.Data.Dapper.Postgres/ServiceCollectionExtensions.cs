@@ -695,6 +695,9 @@ public static class ServiceCollectionExtensions {
     // A store's legacy composite children by state, and the operator's cleanup of the duplicates among them (#3184), which
     // queues an integrity exclusion the step below applies.
     services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+    // The operator's cleanup of this service's own events stored as received from another service (#3246), which queues an
+    // integrity exclusion the step below applies. Never run by the framework itself.
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.IReturnedOwnEventCleanup>(PostgresReturnedOwnEventCleanup.FromServices);
     // The drain sends an ordinary composite with each child's origin position, read from this store (#3216).
     services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
