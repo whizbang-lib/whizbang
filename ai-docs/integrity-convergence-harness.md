@@ -101,6 +101,18 @@ remaining blocker, so the next layer is found without a deploy.
   digest and refuses a stream above the sealed end.
 - **No hand-written JSON or type names.** Contracts are real records in `ConvergenceContracts.cs`; names come from
   `TypeNameFormatter`.
+- **A scenario's types must sit in the origin's owned domain** (#3236). The harness origin owns the convergence namespace
+  (`OriginOwnedDomains`), and an origin with owned domains reports only the types inside them (#2814), so a contract
+  declared elsewhere (the SQL tests' `SupersedingProbeEmbedded`) is compared by nothing and its scenario converges
+  whatever the engine does. Declare the contract in `ConvergenceContracts.cs`.
+- **A stored sealed fold is read only by a window that covers its epoch whole** (#3236). A window starts one past the seal
+  and positions start at 1, so with `MaxAuditWindowSequences` equal to the epoch width no window covers an epoch whole and
+  every answer is folded from the rows: a stale stored fold is never seen. A scenario about stored folds uses a window
+  several epochs wide, as a deployed window is, and keeps its history out of epoch 0.
+- **Replays end every object on its last word.** An era fixture that replays migrations on a store that never ran them
+  replays them as the runner would (`MigrationRedefinitionClosure`, as `EraFixtures.DigestRepairUpgrade` does), never a
+  hand list: a later migration redefining a replayed function is otherwise left out, and the harness runs a definition
+  production does not (`EraFixturesUpgradeReplayTests`).
 
 ## Adding things
 
