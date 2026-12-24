@@ -46,6 +46,14 @@ internal enum BlockerKind {
   /// relate it to (#2818).</summary>
   UnknownToOrigin,
 
+  /// <summary>
+  /// #3246: the origin holds an event of a type it owns as received from the consumer: its own history, which the consumer
+  /// sent back under its own name (a composite's child under the id the consumer derived, or a plain event under the
+  /// origin's own id after the origin removed its copy). A second copy of the origin's history in the consumer's lane there,
+  /// which no position settles.
+  /// </summary>
+  OwnEventHeldAsReceived,
+
   /// <summary>The census finds no difference above the seal, yet the seal stopped short of the origin's sealable head: the
   /// engine holds it for a reason the stores' rows do not show. Always a failure of the harness or of the engine.</summary>
   Unexplained,
@@ -209,6 +217,14 @@ internal static class ConvergenceCensus {
       }
       blockers.Add(new CensusItem(BlockerKind.UnknownToOrigin, c.Id, c.Stream, c.Type, c.Position,
         _detail(c.Id, unknown, excluded, placed, "the origin holds no copy")));
+    }
+
+    // #3246: on a pair whose origin receives what the consumer sends back on this release, the origin's own events it holds
+    // as received from the consumer, read from the origin's rows alone. A pair that models copies an earlier release stored
+    // (origin-events-returned-to-the-consumers-own-lane) holds them by construction, and this release leaves those to the
+    // operator's cleanup.
+    if (pair.OwnHistoryStaysOwn) {
+      blockers.AddRange(await _ownEventsHeldAsReceivedAsync(origin, h.ConsumerId, h.OriginOwnedDomains));
     }
 
     // #3010: each blocker's tenant, as the consumer holds the event or else as the origin wrote it.
@@ -461,6 +477,36 @@ internal static class ConvergenceCensus {
       rows.Add(new OriginEvent(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3), reader.GetString(4)));
     }
     return [.. rows.OrderBy(r => r.Position)];
+  }
+
+  /// <summary>
+  /// #3246: the events of a type the origin owns that its store holds as received from <paramref name="consumer"/>. Only
+  /// the origin writes the types of its owned domains, so every one is its own history filed in the consumer's lane.
+  /// </summary>
+  private static async Task<List<CensusItem>> _ownEventsHeldAsReceivedAsync(NpgsqlConnection origin, Guid consumer,
+      IReadOnlyList<string> ownedDomains) {
+    var items = new List<CensusItem>();
+    if (ownedDomains.Count == 0) {
+      return items;
+    }
+    await using var cmd = origin.CreateCommand();
+    cmd.CommandText = """
+      SELECT event_id, stream_id, event_type::text, origin_commit_sequence FROM wh_event_store WHERE origin_service_id = @c
+      UNION ALL
+      SELECT event_id, stream_id, event_type::text, origin_commit_sequence FROM wh_event_archive WHERE origin_service_id = @c
+      """;
+    cmd.Parameters.AddWithValue("c", consumer);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      var type = reader.GetString(2);
+      if (!Whizbang.Core.Routing.OwnedNamespaceMatcher.IsOwned(Whizbang.Core.TypeNameFormatter.GetNamespace(type), ownedDomains)) {
+        continue;
+      }
+      var at = reader.IsDBNull(3) ? "none" : reader.GetInt64(3).ToString(System.Globalization.CultureInfo.InvariantCulture);
+      items.Add(new CensusItem(BlockerKind.OwnEventHeldAsReceived, reader.GetGuid(0), reader.GetGuid(1), type, null,
+        $"the origin holds its own event as received from the consumer {consumer}, at the consumer's position {at} (#3246)"));
+    }
+    return items;
   }
 
   private static async Task<List<HeldEvent>> _heldAsync(NpgsqlConnection conn, Guid origin) {

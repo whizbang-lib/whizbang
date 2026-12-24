@@ -75,6 +75,11 @@ internal static class ConvergenceScenarios {
     new("legacy-child-excluded-after-placement", "#2962, #2991, #3015, #3016, #3035",
       "the position walk re-reads the placed children every lap (#3015, #3016)",
       LegacyChildExcludedAfterPlacementAsync),
+    new("legacy-children-sent-back-to-their-origin", "#3246",
+      "the origin's inbox dispatch stores the children of the consumer's bundle, which are its own events under the ids the "
+      + "consumer derived, as received from the consumer: a second copy of its history in the consumer's lane there "
+      + "(OwnEventHeldAsReceived)",
+      LegacyChildrenSentBackToTheirOriginAsync),
     new("legacy-children-beside-a-duplicate-not-yet-excluded", "#2818, #3184",
       "the consumer holds the origin's copy of a legacy child beside the child, and nothing excludes the child until the "
       + "origin has answered it unknown three times, asked once a day",
@@ -284,6 +289,21 @@ internal static class ConvergenceScenarios {
       _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
       await EraFixtures.ExcludeAsDuplicateByRuleAsync(h, [held[1]]);
     }
+    return pair;
+  }
+
+  /// <summary>
+  /// #3246: the legacy children of <see cref="LegacyChildrenAsync"/>, which the consumer holds under the ids it derived, are
+  /// sent back to the origin: a consumer on a release before #2032 answered a repair with every event it held of the stream,
+  /// all named as its own (<see cref="TwoServiceHarness.SendBackToTheOriginAsync"/>). The origin receives the bundle on this
+  /// release, through its own inbox dispatch, so it must refuse every child (they are of its own types) and end holding none
+  /// of its own events as received from the consumer, while the consumer's side converges as the legacy children's does.
+  /// </summary>
+  public static async Task<ConvergencePair> LegacyChildrenSentBackToTheirOriginAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, _, _, held) = await _legacyChildrenAsync("legacy-children-sent-back-to-their-origin", connectionString, options);
+    pair.OwnHistoryStaysOwn = true;
+    _ = await pair.Harness.SendBackToTheOriginAsync(held);
     return pair;
   }
 
