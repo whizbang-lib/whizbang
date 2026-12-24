@@ -152,6 +152,9 @@ internal static class IntegrityEntryPoints {
     ["ReadModelsReadyDriver"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["RebuildBackgroundWorker"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["RebuildPerspectiveCommandReceptor"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    // #3290: records an operator's run-now request; the work a request runs is the classified steps and workers themselves.
+    ["RunRequestReceptor"] = EntryPointClass.NotIntegrity(
+      "records an operator's run-now request; the work it asks for runs through the steps and workers classified here"),
     ["RecentlyProcessedEventCacheSweepWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["ScheduleWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["SequenceHoldWorker"] = EntryPointClass.NotIntegrity(WORK),
@@ -242,6 +245,7 @@ internal static class IntegrityEntryPoints {
     ["PerspectiveRowRetentionConfigurator"] = EntryPointClass.NotIntegrity(HOST),
     ["PgWorkNotificationListener"] = EntryPointClass.NotIntegrity(HOST),
     ["RebuildCommandReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["RunRequestReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
     ["RegistrationCollisionStartupValidator"] = EntryPointClass.NotIntegrity(HOST),
     ["RegistrationValidationStartup"] = EntryPointClass.NotIntegrity(HOST),
     ["ScheduledPrefixTruncateReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),

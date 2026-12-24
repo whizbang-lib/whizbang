@@ -205,7 +205,7 @@
         "wh_notify_state", "wh_signal_cursors", "wh_signals", "wh_offload_claims", "wh_unique_emission_claims", "wh_request_response",
         "wh_sequences", "wh_multi_stream_runs", "wh_multi_stream_run_streams", "wh_schedules", "wh_schedule_runs", "wh_message_associations",
         "wh_routes", "wh_consumer_directory", "wh_subscription_backfills", "wh_sealed_epoch_touches", "wh_sealed_epoch_refold_queue",
-        "wh_mixed_stream_allowances", "wh_advisory_ledger"
+        "wh_mixed_stream_allowances", "wh_advisory_ledger", "wh_run_requests"
       ]
     },
     {
