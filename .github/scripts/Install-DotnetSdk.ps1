@@ -143,6 +143,17 @@ function Get-ExtraRuntimeChannels {
     } | Select-Object -Unique)
 }
 
+# The frameworks this build's tests run on: the build's own TargetFrameworks, plus WhizbangReleaseTargetFrameworks,
+# because the EF Core suite targets every release framework on every branch (#3167). A development build targets
+# net11.0 alone, yet its EF Core shards run a net10.0 leg that needs the .NET 10 runtime. ReadProperty reads one
+# Directory.Build.props property; replaceable for tests.
+function Get-TestedTargetFrameworks {
+  param([Parameter(Mandatory)][scriptblock]$ReadProperty)
+  @('TargetFrameworks', 'WhizbangReleaseTargetFrameworks' | ForEach-Object {
+      ([string](& $ReadProperty $_)).Trim() -split ';' | Where-Object { $_ }
+    } | Select-Object -Unique)
+}
+
 function Invoke-RuntimeInstall {
   param(
       [Parameter(Mandatory)][string]$InstallerPath,
@@ -180,7 +191,8 @@ $props = if (Test-Path -LiteralPath $GlobalJsonPath) {
   Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $GlobalJsonPath).Path) 'Directory.Build.props'
 } else { '' }
 if ($props -and (Test-Path -LiteralPath $props)) {
-  $frameworks = ((& (Join-Path $InstallDir 'dotnet') msbuild $props -getProperty:TargetFrameworks 2>$null) | Out-String).Trim() -split ';'
+  $dotnet = Join-Path $InstallDir 'dotnet'
+  $frameworks = Get-TestedTargetFrameworks -ReadProperty { param($Property) (& $dotnet msbuild $props "-getProperty:$Property" 2>$null) | Out-String }
   foreach ($runtimeChannel in (Get-ExtraRuntimeChannels -TargetFrameworks $frameworks -SdkVersion $result.Version)) {
     Write-Output "This build also targets .NET $runtimeChannel; installing its runtime into $InstallDir"
     $runtimeError = Invoke-RuntimeInstall -InstallerPath $installer -Channel $runtimeChannel -InstallDir $InstallDir
