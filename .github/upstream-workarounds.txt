@@ -73,3 +73,20 @@ dotnet/efcore#40023 | src/Whizbang.Generators/PerspectiveModelCollectionSetterAn
 
 # The Azure Service Bus emulator, in the ECommerce sample's integration tests.
 Azure/azure-service-bus-emulator-installer#51 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the conversion of the Testcontainers AMQP connection string to the Service Bus form
+
+# EF Core cannot read a JSON complex collection under native AOT (fixed for EF Core 12): a perspective row's scope, whose
+# extensions are one, is mapped as one converted value on the lines that cannot (#3297).
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/EntityFrameworkCoreLines/ | ReadsJsonComplexCollectionsNatively: set it true on the line whose release carries the fix, then drop the member once every supported line has it
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectiveScopeMapping.cs | the converted branch, then the class: the generated configuration maps the scope as a complex property again
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectiveScopeStorage.cs | the class (the converter and comparer of the converted scope)
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/ConvertedScopeMembers.cs | the class (the markers for the converted scope's collections)
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/ConvertedScopeQueryRewriter.cs | the rewriter and its interceptor
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/JsonbContainmentTranslatorPlugin.cs | the ConvertedScopeMembers emitters and the interceptor registration
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/JsonbContainment.cs | ConvertedScopeContainment and the branch in Emit that calls it
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/JsonbContainmentRewriter.cs | _isConvertedScopeText and its call in _isValueConverted
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/Containment/ContainmentSqlRewriter.cs | the converted-scope branch of _asContainment
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/BaseUpsertStrategy.cs | the converted-scope branch that leaves the scope out of an UPDATE
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Snippets/EFCoreSnippets.cs | the PerspectiveScopeMapping.Map call: map the scope as a complex property again
+dotnet/efcore#40026 | ai-docs/efcore-aot-support.md | the converted scope section and its limitation
+dotnet/efcore#40026 | tests/Whizbang.Data.EFCore.Postgres.Tests/EntityFrameworkCoreLines/ | the ReadsJsonComplexCollectionsNatively tests: flip the fixed line's to true
+dotnet/efcore#40026 | tests/Whizbang.Generators.Tests/PerspectivePropertyAccessGenerationTests.cs | TheRowsScope_IsMappedByTheLibraryForTheEfCoreLineAsync: expect the complex scope mapping again
