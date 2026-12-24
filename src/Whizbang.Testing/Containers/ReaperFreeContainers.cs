@@ -73,6 +73,24 @@ public static class ReaperFreeContainers {
       TimeProvider? timeProvider = null)
       where TBuilder : ContainerBuilder<TBuilder, TContainer, TConfiguration>
       where TContainer : IContainer
+      where TConfiguration : IContainerConfiguration =>
+    await StartOnAsync(TestcontainersSettings.OS.DockerEndpointAuthConfig, builder, name, readiness, cancellationToken,
+      startDeadline, timeProvider);
+
+  /// <summary>
+  /// <see cref="StartAsync{TBuilder, TContainer, TConfiguration}"/> on the Docker endpoint <paramref name="discovered"/>
+  /// rather than the one Testcontainers discovered, so a test can stand a daemon of its own in front of the start.
+  /// </summary>
+  internal static async Task<TContainer> StartOnAsync<TBuilder, TContainer, TConfiguration>(
+      IDockerEndpointAuthenticationConfiguration? discovered,
+      ContainerBuilder<TBuilder, TContainer, TConfiguration> builder,
+      string name,
+      Func<TContainer, CancellationToken, Task> readiness,
+      CancellationToken cancellationToken,
+      TimeSpan? startDeadline = null,
+      TimeProvider? timeProvider = null)
+      where TBuilder : ContainerBuilder<TBuilder, TContainer, TConfiguration>
+      where TContainer : IContainer
       where TConfiguration : IContainerConfiguration {
     ArgumentNullException.ThrowIfNull(builder);
     ArgumentNullException.ThrowIfNull(readiness);
@@ -83,7 +101,7 @@ public static class ReaperFreeContainers {
       .WithCleanUp(false)
       .WithAutoRemove(true)
       .WithLabel(START_LABEL, start)
-      .WithDockerEndpoint(PatientDockerEndpoint.Wrap(TestcontainersSettings.OS.DockerEndpointAuthConfig, allowed)!)
+      .WithDockerEndpoint(PatientDockerEndpoint.Wrap(discovered, allowed)!)
       .Build();
     using var expiry = new CancellationTokenSource(allowed, timeProvider ?? TimeProvider.System);
     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
