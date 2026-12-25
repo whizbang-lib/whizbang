@@ -1110,7 +1110,9 @@ public sealed partial class PerspectiveRebuilder(
       sp.GetService<IApplyBatchStrategy>() ?? new FlushEveryBatchStrategy(),
       Width: 1,
       logger,
-      Workers.PerspectiveApplyBatch.NoWriteBehind.Instance);
+      Workers.PerspectiveApplyBatch.NoWriteBehind.Instance) {
+      MaxFoldedEventsHeld = (sp.GetOptionsValue<PerspectiveRebuildOptions>() ?? new PerspectiveRebuildOptions()).MaxFoldedEventsHeld,
+    };
   }
 
   /// <summary>
