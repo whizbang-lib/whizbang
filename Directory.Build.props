@@ -262,6 +262,8 @@
        samples included, gets it without asking; .github/scripts/tests/DefaultTestTimeout.Tests.ps1 fails one that does not. -->
   <ItemGroup Condition="'$(WhizbangTestType)' != '' and '$(WhizbangTestType)' != 'Benchmark'">
     <Compile Include="$(MSBuildThisFileDirectory)tests/DefaultTestTimeout.cs" Link="DefaultTestTimeout.cs" />
+    <!-- The least hook timeout (#3306): no hook gives up before the container starts it waits on report their own failure. -->
+    <Compile Include="$(MSBuildThisFileDirectory)tests/DefaultHookTimeout.cs" Link="DefaultHookTimeout.cs" />
   </ItemGroup>
 
   <!-- Analyzers. SonarAnalyzer is here so Sonar's own rules fail the build locally and in CI
