@@ -51,8 +51,9 @@ public class ClaimWorkerDoorbellInFlightTests {
     var coord = new InFlightCoordinator(channels, lane, stream);
 
     using var worker = _createWorker(coord, channels);
+    var firstClaimHandled = _firstClaimHandled(worker);
     await worker.StartAsync(testToken);
-    await coord.Claimed(1).WaitAsync(testToken);
+    await firstClaimHandled.WaitAsync(testToken);
     channels.MarkDraining(lane, stream);
 
     // The doorbell: its claim is told the stream is in flight and offers nothing, as claim_work does.
@@ -82,8 +83,9 @@ public class ClaimWorkerDoorbellInFlightTests {
     var coord = new InFlightCoordinator(channels, Lane.Perspective, stream, drainEndsDuringClaim: 2);
 
     using var worker = _createWorker(coord, channels);
+    var firstClaimHandled = _firstClaimHandled(worker);
     await worker.StartAsync(testToken);
-    await coord.Claimed(1).WaitAsync(testToken);
+    await firstClaimHandled.WaitAsync(testToken);
     channels.MarkDraining(Lane.Perspective, stream);
 
     worker.SignalNewWork();
@@ -107,8 +109,9 @@ public class ClaimWorkerDoorbellInFlightTests {
     var coord = new InFlightCoordinator(channels, Lane.Perspective, stream);
 
     using var worker = _createWorker(coord, channels);
+    var firstClaimHandled = _firstClaimHandled(worker);
     await worker.StartAsync(testToken);
-    await coord.Claimed(1).WaitAsync(testToken);
+    await firstClaimHandled.WaitAsync(testToken);
     channels.MarkDraining(Lane.Perspective, stream);
     // A drain that ends with no doorbell's claim having passed its stream over owes nothing: no permit is left behind.
     channels.MarkDrained(Lane.Perspective, stream);
@@ -126,8 +129,9 @@ public class ClaimWorkerDoorbellInFlightTests {
     var coord = new InFlightCoordinator(channels, Lane.Perspective, stream);
 
     using var worker = _createWorker(coord, channels);
+    var firstClaimHandled = _firstClaimHandled(worker);
     await worker.StartAsync(testToken);
-    await coord.Claimed(1).WaitAsync(testToken);
+    await firstClaimHandled.WaitAsync(testToken);
     channels.MarkDraining(Lane.Perspective, stream);
 
     worker.SignalNewWork();
@@ -141,6 +145,16 @@ public class ClaimWorkerDoorbellInFlightTests {
     await Assert.That(worker.DrainEndWakes).IsEqualTo(1)
       .Because("the owed claim was answered once; the stream's next drain owes none");
     await worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>
+  /// Completes once the loop has handled its first claim, the one that offers the stream: a doorbell rung before then is
+  /// taken by that claim, not by the next one.
+  /// </summary>
+  private static Task _firstClaimHandled(ClaimWorker worker) {
+    var handled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    worker.OnBatchClaimed += _ => handled.TrySetResult();
+    return handled.Task;
   }
 
   private static ClaimWorker _createWorker(IWorkCoordinator coordinator, Channels channels) {
