@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -32,7 +33,7 @@ public class DedicatedPostgresServerStartTests {
   [Test]
   public async Task AStartPastItsDeadline_FailsWithATimeoutNamingTheServerAsync(CancellationToken cancellationToken) {
     var failure = await Assert.ThrowsAsync<TimeoutException>(async () => {
-      await using var server = await DedicatedPostgresServer.StartAsync(TimeSpan.Zero, TimeProvider.System, cancellationToken);
+      await using var server = await DedicatedPostgresServer.StartAsync(TimeSpan.Zero, new FakeTimeProvider(), cancellationToken);
     });
 
     await Assert.That(failure!.Message).Contains("dedicated PostgreSQL server").And.Contains(TimeSpan.Zero.ToString());

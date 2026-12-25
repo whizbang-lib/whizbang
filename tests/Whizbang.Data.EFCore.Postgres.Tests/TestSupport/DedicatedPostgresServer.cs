@@ -59,7 +59,8 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// </param>
   /// <returns>The running server, which the caller disposes.</returns>
   public static Task<DedicatedPostgresServer> StartAsync(CancellationToken ct, params string[] settings) =>
-    StartAsync(ReaperFreeContainers.DefaultStartDeadline, TimeProvider.System, ct, settings);
+    // The real start's guard against a hang runs on the real clock; tests of the deadline pass a FakeTimeProvider.
+    StartAsync(ReaperFreeContainers.DefaultStartDeadline, TimeProvider.System, ct, settings); // review-checks:allow
 
   /// <summary>
   /// Starts a server within <paramref name="startDeadline"/>, the sweep, the image pull and the server's first start
