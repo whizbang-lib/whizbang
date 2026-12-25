@@ -162,6 +162,18 @@ Describe 'Plan · Detect changes answers native-aot and native-aot-graphql (#312
   }
 }
 
+Describe 'Build · No-op rebuild is a check the gate counts (#3302)' {
+  BeforeAll {
+    $script:Jobs = Get-CiJobs
+  }
+
+  # A failing no-op rebuild once merged: the gate is the one required check on develop, and the job was not in its
+  # needs, so its failure reached nothing that blocks.
+  It 'is in the needs of the gate, so its failure fails the gate' {
+    $Jobs['ci-result'].Needs | Should -Contain 'noop-rebuild'
+  }
+}
+
 Describe 'Test · Native AOT is a ci.yml suite the gate counts (#3121)' {
   BeforeAll {
     $script:Jobs = Get-CiJobs

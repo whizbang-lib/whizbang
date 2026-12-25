@@ -123,6 +123,27 @@
       "formerNames": []
     },
     {
+      "pinnedId": "6f1a9d37-0b4c-4e2e-8d71-c3b5a0e94f28",
+      "clrTypeName": "Whizbang.Core.Commands.System.RunIntegrityNowCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "2b7e0c94-61d3-4f8a-9c25-8a4e71d3b6f0",
+      "clrTypeName": "Whizbang.Core.Commands.System.RunMaintenanceNowCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "d4e86b20-93a7-4c51-b0f6-17c2e9a58d3b",
+      "clrTypeName": "Whizbang.Core.Commands.System.RunWorkerNowCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "0d6f46b4-c57d-4107-b54a-3725d91b3295",
       "clrTypeName": "Whizbang.Core.DataProtection.ScheduledSubjectErasure",
       "kind": "command",
@@ -439,6 +460,13 @@
     {
       "pinnedId": "d4e8c1a6-9b03-4f27-8a5e-1c7b2d9e6f04",
       "clrTypeName": "Whizbang.Core.Perspectives.Compacted",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "8c3d2a61-4f7e-4b9a-a1d5-2e60b9c4f713",
+      "clrTypeName": "Whizbang.Core.RunRequests.RunRequestCompleted",
       "kind": "event",
       "assembly": "Whizbang.Core",
       "formerNames": []
