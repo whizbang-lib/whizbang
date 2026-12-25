@@ -39,7 +39,8 @@ internal sealed class SharedVectorOrderingRewriter : ExpressionVisitor {
       return node.Update(Visit(node.Object), node.Arguments.Select(a => _strip(Visit(a))));
     }
 
-    // ThenBy(Convert(Select(matches, m => m.Row)), r => key) is Convert(Select(ThenBy(matches, m => key[r := m.Row]), m => m.Row)).
+    // A ThenBy over the converted selection of each match's row becomes the converted selection of a ThenBy over the
+    // matches themselves, with the key rewritten to read the row through the match.
     var select = (MethodCallExpression)ordered.Operand;
     var matchType = select.Method.GetGenericArguments()[0];
     var key = (LambdaExpression)((UnaryExpression)node.Arguments[1]).Operand;
