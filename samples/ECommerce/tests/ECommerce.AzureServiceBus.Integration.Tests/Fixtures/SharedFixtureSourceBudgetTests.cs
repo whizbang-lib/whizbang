@@ -47,34 +47,36 @@ public class SharedFixtureSourceBudgetTests {
   }
 
   [Test]
-  public async Task PullSlowerThanTheStartupBudget_DoesNotSpendTheStartupBudgetAsync() {
+  public async Task APullThatTakesMostOfItsBudget_DoesNotSpendTheStartupBudgetAsync() {
     var time = new FakeTimeProvider();
     var pullStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var releasePull = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var started = false;
-    var startupCanceled = true;
+    var startupRunning = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var releaseStartup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
     var setup = SharedFixtureSource.StartWithinBudgetsAsync(
       async ct => {
         pullStarted.SetResult();
         await releasePull.Task.WaitAsync(ct);
       },
-      ct => {
-        started = true;
-        startupCanceled = ct.IsCancellationRequested;
-        return Task.CompletedTask;
+      async ct => {
+        startupRunning.SetResult(ct);
+        await releaseStartup.Task.WaitAsync(ct);
       },
       () => STEP,
       time,
       CancellationToken.None);
 
     await pullStarted.Task;
-    time.Advance(SharedFixtureSource.STARTUP_BUDGET + TimeSpan.FromSeconds(1));
+    time.Advance(SharedFixtureSource.IMAGE_PULL_BUDGET - TimeSpan.FromSeconds(1));
     releasePull.SetResult();
-    await setup;
+    var startup = await startupRunning.Task;
+    time.Advance(TimeSpan.FromMinutes(1));
 
-    await Assert.That(started).IsTrue();
-    await Assert.That(startupCanceled).IsFalse();
+    await Assert.That(startup.IsCancellationRequested).IsFalse()
+      .Because("the startup budget starts once the images are local, so a slow pull leaves it whole");
+    releaseStartup.SetResult();
+    await setup;
   }
 
   /// <summary>

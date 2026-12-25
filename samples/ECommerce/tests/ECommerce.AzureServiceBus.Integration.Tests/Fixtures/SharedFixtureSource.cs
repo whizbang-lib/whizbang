@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using Azure.Messaging.ServiceBus;
 using TUnit.Core;
+using Whizbang.Testing.Containers;
 
 namespace ECommerce.Integration.Tests.Fixtures;
 
@@ -133,22 +134,27 @@ public static class SharedFixtureSource {
   }
 
   /// <summary>
-  /// How long the emulator's images may take to download. Sized for a slow registry: the images come from
-  /// mcr.microsoft.com, which the CI image mirror does not cover (#3127).
+  /// How long the emulator's images may take to download: the start deadline every container start has
+  /// (<see cref="ReaperFreeContainers.DefaultStartDeadline"/>). The images come from mcr.microsoft.com, which the CI image
+  /// mirror does not cover (#3127).
   /// </summary>
-  internal static readonly TimeSpan IMAGE_PULL_BUDGET = TimeSpan.FromMinutes(15);
+  internal static readonly TimeSpan IMAGE_PULL_BUDGET = ReaperFreeContainers.DefaultStartDeadline;
 
   /// <summary>
-  /// How long the emulator may take to start, become ready and warm up once its images are local.
-  /// SQL Server can take 60-120 seconds to start, plus emulator init and warmup.
+  /// How long the emulator may take to start, become ready and warm up once its images are local: the start deadline
+  /// every container start has (#3306). A budget of its own (240 seconds) passed on a loaded host during
+  /// <c>docker compose down</c>, before the emulator had even been created.
   /// </summary>
-  internal static readonly TimeSpan STARTUP_BUDGET = TimeSpan.FromSeconds(240);
+  internal static readonly TimeSpan STARTUP_BUDGET = ReaperFreeContainers.DefaultStartDeadline;
 
   /// <summary>
   /// Runs <paramref name="pullImages"/> within <see cref="IMAGE_PULL_BUDGET"/>, then <paramref name="start"/> within
   /// <see cref="STARTUP_BUDGET"/>, which starts only once the pull is done, so a slow download never spends it.
   /// </summary>
-  /// <exception cref="TimeoutException">The pull did not finish within <see cref="IMAGE_PULL_BUDGET"/>.</exception>
+  /// <exception cref="TimeoutException">
+  /// The pull did not finish within <see cref="IMAGE_PULL_BUDGET"/>, or the startup within <see cref="STARTUP_BUDGET"/>;
+  /// the latter names <paramref name="currentStep"/>'s step it stopped in.
+  /// </exception>
   internal static async Task StartWithinBudgetsAsync(
       Func<CancellationToken, Task> pullImages,
       Func<CancellationToken, Task> start,
@@ -170,7 +176,12 @@ public static class SharedFixtureSource {
 
     using var startupBudget = new CancellationTokenSource(STARTUP_BUDGET, time);
     using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, startupBudget.Token);
-    await start(startupCts.Token);
+    try {
+      await start(startupCts.Token);
+    } catch (OperationCanceledException ex) when (startupBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested) {
+      throw new TimeoutException(
+        $"The Service Bus emulator did not start within {STARTUP_BUDGET}; it stopped while {currentStep()}.", ex);
+    }
   }
 
   /// <summary>

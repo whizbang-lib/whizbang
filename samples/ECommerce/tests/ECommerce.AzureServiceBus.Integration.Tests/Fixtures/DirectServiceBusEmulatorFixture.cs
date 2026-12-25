@@ -135,22 +135,17 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
   internal const string READY_LINE = "Emulator Service is Successfully Up!";
 
   /// <summary>
-  /// Polls the emulator's log, with <paramref name="pause"/> between reads, until it holds <see cref="READY_LINE"/>.
+  /// Polls the emulator's log, with <paramref name="pause"/> between reads, until it holds <see cref="READY_LINE"/>. It
+  /// has no bound of its own (#3306): the setup's startup budget, <paramref name="cancellationToken"/>, ends a wait for an
+  /// emulator that never comes up, and the setup's failure names this step.
   /// </summary>
   internal static async Task WaitUntilReadyAsync(
       Func<CancellationToken, Task<string>> readLogs,
       Func<CancellationToken, Task> pause,
       CancellationToken cancellationToken) {
-    const int maxPolls = 36;
-    for (var poll = 0; poll < maxPolls; poll++) {
-      if ((await readLogs(cancellationToken)).Contains(READY_LINE)) {
-        return;
-      }
+    while (!(await readLogs(cancellationToken)).Contains(READY_LINE)) {
+      cancellationToken.ThrowIfCancellationRequested();
       await pause(cancellationToken);
-    }
-    var finalLogs = await readLogs(cancellationToken);
-    if (!finalLogs.Contains(READY_LINE)) {
-      throw new InvalidOperationException($"Service Bus Emulator failed to start within 180 seconds. Check logs:\n{finalLogs}");
     }
   }
 
