@@ -47,7 +47,7 @@
 -- Reversal: reversible (the down file restores 1574's search verbatim and drops the new function, index and column; marks
 --           proven counted stay so until 1670's down file returns them to state 2)
 -- Dependencies: 1670 (state 3 and its columns), 1574 (wh_verified_placement_place_subset_within), 1560
---               (_wh_held_subset_digest_match), 1192 (wh_placed_child_origin_ids), 155 (idx_event_store_origin_lane)
+--               (_wh_held_subset_digest_match), 155 (idx_event_store_origin_lane)
 -- Objects: wh_verified_placement_subset_outcomes, idx_integrity_exclusions_unknown, wh_verified_placement_place_subset_within,
 --          wh_integrity_exclusion_unknown_buckets
 -- Constants: the double-underscore tokens in this file (the digest eligibility rule among them) are substituted at apply time
@@ -246,13 +246,10 @@ BEGIN
             AND NOT __SCHEMA__.wh_arrived_unsettled(c.created_at, v_settled)
             AND u.answers >= p_unknown_answers
           UNION ALL
-          -- 1671 (#3321): on the second pass, the events an operator excluded that the origin answered unknown, by the id the
-          -- origin counts each under, as the adjustment removes it (1241).
-          SELECT m.event_id, COALESCE(p.origin_event_id, m.event_id), m.stream_id, m.marked_at, false, true
+          -- 1671 (#3321): on the second pass, the events an operator excluded that the origin answered unknown, each by
+          -- its own id: a composite child placed under its origin's id (1192) was positioned there, so it is not among these.
+          SELECT m.event_id, m.event_id, m.stream_id, m.marked_at, false, true
           FROM __SCHEMA__.wh_integrity_exclusions m
-          LEFT JOIN __SCHEMA__.wh_placed_child_origin_ids p
-            ON p.event_id = m.event_id AND p.origin_service_id = m.origin_service_id
-           AND p.origin_commit_sequence = m.origin_commit_sequence
           WHERE v_pass = 2 AND m.origin_service_id = p_origin AND m.origin_state = 2
             AND m.event_type = v_bucket.ty AND m.tenant_scope = v_bucket.te
         ) x;
