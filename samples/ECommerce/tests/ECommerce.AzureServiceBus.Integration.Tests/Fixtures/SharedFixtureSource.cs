@@ -97,6 +97,7 @@ public static class SharedFixtureSource {
             await emulator.WarmupWithClientAsync(_sharedServiceBusClient, ct);
             Console.WriteLine("[SharedFixture] ✓ Emulator warmed up successfully");
           },
+          () => emulator.CurrentStep,
           TimeProvider.System,
           cancellationToken);
 
@@ -151,6 +152,7 @@ public static class SharedFixtureSource {
   internal static async Task StartWithinBudgetsAsync(
       Func<CancellationToken, Task> pullImages,
       Func<CancellationToken, Task> start,
+      Func<string> currentStep,
       TimeProvider time,
       CancellationToken cancellationToken) {
     using (var pullBudget = new CancellationTokenSource(IMAGE_PULL_BUDGET, time))

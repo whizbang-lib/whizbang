@@ -19,6 +19,10 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
   private string? _activeComposeFile;  // The compose file currently in use (persisted for cleanup)
   private bool _isInitialized;
   private bool _imagesPulled;
+  private volatile string _currentStep = "not started";
+
+  /// <summary>What the setup is doing now, as a setup that missed its deadline names it (#3306).</summary>
+  public string CurrentStep => _currentStep;
 
   /// <summary>
   /// Creates a fixture using the emulator's default built-in configuration.
@@ -66,7 +70,9 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
     await _prepareComposeFileAsync(cancellationToken);
     try {
       // A reusable container's images are already local.
+      _currentStep = "checking for a running emulator to reuse";
       if (!await _isReusableAsync(cancellationToken)) {
+        _currentStep = "pulling the emulator's images (docker compose pull)";
         await _pullImagesAsync(cancellationToken);
       }
       _imagesPulled = true;
@@ -89,6 +95,7 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
 
     try {
       // Reuse an emulator left running by a previous run.
+      _currentStep = "checking for a running emulator to reuse";
       if (await _isReusableAsync(cancellationToken)) {
         Console.WriteLine($"[DirectEmulator] Reusing existing container '{containerName}'");
         _isInitialized = true;
@@ -97,48 +104,53 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
 
       // Not running — clean up and start fresh
       if (await _getContainerStateAsync(containerName, cancellationToken) != null) {
+        _currentStep = $"removing the stale emulator '{containerName}' (docker compose down)";
         await _runDockerComposeAsync($"-p {_projectName} down -v --remove-orphans", cancellationToken);
         await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
       }
 
       if (!_imagesPulled) {
+        _currentStep = "pulling the emulator's images (docker compose pull)";
         await _pullImagesAsync(cancellationToken);
       }
+      _currentStep = "creating and starting the emulator and its SQL Server (docker compose up)";
       await _runDockerComposeAsync($"-p {_projectName} up -d --force-recreate", cancellationToken);
 
-      Console.WriteLine("[DirectEmulator] Waiting for emulator to be ready (polling up to 180 seconds)...");
-      const int maxWaitSeconds = 180;
-      const int pollIntervalSeconds = 5;
-      var elapsed = 0;
-
-      while (elapsed < maxWaitSeconds) {
-        var logs = await _getDockerLogsAsync(containerName, cancellationToken);
-        if (logs.Contains("Emulator Service is Successfully Up!")) {
-          Console.WriteLine($"[DirectEmulator] Emulator ready after {elapsed} seconds");
-          break;
-        }
-
-        if (elapsed % 30 == 0 && elapsed > 0) {
-          Console.WriteLine($"[DirectEmulator] Still waiting... ({elapsed}s elapsed)");
-        }
-
-        await Task.Delay(TimeSpan.FromSeconds(pollIntervalSeconds), cancellationToken);
-        elapsed += pollIntervalSeconds;
-      }
-
-      // Final verification
-      var finalLogs = await _getDockerLogsAsync(containerName, cancellationToken);
-      if (!finalLogs.Contains("Emulator Service is Successfully Up!")) {
-        throw new InvalidOperationException(
-          $"Service Bus Emulator failed to start within {maxWaitSeconds} seconds. Check logs:\n{finalLogs}"
-        );
-      }
+      _currentStep = $"waiting for '{containerName}' to log \"{READY_LINE}\"";
+      Console.WriteLine("[DirectEmulator] Waiting for emulator to be ready...");
+      await WaitUntilReadyAsync(
+        ct => _getDockerLogsAsync(containerName, ct),
+        ct => Task.Delay(TimeSpan.FromSeconds(5), ct),
+        cancellationToken);
 
       Console.WriteLine("[DirectEmulator] ✅ Emulator is ready!");
       _isInitialized = true;
     } catch {
       _deleteComposeFile();
       throw;
+    }
+  }
+
+  /// <summary>The line the emulator logs once it serves.</summary>
+  internal const string READY_LINE = "Emulator Service is Successfully Up!";
+
+  /// <summary>
+  /// Polls the emulator's log, with <paramref name="pause"/> between reads, until it holds <see cref="READY_LINE"/>.
+  /// </summary>
+  internal static async Task WaitUntilReadyAsync(
+      Func<CancellationToken, Task<string>> readLogs,
+      Func<CancellationToken, Task> pause,
+      CancellationToken cancellationToken) {
+    const int maxPolls = 36;
+    for (var poll = 0; poll < maxPolls; poll++) {
+      if ((await readLogs(cancellationToken)).Contains(READY_LINE)) {
+        return;
+      }
+      await pause(cancellationToken);
+    }
+    var finalLogs = await readLogs(cancellationToken);
+    if (!finalLogs.Contains(READY_LINE)) {
+      throw new InvalidOperationException($"Service Bus Emulator failed to start within 180 seconds. Check logs:\n{finalLogs}");
     }
   }
 

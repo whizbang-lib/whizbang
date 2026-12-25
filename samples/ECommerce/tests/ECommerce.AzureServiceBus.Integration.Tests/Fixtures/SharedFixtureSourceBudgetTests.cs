@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.Time.Testing;
+using Whizbang.Testing.Containers;
+using Whizbang.Tests.Shared;
 
 namespace ECommerce.Integration.Tests.Fixtures;
 
 /// <summary>
-/// The shared Service Bus emulator setup bounds the image download and the emulator's startup separately.
+/// The shared Service Bus emulator setup bounds the image download and the emulator's startup separately, each by the
+/// start deadline every container start has.
 /// </summary>
 /// <remarks>
 /// A merge-queue run lost the whole suite when a slow pull from mcr.microsoft.com spent the 240 s startup budget
@@ -14,6 +17,8 @@ namespace ECommerce.Integration.Tests.Fixtures;
 /// and its own failure message, and the startup budget starts only once the images are local.
 /// </remarks>
 public class SharedFixtureSourceBudgetTests {
+  private const string STEP = "running docker compose up";
+
   [Test]
   public async Task PullThatNeverCompletes_FailsWithThePullMessage_AndNeverStartsAsync() {
     var time = new FakeTimeProvider();
@@ -29,6 +34,7 @@ public class SharedFixtureSourceBudgetTests {
         started = true;
         return Task.CompletedTask;
       },
+      () => STEP,
       time,
       CancellationToken.None);
 
@@ -58,6 +64,7 @@ public class SharedFixtureSourceBudgetTests {
         startupCanceled = ct.IsCancellationRequested;
         return Task.CompletedTask;
       },
+      () => STEP,
       time,
       CancellationToken.None);
 
@@ -66,13 +73,16 @@ public class SharedFixtureSourceBudgetTests {
     releasePull.SetResult();
     await setup;
 
-    await Assert.That(SharedFixtureSource.STARTUP_BUDGET).IsLessThan(SharedFixtureSource.IMAGE_PULL_BUDGET);
     await Assert.That(started).IsTrue();
     await Assert.That(startupCanceled).IsFalse();
   }
 
+  /// <summary>
+  /// #3306: a startup that misses its budget fails naming what it was waiting for, not with a bare "A task was canceled"
+  /// (a loaded build server lost 76 of the suite's 99 tests that way, while <c>docker compose down</c> was still running).
+  /// </summary>
   [Test]
-  public async Task StartupThatNeverFinishes_IsCanceledByTheStartupBudgetAsync() {
+  public async Task StartupThatNeverFinishes_FailsWithATimeout_NamingTheStepItWaitedOnAsync() {
     var time = new FakeTimeProvider();
     var startupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -82,11 +92,47 @@ public class SharedFixtureSourceBudgetTests {
         startupStarted.SetResult();
         await Task.Delay(Timeout.InfiniteTimeSpan, ct);
       },
+      () => STEP,
       time,
       CancellationToken.None);
 
     await startupStarted.Task;
     time.Advance(SharedFixtureSource.STARTUP_BUDGET);
+
+    var failure = await Assert.ThrowsAsync<TimeoutException>(() => setup);
+    await Assert.That(failure!.Message).Contains("did not start").And.Contains(STEP);
+    await Assert.That(failure.InnerException).IsAssignableTo<OperationCanceledException>();
+  }
+
+  /// <summary>
+  /// #3306: one bound per start. The emulator gets the start deadline every container start has, not 240 seconds of its
+  /// own, and the hook that waits on the pull and then the start never gives up before either can fail by itself.
+  /// </summary>
+  [Test]
+  public async Task TheBudgets_AreTheStandardStartDeadline_AndTheHookOutlastsBothAsync() {
+    await Assert.That(SharedFixtureSource.STARTUP_BUDGET).IsEqualTo(ReaperFreeContainers.DefaultStartDeadline);
+    await Assert.That(SharedFixtureSource.IMAGE_PULL_BUDGET).IsEqualTo(ReaperFreeContainers.DefaultStartDeadline);
+    await Assert.That(SharedFixtureSource.IMAGE_PULL_BUDGET + SharedFixtureSource.STARTUP_BUDGET).IsLessThan(DefaultHookTimeout.Floor);
+  }
+
+  [Test]
+  public async Task CallerCanceledDuringStartup_IsACancellationNotAStartupTimeoutAsync() {
+    var time = new FakeTimeProvider();
+    var startupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var caller = new CancellationTokenSource();
+
+    var setup = SharedFixtureSource.StartWithinBudgetsAsync(
+      _ => Task.CompletedTask,
+      async ct => {
+        startupStarted.SetResult();
+        await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+      },
+      () => STEP,
+      time,
+      caller.Token);
+
+    await startupStarted.Task;
+    await caller.CancelAsync();
 
     await Assert.ThrowsAsync<OperationCanceledException>(() => setup);
   }
@@ -103,6 +149,7 @@ public class SharedFixtureSourceBudgetTests {
         await Task.Delay(Timeout.InfiniteTimeSpan, ct);
       },
       _ => Task.CompletedTask,
+      () => STEP,
       time,
       caller.Token);
 
