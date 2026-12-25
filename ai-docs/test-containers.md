@@ -93,6 +93,44 @@ The sweep tests (`DedicatedPostgresServerSweepTests`) run the sweep itself again
 the loaded build server each docker command took one to two and a half minutes, and starting stand-ins and then a whole
 server was more commands in a row than the five-minute test timeout holds.
 
+## One bound per start: hooks, tests and the emulators (#3306)
+
+A full coverage run on loaded build servers (load average about 60 on 12 cores) after #3301 failed three suites on
+bounds that were shorter than the starts they waited on, none on product code:
+
+- **EF Core shard 3**: `RoleAssignmentDatabaseRestartChaosTests.ProvisionAsync`, a `[Before(Class)]` hook, failed with
+  "exceeded timeout of 300000ms". That is TUnit's default hook timeout; the dedicated server it was starting had fifteen
+  minutes.
+- **EF Core shard 2**: two pooler tests failed at the pooler's own three-minute deadline (with a two-minute port wait
+  inside it), while every other start had fifteen.
+- **Service Bus e-commerce** (76 of 99 failed): the shared emulator's setup failed with a bare "A task was canceled". Its
+  startup budget of 240 seconds passed while `docker compose down` was still removing a stale emulator, and its readiness
+  wait had a fixed 180 seconds of its own on top.
+
+The rule now: **a start has one bound, its deadline, and nothing that waits on it gives up first.**
+
+| What waits | Its bound | Where |
+|---|---|---|
+| Any TUnit hook of any test project | At least `DefaultHookTimeout.Floor`: two start deadlines in a row (a pull and a start, or a server and a pooler in front of it) plus five minutes of the hook's own work | `tests/DefaultHookTimeout.cs`, compiled into every test project like `DefaultTestTimeout.cs`. An assembly attribute raises each hook's timeout as TUnit registers it. TUnit bounds a hook by the closest `[Timeout]` on the hook, its class or its assembly (a class's *test* timeout included), else by its five-minute default; every one of those is raised to the floor. |
+| A test that starts a container in its own body | `[ContainerStartTimeout(work)]`: the start deadline plus the test's own work | `Whizbang.Testing.Containers.ContainerStartTimeoutAttribute`, a TUnit `TimeoutAttribute` |
+| The pooler | `ReaperFreeContainers.DefaultStartDeadline`; its port wait gets the same deadline | `PgBouncerPooler` |
+| The Service Bus emulators | The image pull and then the startup each get `DefaultStartDeadline`; a missed startup is a `TimeoutException` naming the step it stopped in; the readiness poll has no bound of its own | `SharedFixtureSource`, `DirectServiceBusEmulatorFixture` (sample), `ServiceBusEmulatorFixtureSource` (transport) |
+
+Held by `DefaultHookTimeoutTests` (reads the timeout TUnit registered for real hooks: none of its own, a class timeout of
+one second, a hook timeout longer than the floor), `ContainerStartTimeoutAttributeTests`, the pooler and emulator
+deadline cases, and `DefaultTestTimeout.Tests.ps1` (the file is compiled into every test project). The floor's start
+deadline is a constant in the shared file, because not every test project references Whizbang.Testing;
+`DefaultHookTimeoutTests` holds it equal to `DefaultStartDeadline`.
+
+A hook that ignores its `CancellationToken` is not bounded by TUnit at all: TUnit's hook timeout only cancels the token.
+Most hooks here take none, so the starts' own deadlines are what end them.
+
+Two things are still outside the rule and are follow-ups: a test that waits on a *shared* resource's first start
+(Azurite, Lowkey Vault) under the default five-minute test timeout still times out during a cold pull while the start
+carries on for later tests (see "Why" above); and CI's hang dump timeouts (10 and 15 minutes with no test activity) are
+not longer than the start deadline, so a module whose only activity is one long start can be dumped before the start
+fails by itself.
+
 ## The trade-off
 
 Without the reaper nothing removes a container when a test process is killed (a hang dump, a canceled job). Docker
@@ -115,7 +153,7 @@ public static async Task<string> EnsureStartedAsync(CancellationToken ct) =>
   (await _azurite.GetAsync(ct)).GetConnectionString();
 ```
 
-A container per test is `await using var container = await ReaperFreeContainers.StartAsync(...)`. A TUnit data source
+A container per test is `await using var container = await ReaperFreeContainers.StartAsync(...)`. Such a test takes `[ContainerStartTimeout(<its own work, ms>)]` rather than `[Timeout]`, so it outlasts the start (#3306); a hook needs nothing, every hook already outlasts its starts. A TUnit data source
 never starts anything in its constructor: implement `IAsyncInitializer` (not `IAsyncDiscoveryInitializer`).
 
 Fixtures that start containers with a plain `docker run` or `docker compose` (`SharedPostgresContainer`,
