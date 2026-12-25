@@ -121,9 +121,17 @@ always stored it, so a native read never meets a complex collection.
     schema operation creates them.
   - The rewriter is a query expression interceptor every generated context carries, so it also runs when a query is
     precompiled for a native build.
-- **Native proof.** CI cannot run it yet: the EF Core native host is off until #3105 (see
-  `tests/Whizbang.NativeAot.Integration.Tests`). The evidence for this change is a published native spike against
-  locally packed packages, a compiled model and precompiled queries; its result is in the pull request.
+- **Native proof (2026-12-25).** CI cannot run it yet: the EF Core native host is off until #3105 (see
+  `tests/Whizbang.NativeAot.Integration.Tests`). A spike published linux-x64 native executables against packages
+  packed from this branch, as a consumer references them, with a compiled model and precompiled queries, on EF Core
+  10.0.16 and 11.0.1, against PostgreSQL 17. With the scope as `PerspectiveScopeMapping` maps it, every step passed
+  natively on both lines: read a row (scope, principals and extensions intact), filter by tenant, by allowed principal
+  and by extension, and insert a row. The control, the scope as the complex property it was, failed the read and the
+  insert natively on both lines with "Model building is not supported when publishing with NativeAOT"
+  (dotnet/efcore#40026), while its count-only filters passed. The spike also found a separate native blocker for
+  #3105: a compiled model of a row whose metadata is a complex property does not compile, because the canonical
+  temporal JSON reader EF re-creates for `Timestamp` has no parameterless constructor (CS1729); the spike mapped the
+  metadata as a converted value to step around it, and the soft-delete key (#3176) was left unmapped.
 
 **Warnings that remain, and why none is suppressed.**
 
