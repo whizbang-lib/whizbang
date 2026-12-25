@@ -215,7 +215,7 @@ public class DedicatedPostgresServerStepTests {
             line(stream, text);
           }
           if (HoldRun) {
-            await Task.Delay(Timeout.Infinite, ct);
+            await new TaskCompletionSource().Task.WaitAsync(ct);
           }
           if (RunExitCode == 0) {
             line(LogStream.StandardOutput, "644ba8e4327b90001c58f7009ecf75135f6fef79f5a2577aa9776eec37538989");
@@ -229,7 +229,7 @@ public class DedicatedPostgresServerStepTests {
               ct.ThrowIfCancellationRequested();
             }
             if (HoldLogs) {
-              await Task.Delay(Timeout.Infinite, ct);
+              await new TaskCompletionSource().Task.WaitAsync(ct);
             }
             return 0;
           } finally {
