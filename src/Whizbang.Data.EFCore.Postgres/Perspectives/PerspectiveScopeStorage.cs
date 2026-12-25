@@ -20,9 +20,11 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// throws "Model building is not supported" reading any entity that holds a JSON complex collection
 /// (<c>RuntimeComplexProperty.GetCollectionAccessor</c>), and the scope's <see cref="PerspectiveScope.Extensions"/> is
 /// one, so no perspective row mapped with the scope as a complex property can be read by a native executable. The
-/// generated configuration maps the scope as this one converted value instead (#3297). Remove this class, and map the
-/// scope as a complex property again, once every EF Core line the library supports reads a complex collection natively
-/// (fixed for EF Core 12).
+/// generated configuration maps the scope as this one converted value instead, on every build, so native and JIT
+/// services store and query one shape (#3297). When every EF Core line the library supports reads a complex collection
+/// natively (fixed for EF Core 12), re-evaluate mapping the scope as a complex property again
+/// (<see cref="PerspectiveScopeMapping"/>): this writer keeps the stored document identical, so that is a mapping change,
+/// not a data change.
 /// </para>
 /// <para>
 /// The writer emits every key the complex mapping writes, nulls and <see langword="false"/> included, rather than what

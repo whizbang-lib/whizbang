@@ -39,15 +39,6 @@ public class EntityFrameworkCore10LineTests {
     await Assert.That(line.ValidatedNpgsqlExclusiveMaximum).IsEqualTo(new Version(11, 0, 0));
   }
 
-  /// <summary>
-  /// upstream-workaround: dotnet/efcore#40026. EF Core 10.0.16 cannot read a JSON complex collection under native AOT,
-  /// so this line maps a perspective row's scope as one converted value (#3297). Flip with the line's fixed release.
-  /// </summary>
-  [Test]
-  public async Task ReadsJsonComplexCollectionsNatively_IsFalseOnTheEfCore10LineAsync() {
-    await Assert.That(new EntityFrameworkCore10Line().ReadsJsonComplexCollectionsNatively).IsFalse();
-  }
-
   [Test]
   [Arguments("10.0.0", "10.0.0", true)]
   [Arguments("10.9.9", "10.9.9", true)]

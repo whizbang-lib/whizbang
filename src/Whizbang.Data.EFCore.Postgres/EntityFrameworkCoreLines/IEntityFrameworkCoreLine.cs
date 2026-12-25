@@ -37,16 +37,4 @@ internal interface IEntityFrameworkCoreLine {
   /// <summary>The first Npgsql provider version the rewrite has NOT been verified against on this line.</summary>
   Version ValidatedNpgsqlExclusiveMaximum { get; }
 
-  /// <summary>
-  /// Whether a native AOT executable on this line can read an entity holding a JSON complex collection.
-  /// </summary>
-  /// <remarks>
-  /// upstream-workaround: dotnet/efcore#40026 (https://github.com/dotnet/efcore/issues/40026). Where it cannot, the
-  /// generated configuration maps a perspective row's scope as one converted value
-  /// (<see cref="Perspectives.PerspectiveScopeMapping"/>, #3297), because the scope's extensions are a complex
-  /// collection. Measured: the read throws "Model building is not supported" on EF Core 10.0.16 and 11.0.1, and on the
-  /// EF Core 12 daily build of 2026-12-22. When a line's release carries the fix, set this to true on that line alone and
-  /// its rows go back to the complex mapping.
-  /// </remarks>
-  bool ReadsJsonComplexCollectionsNatively { get; }
 }

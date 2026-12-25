@@ -135,12 +135,12 @@ public class PerspectivePropertyAccessGenerationTests {
   }
 
   /// <summary>
-  /// upstream-workaround: dotnet/efcore#40026. The scope is mapped by the library for the EF Core line the consumer
-  /// builds against (#3297): one converted value where a native read cannot meet a complex collection, the complex
-  /// property elsewhere. Its property access is set there (PerspectiveScopeMappingTests).
+  /// upstream-workaround: dotnet/efcore#40026. The scope is mapped by the library as one converted value on every build
+  /// (#3297), so a native read never meets a complex collection. Its property access is set there
+  /// (PerspectiveScopeMappingTests).
   /// </summary>
   [Test]
-  public async Task TheRowsScope_IsMappedByTheLibraryForTheEfCoreLineAsync() {
+  public async Task TheRowsScope_IsMappedByTheLibraryAsOneConvertedValueAsync() {
     var output = await _generateAsync(MAPPED);
 
     await Assert.That(output).Contains(

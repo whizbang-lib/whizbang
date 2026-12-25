@@ -58,16 +58,16 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
         entity.Ignore(e => e.DeletedAt);
         entity.ComplexProperty(e => e.Data, d => d.ToJson("data"));
         entity.ComplexProperty(e => e.Metadata, m => m.ToJson("metadata"));
-        PerspectiveScopeMapping.Map(entity, new ParityLine(readsNatively: !Converted));
+        if (Converted) {
+          PerspectiveScopeMapping.Map(entity);
+        } else {
+          // The reference: the mapping every row had before #3297.
+          entity.ComplexProperty(e => e.Scope, s => {
+            s.ToJson("scope");
+            s.ComplexCollection(p => p.Extensions, ex => ex.HasJsonPropertyName("ex"));
+          });
+        }
       });
-  }
-
-  private sealed class ParityLine(bool readsNatively) : global::Whizbang.Data.EFCore.Postgres.EntityFrameworkCoreLines.IEntityFrameworkCoreLine {
-    public Version ValidatedEfCoreMinimum => new(0, 0);
-    public Version ValidatedEfCoreExclusiveMaximum => new(0, 0);
-    public Version ValidatedNpgsqlMinimum => new(0, 0);
-    public Version ValidatedNpgsqlExclusiveMaximum => new(0, 0);
-    public bool ReadsJsonComplexCollectionsNatively => readsNatively;
   }
 
   private sealed class MappingCacheKeyFactory : IModelCacheKeyFactory {

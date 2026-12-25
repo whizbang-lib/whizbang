@@ -22,7 +22,4 @@ internal sealed class EntityFrameworkCore11Line : IEntityFrameworkCoreLine {
   /// <inheritdoc />
   public Version ValidatedNpgsqlExclusiveMaximum { get; } = new(12, 0, 0);
 
-  /// <inheritdoc />
-  /// <remarks>upstream-workaround: dotnet/efcore#40026. False: EF Core 11.0.1 throws reading a JSON complex collection natively.</remarks>
-  public bool ReadsJsonComplexCollectionsNatively => false;
 }
