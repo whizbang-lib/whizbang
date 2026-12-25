@@ -83,7 +83,15 @@ internal static partial class PerspectiveApplyBatch {
       IApplyBatchStrategy FlushPolicy,
       int Width,
       ILogger Logger,
-      IWriteBehindHooks WriteBehind);
+      IWriteBehindHooks WriteBehind) {
+    /// <summary>
+    /// How many folded events the prepared pairs hold before they are written and completed and the batch goes on with the
+    /// rest, one pair at a time; null, or zero or less, prepares every pair before the one write. For a batch in which
+    /// nothing writes behind (a rebuild's): a pair lets go of its prepared apply once it is completed.
+    /// </summary>
+    /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveApplyBatchTests.cs:ABoundedBatch_WritesAndCompletesWhatItHolds_BeforeItPreparesTheRest_AndLetsGoOfItAsync</tests>
+    public int? MaxFoldedEventsHeld { get; init; }
+  }
 
   /// <summary>
   /// The hooks of a batch in which nothing writes behind: the state source's batch as it is, nothing held, nothing to
