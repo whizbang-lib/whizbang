@@ -10,6 +10,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres.Tests.Pooler;
 using Whizbang.Data.Postgres;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 
@@ -32,7 +33,7 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
   /// naming what it waited for, rather than holding the run (round 9).
   /// </summary>
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AWriterThroughAPoolerAlias_SeesTheGateOpenedOnADirectConnection_AndSaysSoInItsHeartbeatAsync(
       CancellationToken cancellationToken) {
     await using var pooler = await _startPoolerAsync("orders_alias", cancellationToken);

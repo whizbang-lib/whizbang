@@ -31,6 +31,11 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
     ?? _emulator?.ServiceBusConnectionString
     ?? throw new InvalidOperationException("Emulator not initialized. Call InitializeAsync() or InitializeWithSharedEmulatorAsync() first.");
 
+  /// <summary>What the emulator's setup is doing now, as a setup that missed its budget names it.</summary>
+  public string CurrentStep => _warmingUp ? "warming up the emulator through the shared client" : _emulator?.CurrentStep ?? "not started";
+
+  private volatile bool _warmingUp;
+
   /// <summary>
   /// Downloads the emulator's images, so <see cref="InitializeEmulatorAsync"/> that follows spends its time
   /// starting the emulator, not waiting on the registry (#3127).
@@ -72,6 +77,8 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
     _externalSharedClient = sharedClient;
     Console.WriteLine($"[Batch {_batchIndex}] Using provided shared ServiceBusClient for warmup");
 
+    // Left set: a setup that fails here names the warmup as the step it stopped in.
+    _warmingUp = true;
     await _warmupAsync(cancellationToken);
 
     Console.WriteLine($"[Batch {_batchIndex}] Ready! Emulator warmed up.");

@@ -6,6 +6,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
 
@@ -20,7 +21,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
 [NotInParallel("DedicatedPostgresServerSweep")] // every start sweeps the whole host: a sweep in a parallel case removes this case's stand-ins
 public class DedicatedPostgresServerStartTests {
   [Test]
-  [Timeout(300000)] // a hang guard only: the start ends when the server's log ends
+  [ContainerStartTimeout(300_000)] // a hang guard only: the start ends when the server's log ends
   public async Task AServerThatStopsBeforeItIsReady_FailsWithTheEndOfItsLogAsync(CancellationToken cancellationToken) {
     var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () => {
       await using var server = await DedicatedPostgresServer.StartAsync(cancellationToken, "whizbang_no_such_setting=on");
