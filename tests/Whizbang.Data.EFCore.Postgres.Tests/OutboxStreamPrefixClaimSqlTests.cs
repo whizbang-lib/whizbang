@@ -375,6 +375,36 @@ public class OutboxStreamPrefixClaimSqlTests : EFCoreTestBase {
       .Because($"the lock pass must read the outbox by primary key, one probe per row it may take, never the backlog; it read: {string.Join(", ", scans)}");
   }
 
+  [Test]
+  public async Task Claim_OnADeepStream_IsEstimatedByItsBounds_AndNeverCompiledByJitAsync() {
+    // The walk stops at the run, but its bound depends on the streams chosen, so the planner cannot see it and took a tenth
+    // of the stream instead. On a deep backlog that estimate alone passed jit_above_cost, and compiling the claim cost many
+    // times what running it did. The walk carries a bound the planner reads: at the server's own threshold a claim of deep
+    // streams is not compiled.
+    var instance = Guid.CreateVersion7();
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, instance);
+    await _execAsync(conn, """
+      INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
+                             stream_id, partition_number)
+      SELECT gen_random_uuid(), 'test-topic', 'TestEvent', '{}', '{}', 0, 0,
+             TIMESTAMPTZ '2026-01-01' + r * INTERVAL '1 millisecond', md5((r % 4)::text)::uuid, 0
+      FROM generate_series(1, 100000) r;
+      ANALYZE wh_outbox;
+      SET jit = on;
+      SET jit_above_cost = 100000;
+      SET plan_cache_mode = force_custom_plan;
+      """);
+
+    var plans = await ExecutedPlans.CaptureAsync(conn, async () =>
+      await Assert.That((await _claimAsync(conn, instance, maxHeads: 25, runLength: 1)).Count).IsEqualTo(25));
+
+    var walks = plans.Where(p => p.GetProperty("Query Text").GetString()!.Contains("run_walk", StringComparison.Ordinal)).ToList();
+    await Assert.That(walks).IsNotEmpty().Because("the premise: the claim's statement was reported");
+    await Assert.That(walks.Any(p => p.TryGetProperty("JIT", out _))).IsFalse()
+      .Because($"the claim is priced by its bounds, not by the backlog; its cost was {string.Join(", ", walks.Select(p => p.GetProperty("Plan").GetProperty("Total Cost").GetDouble()))}");
+  }
+
   // --- helpers -----------------------------------------------------------------------------------------
 
   private async Task<NpgsqlConnection> _openAsync() {
