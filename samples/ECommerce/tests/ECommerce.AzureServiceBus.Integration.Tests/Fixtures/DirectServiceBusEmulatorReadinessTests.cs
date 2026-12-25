@@ -29,7 +29,7 @@ public class DirectServiceBusEmulatorReadinessTests {
 
     var wait = DirectServiceBusEmulatorFixture.WaitUntilReadyAsync(
       _ => Task.FromResult(++reads == 500 ? _canceled(deadline) : "SQL Server is starting"),
-      ct => Task.CompletedTask,
+      _ => Task.CompletedTask,
       deadline.Token);
 
     await Assert.ThrowsAsync<OperationCanceledException>(() => wait);
