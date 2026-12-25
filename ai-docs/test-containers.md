@@ -131,6 +131,35 @@ carries on for later tests (see "Why" above); and CI's hang dump timeouts (10 an
 not longer than the start deadline, so a module whose only activity is one long start can be dumped before the start
 fails by itself.
 
+## A dedicated server's start names its step (#3313)
+
+After #3301/#3306 one EF Core coverage shard failed `RoleAssignmentDatabaseRestartChaosTests` at the dedicated server's
+fifteen-minute deadline with "A task was canceled" and a list of every step it might have been in. The build server's
+Docker events for that container showed where the time went:
+
+| Time (UTC) | Daemon event | Since the start began |
+|---|---|---|
+| about 10:11:53 | the start begins (sweep, then `docker run`) | 0 |
+| 10:18:44 | the anonymous data volume is created | about 6m 50s |
+| 10:25:08 | the container is created | about 13m 15s |
+| 10:25:30 | the container is started; `docker run` returns | about 13m 40s |
+| 10:26:53 | the deadline passes: `docker rm --force` (kill) | 15m |
+| 10:32:26 | the container dies (exit 137), five and a half minutes after the kill | |
+
+So `docker run` itself took nearly fourteen minutes on a daemon starved for disk (12 cores, load average above 40, I/O
+pressure "full" near 20%), and the server had a minute and a half to initialize. Nothing in the fixture hung; the
+failure just did not say so. Two changes:
+
+- **A start that runs out of time names the one step it was in**, how long it had been in that step, and the last
+  lines that step printed: the sweep's `docker ps` or `docker rm`, `docker run` (whose output shows a pull), or the
+  first start's log. The docker commands go through a `DockerProcess` seam that streams each line as it is written, so
+  `DedicatedPostgresServerStepTests` holds each step on a fake clock and reads the failure, with no daemon and no timing.
+- **A server is removed with its data volume** (`docker rm --force --volumes`, in the removal and in the sweep). The
+  image declares one, and a removal without it left one per server: 183 dangling volumes (17 GB) on that build server,
+  whose disk was 89% full, adding to the I/O the daemon was starved of. Volumes already left behind are not the
+  fixture's to find, since nothing ties them to it once their container is gone; `docker volume prune` on the build
+  servers clears them.
+
 ## The trade-off
 
 Without the reaper nothing removes a container when a test process is killed (a hang dump, a canceled job). Docker
