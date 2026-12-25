@@ -91,7 +91,8 @@ public partial class VerifiedPlacementSqlTests {
       .Because("each mark records the epoch the origin counts its event in, never a position");
     await Assert.That(await _marksAsync(conn, 2, [.. excluded.Except(stillCounted)])).IsEqualTo((long)(excluded.Length - counted.Length))
       .Because("no digest names the others: nothing shows the origin counts them");
-    await Assert.That(await _provenExcludedAsync(conn, origin)).IsEqualTo(counted.Length);
+    await Assert.That(await _provenExcludedAsync(conn, origin)).IsEqualTo(counted.Length)
+      .Because("asked through the call of the previous release, which reaches the same search");
     await Assert.That(await _windowAsync(conn, origin, 20, 30)).IsEqualTo(mine).Because("they stay excluded: this side's fold never moves");
     await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_verified_placements")).IsEqualTo(0L);
     await Assert.That(await _adjustmentAsync(conn, origin, "20", "30")).IsEqualTo(await _removalOfAsync(conn, stillCounted))

@@ -12,11 +12,14 @@
 --              have the difference as their 128-bit digest, the origin counts those n there. The proof, its uniqueness rule
 --              and its bounds are the held-subset search's (1311, 1560); no answer or request changes.
 --
---                wh_verified_placement_place_subset_within   1574's, copied whole: a bucket still short after the search over
+--                wh_verified_placement_search_subset   (new) 1574's wh_verified_placement_place_subset_within, copied whole
+--                                  under a new name for its new column: a bucket still short after the search over
 --                                  its held and carried events is searched once more with its state 2 marks beside them. A
 --                                  held event of the subset is placed, a carried one moved, and a mark becomes state 3
 --                                  (1670) with the epoch; the event stays excluded, and the change is logged. A bucket with
 --                                  no such mark is searched exactly as before.
+--                wh_verified_placement_place_subset_within   (last word 1574) the previous release's call and columns, now the
+--                                  search above.
 --                wh_integrity_exclusion_unknown_buckets   (new) which short buckets hold such a mark, so the audit sends only
 --                                  those to the search.
 --                idx_integrity_exclusions_unknown   (new) the state 2 marks by origin, type and tenant: both reads' range.
@@ -39,7 +42,7 @@
 --              The audit's probe of a short bucket reads 2 to 22 buffers. The comparison's adjustment reads 6 to 7 buffers
 --              with 17,652 state 2 marks, which it leaves alone.
 --
---              Rolling deploys: the previous release calls the function with the same arguments and reads its columns by name;
+--              Rolling deploys: the previous release's call keeps its name, arguments and columns and reaches the new search;
 --              it sends a bucket to the search only for its held or carried events, and gains the marks then.
 --
 --              Number 1671: 1670 to 1679 are #3321's.
@@ -48,8 +51,8 @@
 --           proven counted stay so until 1670's down file returns them to state 2)
 -- Dependencies: 1670 (state 3 and its columns), 1574 (wh_verified_placement_place_subset_within), 1560
 --               (_wh_held_subset_digest_match), 155 (idx_event_store_origin_lane)
--- Objects: wh_verified_placement_subset_outcomes, idx_integrity_exclusions_unknown, wh_verified_placement_place_subset_within,
---          wh_integrity_exclusion_unknown_buckets
+-- Objects: wh_verified_placement_subset_outcomes, idx_integrity_exclusions_unknown, wh_verified_placement_search_subset,
+--          wh_verified_placement_place_subset_within, wh_integrity_exclusion_unknown_buckets
 -- Constants: the double-underscore tokens in this file (the digest eligibility rule among them) are substituted at apply time
 --            (README rule 12).
 
@@ -86,8 +89,8 @@ COMMENT ON FUNCTION __SCHEMA__.wh_integrity_exclusion_unknown_buckets(UUID, TEXT
 '1671 (#3321): of the asked (tenant, type) buckets, those holding an excluded event the origin answered unknown (state 2): the short buckets a windowed comparison sends to the held-subset search for them.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- ── wh_verified_placement_place_subset_within: last word 1574, copied whole; 1671 searches the excluded events too ──
-SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset_within');
+-- ── wh_verified_placement_search_subset: 1574's wh_verified_placement_place_subset_within, copied whole; 1671 searches the excluded events too ──
+SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_search_subset');
 -- <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
 -- <docs>resilience/stream-integrity#a-carried-event-the-origin-cannot-position-is-placed-by-its-digest</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Carried.cs:Subset_CarriedEventsTheOriginCannotPosition_TheOnesTheDifferenceNames_MoveFromEpochMinusOneIntoTheEpochAsync</tests>
@@ -121,7 +124,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset_within'
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Excluded.cs:Subset_AnExcludedEventTheOriginNeverCounted_StaysUnknown_BesideOneItCountsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Excluded.cs:Subset_MoreExcludedEventsThanThePairBound_AreSearchedNearestTheEpochFirst_AndSayWhenNoneOfThoseMatchAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Excluded.cs:Subset_AHeldEventThatIsTheDifference_IsPlaced_WithoutReadingTheExcludedOnesAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_verified_placement_place_subset_within(
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_verified_placement_search_subset(
   p_origin           UUID,
   p_since            BIGINT,
   p_until            BIGINT,
@@ -470,5 +473,37 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_verified_placement_place_subset_within(UUID, BIGINT, BIGINT, TEXT[], TEXT[], BIGINT[], BIGINT[], INTEGER[], INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, INTEGER) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_verified_placement_search_subset(UUID, BIGINT, BIGINT, TEXT[], TEXT[], BIGINT[], BIGINT[], INTEGER[], INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, INTEGER) IS
 '1671 (#3321): a bucket its held and carried events leave short is searched again with the events an operator excluded that the origin answered unknown; those the digest proves are marked counted in the epoch and returned as excluded. 1476 (#3201), #3195, 1530 (#3220), 1560 (#3243), 1574 (#3265): held-subset placement; past a cap the whole held set is searched by digest within p_max_pairs, then the O(N) 128-bit digest-verified checks; each bucket''s held set (its held store rows and the events carried unplaced, answered unknown to the bound) is read once, every check and placement is taken from that one read, a carried event placed moves from epoch -1 into the epoch, and each bucket''s deficit and candidates are recorded.';
+
+-- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset_within');
+-- The held-subset search under the name the previous release calls it by, with that release's six columns: now
+-- wh_verified_placement_search_subset, so that release's searches reach the excluded events too. A new name for the new
+-- column, because 1574 redefines this one without dropping it first: with another result its replay would fail.
+-- <docs>resilience/stream-integrity#a-held-subset-is-found-by-its-digest-past-the-caps</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.DigestSearch.cs:Subset_OverTheCap_NoSubsetOfTheDeficitsSize_PlacesNothing_AndRecordsNoMatchAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Excluded.cs:Subset_ExcludedEventsTheOriginStillCounts_AreFoundByDigest_AndMarkedCountedInTheEpochAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_verified_placement_place_subset_within(
+  p_origin           UUID,
+  p_since            BIGINT,
+  p_until            BIGINT,
+  p_tenants          TEXT[],
+  p_types            TEXT[],
+  p_lo               BIGINT[],
+  p_hi               BIGINT[],
+  p_counts           INTEGER[],
+  p_unknown_answers  INTEGER,
+  p_settle_seconds   INTEGER,
+  p_max_candidates   INTEGER,
+  p_max_combinations INTEGER,
+  p_now              TIMESTAMPTZ,
+  p_max_pairs        INTEGER
+) RETURNS TABLE (scope_tenant TEXT, event_type TEXT, outcome TEXT, placed INTEGER, candidates INTEGER, deficit INTEGER) AS $$
+  SELECT w.scope_tenant, w.event_type, w.outcome, w.placed, w.candidates, w.deficit
+  FROM __SCHEMA__.wh_verified_placement_search_subset(p_origin, p_since, p_until, p_tenants, p_types, p_lo, p_hi, p_counts,
+    p_unknown_answers, p_settle_seconds, p_max_candidates, p_max_combinations, p_now, p_max_pairs) w;
+$$ LANGUAGE sql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_verified_placement_place_subset_within(UUID, BIGINT, BIGINT, TEXT[], TEXT[], BIGINT[], BIGINT[], INTEGER[], INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, INTEGER) IS
+'1671 (#3321): the held-subset placement under the previous release''s name and six columns (1560, 1574), now wh_verified_placement_search_subset, which also searches the events an operator excluded that the origin answered unknown.';

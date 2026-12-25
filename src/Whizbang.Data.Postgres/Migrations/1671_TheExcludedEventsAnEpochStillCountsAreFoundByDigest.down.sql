@@ -2,11 +2,12 @@
 -- SPDX-License-Identifier: MIT
 
 -- Down migration for 1671_TheExcludedEventsAnEpochStillCountsAreFoundByDigest.sql (#3321): restores 1574's
--- wh_verified_placement_place_subset_within verbatim, and drops wh_integrity_exclusion_unknown_buckets,
+-- wh_verified_placement_place_subset_within verbatim, and drops wh_verified_placement_search_subset,
+-- wh_integrity_exclusion_unknown_buckets,
 -- idx_integrity_exclusions_unknown and the outcome table's excluded column. A mark proven counted stays so; 1670's down file
 -- returns it to unknown.
--- Objects: wh_verified_placement_subset_outcomes, idx_integrity_exclusions_unknown, wh_verified_placement_place_subset_within,
---          wh_integrity_exclusion_unknown_buckets
+-- Objects: wh_verified_placement_subset_outcomes, idx_integrity_exclusions_unknown, wh_verified_placement_search_subset,
+--          wh_verified_placement_place_subset_within, wh_integrity_exclusion_unknown_buckets
 -- Constants: the double-underscore tokens in this file (the digest eligibility rule among them) are substituted at apply time
 --            (README rule 12).
 
@@ -330,6 +331,8 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_verified_placement_place_subset_within(UUID, BIGINT, BIGINT, TEXT[], TEXT[], BIGINT[], BIGINT[], INTEGER[], INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, INTEGER) IS
 '1476 (#3201), #3195, 1530 (#3220), 1560 (#3243), 1574 (#3265): held-subset placement; past a cap the whole held set is searched by digest within p_max_pairs, then the O(N) 128-bit digest-verified checks; each bucket''s held set (its held store rows and the events carried unplaced, answered unknown to the bound) is read once, every check and placement is taken from that one read, a carried event placed moves from epoch -1 into the epoch, and each bucket''s deficit and candidates are recorded.';
+
+SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_search_subset');
 
 -- RECLAIM: not required: the table holds one row per searched bucket and epoch.
 ALTER TABLE __SCHEMA__.wh_verified_placement_subset_outcomes DROP COLUMN IF EXISTS excluded;
