@@ -213,18 +213,63 @@ public class OutboxDrainPrefixSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task Fetch_IsPlannedForItsArgumentsOnEveryCall_NeverOnAGenericPlanAsync() {
-    // A drain calls the fetch many times on one session, and PL/pgSQL moves a statement to a generic plan after five
-    // calls. The gated fetch's generic plan, made without the streams it is asked for, was several times slower than its
-    // custom plan, where develop's was not. Planned per call, as claim_work is.
+  public async Task Fetch_AStreamAskedForTwice_ReturnsItsRowsOnceAsync() {
+    var instance = Guid.CreateVersion7();
     await using var conn = await _openAsync();
-    await using var cmd = conn.CreateCommand();
-    cmd.CommandText = @"SELECT COALESCE(array_to_string(p.proconfig, ','), '')
-      FROM pg_proc p WHERE p.oid = 'fetch_outbox_batch_in_stream_order(uuid[], uuid, integer, bigint)'::regprocedure";
-    var config = (string)(await cmd.ExecuteScalarAsync())!;
+    await _registerAsync(conn, instance);
+    var stream = Guid.NewGuid();
+    var rows = await _rowsAsync(conn, stream, 2);
+    await _leaseAsync(conn, rows, instance);
 
-    await Assert.That(config).Contains("plan_cache_mode=force_custom_plan")
-      .Because("the fetch must be planned for the streams it is asked for on every call, never on a generic plan");
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT message_id FROM fetch_outbox_batch_in_stream_order(@streams, @inst, 100)";
+    cmd.Parameters.AddWithValue("streams", new[] { stream, stream });
+    cmd.Parameters.AddWithValue("inst", instance);
+    var fetched = await _readIdsAsync(cmd);
+
+    await Assert.That(fetched).IsEquivalentTo(rows, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the gate is one per stream, however often the stream is asked for: a second would publish its rows twice");
+  }
+
+  [Test]
+  public async Task Fetch_OnAGenericPlan_JoinsEachRowToItsStreamsGate_NotToEveryGateAsync() {
+    // A drain calls the fetch many times on one session, and PL/pgSQL moves a statement to a generic plan after five
+    // calls. That plan is made without the streams asked for; taken for ten (what an unnest of an unknown array is
+    // estimated at), it compared every row with every stream's gate, 90,000 comparisons for the 300 streams here.
+    const int streamCount = 300;
+    var instance = Guid.CreateVersion7();
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, instance);
+    Guid[] streams = [.. Enumerable.Range(0, streamCount).Select(_ => Guid.NewGuid())];
+    await using (var seed = conn.CreateCommand()) {
+      seed.CommandText = @"
+        INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
+                               stream_id, partition_number, instance_id, lease_expiry)
+        SELECT gen_random_uuid(), 'test-topic', 'TestEvent', '{}', '{}', 0, 0, NOW(), s, 0, @inst, NOW() + INTERVAL '5 minutes'
+        FROM unnest(@streams) s;
+        ANALYZE wh_outbox;
+        SET plan_cache_mode = force_generic_plan;";
+      seed.Parameters.AddWithValue(nameof(streams), streams);
+      seed.Parameters.AddWithValue("inst", instance);
+      await seed.ExecuteNonQueryAsync();
+    }
+
+    var plans = await ExecutedPlans.CaptureAsync(conn, async () => {
+      await using var cmd = conn.CreateCommand();
+      cmd.CommandText = "SELECT count(*) FROM fetch_outbox_batch_in_stream_order(@streams, @inst, 100)";
+      cmd.Parameters.AddWithValue(nameof(streams), streams);
+      cmd.Parameters.AddWithValue("inst", instance);
+      await Assert.That(Convert.ToInt32(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture)).IsEqualTo(streamCount);
+    });
+
+    var gateScans = plans
+      .SelectMany(p => ExecutedPlans.Nodes(p.GetProperty("Plan")))
+      .Where(n => n.TryGetProperty("CTE Name", out var cte) && cte.GetString() == "prefix_gates")
+      .Select(n => n.GetProperty("Actual Loops").GetDouble())
+      .ToList();
+    await Assert.That(gateScans).IsNotEmpty().Because("the premise: the fetch joins its rows to the gates");
+    await Assert.That(gateScans.Max()).IsEqualTo(1d)
+      .Because("the gates are read once and looked up by stream, never read again for every row");
   }
 
   // --- helpers ---------------------------------------------------------------------------------------
