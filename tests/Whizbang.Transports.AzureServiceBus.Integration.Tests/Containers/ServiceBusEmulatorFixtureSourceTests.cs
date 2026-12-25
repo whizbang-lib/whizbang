@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using TUnit.Core.Interfaces;
+using Whizbang.Testing.Containers;
+using Whizbang.Tests.Shared;
 
 namespace Whizbang.Transports.AzureServiceBus.Integration.Tests.Containers;
 
@@ -22,5 +24,15 @@ public class ServiceBusEmulatorFixtureSourceTests {
     await Assert.That(asTUnitSeesIt is IAsyncDiscoveryInitializer).IsFalse()
       .Because("an IAsyncDiscoveryInitializer is initialized during discovery, under discovery's deadline");
     await Assert.That(source.Emulator).IsSameReferenceAs(ServiceBusEmulatorFixtureSource.Fixture);
+  }
+
+  /// <summary>
+  /// #3306: one bound per start. The emulator's setup had a ten-minute deadline of its own, shorter than the start
+  /// deadline every container start has; it now has the standard one, and no hook that waits on it gives up first.
+  /// </summary>
+  [Test]
+  public async Task TheSetup_HasTheStandardStartDeadline_AndNoHookGivesUpBeforeItAsync() {
+    await Assert.That(ServiceBusEmulatorFixtureSource.SetupDeadline).IsEqualTo(ReaperFreeContainers.DefaultStartDeadline);
+    await Assert.That(ServiceBusEmulatorFixtureSource.SetupDeadline).IsLessThan(DefaultHookTimeout.Floor);
   }
 }
