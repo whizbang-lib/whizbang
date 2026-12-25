@@ -130,6 +130,134 @@ public partial class CutsCarryTheirDigestSqlTests {
     await Assert.That(failure).IsNotNull();
   }
 
+  [Test]
+  public async Task AGroupThatOutrunsTheCommandTimeout_IsSetAsideAsync() {
+    await using var conn = await _openAsync();
+    var origin = await _threeGroupsToCheckAsync(conn);
+    // The first group's check waits for a lock this test holds, so it can only end at the walk's command timeout.
+    await _groupCheckAsync(conn, TYPE_A, "PERFORM pg_advisory_xact_lock(3312);");
+    await using var holder = await _openAsync();
+    await _executeAsync(holder, "SELECT pg_advisory_lock(3312)");
+    await using var walker = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 2 }.ConnectionString);
+    await walker.OpenAsync();
+
+    await Assert.That(async () => await RemovedRowGiveBack.RunAsync(walker, "\"public\"", groups: 4, logger: null, metrics: null, CancellationToken.None))
+      .Throws<NpgsqlException>().Because("a walk that failed fails its cycle");
+
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_A}=unchecked" })
+      .Because("the group had the pass to itself and did not finish within the command timeout");
+    await Assert.That(await _walkCursorTypeAsync(conn)).IsEqualTo(TYPE_A).Because("the next pass goes on behind it");
+  }
+
+  [Test]
+  public async Task AWalkCanceledInAGroup_StopsTheCycleAsync() {
+    await using var conn = await _openAsync();
+    var origin = await _threeGroupsToCheckAsync(conn);
+    using var shutdown = new CancellationTokenSource();
+    // The clock is read after the first group, so the cancellation meets the statement of the second.
+    var clock = new SteppingClock(TimeSpan.FromSeconds(1), reading => {
+      if (reading == 2) {
+        shutdown.Cancel();
+      }
+    });
+
+    await Assert.That(async () => await RemovedRowGiveBack.RunAsync(
+        conn, "\"public\"", new DoubledDigestBucketRepairOptions(), clock, null, null, shutdown.Token))
+      .Throws<OperationCanceledException>().Because("a shutdown is not a failure of the walk: nothing after it runs");
+
+    await using var after = await _openAsync();
+    await Assert.That(await _shapesAsync(after, origin)).IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced" })
+      .Because("the group checked before the shutdown is saved");
+  }
+
+  [Test]
+  public async Task AnotherInstanceTakingTheWalkBetweenTwoGroups_EndsThePass_WhichReportsWhatItCheckedAsync() {
+    await using var conn = await _openAsync();
+    _ = await _threeGroupsToCheckAsync(conn);
+    await using var holder = await _openAsync();
+    await using var tx = await holder.BeginTransactionAsync();
+    var clock = new SteppingClock(TimeSpan.FromSeconds(1), reading => {
+      if (reading == 2) {
+        using var take = holder.CreateCommand();
+        take.CommandText = "SELECT 1 FROM wh_settings WHERE setting_key = 'removed_row_check_cursor' FOR UPDATE";
+        _ = take.ExecuteScalar();
+      }
+    });
+
+    var cycle = await RemovedRowGiveBack.RunAsync(conn, "\"public\"", new DoubledDigestBucketRepairOptions(), clock, null, null, CancellationToken.None);
+
+    await Assert.That((cycle.Checked, cycle.Found, cycle.RowsChecked, cycle.GroupsLeft)).IsEqualTo((1, 1, 1L, (long?)2L));
+  }
+
+  [Test]
+  public async Task AGroupIsSetAside_OnlyWhileTheWalkStandsWhereTheCallerSawItAsync() {
+    await using var conn = await _openAsync();
+    var origin = await _threeGroupsToCheckAsync(conn);
+    var seen = await _textAsync(conn, "SELECT setting_value FROM wh_settings WHERE setting_key = 'removed_row_check_cursor'");
+    const string SET_ASIDE = "SELECT count(*) FROM wh_set_aside_removed_row_group(@c, NOW())";
+    _ = await _scalarAsync(conn, "SELECT visited FROM wh_check_next_removed_row_group(NOW())");
+
+    await Assert.That(await _scalarAsync(conn, SET_ASIDE, ("c", seen))).IsEqualTo(0L)
+      .Because("another instance walked past the group, so the one now after the cursor is not the one that ran out of time");
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced" });
+
+    for (var group = 0; group < 2; group++) {
+      seen = await _textAsync(conn, "SELECT setting_value FROM wh_settings WHERE setting_key = 'removed_row_check_cursor'");
+      await Assert.That(await _scalarAsync(conn, SET_ASIDE, ("c", seen))).IsEqualTo(1L);
+    }
+    await Assert.That(await _shapesAsync(conn, origin))
+      .IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced", $"{TYPE_B}=unchecked", $"{TYPE_C}=unchecked" });
+    await Assert.That(await _scalarAsync(conn, "SELECT wh_removed_row_groups_left()")).IsEqualTo(0L);
+    seen = await _textAsync(conn, "SELECT setting_value FROM wh_settings WHERE setting_key = 'removed_row_check_cursor'");
+    await Assert.That(await _scalarAsync(conn, SET_ASIDE, ("c", seen))).IsEqualTo(0L).Because("a walk that is done has no group to set aside");
+
+    _ = await _scalarAsync(conn, "SELECT count(*) FROM wh_check_removed_row_group(@o, '', @t, NOW())", ("o", origin), ("t", TYPE_B));
+    await Assert.That(await _shapesAsync(conn, origin)).Contains($"{TYPE_B}=unbalanced")
+      .Because("a later check of the group replaces the finding that said it was not checked");
+  }
+
+  [Test]
+  public async Task TheWalk_StartsAgain_WhenItsCursorRowIsGoneAsync() {
+    await using var conn = await _openAsync();
+    var origin = await _threeGroupsToCheckAsync(conn);
+    await _executeAsync(conn, "DELETE FROM wh_settings WHERE setting_key = 'removed_row_check_cursor'");
+
+    await Assert.That(await _scalarAsync(conn, "SELECT wh_removed_row_groups_left()")).IsEqualTo(3L);
+    var cycle = await RemovedRowGiveBack.RunAsync(conn, "\"public\"", groups: 4, logger: null, metrics: null, CancellationToken.None);
+
+    await Assert.That((cycle.Checked, cycle.GroupsLeft)).IsEqualTo((3, (long?)0L));
+    await Assert.That((await _shapesAsync(conn, origin)).Count).IsEqualTo(3);
+  }
+
+  [Test]
+  public async Task AStoreWithNothingRemoved_FinishesTheWalkAtOnceAsync() {
+    await using var conn = await _openAsync();
+    await _restartTheRemovedRowWalkAsync(conn);
+
+    var cycle = await RemovedRowGiveBack.RunAsync(conn, "\"public\"", groups: 4, logger: null, metrics: null, CancellationToken.None);
+
+    await Assert.That((cycle.Checked, cycle.GroupsLeft)).IsEqualTo((0, (long?)0L));
+    await Assert.That(await _scalarAsync(conn, "SELECT setting_value::int FROM wh_settings WHERE setting_key = 'removed_row_check_version'"))
+      .IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task ThePreviousReleasesCall_KeepsTheWalksMeaningAsync() {
+    await using var conn = await _openAsync();
+    var origin = await _threeGroupsToCheckAsync(conn);
+
+    await Assert.That(await _walkAsync(conn, budget: 2)).IsEqualTo((2, 2, 2L, 1L))
+      .Because("an instance of the previous release passes a budget of rows and reads the four columns it knows");
+    await using (var holder = await _openAsync()) {
+      await using var tx = await holder.BeginTransactionAsync();
+      await _executeAsync(holder, "SELECT 1 FROM wh_settings WHERE setting_key = 'removed_row_check_cursor' FOR UPDATE");
+      await Assert.That(await _textAsync(conn, "SELECT (visited, found, rows_checked, groups_left)::text FROM wh_check_removed_row_groups(2, NOW())"))
+        .IsEqualTo("(-1,0,0,)").Because("the walk is another instance's, and what is left is not known");
+    }
+    await Assert.That(await _walkAsync(conn, budget: 2)).IsEqualTo((1, 1, 1L, 0L));
+    await Assert.That((await _shapesAsync(conn, origin)).Count).IsEqualTo(3);
+  }
+
   // ── helpers ──────────────────────────────────────────────────────────
 
   /// <summary>Three groups of one origin, in the walk's order, each with one removed row; the walk stands before them.</summary>

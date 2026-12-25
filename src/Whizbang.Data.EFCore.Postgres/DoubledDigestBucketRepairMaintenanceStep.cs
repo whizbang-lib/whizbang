@@ -22,7 +22,8 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <see cref="DoubledDigestBucketRepairOptions.ScanStreamsPerCycle"/> streams, and repairs at most
 /// <see cref="DoubledDigestBucketRepairOptions.MaxRepairsPerCycle"/> marked buckets. Then the removed-row work
 /// (<see cref="RemovedRowGiveBack"/>, #3074) walks the groups something was removed from until their removed rows reach
-/// <see cref="DoubledDigestBucketRepairOptions.RemovedRowCheckRowsPerCycle"/> (#3237), and gives back and rebuilds at most
+/// <see cref="DoubledDigestBucketRepairOptions.RemovedRowCheckRowsPerCycle"/> (#3237) or it has run for
+/// <see cref="DoubledDigestBucketRepairOptions.RemovedRowCheckMaxDuration"/> (#3312), and gives back and rebuilds at most
 /// <see cref="DoubledDigestBucketRepairOptions.GroupsPerCycle"/> groups each. Once both walks are done and nothing is marked, recorded or queued, a cycle costs a few
 /// keyed reads and empty statements.
 /// </remarks>
@@ -61,8 +62,9 @@ public sealed class DoubledDigestBucketRepairMaintenanceStep(
       // #3074: the events the bucket repair recorded are given back where their cut put them, a group the database cannot
       // decide is rebuilt from its archive, and every group whose removed counts have no event behind them is reported.
       // #3237: the walk is paced by the removed rows it checks, the give-back and the rebuild by groups.
+      // #3312: and by time, on the host's clock.
       _ = await RemovedRowGiveBack.RunAsync(
-        connection, quotedSchema, options.GroupsPerCycle, options.RemovedRowCheckRowsPerCycle, logger, metrics, cancellationToken)
+        connection, quotedSchema, options, services.GetService<TimeProvider>() ?? TimeProvider.System, logger, metrics, cancellationToken)
         .ConfigureAwait(false);
     } finally {
       await context.Database.CloseConnectionAsync().ConfigureAwait(false);

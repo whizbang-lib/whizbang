@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres;
 
@@ -42,5 +43,13 @@ public partial class CutsCarryTheirDigestSqlTests {
     await using var conn = await _openAsync();
     await Assert.That(async () => await RemovedRowGiveBack.RunAsync(conn, "\"public\"", 1, 0, null, null, CancellationToken.None))
       .Throws<ArgumentOutOfRangeException>();
+    await Assert.That(async () => await RemovedRowGiveBack.RunAsync(conn, "\"public\"",
+        new DoubledDigestBucketRepairOptions { RemovedRowCheckMaxDuration = TimeSpan.Zero }, TimeProvider.System, null, null, CancellationToken.None))
+      .Throws<ArgumentOutOfRangeException>();
+    await Assert.That(async () => await RemovedRowGiveBack.RunAsync(conn, "\"public\"", null!, TimeProvider.System, null, null, CancellationToken.None))
+      .Throws<ArgumentNullException>();
+    await Assert.That(async () => await RemovedRowGiveBack.RunAsync(
+        conn, "\"public\"", new DoubledDigestBucketRepairOptions(), null!, null, null, CancellationToken.None))
+      .Throws<ArgumentNullException>();
   }
 }
