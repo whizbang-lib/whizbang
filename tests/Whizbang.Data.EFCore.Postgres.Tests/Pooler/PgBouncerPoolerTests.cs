@@ -66,13 +66,11 @@ public class PgBouncerPoolerTests : EFCoreTestBase {
   /// <summary>
   /// #3306: one bound per start. The pooler had a three-minute deadline of its own and a two-minute port wait inside it,
   /// while every other container start has the standard deadline; on a loaded build server two pooler tests failed at
-  /// three minutes. Its start now has the standard deadline, and nothing inside the start gives up before it.
+  /// three minutes. Its start now has the standard deadline, and its port wait is bounded by the start's own deadline.
   /// </summary>
   [Test]
-  public async Task ThePoolersStart_HasTheStandardDeadline_AndNoShorterWaitInsideItAsync() {
+  public async Task ThePoolersStart_HasTheStandardDeadlineAsync() =>
     await Assert.That(PgBouncerPooler.StartDeadline).IsEqualTo(ReaperFreeContainers.DefaultStartDeadline);
-    await Assert.That(PgBouncerPooler.PortWait).IsGreaterThanOrEqualTo(PgBouncerPooler.StartDeadline);
-  }
 
   private async Task<int> _selectOneThroughAsync(IContainer pooler, CancellationToken cancellationToken) {
     await using var connection = new NpgsqlConnection(PgBouncerPooler.AliasedConnectionString(ConnectionString, pooler, ALIAS));
