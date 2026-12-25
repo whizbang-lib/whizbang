@@ -10,6 +10,8 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
+using Whizbang.Core;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
@@ -46,34 +48,54 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
   private static readonly FrozenDictionary<MethodInfo, Func<IReadOnlyList<SqlExpression>, SqlExpression>> _emitters =
     _buildEmitters();
 
+  /// <summary>
+  /// The markers whose translation builds the containment operator, which needs the provider's expression factory: its
+  /// public <see cref="NpgsqlSqlExpressionFactory.Contains"/> is what builds <c>@&gt;</c> (#3317).
+  /// </summary>
+  private static readonly FrozenSet<MethodInfo> _containmentMarkers = JsonbContainment.Overloads.ToFrozenSet();
+
+  /// <summary>The provider's own factory, which every Npgsql context resolves as its SQL expression factory.</summary>
+  private readonly NpgsqlSqlExpressionFactory _npgsql = AsNpgsql(sqlExpressionFactory);
+
   /// <summary>Whether a method is one of the markers this translator answers for.</summary>
   /// <param name="method">The method.</param>
   /// <returns>True for a marker.</returns>
-  internal static bool IsMarker(MethodInfo method) => _emitters.ContainsKey(method);
+  internal static bool IsMarker(MethodInfo method) => _emitters.ContainsKey(method) || _containmentMarkers.Contains(method);
+
+  /// <summary>The factory as the Npgsql provider's own, which builds the containment operator.</summary>
+  /// <param name="sqlExpressionFactory">The context's SQL expression factory.</param>
+  /// <returns>The same factory.</returns>
+  /// <exception cref="InvalidOperationException">The factory is not the Npgsql provider's.</exception>
+  internal static NpgsqlSqlExpressionFactory AsNpgsql(ISqlExpressionFactory sqlExpressionFactory) =>
+    sqlExpressionFactory as NpgsqlSqlExpressionFactory
+      ?? throw new InvalidOperationException(
+        "The jsonb containment translation runs on the Npgsql provider, whose SQL expression factory builds the containment "
+        + $"operator; this context's factory is {TypeNameFormatter.ForLog(sqlExpressionFactory.GetType())}.");
 
   public SqlExpression? Translate(
       SqlExpression? instance,
       MethodInfo method,
       IReadOnlyList<SqlExpression> arguments,
       IDiagnosticsLogger<DbLoggerCategory.Query> logger) {
-    if (!_emitters.TryGetValue(method, out var emit)) {
-      return null;
+    if (_containmentMarkers.Contains(method)) {
+      return JsonbContainment.Emit(_npgsql, _typed(arguments));
     }
 
+    return _emitters.TryGetValue(method, out var emit) ? emit(_typed(arguments)) : null;
+  }
+
+  /// <summary>Each argument with its default type mapping, as Entity Framework gives a function with a custom translation.</summary>
+  private SqlExpression[] _typed(IReadOnlyList<SqlExpression> arguments) {
     var typed = new SqlExpression[arguments.Count];
     for (var i = 0; i < typed.Length; i++) {
-      typed[i] = sqlExpressionFactory.ApplyDefaultTypeMapping(arguments[i]);
+      typed[i] = _npgsql.ApplyDefaultTypeMapping(arguments[i]);
     }
 
-    return emit(typed);
+    return typed;
   }
 
   private static FrozenDictionary<MethodInfo, Func<IReadOnlyList<SqlExpression>, SqlExpression>> _buildEmitters() {
     var emitters = new Dictionary<MethodInfo, Func<IReadOnlyList<SqlExpression>, SqlExpression>>();
-
-    foreach (var overload in JsonbContainment.Overloads) {
-      emitters[overload] = JsonbContainment.Emit;
-    }
 
     foreach (var overload in JsonbContainment.SetOverloads) {
       emitters[overload] = JsonbContainment.EmitSet;

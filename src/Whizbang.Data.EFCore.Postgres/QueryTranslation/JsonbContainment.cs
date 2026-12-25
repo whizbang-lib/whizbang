@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
@@ -286,15 +287,14 @@ public static class JsonbContainment {
   /// Builds <c>&lt;column&gt; @&gt; jsonb_build_object('Key', &lt;value&gt;)</c> from the translated
   /// arguments, nesting one object per path segment so a nested member works the same way.
   /// </summary>
+  /// <param name="sql">
+  /// The provider's expression factory, whose public <see cref="NpgsqlSqlExpressionFactory.Contains"/> builds the
+  /// containment operator (#3317).
+  /// </param>
   /// <param name="args">The translated arguments: the JSON member, then the value.</param>
   /// <returns>The containment expression, or the untouched member when the shape is unexpected.</returns>
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's only seam for emitting an arbitrary " +
-      "operator, and containment is the one operator a GIN index answers. There is no public equivalent: " +
-      "SqlBinaryExpression's ExpressionType has no containment member, and the function form " +
-      "jsonb_contains() is not matched to the index by the planner. ProviderCapabilities pins the provider " +
-      "versions this was validated against, so a bump fails a test rather than silently degrading queries.")]
-  internal static SqlExpression Emit(IReadOnlyList<SqlExpression> args) {
+  internal static SqlExpression Emit(NpgsqlSqlExpressionFactory sql, IReadOnlyList<SqlExpression> args) {
+    ArgumentNullException.ThrowIfNull(sql);
     ArgumentNullException.ThrowIfNull(args);
 
     if (args.Count != 2) {
@@ -315,14 +315,14 @@ public static class JsonbContainment {
     }
 
     var value = _normalized(_withoutStrongIdConversion(args[1], json), json, json.Json.TypeMapping);
-    var contains = _contains(json, _document(json, value));
+    var contains = _contains(sql, json, _document(json, value));
     if (json.TypeMapping is not Perspectives.WhizbangIdTypeMapping) {
       return contains;
     }
 
     // #2518: a row still holding the id as the object an earlier release wrote, {"OrderId":{"Value":"<uuid>"}}, is
     // matched by a second document. Both arms are containment, so the document index answers each.
-    var asObject = _contains(json, _document(json, _object(STRONG_ID_VALUE, value, json.Json.TypeMapping)));
+    var asObject = _contains(sql, json, _document(json, _object(STRONG_ID_VALUE, value, json.Json.TypeMapping)));
     return new SqlBinaryExpression(ExpressionType.OrElse, contains, asObject, typeof(bool), BoolTypeMapping.Default);
   }
 
@@ -330,9 +330,14 @@ public static class JsonbContainment {
   private const string STRONG_ID_VALUE = "Value";
 
   /// <summary>The containment test of a document against the member's column.</summary>
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "As Emit: the containment operator has no public expression type.")]
-  private static PgUnknownBinaryExpression _contains(JsonScalarExpression json, SqlExpression document) =>
-    new(json.Json, document, "@>", typeof(bool), BoolTypeMapping.Default);
+  /// <remarks>
+  /// Built by the provider's public factory, the same call its own <c>EF.Functions.JsonContains</c> translation makes
+  /// (#3317), on both EF Core lines. The SQL is the same as the arbitrary-operator expression rendered, except that the
+  /// provider leaves out the parentheses it put around that expression inside <c>AND</c> and <c>OR</c>: PostgreSQL binds
+  /// <c>@&gt;</c> more tightly than either, so the statement and its plan are unchanged.
+  /// </remarks>
+  private static SqlExpression _contains(NpgsqlSqlExpressionFactory sql, JsonScalarExpression json, SqlExpression document) =>
+    sql.Contains(json.Json, document);
 
   /// <summary>The containment document, built from the inside out, so a.b.c becomes {"a":{"b":{"c":value}}}.</summary>
   private static SqlExpression _document(JsonScalarExpression json, SqlExpression value) {
@@ -366,7 +371,7 @@ public static class JsonbContainment {
   /// here rather than a user error, so it fails loudly instead of guessing.
   /// </remarks>
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "Same seam and same reasoning as Emit: the containment operator has no public expression type.")]
+    Justification = "Builds @> ANY, which has no public form (see _containsAny, #3317).")]
   internal static SqlExpression EmitSet(IReadOnlyList<SqlExpression> args) {
     ArgumentNullException.ThrowIfNull(args);
 
@@ -392,7 +397,14 @@ public static class JsonbContainment {
   }
 
   /// <summary><c>&lt;column&gt; @&gt; ANY (jsonb_containment_set('Key', &lt;values&gt;))</c>.</summary>
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "As Emit: the containment operator has no public expression type.")]
+  /// <remarks>
+  /// The one containment form not built by <see cref="NpgsqlSqlExpressionFactory.Contains"/> (#3317): that builds
+  /// <c>left @&gt; right</c>, and the provider's public <c>ANY</c> expression (<see cref="NpgsqlSqlExpressionFactory.Any"/>)
+  /// takes only equality and pattern matching as its operator, so <c>@&gt; ANY</c> has no public form on either EF Core
+  /// line and stays on the arbitrary-operator expression.
+  /// </remarks>
+  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
+    Justification = "@> ANY has no public form: the provider's ANY expression takes only equality and pattern matching (#3317).")]
   private static PgUnknownBinaryExpression _containsAny(JsonScalarExpression json, string key, SqlExpression values) {
     var documents = new SqlFunctionExpression(
       "jsonb_containment_set",

@@ -60,7 +60,8 @@ public class ContainmentPostprocessor(
     // Before the strong-id rewrite: the reshape matches an equality on the member itself, and builds a containment
     // test that takes either stored form of an id (#2518).
     if (JsonbContainmentSwitch.ReshapesTranslatedTree && ProviderCapabilities.ContainmentRewriteRequired) {
-      translated = new ContainmentSqlRewriter(JsonIndexRegistry.HasOrderedForTable).Visit(translated);
+      translated = new ContainmentSqlRewriter(
+        JsonbContainmentTranslator.AsNpgsql(RelationalDependencies.SqlExpressionFactory), JsonIndexRegistry.HasOrderedForTable).Visit(translated);
     }
 
     // Unconditional (#2518): a strong id read in SQL takes either stored form, so a row the stored-form rewrite has

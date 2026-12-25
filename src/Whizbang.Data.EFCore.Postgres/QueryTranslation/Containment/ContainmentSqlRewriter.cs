@@ -6,6 +6,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 
@@ -56,12 +57,19 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
   /// </remarks>
   private Dictionary<string, string> _tablesByAlias = new(StringComparer.Ordinal);
 
+  /// <summary>The provider's expression factory, which builds the containment operator (#3317).</summary>
+  private readonly NpgsqlSqlExpressionFactory _sql;
+
   /// <summary>Creates a rewriter that consults the caller about members it should leave alone.</summary>
+  /// <param name="sql">The provider's expression factory, whose public containment builder makes each test.</param>
   /// <param name="standsDown">
   /// Answers, for a table and a document key, whether that field has an index of its own, in which
   /// case rewriting would send the planner to the document index and leave that one unused.
   /// </param>
-  internal ContainmentSqlRewriter(Func<string, string, bool> standsDown) => _standsDown = standsDown;
+  internal ContainmentSqlRewriter(NpgsqlSqlExpressionFactory sql, Func<string, string, bool> standsDown) {
+    _sql = sql;
+    _standsDown = standsDown;
+  }
 
   /// <inheritdoc/>
   protected override Expression VisitExtension(Expression node) {
@@ -184,7 +192,7 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
       return null;
     }
 
-    var containment = JsonbContainmentSql.TryBuild(member, candidateValue);
+    var containment = JsonbContainmentSql.TryBuild(_sql, member, candidateValue);
     if (containment is null || candidateValue is SqlConstantExpression) {
       // A constant that survived the null check above is a value, so nothing can turn it null later.
       return containment;

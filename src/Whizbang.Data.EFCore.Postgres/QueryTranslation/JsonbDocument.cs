@@ -189,9 +189,14 @@ public static class JsonbDocument {
       "jsonb_build_array", [args[0]], nullable: true, argumentsPropagateNullability: _one, typeof(string), _jsonb);
 
   /// <summary><c>left || right</c>.</summary>
+  /// <remarks>
+  /// Not built through the provider's public factory, unlike the containment operator (#3317): the Npgsql 10 provider has
+  /// no public form of <c>||</c> (its <c>ArrayConcat</c> operator type is new in 11, and is typed for arrays), and building
+  /// it one way on each EF Core line would split the SQL the two lines send.
+  /// </remarks>
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's only seam for an arbitrary operator, the same one " +
-      "the containment translation already relies on; jsonb concatenation has no public expression type.")]
+    Justification = "jsonb concatenation has no public expression type on the Npgsql 10 provider (#3317); " +
+      "ProviderCapabilities pins the provider versions this was validated against.")]
   internal static SqlExpression EmitMerge(IReadOnlyList<SqlExpression> args) =>
     new PgUnknownBinaryExpression(args[0], args[1], "||", typeof(string), _jsonb);
 
