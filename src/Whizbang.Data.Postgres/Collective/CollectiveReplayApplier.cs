@@ -397,7 +397,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
     // What the replay can read: every hot collective the positions name, whether or not it reads its payload.
     var read = positions.Select(static p => p.EventId).ToHashSet();
-    var byStream = await _readCollectivesAsync(modelType, streamIds, collectiveTypes, start.Follows, read, cancellationToken).ConfigureAwait(false);
+    var byStream = await _readForBatchAsync(modelType, streamIds, collectiveTypes, positions, start.Follows, read, cancellationToken).ConfigureAwait(false);
     // #3031: a collective applied before stamping that nothing can read any more is left out, and recorded.
     await _recordLossesAsync(modelType, tenantId, read, cancellationToken).ConfigureAwait(false);
     var allCollectives = byStream.SelectMany(static c => c).ToList();

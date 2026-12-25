@@ -630,6 +630,8 @@ public sealed partial class PerspectiveRebuilder(
       // The streams' events are read a batch at a time, with one read per batch rather than one per stream (#2513).
       foreach (var batch in streamIds.Chunk(run.StreamReadBatchSize)) {
         ct.ThrowIfCancellationRequested();
+        // The batch's rows read their tenant's collectives once between them, as they read their own events.
+        using var collectives = CollectiveReplayBatch.Begin();
         await _holdBatchAsync(run, batch, ct);
         try {
           var read = await _readBatchAsync(run, batch, extents, ct);

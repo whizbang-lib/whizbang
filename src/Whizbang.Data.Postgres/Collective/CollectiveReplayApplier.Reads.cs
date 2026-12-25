@@ -183,6 +183,40 @@ public sealed partial class CollectiveReplayApplier {
     }
   }
 
+  /// <summary>
+  /// As <see cref="_readCollectivesAsync"/>, for a row of a rebuild batch: a stream an earlier row of the batch read, and
+  /// the store still lists as it did then, is folded from that read (<see cref="CollectiveReplayKept"/>).
+  /// </summary>
+  private async Task<List<List<MessageEnvelope<IEvent>>>> _readForBatchAsync(
+      Type modelType, List<Guid> streamIds, List<Type> collectiveTypes, List<CollectivePosition> positions,
+      Func<MessageEnvelope<IEvent>, bool> follows, HashSet<Guid> read, CancellationToken cancellationToken) {
+    if (CollectiveReplayBatch.Current is not { } batch || _events is null) {
+      return await _readCollectivesAsync(modelType, streamIds, collectiveTypes, follows, read, cancellationToken).ConfigureAwait(false);
+    }
+    var kept = (CollectiveReplayKept)(batch.Kept ??= new CollectiveReplayKept(_defaults.MaxReplayCollectivesKept));
+    var listed = positions.GroupBy(static p => p.StreamId).ToDictionary(static g => g.Key, static g => g.OrderBy(static p => p.Version).ToList());
+    var byStream = new Dictionary<Guid, List<MessageEnvelope<IEvent>>>(streamIds.Count);
+    foreach (var stream in streamIds) {
+      if (listed.TryGetValue(stream, out var at) && kept.Take(modelType, stream, at) is { } taken) {
+        byStream[stream] = taken.FindAll(follows.Invoke);
+        _metrics?.CollectiveReplayEvents.Add(taken.Count, _sharedTag);
+      }
+    }
+    var unread = streamIds.FindAll(s => !byStream.ContainsKey(s));
+    var fresh = await _readCollectivesAsync(modelType, unread, collectiveTypes, follows, read, cancellationToken).ConfigureAwait(false);
+    for (var i = 0; i < unread.Count; i++) {
+      byStream[unread[i]] = fresh[i];
+      if (listed.TryGetValue(unread[i], out var at) && fresh[i].TrueForAll(c => _events.SharesPayload(modelType, c.MessageId.Value))) {
+        kept.Keep(modelType, unread[i], at, fresh[i]);
+      }
+    }
+    // The batch's rows fold these in turn, so the compiled specs of all of them are kept, within the same bound (#3048).
+    var handlers = _entries.Where(e => e.ModelType == modelType).GroupBy(static e => e.EventType).Max(static g => g.Count());
+    var applies = byStream.Values.Sum(static c => (long)c.Count) * handlers;
+    _specs?.GrowTo((int)Math.Min(applies, _defaults.MaxReplayCollectivesKept));
+    return streamIds.ConvertAll(s => byStream[s]);
+  }
+
   /// <summary>Takes the copy another replay holds of <paramref name="collective"/>, or leaves this one for the next, and counts which.</summary>
   private void _share(Type modelType, MessageEnvelope<IEvent> collective) {
     var shared = _events?.Share(modelType, collective, payload => _sharesValues(modelType, collective.MessageId.Value, payload)) == true;
