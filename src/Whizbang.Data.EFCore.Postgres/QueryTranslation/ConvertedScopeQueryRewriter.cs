@@ -25,16 +25,17 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// <list type="bullet">
 /// <item><c>scope.AllowedPrincipals.Any(p =&gt; values.Contains(p))</c> and
 /// <c>EF.Functions.AllowedPrincipalsContainsAny(scope.AllowedPrincipals, values)</c>: any of the values is allowed.</item>
-/// <item><c>scope.AllowedPrincipals.Contains(value)</c>: the value is allowed.</item>
+/// <item><c>scope.AllowedPrincipals.Contains(value)</c>: the value is allowed, as containment of the scope.</item>
 /// <item><c>scope.Extensions.Any(e =&gt; e.Key == key)</c>, <c>e.Value == value</c>, or both joined by <c>&amp;&amp;</c>
 /// (either operand order, <c>==</c> or <c>Equals</c>): an extension matches.</item>
 /// <item><c>Count</c>, <c>Count()</c> and <c>Any()</c> on either collection.</item>
 /// </list>
 /// <para>
-/// Anything else over the scope's collections still does not translate, and Entity Framework says so when the query
-/// runs. That is the limitation the converted scope carries, recorded in ai-docs/efcore-aot-support.md and on the
-/// native AOT docs page. A scalar member (<c>scope.TenantId</c>) needs nothing here: the provider reads it out of the
-/// converted value as <c>scope -&gt;&gt; 't'</c>, the SQL the complex mapping produced.
+/// Anything else over either collection reads its rows through the scope's table functions
+/// (<see cref="PerspectiveScopeTables"/>, migration 1579), in the array's order, so every query the complex mapping
+/// translated over the collections still translates, with the same rows (<c>ConvertedScopeQueryParityTests</c>). A
+/// scalar member (<c>scope.TenantId</c>) needs nothing here: the provider reads it out of the converted value as
+/// <c>scope -&gt;&gt; 't'</c>, the SQL the complex mapping produced.
 /// </para>
 /// <para>
 /// Runs as a query expression interceptor, so it also runs when a query is precompiled for a native AOT build

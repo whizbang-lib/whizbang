@@ -78,6 +78,8 @@ Azure/azure-service-bus-emulator-installer#51 | samples/ECommerce/tests/ECommerc
 # extensions are one, is mapped as one converted value on every build and line, one shape for native and JIT (#3297).
 dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectiveScopeMapping.cs | nothing on its own: once every supported line reads complex collections natively, re-evaluate mapping the scope as a complex property again (the stored document is identical, so it is a mapping change, not a data change)
 dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectiveScopeStorage.cs | the class (the converter and comparer of the converted scope)
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectiveScopeTables.cs | nothing while the scope is converted: the table functions its collection queries read; with a complex scope again, the class and its mapping call
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs | the PerspectiveScopeTables.Map call, with the class
 dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/ConvertedScopeMembers.cs | the class (the markers for the converted scope's collections)
 dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/ConvertedScopeQueryRewriter.cs | the rewriter and its interceptor
 dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/JsonbContainmentTranslatorPlugin.cs | the ConvertedScopeMembers emitters and the interceptor registration

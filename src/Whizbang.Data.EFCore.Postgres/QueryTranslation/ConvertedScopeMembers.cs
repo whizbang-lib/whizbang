@@ -25,9 +25,11 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// matched by key, by value or by both. Remove this class with the converted scope.
 /// </para>
 /// <para>
-/// Each compiles to a jsonb operator the scope's GIN index answers (<c>?</c>, <c>?|</c>, <c>@&gt;</c>), where the
-/// complex mapping compiled the same predicates to a per-row <c>EXISTS</c> over the array; the rows selected are the
-/// same, which <c>ConvertedScopeQueryParityTests</c> checks against a database on both mappings.
+/// An allowed principal and an extension compile to containment of the whole scope (<c>@&gt;</c>), which the scope's GIN
+/// index answers (<c>ConvertedScopeIndexUseTests</c>); any of several principals to <c>?|</c> on the extracted array,
+/// as <c>AllowedPrincipalsContainsAny</c> always did, which no index covers. The complex mapping compiled the
+/// collection predicates to a per-row <c>EXISTS</c> over the array; the rows selected are the same, which
+/// <c>ConvertedScopeQueryParityTests</c> checks against a database on both mappings.
 /// </para>
 /// </remarks>
 /// <docs>operations/deployment/native-aot</docs>
@@ -98,9 +100,18 @@ internal static class ConvertedScopeMembers {
   internal static SqlExpression EmitAnyAllowedPrincipal(IReadOnlyList<SqlExpression> args) =>
     _falseWhenNull(_operator(_member(args[0], ALLOWED_PRINCIPALS), args[1], "?|"));
 
-  /// <summary><c>COALESCE((scope -&gt; 'ap') ? principal, false)</c>.</summary>
-  internal static SqlExpression EmitHasAllowedPrincipal(IReadOnlyList<SqlExpression> args) =>
-    _falseWhenNull(_operator(_member(args[0], ALLOWED_PRINCIPALS), args[1], "?"));
+  /// <summary>
+  /// <c>scope @&gt; jsonb_build_object('ap', jsonb_build_array(principal))</c>: containment of the whole scope, which its
+  /// GIN index answers, rather than an operator on the extracted array, which no index covers.
+  /// </summary>
+  internal static SqlExpression EmitHasAllowedPrincipal(IReadOnlyList<SqlExpression> args) {
+    var array = new SqlFunctionExpression(
+      "jsonb_build_array", [args[1]], nullable: false, argumentsPropagateNullability: _one, typeof(string), _jsonb);
+    var document = new SqlFunctionExpression(
+      "jsonb_build_object", [_text(ALLOWED_PRINCIPALS), array], nullable: false,
+      argumentsPropagateNullability: _two, typeof(string), _jsonb);
+    return _operator(args[0], document, "@>");
+  }
 
   /// <summary><c>scope @&gt; jsonb_build_object('ex', jsonb_build_array(jsonb_build_object('k', key)))</c>.</summary>
   internal static SqlExpression EmitHasExtensionKey(IReadOnlyList<SqlExpression> args) =>

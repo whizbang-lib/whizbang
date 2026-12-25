@@ -83,37 +83,47 @@ is not a workaround to reach for.
 value (`PerspectiveScopeMapping`, `PerspectiveScopeStorage`) instead of a complex property, the way a polymorphic row
 always stored it, so a native read never meets a complex collection.
 
-- **Which lines.** Both: `IEntityFrameworkCoreLine.ReadsJsonComplexCollectionsNatively` is false on EF Core 10 and 11,
-  because the native read fails on 10.0.16 and 11.0.1. When a line's release carries the fix, set it true on that line
-  and its rows go back to the complex mapping; the query passes below then stand down on their own (they only act on
-  a converted scope). Measured on both lines: every test below passes on net10.0 (EF Core 10.0.16, Npgsql 10.0.0) and
-  net11.0 (EF Core 11.0.1, Npgsql 11.0.0) with the same SQL. Applied on every build, not only a native one: a compiled model is generated from the JIT model,
-  so a native-only mapping would leave the JIT tests exercising a model no native executable runs.
+- **Why.** Before EF Core 12, a native AOT executable cannot read an entity holding a JSON complex collection
+  (dotnet/efcore#40026, measured on 10.0.16, 11.0.1 and the 12 daily build), and the scope's `Extensions` is one.
+- **One shape for native and JIT, on every EF Core line (owner decision).** There is no switch by build or by line:
+  a service that moves between a JIT and a native build never needs a data change, and the JIT tests exercise the model
+  a native executable runs (a compiled model is generated from the JIT model). Measured on both lines: every test
+  below passes on net10.0 (EF Core 10.0.16, Npgsql 10.0.0) and net11.0 (EF Core 11.0.1, Npgsql 11.0.0).
+- **When EF Core ships the fix (EF Core 12 on every supported line), re-evaluate** mapping the scope as a complex
+  property again. The stored document is already identical either way, so that would be a mapping change, not a data
+  change; it would buy Entity Framework's own translation of the scope's collections, which the rewriter and the two
+  table functions below provide today.
 - **Stored shape: identical.** The converter writes every key the complex mapping wrote, nulls and `false` included
-  (`"c": null`, `"o": null`, `"dec": false`, `"sys": false`), so the column, its GIN index and every raw SQL reader are
-  unchanged and no migration is needed. Both rolling-deploy directions are tested on one table
-  (`PerspectiveScopeStorageRoundTripTests`): a complex-mapped instance reads what the converter wrote and the reverse.
+  (`"c": null`, `"o": null`, `"dec": false`, `"sys": false`), so the column, its indexes and every raw SQL reader are
+  unchanged. Both rolling-deploy directions are tested on one table (`PerspectiveScopeStorageRoundTripTests`).
 - **Writes.** A change made in place to a tracked row's scope is still saved (a value comparer by stored document), and
   an UPDATE that does not rescope still leaves the scope column out of its SET list, on the atomic statement and on
   the Entity Framework fallback (`BaseUpsertStrategyIsModifiedTests`, `BaseUpsertStrategyCoverageTests`).
-- **Queries that keep translating, with the same rows** (`ConvertedScopeQueryParityTests`, both mappings, one table):
-  every scalar member (`Scope.TenantId == x`, `UserId`, `OrganizationId`, `CustomerId`, `IsSystem`, null checks,
-  ordering and projection), which the provider reads as `scope ->> 't'`, the SQL the complex mapping produced; the tenant
-  filter's containment rewrite to `scope @> jsonb_build_object('t', x)` in both containment modes; the principal
-  filters (`FilterByPrincipals`, `FilterByUserOrPrincipals`, `EF.Functions.AllowedPrincipalsContainsAny`,
-  `AllowedPrincipals.Any(p => values.Contains(p))` over an array, a list or a set, `AllowedPrincipals.Contains(x)`), now `?|` and `?`, which the GIN
-  index answers where the complex mapping produced a per-row `EXISTS`; `Extensions.Any(e => e.Key == k)`, `e.Value == v`
-  and both joined by `&&` (`==` or `Equals`, either operand order), now `@>`; `Count`, `Count()` and `Any()` on
-  either collection. These are rewritten into markers by `ConvertedScopeQueryRewriter`, an interceptor every generated
-  context carries, which also runs when a query is precompiled.
-- **The limitation: what a converted scope gives up, on EF Core 10 and 11.** Any other predicate over the scope's
-  collections no longer translates and throws when the query runs, where the complex mapping translated it: an
-  operator other than equality on an extension (`e.Key.StartsWith(..)`), an inequality, an alternative (`||`), a
-  predicate that reads the row (`e.Value == r.Data.X`), and a projection of a collection (`AllowedPrincipals.Select(..)`).
-  The same tests pin that each still throws, so the day one starts translating the docs are updated.
+- **Queries: everything the complex mapping translated still translates, with the same rows**
+  (`ConvertedScopeQueryParityTests` runs each shape on both mappings against one table).
+  - Scalar members (`Scope.TenantId == x`, `UserId`, `OrganizationId`, `CustomerId`, `IsSystem`, null checks, ordering,
+    projection): the provider reads them as `scope ->> 't'`, the SQL the complex mapping produced. The tenant filter's
+    containment rewrite still compiles to `scope @> jsonb_build_object('t', x)` in both containment modes
+    (`ConvertedScopeContainmentTests`), and both the GIN index and the tenant expression index still answer it
+    (`ConvertedScopeIndexUseTests`, `EXPLAIN`).
+  - Shapes with a jsonb operator of their own (`ConvertedScopeQueryRewriter` plants markers): an allowed principal
+    (`AllowedPrincipals.Contains(x)`) and an extension matched by key, value or both (`Any(e => e.Key == k && ...)`)
+    compile to containment of the scope, which its GIN index answers where the complex mapping read a per-row
+    `EXISTS`; any of several principals (`FilterByPrincipals`, `FilterByUserOrPrincipals`, `Any(p => values.Contains(p))`,
+    `EF.Functions.AllowedPrincipalsContainsAny`) to `(scope -> 'ap') ?| values`, as the function always compiled;
+    `Count`, `Count()` and `Any()` to `jsonb_array_length`.
+  - Everything else over either collection (any other operator, inequality, alternatives, predicates reading the row,
+    `All`, `Where`, `Select`, element operators, collection projections such as `ToList` and `string.Join`) reads the
+    collection's rows through a table function, `wh_scope_extensions(scope)` or `wh_scope_allowed_principals(scope)`
+    (migration 1579, SQL functions of one SELECT that the planner inlines; `PerspectiveScopeTables`, mapped by
+    `ConfigureWhizbangInfrastructure`), in the array's order, as the complex mapping read them through
+    `jsonb_to_recordset`. The row types are keyed by position and mapped to tables excluded from migrations, so no
+    schema operation creates them.
+  - The rewriter is a query expression interceptor every generated context carries, so it also runs when a query is
+    precompiled for a native build.
 - **Native proof.** CI cannot run it yet: the EF Core native host is off until #3105 (see
-  `tests/Whizbang.NativeAot.Integration.Tests`). The evidence for this change is a published spike (compiled model and
-  one precompiled read of a perspective row), recorded on #3297.
+  `tests/Whizbang.NativeAot.Integration.Tests`). The evidence for this change is a published native spike against
+  locally packed packages, a compiled model and precompiled queries; its result is in the pull request.
 
 **Warnings that remain, and why none is suppressed.**
 

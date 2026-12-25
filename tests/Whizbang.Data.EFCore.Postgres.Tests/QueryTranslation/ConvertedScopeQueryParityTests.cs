@@ -172,8 +172,8 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => values.Contains(p))));
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => Enumerable.Contains(_aliceOrSales, p))));
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => _aliceOrSalesSet.Contains(p))));
-    await _assertSameRowsAsync(" ? ", q => q.Where(r => r.Scope.AllowedPrincipals.Contains("user:bob")));
-    await _assertSameRowsAsync(" ? ", q => q.Where(r => Enumerable.Contains(r.Scope.AllowedPrincipals, "user:bob")));
+    await _assertSameRowsAsync("@>", q => q.Where(r => r.Scope.AllowedPrincipals.Contains("user:bob")));
+    await _assertSameRowsAsync("@>", q => q.Where(r => Enumerable.Contains(r.Scope.AllowedPrincipals, "user:bob")));
   }
 
   /// <summary>An extension matched by key, by value, by both, and by a null value, in each spelling.</summary>
