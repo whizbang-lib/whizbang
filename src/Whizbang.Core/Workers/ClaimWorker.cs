@@ -416,6 +416,13 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     }
   }
 
+  /// <summary>How many times a drain's end woke the loop for a doorbell whose claim passed its stream over (#3314).</summary>
+  internal int DrainEndWakes => Volatile.Read(ref _drainEndWakes);
+
+#pragma warning disable CS0649 // RED scaffold (#3314): assigned by the fix.
+  private int _drainEndWakes;
+#pragma warning restore CS0649
+
   /// <summary>External wake — call from notification listener or local channel writer.</summary>
   public void RequestImmediatePoll() {
     if (_wake.CurrentCount == 0) {
