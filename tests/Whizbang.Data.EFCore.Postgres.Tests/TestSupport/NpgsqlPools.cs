@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Npgsql;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 
@@ -20,6 +21,25 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 internal static class NpgsqlPools {
   /// <summary>How many connection strings naming <paramref name="database"/> the process still holds a pool for.</summary>
   public static int CountFor(string database) => _pools(null).Keys.Count(key => _names(key, database));
+
+  /// <summary>Every database <see cref="PerTestDatabaseFactory"/> is done with takes its pools with it.</summary>
+  [ModuleInitializer]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2255:The 'ModuleInitializer' attribute should not be used in libraries",
+    Justification = "A test executable: registered before any test, so no fixture has to remember it.")]
+  internal static void ForgetDroppedDatabases() => PerTestDatabaseFactory.DatabaseReleased = Forget;
+
+  /// <summary>
+  /// Disposes every pool whose connection string names <paramref name="database"/> and takes it out of Npgsql's table. A
+  /// connection still open on one is closed when it is returned, as after <c>ClearPool</c>.
+  /// </summary>
+  public static void Forget(string database) {
+    var pools = _pools(null);
+    foreach (var connectionString in pools.Keys.Where(key => _names(key, database))) {
+      if (pools.TryRemove(connectionString, out var pool)) {
+        pool.Dispose();
+      }
+    }
+  }
 
   private static bool _names(string connectionString, string database) =>
     connectionString.Contains(database, StringComparison.Ordinal);
