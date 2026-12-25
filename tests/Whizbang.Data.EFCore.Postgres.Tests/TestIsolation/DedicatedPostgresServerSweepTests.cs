@@ -30,6 +30,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
 /// <code-under-test>tests/Whizbang.Data.EFCore.Postgres.Tests/TestSupport/DedicatedPostgresServer.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard5")]
+[NotInParallel("DedicatedPostgresServerSweep")] // every start sweeps the whole host: a sweep in a parallel case removes this case's stand-ins
 public class DedicatedPostgresServerSweepTests {
   [Test]
   [Timeout(300000)]
@@ -69,6 +70,29 @@ public class DedicatedPostgresServerSweepTests {
         .Because("a process id means nothing on another machine sharing the Docker host, so it is not ours to judge");
     } finally {
       await _dockerAsync(allowFailure: true, CancellationToken.None, "rm", "--force", elsewhereName);
+    }
+  }
+
+  /// <summary>
+  /// A start sweeps before it runs its own server. The server here is given a setting it refuses, so it never comes up
+  /// and the start fails: the abandoned stand-in is gone only if the sweep ran first, not after the server was ready.
+  /// </summary>
+  [Test]
+  [Timeout(300000)] // a hang guard only: the start ends when the refused server's log ends
+  public async Task StartingAServer_SweepsBeforeItRunsItsOwnServerAsync(CancellationToken cancellationToken) {
+    var goneProcess = await _theIdOfAProcessThatHasEndedAsync(cancellationToken);
+    var abandonedName = _standInName();
+    try {
+      await _createLabeledAsync(abandonedName, $"{Environment.MachineName}:{goneProcess}", cancellationToken);
+
+      _ = await Assert.ThrowsAsync<InvalidOperationException>(async () => {
+        await using var server = await DedicatedPostgresServer.StartAsync(cancellationToken, "whizbang_no_such_setting=on");
+      });
+
+      await Assert.That(await _standInsLeftAsync(cancellationToken)).DoesNotContain(abandonedName)
+        .Because("the start swept before it ran a server, so a server that never came up still left the host tidied");
+    } finally {
+      await _dockerAsync(allowFailure: true, CancellationToken.None, "rm", "--force", abandonedName);
     }
   }
 

@@ -16,6 +16,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
 /// <code-under-test>tests/Whizbang.Data.EFCore.Postgres.Tests/TestSupport/DedicatedPostgresServer.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard5")]
+[NotInParallel("DedicatedPostgresServerSweep")] // every start sweeps the whole host: a sweep in a parallel case removes this case's stand-ins
 public class DedicatedPostgresServerStartTests {
   [Test]
   [Timeout(300000)] // a hang guard only: the start ends when the server's log ends
