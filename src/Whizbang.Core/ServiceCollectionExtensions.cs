@@ -177,6 +177,10 @@ public static class ServiceCollectionExtensions {
     // #1390: named locks (Whizbang:Locks): in process until a database driver registers its engine.
     Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
 
+    // #3241: storage change events (Whizbang:StorageChanges): nothing is read until a watch names a source a storage
+    // provider package registers; a watch its source cannot serve refuses the start.
+    StorageChanges.StorageChangeServiceCollectionExtensions.AddWhizbangStorageChanges(services);
+
     // #2285: the service-wide defaults for streaming events into composites, with a byte limit derived from the transport
     // and the body-offload threshold.
     Whizbang.Core.Minting.CompositeBatchServiceCollectionExtensions.AddWhizbangCompositeBatches(services);

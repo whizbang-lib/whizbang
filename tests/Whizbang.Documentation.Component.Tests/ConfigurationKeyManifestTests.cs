@@ -135,7 +135,9 @@ public class ConfigurationKeyManifestTests {
     Whizbang.Central.AzureKeyVault.AzureKeyVaultCentralServiceCollectionExtensions.AddWhizbangCentralAzureKeyVault(services);
 
     await using var provider = services.BuildServiceProvider();
-    foreach (var optionsType in _configuredOptionsTypes(services)) {
+    // #3241: the storage change watches are checked against the sources when they resolve, which resolves the storage
+    // providers' options; they go last, so each provider's keys and defaults are recorded against its own options.
+    foreach (var optionsType in _configuredOptionsTypes(services).OrderBy(static t => t == typeof(Whizbang.Core.StorageChanges.StorageChangeOptions))) {
       var readBefore = new HashSet<string>(recorder.Keys, StringComparer.OrdinalIgnoreCase);
       object? resolved = null;
       _tryResolve(() => {
@@ -179,6 +181,11 @@ public class ConfigurationKeyManifestTests {
     // ...and each allowlist entry under each capability under each mode.
     _tryResolve(() => configuration[Whizbang.Core.OperatingMode.OperatingModeOptions.MODES_SECTION + ":" + ConfigurationKeyRecorder.PLACEHOLDER
       + ":Allowlists:" + ConfigurationKeyRecorder.PLACEHOLDER + ":" + ConfigurationKeyRecorder.PLACEHOLDER], "OperatingModeAllowlists");
+
+    // #3241: each container of a storage change watch: a list beneath the consumer's watch name, one level below the
+    // placeholder the recorder enumerates.
+    _tryResolve(() => configuration[Whizbang.Core.StorageChanges.StorageChangeOptions.SECTION + ":Watches:" + ConfigurationKeyRecorder.PLACEHOLDER
+      + ":Containers:" + ConfigurationKeyRecorder.PLACEHOLDER], "StorageChangeWatchContainers");
 
     // #2875: the subject key cache's options are built from configuration by a factory registered as IOptions<>.
     _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectKeyCacheOptions>>()?.Value, "SubjectKeyCacheOptions");

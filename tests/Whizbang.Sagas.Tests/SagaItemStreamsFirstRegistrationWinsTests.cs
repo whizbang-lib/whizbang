@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Sagas.Tests.Generators;
 
 namespace Whizbang.Sagas.Tests;
 
@@ -94,6 +95,25 @@ public class SagaItemStreamsFirstRegistrationWinsTests {
       await Assert.That(SagaItemStreams.RegisterAppDefaultNamespace(_second)).IsEqualTo(_first)
         .Because("the restored registration still wins against a later one");
     }
+  }
+
+  /// <summary>
+  /// The hosts other tests build in parallel with these write nothing process-wide: a host that did would be the first
+  /// registration here, between a test's reset and its own.
+  /// </summary>
+  [Test]
+  public async Task TheTestHostsOutsideThisGroup_RegisterNoNamespaceAsync() {
+    using var _ = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+
+    await using (var host = CapturedOutboxHost.Create()) {
+      host.Provider.GetRequiredService<SagaOptions>();
+    }
+    await using (var provider = SagaRecoveryReceptorDiscoveryTests.BuildProvider()) {
+      provider.GetRequiredService<SagaOptions>();
+    }
+
+    await Assert.That(SagaItemStreams.RegisterAppDefaultNamespace(_first)).IsEqualTo(_first)
+      .Because("the first registration after the reset is this one, not a host's");
   }
 
   /// <summary>

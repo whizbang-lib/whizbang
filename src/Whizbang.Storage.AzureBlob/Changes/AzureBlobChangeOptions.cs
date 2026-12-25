@@ -1,0 +1,100 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Whizbang.Core.Configuration;
+
+namespace Whizbang.Storage.AzureBlob;
+
+/// <summary>Which Azure source reports the account's storage changes (#3241), as <c>Whizbang:Storage:AzureBlob:Changes:Source</c> names it.</summary>
+/// <docs>fundamentals/storage/azure-blob-change-events#choosing-a-source</docs>
+/// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeConfigurationTests.cs</tests>
+public enum AzureBlobChangeSource {
+  /// <summary>No source: storage change events are not read from Azure Blob Storage.</summary>
+  None = 0,
+
+  /// <summary>
+  /// The blob change feed: ordered per blob, durable and replayable from a saved position, published seconds to minutes
+  /// after the change. Needs change feed enabled on the account.
+  /// </summary>
+  ChangeFeed = 1,
+
+  /// <summary>
+  /// Event Grid, delivered to a Service Bus queue: pushed with low latency, unordered, not replayable, and unable to tell a
+  /// new blob from an overwrite, so it reports both as a write.
+  /// </summary>
+  EventGrid = 2,
+}
+
+/// <summary>Where the change feed source starts when no position was saved for it (#3241).</summary>
+/// <docs>fundamentals/storage/azure-blob-change-events#the-change-feed-source</docs>
+/// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeFeedSourceTests.cs</tests>
+public enum AzureBlobChangeFeedStart {
+  /// <summary>At the hour the source first reads (the change feed is kept in hourly segments): what happened before is not dispatched.</summary>
+  Now = 0,
+
+  /// <summary>At the oldest change the account still keeps.</summary>
+  Beginning = 1,
+}
+
+/// <summary>
+/// Storage change events from Azure Blob Storage (#3241), bound from <c>Whizbang:Storage:AzureBlob:Changes</c>: which source
+/// reports them, the facts about the account each source's capabilities depend on, and the source's own settings. The
+/// account is the shared one (<c>Whizbang:Storage:AzureBlob</c>) unless this section names its own.
+/// </summary>
+/// <docs>fundamentals/storage/azure-blob-change-events#configuration</docs>
+/// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeConfigurationTests.cs</tests>
+public sealed class AzureBlobChangeOptions {
+  /// <summary>The source (<c>Source</c>: <c>ChangeFeed</c> or <c>EventGrid</c>); <see cref="AzureBlobChangeSource.None"/> by default.</summary>
+  public AzureBlobChangeSource Source { get; set; }
+
+  /// <summary>This feature's own Blob service endpoint (<c>ServiceUri</c>); the shared account's when unset.</summary>
+  public Uri? ServiceUri { get; set; }
+
+  /// <summary>This feature's own connection string (<c>ConnectionString</c>); the shared account's when unset.</summary>
+  public SensitiveString? ConnectionString { get; set; }
+
+  /// <summary>
+  /// Whether blob versioning is enabled on the account (<c>BlobVersioning</c>, default false). The change feed tells a new
+  /// blob from an overwrite only by the version an overwrite replaced, so the change feed source reports
+  /// <c>ObjectCreated</c> and <c>ObjectContentUpdated</c> when this is true, and <c>ObjectWritten</c> for both when it is not.
+  /// </summary>
+  public bool BlobVersioning { get; set; }
+
+  /// <summary>
+  /// Whether the account has the hierarchical namespace (Data Lake Storage) enabled (<c>HierarchicalNamespace</c>, default
+  /// false). Event Grid reports renames only on such an account, so the Event Grid source reports <c>ObjectRenamed</c> only
+  /// when this is true.
+  /// </summary>
+  public bool HierarchicalNamespace { get; set; }
+
+  /// <summary>Where the change feed source starts when no position is saved (<c>StartFrom</c>, default <c>Now</c>).</summary>
+  public AzureBlobChangeFeedStart StartFrom { get; set; }
+
+  /// <summary>
+  /// The Service Bus queue the Event Grid subscription delivers to (<c>QueueName</c>); required for the Event Grid source,
+  /// which reads it with the Azure Service Bus transport's client.
+  /// </summary>
+  public string? QueueName { get; set; }
+
+  /// <summary>
+  /// How long one read of the Event Grid queue waits for a delivery before it returns empty (<c>ReceiveWaitTime</c>,
+  /// default 30 seconds). The read waits for the change itself, so a pushed change is dispatched as it arrives.
+  /// </summary>
+  public TimeSpan ReceiveWaitTime { get; set; } = TimeSpan.FromSeconds(30);
+
+  /// <summary>The key that named this feature's own account, or <see langword="null"/>.</summary>
+  internal string? AccountSource { get; set; }
+
+  /// <summary>Why these settings cannot run, or <see langword="null"/>.</summary>
+  /// <returns>The refusal.</returns>
+  internal string? Refusal() {
+    if (Source == AzureBlobChangeSource.EventGrid && string.IsNullOrWhiteSpace(QueueName)) {
+      return $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(Source)} is {nameof(AzureBlobChangeSource.EventGrid)}, and "
+        + $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(QueueName)} is not set. Name the Service Bus queue the Event Grid "
+        + "subscription delivers the account's blob events to.";
+    }
+    return ReceiveWaitTime <= TimeSpan.Zero
+      ? $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(ReceiveWaitTime)} is '{ReceiveWaitTime}', which is not a positive time span."
+      : null;
+  }
+}

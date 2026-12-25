@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using Azure.Core;
+using Azure.Messaging.ServiceBus;
+using Azure.Storage.Blobs.ChangeFeed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -11,6 +13,7 @@ using Microsoft.Extensions.Options;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Offloads;
+using Whizbang.Core.StorageChanges;
 
 namespace Whizbang.Storage.AzureBlob;
 
@@ -58,6 +61,9 @@ public static class AzureBlobStorageServiceCollectionExtensions {
       var options = sp.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value;
       return new StorageFeatureActivation(StorageFeatureActivation.OFFLOAD, options.Offloads?.ProviderName ?? string.Empty, options.OffloadReason);
     });
+
+    // #3241: the account's storage change source, when Whizbang:Storage:AzureBlob:Changes names one.
+    services.AddWhizbangStorageChangeSource(_changes);
 
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, AzureBlobStorageStartupNotices>());
     return services;
@@ -119,6 +125,29 @@ public static class AzureBlobStorageServiceCollectionExtensions {
     return new ArchiveObjectStoreSelection(store, options.ArchiveReason) { Replicas = replicas };
   }
 
+  // The storage change source Whizbang:Storage:AzureBlob:Changes names, on its account; none, with the reason, otherwise.
+  private static StorageChangeSourceSelection _changes(IServiceProvider services) {
+    var options = services.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value;
+    if (options.Changes is not { } changes) {
+      return new StorageChangeSourceSelection(null, options.ChangesReason);
+    }
+    var account = AzureBlobStorageConfiguration.CreateServiceClient(
+      changes.ServiceUri, changes.ConnectionString, services.GetService<TokenCredential>(), "storage change source");
+    if (changes.Source == AzureBlobChangeSource.ChangeFeed) {
+      return new StorageChangeSourceSelection(
+        new AzureBlobChangeFeedSource(account.GetChangeFeedClient(new BlobChangeFeedClientOptions()), account.AccountName, changes, services.GetService<TimeProvider>()),
+        options.ChangesReason);
+    }
+    var client = services.GetService<ServiceBusClient>() ?? throw new InvalidOperationException(
+      $"{AzureBlobStorageOptions.CHANGES_SECTION}:Source is {nameof(AzureBlobChangeSource.EventGrid)}, which reads the Event Grid "
+      + "subscription's Service Bus queue with the Azure Service Bus transport's client, and no ServiceBusClient is registered. "
+      + "Reference Whizbang.Transports.AzureServiceBus and register the transport.");
+    return new StorageChangeSourceSelection(
+      new AzureBlobEventGridSource(client.CreateReceiver(changes.QueueName), account.AccountName, changes,
+        services.GetService<ILogger<AzureBlobEventGridSource>>()),
+      options.ChangesReason);
+  }
+
   // The store a claim's provider name resolves to: the one Whizbang:Storage:AzureBlob:Offloads configures, or one of the
   // earlier package's named stores; any other name resolves to nothing, so stores registered by name in code are found
   // first and a name nobody registered still reads as missing.
@@ -166,6 +195,9 @@ public static class AzureBlobStorageServiceCollectionExtensions {
   // Refuses, when the host starts, settings the stores cannot run with, set in configuration or in code.
   private sealed class RefuseWhatTheStoresCannotRun : IValidateOptions<AzureBlobStorageOptions> {
     public ValidateOptionsResult Validate(string? name, AzureBlobStorageOptions options) {
+      if (options.Changes?.Refusal() is { } changes) {
+        return ValidateOptionsResult.Fail(changes);
+      }
       if (options.Archive is not { } archive) {
         return ValidateOptionsResult.Success;
       }

@@ -32,6 +32,8 @@ namespace Whizbang.Core.Messaging;
 /// <c>IsolatePreStoreFailures</c> (#2313) is set by a flush that carries many callers' queued messages (the interval and
 /// batch strategies): a PreDistributeInline failure refuses only its own message, every other message is stored, and
 /// nothing is thrown, because no one caller owns the flush.
+/// <c>Store</c> (#3241) replaces the coordinator's <see cref="IWorkCoordinator.StoreOutboxMessagesAsync"/> for a flush whose
+/// messages commit with something of their caller's (the storage change ledger's save).
 /// </remarks>
 internal readonly record struct FlushContext(
   IWorkCoordinator? Coordinator,
@@ -55,7 +57,8 @@ internal readonly record struct FlushContext(
   string Strategy = "",
   bool RaiseOnMixedStream = false,
   DetachedLifecycleWork? DetachedWork = null,
-  bool IsolatePreStoreFailures = false);
+  bool IsolatePreStoreFailures = false,
+  Func<IWorkCoordinator, OutboxMessage[], int, CancellationToken, Task>? Store = null);
 
 /// <summary>
 /// Shim used by the four <see cref="IWorkCoordinatorStrategy"/> implementations to flush
@@ -176,7 +179,9 @@ internal static partial class WorkCoordinatorFlushHelper {
         // #1738: a flush its caller awaits, refused because a stream it appends to is archived under a type that restores
         // on append, restores the stream and stores the same write once more. The archive store is resolved only then.
         await Whizbang.Core.Archival.ArchivedStreamAutoRestore.RunAsync(
-          () => coordinator.StoreOutboxMessagesAsync(outboxToStore, partitionCount, ct),
+          () => ctx.Store is { } store
+            ? store(coordinator, outboxToStore, partitionCount, ct)
+            : coordinator.StoreOutboxMessagesAsync(outboxToStore, partitionCount, ct),
           () => _archiveStore(ctx, scopedProvider),
           ct).ConfigureAwait(false);
       }

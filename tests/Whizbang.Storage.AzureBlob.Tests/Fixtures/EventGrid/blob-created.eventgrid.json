@@ -1,0 +1,23 @@
+{
+  "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+  "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/c.pdf",
+  "eventType": "Microsoft.Storage.BlobCreated",
+  "eventTime": "2026-12-20T09:29:00.0000000Z",
+  "id": "1b0f7d2e-201e-0068-2a6b-0f4c7d000000",
+  "data": {
+    "api": "PutBlob",
+    "clientRequestId": "6d79dbfb-0e37-4fc4-981f-442c9ca65760",
+    "requestId": "1b0f7d2e-201e-0068-2a6b-0f4c7d000000",
+    "eTag": "0x8D4BCC2E4835CD0",
+    "contentType": "application/pdf",
+    "contentLength": 524288,
+    "blobType": "BlockBlob",
+    "url": "https://acct1.blob.core.windows.net/uploads/invoices/2026/c.pdf",
+    "sequencer": "00000000000004420000000000028962",
+    "storageDiagnostics": {
+      "batchId": "b68529f3-68cd-4744-baa4-3c0498ec19f0"
+    }
+  },
+  "dataVersion": "",
+  "metadataVersion": "1"
+}

@@ -41,6 +41,13 @@ internal static class AzureBlobStorageConfiguration {
       BindArchive(archive, AzureBlobStorageOptions.ARCHIVE_SECTION, options.Archive);
     }
 
+    // #3241: storage change events.
+    var changes = configuration.GetSection(AzureBlobStorageOptions.CHANGES_SECTION);
+    if (_hasKeys(changes)) {
+      options.Changes ??= new AzureBlobChangeOptions();
+      BindChanges(changes, AzureBlobStorageOptions.CHANGES_SECTION, options.Changes);
+    }
+
     // Body offload: each provider of the earlier package's section under its own name, and the new store.
     foreach (var provider in configuration.GetSection(AzureBlobStorageOptions.LEGACY_OFFLOADS_SECTION).GetChildren()) {
       if (string.IsNullOrWhiteSpace(provider.Key)) {
@@ -187,6 +194,58 @@ internal static class AzureBlobStorageConfiguration {
     }
   }
 
+  /// <summary>Reads the storage change settings (#3241), refusing a value it cannot read with the key that holds it.</summary>
+  internal static void BindChanges(IConfiguration section, string sectionName, AzureBlobChangeOptions options) {
+    var source = section[nameof(AzureBlobChangeOptions.Source)];
+    if (!string.IsNullOrWhiteSpace(source)) {
+      options.Source = _named(source, AzureBlobChangeSource.ChangeFeed, AzureBlobChangeSource.EventGrid) ?? throw new InvalidOperationException(
+        $"{sectionName}:{nameof(AzureBlobChangeOptions.Source)} is '{source}'; it is {nameof(AzureBlobChangeSource.ChangeFeed)} or {nameof(AzureBlobChangeSource.EventGrid)}.");
+    }
+    if (_uri(section, sectionName, SERVICE_URI) is { } uri) {
+      options.ServiceUri = uri;
+      options.AccountSource = $"{sectionName}:{SERVICE_URI}";
+    }
+    ConfigurationValueBinder.BindSensitive(section, CONNECTION_STRING, value => {
+      options.ConnectionString = value;
+      options.AccountSource = $"{sectionName}:{CONNECTION_STRING}";
+    });
+    options.BlobVersioning = _bool(section, sectionName, nameof(AzureBlobChangeOptions.BlobVersioning), options.BlobVersioning);
+    options.HierarchicalNamespace = _bool(section, sectionName, nameof(AzureBlobChangeOptions.HierarchicalNamespace), options.HierarchicalNamespace);
+    var start = section[nameof(AzureBlobChangeOptions.StartFrom)];
+    if (!string.IsNullOrWhiteSpace(start)) {
+      options.StartFrom = _named(start, AzureBlobChangeFeedStart.Now, AzureBlobChangeFeedStart.Beginning) ?? throw new InvalidOperationException(
+        $"{sectionName}:{nameof(AzureBlobChangeOptions.StartFrom)} is '{start}'; it is {nameof(AzureBlobChangeFeedStart.Now)} or {nameof(AzureBlobChangeFeedStart.Beginning)}.");
+    }
+    var queue = section[nameof(AzureBlobChangeOptions.QueueName)];
+    if (!string.IsNullOrWhiteSpace(queue)) {
+      options.QueueName = queue;
+    }
+    var wait = section[nameof(AzureBlobChangeOptions.ReceiveWaitTime)];
+    if (!string.IsNullOrWhiteSpace(wait)) {
+      options.ReceiveWaitTime = TimeSpan.TryParse(wait, CultureInfo.InvariantCulture, out var receiveWait)
+        ? receiveWait
+        : throw _unreadable(sectionName, nameof(AzureBlobChangeOptions.ReceiveWaitTime), wait);
+    }
+  }
+
+  // An enum value by its name, in any case, among the values a key accepts; never by number.
+  private static TEnum? _named<TEnum>(string text, params TEnum[] accepted) where TEnum : struct, Enum {
+    foreach (var value in accepted) {
+      if (string.Equals(text.Trim(), value.ToString(), StringComparison.OrdinalIgnoreCase)) {
+        return value;
+      }
+    }
+    return null;
+  }
+
+  private static bool _bool(IConfiguration section, string sectionName, string key, bool current) {
+    var text = section[key];
+    if (string.IsNullOrWhiteSpace(text)) {
+      return current;
+    }
+    return bool.TryParse(text.Trim(), out var value) ? value : throw _unreadable(sectionName, key, text);
+  }
+
   /// <summary>
   /// Reads one body store's settings. The earlier package's section reads what it always read: the connection string,
   /// the container, the access tier and the download cap, a value it cannot parse leaving the default; the new section
@@ -250,6 +309,7 @@ internal static class AzureBlobStorageConfiguration {
         }
       }
     }
+    _completeChanges(options);
     if (options.Offloads is { } offloads) {
       var reason = _inherit(options, offloads.ServiceUri, offloads.ConnectionString, offloads.AccountSource,
         (uri, connectionString) => { offloads.ServiceUri = uri; offloads.ConnectionString = connectionString; });
@@ -261,6 +321,28 @@ internal static class AzureBlobStorageConfiguration {
         options.OffloadReason = $"azure-blob, account from {reason}";
       }
     }
+  }
+
+  // #3241: storage changes are reported when a source is named and an account is named for them.
+  private static void _completeChanges(AzureBlobStorageOptions options) {
+    if (options.Changes is not { } changes) {
+      return;
+    }
+    if (changes.Source == AzureBlobChangeSource.None) {
+      options.Changes = null;
+      options.ChangesReason = $"{AzureBlobStorageOptions.CHANGES_SECTION}:Source is not set";
+      return;
+    }
+    var reason = _inherit(options, changes.ServiceUri, changes.ConnectionString, changes.AccountSource,
+      (uri, connectionString) => { changes.ServiceUri = uri; changes.ConnectionString = connectionString; });
+    if (reason is null) {
+      options.Changes = null;
+      options.Notices.Add($"{AzureBlobStorageOptions.CHANGES_SECTION} is set, but no account is named for it, so no storage changes are "
+        + $"read from Azure Blob Storage. Set {AzureBlobStorageOptions.CONFIGURATION_SECTION}:ServiceUri, :ConnectionString or :ConnectionName.");
+      options.ChangesReason = $"{AzureBlobStorageOptions.CHANGES_SECTION} names no account";
+      return;
+    }
+    options.ChangesReason = $"azure-blob {changes.Source}, account from {reason}";
   }
 
   // The feature's account, or the shared one when it names none; null when there is none at all. Returns where it came
@@ -284,7 +366,16 @@ internal static class AzureBlobStorageConfiguration {
   /// <exception cref="InvalidOperationException">Neither or both of the endpoint and the connection string are set, or
   /// the endpoint is set and no credential is registered.</exception>
   internal static BlobContainerClient CreateContainerClient(
-      Uri? serviceUri, SensitiveString? connectionString, string containerName, TokenCredential? credential, string feature) {
+      Uri? serviceUri, SensitiveString? connectionString, string containerName, TokenCredential? credential, string feature) =>
+    CreateServiceClient(serviceUri, connectionString, credential, feature).GetBlobContainerClient(containerName);
+
+  /// <summary>
+  /// The Blob service client an account names (#3241): a connection string as given, or the service endpoint with the
+  /// registered <see cref="TokenCredential"/>.
+  /// </summary>
+  /// <exception cref="InvalidOperationException">Neither or both of the endpoint and the connection string are set, or
+  /// the endpoint is set and no credential is registered.</exception>
+  internal static BlobServiceClient CreateServiceClient(Uri? serviceUri, SensitiveString? connectionString, TokenCredential? credential, string feature) {
     var hasUri = serviceUri is not null;
     var hasConnectionString = !string.IsNullOrWhiteSpace(connectionString?.Reveal());
     if (hasUri == hasConnectionString) {
@@ -293,14 +384,14 @@ internal static class AzureBlobStorageConfiguration {
         $"{feature}, in {AzureBlobStorageOptions.CONFIGURATION_SECTION} or its own section.");
     }
     if (hasConnectionString) {
-      return new BlobContainerClient(connectionString!.Reveal(), containerName);
+      return new BlobServiceClient(connectionString!.Reveal());
     }
     if (credential is null) {
       throw new InvalidOperationException(
         $"ServiceUri is set for the Azure Blob {feature}, so it authenticates with the Azure.Core.TokenCredential in the service " +
         "container, and none is registered. Register the credential for the service's identity (for example a managed identity credential).");
     }
-    return new BlobServiceClient(serviceUri, credential).GetBlobContainerClient(containerName);
+    return new BlobServiceClient(serviceUri, credential);
   }
 
   // The setting an earlier release read in place of LocationMismatch.
