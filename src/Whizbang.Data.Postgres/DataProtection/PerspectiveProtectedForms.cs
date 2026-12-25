@@ -41,12 +41,6 @@ namespace Whizbang.Data.Postgres.DataProtection;
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive",
   Justification = "Only the schema prefix is formatted in, built by SqlText.Identifier; every value is a bound parameter.")]
 internal sealed partial class PerspectiveProtectedForms : IPerspectiveRewriteSettlement {
-  /// <summary>How often a running instance reconciles again.</summary>
-  internal static readonly TimeSpan DEFAULT_INTERVAL = TimeSpan.FromSeconds(30);
-
-  /// <summary>How long a queued rebuild that ended without settling waits before another is queued.</summary>
-  internal static readonly TimeSpan DEFAULT_RETRY_AFTER = TimeSpan.FromMinutes(5);
-
   private readonly Setup _setup;
   private readonly string _prefix;
   private readonly ILogger _logger;
