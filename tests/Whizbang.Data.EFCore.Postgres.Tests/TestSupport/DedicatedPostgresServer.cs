@@ -112,7 +112,7 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// Removes the dedicated servers on this Docker host that a process on this machine started and that process is gone.
   /// </summary>
   /// <param name="ct">Cancellation token.</param>
-  /// <returns>A task that completes when the sweep is done; it never fails the caller.</returns>
+  /// <returns>A task that completes when the sweep is done.</returns>
   /// <remarks>
   /// <para>
   /// A test session removes its server when it ends, but a process that is killed (a timeout, a crash, a canceled run)
@@ -122,7 +122,10 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// <para>
   /// A server another machine started is left alone, since its process id means nothing here; so is one whose process
   /// is running, which removes its own. A reused process id can only make the sweep keep a server, never remove a live
-  /// one. Tidying never fails a test: a Docker error is left for the next start.
+  /// one. Every start on a Docker host sweeps it, so test processes sharing a build server sweep the same servers at once:
+  /// each removal is handled on its own, a container another sweep is removing or has removed counts as handled, and any
+  /// other refusal fails the sweep, naming the container, once every other one has been tried (#3301). A refused listing
+  /// is left for the next start.
   /// </para>
   /// </remarks>
   internal static Task SweepAbandonedAsync(CancellationToken ct) =>
@@ -136,23 +139,48 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// <see cref="InvalidOperationException"/> with its error.</param>
   /// <param name="ct">Cancellation token.</param>
   /// <returns>A task that completes when the sweep is done.</returns>
+  /// <exception cref="InvalidOperationException">
+  /// Docker refused to remove an abandoned server for a reason other than its being removed already; every other one has
+  /// been tried first, and the message names each it refused.
+  /// </exception>
   internal static async Task SweepAbandonedAsync(Func<string[], CancellationToken, Task<string>> docker, CancellationToken ct) {
+    string listed;
     try {
-      var listed = await docker(["ps", "--all", "--filter", $"label={LABEL}",
+      listed = await docker(["ps", "--all", "--filter", $"label={LABEL}",
         "--format", $"{{{{.ID}}}} {{{{.Label \"{OWNER_LABEL}\"}}}}"], ct);
-      var thisMachine = Environment.MachineName + ":";
-      foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
-        var parts = line.Split(' ', 2);
-        if (parts.Length == 2 && parts[1].StartsWith(thisMachine, StringComparison.Ordinal)
-            && int.TryParse(parts[1][thisMachine.Length..], out var owner) && !_isRunning(owner)) {
+    } catch (InvalidOperationException ex) {
+      // Docker refused the listing; the next start lists again.
+      Console.WriteLine($"[DedicatedPostgresServer] Could not list abandoned dedicated servers: {ex.Message}");
+      return;
+    }
+    var thisMachine = Environment.MachineName + ":";
+    var refused = new List<string>();
+    foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
+      var parts = line.Split(' ', 2);
+      if (parts.Length == 2 && parts[1].StartsWith(thisMachine, StringComparison.Ordinal)
+          && int.TryParse(parts[1][thisMachine.Length..], out var owner) && !_isRunning(owner)) {
+        try {
           _ = await docker(["rm", "--force", parts[0]], ct);
+        } catch (InvalidOperationException ex) when (_isBeingRemovedElsewhere(ex)) {
+          // Another start's sweep on this host is removing it, or has: it is handled.
+          Debug.WriteLine($"[DedicatedPostgresServer] {parts[0]} is already being removed: {ex.Message}");
+        } catch (InvalidOperationException ex) {
+          refused.Add($"{parts[0]}: {ex.Message}");
         }
       }
-    } catch (InvalidOperationException ex) {
-      // Docker refused the listing or the removal; the next start tries again.
-      Console.WriteLine($"[DedicatedPostgresServer] Could not remove abandoned dedicated servers: {ex.Message}");
+    }
+    if (refused.Count > 0) {
+      throw new InvalidOperationException(
+        "Docker refused to remove abandoned dedicated servers: " + string.Join("; ", refused));
     }
   }
+
+  /// <summary>
+  /// Whether a refused removal means another sweep has the container: it is removing it, or it is gone.
+  /// </summary>
+  private static bool _isBeingRemovedElsewhere(InvalidOperationException refusal) =>
+    refusal.Message.Contains("is already in progress", StringComparison.OrdinalIgnoreCase)
+    || refusal.Message.Contains("No such container", StringComparison.OrdinalIgnoreCase);
 
   private static bool _isRunning(int processId) {
     try {
