@@ -196,7 +196,12 @@ public class KeyedPerspectiveSchemaGenerationTests {
     await Assert.That(cell).Contains("entity.Property<global::System.Guid>(\"level_id\")");
     await Assert.That(cell).Contains("entity.HasKey(\"Id\", \"level_id\", \"criterion_id\");");
     await Assert.That(cell).DoesNotContain("entity.HasKey(e => e.Id);");
-    await Assert.That(config).Contains("entity.HasKey(\"Id\", \"_deletedId\");")
+    await Assert.That(config).Contains("entity.HasKey(\"Id\", \"StorageOnlyLifeKey\");")
       .Because("the ordinary model is keyed by its stream and its record's life (#3063)");
+    await Assert.That(config).Contains(
+      "entity.Property(e => e.StorageOnlyLifeKey).HasColumnName(\"deleted_id\")"
+      + ".UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);")
+      .Because("the life is a property reached through its accessor, so native AOT can map it (#3319)");
+    await Assert.That(config).DoesNotContain("_deletedId").Because("the row has no such field any more");
   }
 }
