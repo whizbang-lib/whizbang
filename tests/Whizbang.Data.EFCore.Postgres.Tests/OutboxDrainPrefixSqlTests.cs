@@ -235,7 +235,8 @@ public class OutboxDrainPrefixSqlTests : EFCoreTestBase {
   public async Task Fetch_OnAGenericPlan_JoinsEachRowToItsStreamsGate_NotToEveryGateAsync() {
     // A drain calls the fetch many times on one session, and PL/pgSQL moves a statement to a generic plan after five
     // calls. That plan is made without the streams asked for; taken for ten (what an unnest of an unknown array is
-    // estimated at), it compared every row with every stream's gate, 90,000 comparisons for the 300 streams here.
+    // estimated at), it compared every row with every stream's gate, 90,000 comparisons for the 300 streams here. The
+    // backlog behind them is what makes the planner expect one leased row rather than many, as a real one does.
     const int streamCount = 300;
     var instance = Guid.CreateVersion7();
     await using var conn = await _openAsync();
@@ -247,6 +248,10 @@ public class OutboxDrainPrefixSqlTests : EFCoreTestBase {
                                stream_id, partition_number, instance_id, lease_expiry)
         SELECT gen_random_uuid(), 'test-topic', 'TestEvent', '{}', '{}', 0, 0, NOW(), s, 0, @inst, NOW() + INTERVAL '5 minutes'
         FROM unnest(@streams) s;
+        INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
+                               stream_id, partition_number)
+        SELECT gen_random_uuid(), 'test-topic', 'TestEvent', '{}', '{}', 0, 0, NOW(), gen_random_uuid(), 0
+        FROM generate_series(1, 5000);
         ANALYZE wh_outbox;
         SET plan_cache_mode = force_generic_plan;";
       seed.Parameters.AddWithValue(nameof(streams), streams);
