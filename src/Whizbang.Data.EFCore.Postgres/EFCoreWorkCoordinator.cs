@@ -3052,6 +3052,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer_healing_archived");
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+      if (answeredWindow is { MoreRemains: true, Part: { WholeType: true } part }) {
+        await _recordAnswerLeftSomethingOutAsync(__scope.Connection, originServiceId, answeredWindow.Value, part.AnswerId, now, cancellationToken)
+          .ConfigureAwait(false);
+      }
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
       cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
@@ -3124,6 +3128,25 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     _recordClosed(closed, Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_HEALED);
     return new IntegrityBundleAnswer(children, present, absent, refused, adoptable, markedRefused, markedUnchanged) { Healed = healed };
+  }
+
+  /// <summary>
+  /// #2977 (1680): the whole-type answer this bundle ends left something it was asked for behind, recorded before the bundle
+  /// itself, so the answer settles its type lanes without marking one as repair cannot change.
+  /// </summary>
+  private async Task _recordAnswerLeftSomethingOutAsync(
+      Npgsql.NpgsqlConnection connection, Guid originServiceId, RedeliveryAnswerWindow window, Guid answerId, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_answer_left_something_out");
+    await using var cmd = connection.CreateCoordinatorCommand();
+    cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
+    cmd.Parameters.AddWithValue("p_answer_id", answerId);
+    _bindAnsweredWindow(cmd, window);
+    cmd.Parameters.AddWithValue(P_NOW, now);
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+    cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_answer_id,@p_answer_from,@p_answer_to,@p_now)";
+#pragma warning restore S2077
+    _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>Binds the bundle's place in its answer (#2340, 530); all null, and not whole-type, when it names none.</summary>
@@ -7274,16 +7297,24 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken).ConfigureAwait(false);
 
   /// <inheritdoc />
-  /// <remarks>One index probe per type (a lateral over idx_event_store_type_commit_sequence, once the concurrent
-  /// framework index build has made it valid), never a scan of the type.</remarks>
+  /// <remarks>
+  /// One index probe per type and table (a lateral over idx_event_store_type_commit_sequence,
+  /// idx_event_archive_written_type_commit and idx_archived_event_positions_type_commit, once the concurrent framework
+  /// index build has made them valid), never a scan of the type. The two archive tables count since #2977: an origin whose
+  /// newest events of a type are archived otherwise reported a head below them, or none.
+  /// </remarks>
   public Task<long?> GetRedeliveryHeadCommitSequenceAsync(IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(eventTypes);
     return _withCoordinatorCommandAsync<long?>(async (cmd, schema) => {
       var normalize = BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION);
       cmd.CommandText =
         "SELECT max(h.head) FROM unnest(@p_types::text[]) AS t CROSS JOIN LATERAL (" +
-        $"SELECT max(es.commit_sequence) AS head FROM {schema}.wh_event_store es " +
-        $"WHERE es.event_type = {normalize}(t) AND es.commit_sequence IS NOT NULL) AS h";
+        "SELECT GREATEST(" +
+        $"(SELECT max(es.commit_sequence) FROM {schema}.wh_event_store es WHERE es.event_type = n.name AND es.commit_sequence IS NOT NULL), " +
+        $"(SELECT max(a.commit_sequence) FROM {schema}.wh_event_archive a WHERE a.event_type = n.name " +
+        "AND a.origin_service_id IS NULL AND a.commit_sequence IS NOT NULL), " +
+        $"(SELECT max(p.commit_sequence) FROM {schema}.wh_archived_event_positions p WHERE p.event_type = n.name)) AS head " +
+        $"FROM (SELECT {normalize}(t) AS name) AS n) AS h";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
         Value = eventTypes.ToArray()
       });

@@ -44,6 +44,16 @@ public readonly record struct RedeliveryAnswerWindow(long? FromCommitSequence, l
   public bool Continues { get; init; }
 
   /// <summary>
+  /// The answer ended with more of what was asked for still at the origin (#2977): it stopped at the origin's event cap or
+  /// at its archive read budget, or it left out an event the origin could not read or send. Set on the answer's last
+  /// bundle. Such an answer settles the type lanes it carried and never marks one as repair cannot change: what it brought
+  /// says nothing of what it left. False from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-that-left-something-out</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ThreeServiceArchivedEdgeCaseTests.cs:AnAnswerTheArchiveBudgetCut_NeverGivesUpOnTheType_AndTheSealPassesItAsync</tests>
+  public bool MoreRemains { get; init; }
+
+  /// <summary>
   /// Which answer the bundle belongs to and where in it, and whether that answer is to a whole-type request (#2340,
   /// #2341). Null from an origin that predates the field, whose bundles are judged one at a time as before.
   /// </summary>

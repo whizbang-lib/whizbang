@@ -86,6 +86,31 @@ public partial class ArchivedRedeliverySourceTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Select_NamesTheStreamsThatAlsoHoldLiveEventsOfTheSelectionAsync() {
+    var (cut, cutIds) = await _seedAsync(4);
+    var (whole, _) = await _seedAsync(2);
+    var cutAt = await _sequencesAsync(cut);
+    await _executeAsync("SELECT * FROM wh_archive_stream(@s, 2, 'test://prefix')", ("s", cut));
+    await _archiveToTableAsync(whole);
+
+    var byStream = await _source().SelectAsync(_selection(streams: [cut, whole]));
+    var byType = await _source().SelectAsync(_selection(types: [TYPE]));
+    var belowTheTail = await _source().SelectAsync(_selection(streams: [cut]) with { ToCommitSequence = cutAt[cutIds[1]] });
+    var named = await _source().SelectAsync(_selection(streams: [cut], eventIds: [cutIds[0]]));
+    var windowed = await _source().SelectAsync(_selection(types: [TYPE]) with { OrderByCommitSequence = true });
+    var nothing = await _source().SelectAsync(_selection(streams: [Guid.CreateVersion7()]));
+
+    await Assert.That(byStream.StreamsWithLiveEvents).IsEquivalentTo([cut])
+      .Because("its prefix is archived and its tail is live, so its archived part is not the whole of it; the other is archived whole");
+    await Assert.That(byType.StreamsWithLiveEvents).IsEquivalentTo([cut]);
+    await Assert.That(belowTheTail.StreamsWithLiveEvents).IsEmpty().Because("the live tail lies past what the request asked for");
+    await Assert.That(named.StreamsWithLiveEvents).IsEmpty().Because("the request named one event, and it is archived");
+    await Assert.That(windowed.StreamsWithLiveEvents).IsEmpty()
+      .Because("a window merges the live and archived events into one page, so there is nothing to ask");
+    await Assert.That(nothing.StreamsWithLiveEvents).IsEmpty();
+  }
+
+  [Test]
   public async Task Select_AReceivedEvent_AndAnotherTenantsEvent_AreNotSelectedAsync() {
     var (stream, ids) = await _seedAsync(3);
     await _archiveToTableAsync(stream);

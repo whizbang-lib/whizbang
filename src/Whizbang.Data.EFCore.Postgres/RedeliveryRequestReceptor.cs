@@ -250,6 +250,8 @@ public sealed partial class RedeliveryRequestReceptor(
     // this origin does not serve, so the requester never waits on an answer that is not coming. #3052: and the requested
     // streams it reached none of that this origin purged, which no answer from it will ever bring.
     var purged = await _purgedAsync(message, serve, reached, cancellationToken).ConfigureAwait(false);
+    // #2977: the answer says it left something behind, so the requester never gives up on a type from what it brought.
+    tally.Answer.MoreRemains = tally.LeftSomethingOut || serve.Budget.Exhausted || serve.Pump.RefusedEventIds.Count > 0;
     tally.Composites += await tally.Answer.CompleteWholeAsync(
       new RedeliveryAnswerWindow(message.FromCommitSequence, message.ToCommitSequence), notServed, purged, cancellationToken)
       .ConfigureAwait(false);
@@ -285,6 +287,9 @@ public sealed partial class RedeliveryRequestReceptor(
     public int Shipped { get; set; }
     public int Composites { get; set; }
     public bool Capped { get; set; }
+
+    /// <summary>#2977: the answer left out an event it was asked for: past its cap, unreadable, or not yet selectable.</summary>
+    public bool LeftSomethingOut { get; set; }
 
     /// <summary>#2970: the streams the answer selected archived events of; a live page carries each only in part.</summary>
     public HashSet<Guid> ArchivedStreams { get; } = [];
@@ -333,6 +338,7 @@ public sealed partial class RedeliveryRequestReceptor(
         _ordinaryRequest(message, serve, streams, eventIds, 1, afterStream, afterVersion), cancellationToken).ConfigureAwait(false);
       if (beyond.Count > 0) {
         tally.Capped = true;
+        tally.LeftSomethingOut = true;
         serve.Metrics?.RedeliveryAnswersCapped.Add(1, new KeyValuePair<string, object?>("kind", "ordinary"));
         LogOrdinaryAnswerCapped(logger, serve.MaxEvents, message.RequesterService);
       }
@@ -345,8 +351,9 @@ public sealed partial class RedeliveryRequestReceptor(
   /// the request's bound and the answer's archive budget. The positions are selected first, in commit order up to the
   /// bound (one past it shows whether more remain), then read and published in pages of whole archive objects in
   /// (stream, version) order. A stream is named partial on a page when the selection stopped at the bound, when it runs
-  /// across pages, when part of it was left to the budget or could not be read, or when its archive still awaits the
-  /// read-back of its positions: a bundle that changed nothing then never marks its bucket.
+  /// across pages, when part of it was left to the budget or could not be read, when its archive still awaits the
+  /// read-back of its positions, or when this origin still holds events of it live, which ride the live part (#2977): a
+  /// bundle that changed nothing then never marks its bucket.
   /// </summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "One selection's archived part: the request, the serve, the selection's streams and named events, the running tally, the streams reached and cancellation.")]
@@ -364,16 +371,18 @@ public sealed partial class RedeliveryRequestReceptor(
       .OrderBy(p => p.StreamId).ThenBy(p => p.ObjectFirstVersion ?? p.Version.GetValueOrDefault()).ThenBy(p => p.CommitSequence)];
     var perStream = ordered.GroupBy(p => p.StreamId).ToDictionary(g => g.Key, g => g.Count());
     var incomplete = new HashSet<Guid>(selection.StreamsAwaitingPositions);
+    tally.LeftSomethingOut |= incomplete.Count > 0 || selection.PositionsStillAwaited;
     foreach (var chunk in _wholeObjectPages(ordered, serve.PageSize)) {
       var read = await archive.ReadAsync(chunk, request, serve.Budget, cancellationToken).ConfigureAwait(false);
       incomplete.UnionWith(read.Deferred.Select(p => p.StreamId));
       incomplete.UnionWith(read.Unreadable.Select(p => p.StreamId));
+      tally.LeftSomethingOut |= read.Unreadable.Count > 0;
       _reportUnreadable(serve, read, message.RequesterService);
       var owned = _owned(read.Events, serve);
       if (owned.Count > 0) {
         var inChunk = chunk.GroupBy(p => p.StreamId).ToDictionary(g => g.Key, g => g.Count());
         List<Guid> partial = [.. owned.Select(e => e.StreamId).Distinct()
-          .Where(s => capped || incomplete.Contains(s) || inChunk[s] < perStream[s])];
+          .Where(s => capped || incomplete.Contains(s) || inChunk[s] < perStream[s] || selection.StreamsWithLiveEvents.Contains(s))];
         tally.Composites += await tally.Answer.PublishAsync(owned, new RedeliveryAnswerWindow(message.FromCommitSequence, message.ToCommitSequence) {
           PartialStreamIds = partial.Count == 0 ? null : partial,
         }, cancellationToken).ConfigureAwait(false);
@@ -387,6 +396,7 @@ public sealed partial class RedeliveryRequestReceptor(
     // The bound was not reached before this selection: it starts only with room left.
     if (capped) {
       tally.Capped = true;
+      tally.LeftSomethingOut = true;
       serve.Metrics?.RedeliveryAnswersCapped.Add(1, new KeyValuePair<string, object?>("kind", "ordinary"));
       LogOrdinaryAnswerCapped(logger, serve.MaxEvents, message.RequesterService);
     }
@@ -490,6 +500,8 @@ public sealed partial class RedeliveryRequestReceptor(
       var page = await serve.Coordinator.SelectRedeliveryEventsAsync(selection, cancellationToken).ConfigureAwait(false);
       // #2970: the archived events of the same window, merged into the live page in commit order.
       var merged = await _mergeArchivedAsync(page, selection, serve, message.RequesterService, cancellationToken).ConfigureAwait(false);
+      // #2977: the window passes what it could not read or select, so its answer says something was left behind.
+      answer.MoreRemains |= merged.LeftSomethingOut;
       await _publishWindowPageAsync(merged, message, serve, answer, progress, cancellationToken).ConfigureAwait(false);
       // #2970: a page the archive budget stopped ends the window there; the next window goes on from it.
       if (merged.Stopped) {
@@ -503,6 +515,7 @@ public sealed partial class RedeliveryRequestReceptor(
     var (first, floor, selected, shipped) = (progress.First, progress.Floor, progress.Selected, progress.Shipped);
     var composites = progress.Composites;
 
+    answer.MoreRemains |= serve.Pump.RefusedEventIds.Count > 0;
     composites += await answer.CompleteAsync(cancellationToken).ConfigureAwait(false);
     var head = await serve.Coordinator.GetRedeliveryHeadCommitSequenceAsync(eventTypes, cancellationToken).ConfigureAwait(false);
     await serve.Pump.PublishWindowAnswerAsync(new BackfillWindowAnswer {
@@ -530,7 +543,10 @@ public sealed partial class RedeliveryRequestReceptor(
   /// <param name="Full">The page took as many positions as it asked for: more may follow.</param>
   /// <param name="Stopped">The archive budget stopped the page before its end.</param>
   /// <param name="Partial">The streams of archived events the page took and could not read.</param>
-  private sealed record MergedPage(List<RedeliveryEvent> Events, List<long> Taken, bool Full, bool Stopped, List<Guid> Partial);
+  /// <param name="LeftSomethingOut">An archived event of the window was not carried: unreadable, or its position not yet
+  /// recorded (#2977).</param>
+  private sealed record MergedPage(
+    List<RedeliveryEvent> Events, List<long> Taken, bool Full, bool Stopped, List<Guid> Partial, bool LeftSomethingOut);
 
   /// <summary>
   /// #2970: merges a window page's live events with the archived events of the same window, in commit order. The archive is
@@ -545,11 +561,12 @@ public sealed partial class RedeliveryRequestReceptor(
     var want = selection.MaxEvents;
     List<WindowSlot> live = [.. page.Select(e => new WindowSlot(e.CommitSequence.GetValueOrDefault(), e, null))];
     if (serve.Archive is not { } archive) {
-      return new MergedPage([.. page], [.. live.Select(m => m.Seq)], page.Count >= want, false, []);
+      return new MergedPage([.. page], [.. live.Select(m => m.Seq)], page.Count >= want, false, [], false);
     }
-    var archived = (await archive.SelectAsync(selection with {
+    var archiveSelection = await archive.SelectAsync(selection with {
       ToCommitSequence = page.Count >= want ? page[^1].CommitSequence : selection.ToCommitSequence,
-    }, cancellationToken).ConfigureAwait(false)).Positions;
+    }, cancellationToken).ConfigureAwait(false);
+    var archived = archiveSelection.Positions;
     var liveIds = page.Select(e => e.EventId).ToHashSet();
     List<WindowSlot> merged = [.. live
       .Concat(archived.Where(p => !liveIds.Contains(p.EventId)).Select(p => new WindowSlot(p.CommitSequence, null, p)))
@@ -569,7 +586,8 @@ public sealed partial class RedeliveryRequestReceptor(
     List<RedeliveryEvent> events = [.. merged.Select(m => m.Live).OfType<RedeliveryEvent>(),
       .. read.Events.Where(e => taken.Contains(e.EventId))];
     List<Guid> partial = [.. read.Unreadable.Where(p => taken.Contains(p.EventId)).Select(p => p.StreamId).Distinct()];
-    return new MergedPage(events, [.. merged.Select(m => m.Seq)], full, stopped, partial);
+    return new MergedPage(events, [.. merged.Select(m => m.Seq)], full, stopped, partial,
+      partial.Count > 0 || archiveSelection.PositionsStillAwaited);
   }
 
   /// <summary>One position of a window page: a live event, or an archived position (#2970).</summary>

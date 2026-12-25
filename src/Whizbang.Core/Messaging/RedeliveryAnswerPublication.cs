@@ -56,6 +56,15 @@ public sealed class RedeliveryAnswerPublication {
   public bool AnswersWholeType { get; }
 
   /// <summary>
+  /// #2977: the answer left something it was asked for behind. Set by the origin as soon as it knows, and stamped on the
+  /// answer's last bundle (<see cref="RedeliveryComposite.AnswerMoreRemains"/>), so the receiver never marks a type lane
+  /// from what the answer brought.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-that-left-something-out</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.MoreRemains.cs</tests>
+  public bool MoreRemains { get; set; }
+
+  /// <summary>
   /// Publishes one selection of the answer: the bundle held back from the previous selection first, then every bundle
   /// of this one but its last, which is held back until the answer goes on or ends.
   /// </summary>
@@ -152,7 +161,7 @@ public sealed class RedeliveryAnswerPublication {
     }
     var part = new RedeliveryAnswerPart(_answerId, _nextIndex, _nextIndex + 1, AnswersWholeType);
     _nextIndex++;
-    await _pump.PublishEmptyAnswerAsync(_topic, _target, _originServiceId, requestedWindow, part, notServed, purged, _stateOnly,
+    await _pump.PublishEmptyAnswerAsync(_topic, _target, _originServiceId, requestedWindow with { MoreRemains = MoreRemains }, part, notServed, purged, _stateOnly,
       cancellationToken).ConfigureAwait(false);
     return 1;
   }
@@ -165,7 +174,7 @@ public sealed class RedeliveryAnswerPublication {
       CompositeEnvelopePlan<RedeliveryEvent> plan, RedeliveryAnswerWindow window, int? bundleCount, List<string>? notServed,
       List<Guid>? purged, CancellationToken cancellationToken) {
     var part = new RedeliveryAnswerPart(_answerId, _nextIndex++, bundleCount, AnswersWholeType);
-    return _pump.PublishBundleAsync(plan, _pump.AnswerBundle(plan, _originServiceId, window, part, notServed, purged), _topic, _target,
+    return _pump.PublishBundleAsync(plan, _pump.AnswerBundle(plan, _originServiceId, window with { MoreRemains = MoreRemains }, part, notServed, purged), _topic, _target,
       _stateOnly, cancellationToken);
   }
 }
