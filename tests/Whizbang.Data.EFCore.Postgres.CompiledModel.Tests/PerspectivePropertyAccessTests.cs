@@ -104,6 +104,17 @@ public class PerspectivePropertyAccessTests {
   }
 
   /// <summary>A hand-configured context whose document leaves a member out, naming paths it does not map.</summary>
+  [Test]
+  public async Task TheSoftDeleteKey_IsAPropertyOfTheRow_ReachedThroughItsAccessor_AsTheDeletedIdColumnAsync() {
+    // #3319: the key was a private field, which a member access mode cannot mask, so a native publish failed on it.
+    await using var context = _newContext();
+    var key = _row(context).FindProperty(Whizbang.Core.Perspectives.PerspectiveLives.KEY_MEMBER)!;
+
+    await Assert.That(key.PropertyInfo).IsNotNull().Because("a CLR property, which the precompiler reaches without a field accessor");
+    await Assert.That(key.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property);
+    await Assert.That(key.GetColumnName()).IsEqualTo(Whizbang.Core.Perspectives.PerspectiveLives.KEY_COLUMN);
+  }
+
   private sealed class UnmappedPathContext(DbContextOptions<UnmappedPathContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
       modelBuilder.Entity<PerspectiveRow<ManifestView>>(entity => {

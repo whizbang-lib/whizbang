@@ -68,8 +68,12 @@ public class PerspectiveRowStorageKeyGenerationTests {
         public string Text { get; init; } = "";
       }
 
+      // The generator resolves a member's type by name, so a constructed PerspectiveRow<T> is not registered; a named row
+      // type is, with every member it inherits from the row, which is what this checks.
+      public sealed class NoteRow : PerspectiveRow<NoteModel>;
+
       public record RowCarried : IEvent {
-        public PerspectiveRow<NoteModel> Row { get; init; } = new();
+        public NoteRow Row { get; init; } = new();
       }
       """;
 

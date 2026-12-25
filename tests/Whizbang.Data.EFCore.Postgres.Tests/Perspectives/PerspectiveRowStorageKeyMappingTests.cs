@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Whizbang.Data.EFCore.Postgres.QueryTranslation;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -29,6 +30,14 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 public class PerspectiveRowStorageKeyMappingTests {
   private const string PROBE = "Host=localhost;Database=probe;Username=u;Password=p";
 
+  private static readonly string[] _handMapped = [
+    nameof(PerspectiveRow<>.CreatedAt), nameof(PerspectiveRow<>.Id), nameof(PerspectiveRow<>.Scope),
+    nameof(PerspectiveRow<>.UpdatedAt), nameof(PerspectiveRow<>.Version)];
+
+  private static readonly string[] _streamKey = ["Id"];
+
+  private static readonly string[] _lifeKey = ["id", PerspectiveLives.KEY_COLUMN];
+
   [Test]
   public async Task AHandConfiguredContext_MapsNoKeyProperty_AndItsTableHasNoDeletedIdColumnAsync() {
     await using var context = HandConfigured.Create();
@@ -37,13 +46,12 @@ public class PerspectiveRowStorageKeyMappingTests {
 
     await Assert.That(row.FindProperty(PerspectiveLives.KEY_MEMBER)).IsNull()
       .Because("the key is not mapped by convention; a hand-configured context reads tables that have no deleted_id");
-    await Assert.That(row.GetProperties().Select(p => p.GetColumnName(table)).ToList())
+    await Assert.That(row.GetProperties().Select(p => p.GetColumnName(table)!).ToList())
       .DoesNotContain(PerspectiveLives.KEY_COLUMN);
     await Assert.That(row.GetProperties().Select(p => p.Name).Order().ToList())
-      .IsEquivalentTo(new[] { nameof(PerspectiveRow<>.CreatedAt), nameof(PerspectiveRow<>.Id), nameof(PerspectiveRow<>.Scope),
-        nameof(PerspectiveRow<>.UpdatedAt), nameof(PerspectiveRow<>.Version) })
+      .IsEquivalentTo(_handMapped)
       .Because("the row's model is exactly what it was before the key became a property");
-    await Assert.That(row.FindPrimaryKey()!.Properties.Select(p => p.Name).ToList()).IsEquivalentTo(new[] { "Id" });
+    await Assert.That(row.FindPrimaryKey()!.Properties.Select(p => p.Name).ToList()).IsEquivalentTo(_streamKey);
   }
 
   [Test]
@@ -62,8 +70,8 @@ public class PerspectiveRowStorageKeyMappingTests {
     await Assert.That(key.PropertyInfo).IsNotNull().Because("a CLR property, not a field");
     await Assert.That(key.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property)
       .Because("EF Core reaches the key through its property, so the precompiler declares no backtick accessor (dotnet/efcore#40022)");
-    await Assert.That(row.FindPrimaryKey()!.Properties.Select(p => p.GetColumnName(table)).ToList())
-      .IsEquivalentTo(new[] { "id", PerspectiveLives.KEY_COLUMN });
+    await Assert.That(row.FindPrimaryKey()!.Properties.Select(p => p.GetColumnName(table)!).ToList())
+      .IsEquivalentTo(_lifeKey);
   }
 
   [Test]
