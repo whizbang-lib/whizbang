@@ -602,27 +602,58 @@ public class CollectiveReplayEventsTests {
   [Test]
   public async Task TheCounter_TellsCopiesReadFromCopiesSharedAsync() {
     var store = new Store([static () => new Rename("a"), static () => new Retag(["x"])]);
-    await using var host = _host(configure: static s => s.AddMetrics().AddSingleton<WhizbangMetrics>().AddSingleton<PerspectiveMetrics>());
-    var counts = new Dictionary<string, long>();
-    using var listener = new MeterListener();
-    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
-      // A passive counter also reports its untagged total.
-      if (tags.Length > 0) {
-        counts[(string)tags[0].Value!] = value;
-      }
-    });
-    listener.EnableMeasurementEvents(host.GetRequiredService<PerspectiveMetrics>().CollectiveReplayEvents.Instrument);
+    await using var host = _host(configure: _withMetrics);
+    using var counts = new Counts(host);
 
     var held = new[] {
       await _replayAsync<Ticket>(_applier(host, store, [_rename, _retag])),
       await _replayAsync<Ticket>(_applier(host, store, [_rename, _retag])),
       await _replayAsync<Ticket>(_applier(host, store, [_rename, _retag])),
     };
-    listener.RecordObservableInstruments();
 
-    await Assert.That((counts["own"], counts["shared"])).IsEqualTo((4L, 2L))
+    await Assert.That(counts.Read()).IsEqualTo((4L, 2L))
       .Because("the first replay's two and each later one's retag are its own; the rename is shared twice");
     GC.KeepAlive(held);
+  }
+
+  [Test]
+  public async Task TheCounter_CountsWhatABatchFoldsFromItsOneRead_AsShared_ThoughItKeepsNoSpecsAsync() {
+    var store = new Store([static () => new Rename("a")]);
+    await using var host = _host(new CollectiveDefaults { ReplaySpecCacheCapacity = 0 }, configure: _withMetrics);
+    using var counts = new Counts(host);
+    var applier = _applier(host, store, [_rename]);
+
+    using var batch = CollectiveReplayBatch.Begin();
+    _ = await _replayAsync<Ticket>(applier);
+    _ = await _replayAsync<Ticket>(applier);
+
+    await Assert.That((counts.Read(), store.Reads.Count)).IsEqualTo(((1L, 1L), 1));
+  }
+
+  private static void _withMetrics(IServiceCollection services) =>
+    services.AddMetrics().AddSingleton<WhizbangMetrics>().AddSingleton<PerspectiveMetrics>();
+
+  /// <summary>Reads one host's counter of the collectives its replays read.</summary>
+  private sealed class Counts : IDisposable {
+    private readonly Dictionary<string, long> _byResult = [];
+    private readonly MeterListener _listener = new();
+
+    public Counts(IServiceProvider host) {
+      _listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+        // A passive counter also reports its untagged total.
+        if (tags.Length > 0) {
+          _byResult[(string)tags[0].Value!] = value;
+        }
+      });
+      _listener.EnableMeasurementEvents(host.GetRequiredService<PerspectiveMetrics>().CollectiveReplayEvents.Instrument);
+    }
+
+    public (long Own, long Shared) Read() {
+      _listener.RecordObservableInstruments();
+      return (_byResult["own"], _byResult["shared"]);
+    }
+
+    public void Dispose() => _listener.Dispose();
   }
 
   private sealed class LogLines : ILoggerProvider, ILogger {
