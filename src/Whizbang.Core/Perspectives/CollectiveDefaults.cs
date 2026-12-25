@@ -143,6 +143,31 @@ public sealed record CollectiveDefaults {
   public int ReplaySpecCacheCapacity { get; set; } = 4096;
 
   /// <summary>
+  /// How many collective streams a replay reads the collectives of with one read. Default 1000. Must be at least 1.
+  /// </summary>
+  /// <remarks>
+  /// A read makes its own copy of every collective it returns before the replay can take the copy another replay holds, so
+  /// this bounds what one read holds of its own. A replay of a tenant with more collective streams reads them in several
+  /// round trips.
+  /// </remarks>
+  /// <docs>fundamentals/messaging/collective-events#replays-hold-one-copy-of-each-collective</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayEventsTests.cs:AReplay_ReadsItsCollectiveStreams_ABatchAtATime_InTheSameOrderAsync</tests>
+  public int ReplayCollectiveReadBatchSize { get; set; } = 1000;
+
+  /// <summary>
+  /// How many replays of one process read collectives at a time. Default 4; zero or less puts no bound on them.
+  /// </summary>
+  /// <remarks>
+  /// Every rebuild and rewind of a model with collectives reads its tenant's collectives. Replays share one copy of each
+  /// once it is read, so what is held twice is only what is being read: this many reads of
+  /// <see cref="ReplayCollectiveReadBatchSize"/> streams. A replay waits for its turn holding no read of its own, and the
+  /// bound covers the read alone, never the fold or the row's write.
+  /// </remarks>
+  /// <docs>fundamentals/messaging/collective-events#replays-hold-one-copy-of-each-collective</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayEventsTests.cs:ReplaysStartedTogether_ReadCollectives_AtMostTheBoundAtATimeAsync</tests>
+  public int MaxConcurrentReplayCollectiveReads { get; set; } = 4;
+
+  /// <summary>
   /// How many applies one rewind may decide again after a history change (#3028 I3) before it warns, naming the row.
   /// Default 1000. Every count is recorded in <c>whizbang.collective.redecisions_per_rewind</c>; the rewind decides them
   /// all either way, since it is one unit.
@@ -299,6 +324,7 @@ public sealed record CollectiveDefaults {
     _requirePositive(RecaptureBatchSize, nameof(RecaptureBatchSize));
     _requirePositive(MaxBatchesPerCycle, nameof(MaxBatchesPerCycle));
     _requirePositive(DriftReportCountCap, nameof(DriftReportCountCap));
+    _requirePositive(ReplayCollectiveReadBatchSize, nameof(ReplayCollectiveReadBatchSize));
   }
 
   // A bound of a background pass: zero or less would stall the pass or count nothing.

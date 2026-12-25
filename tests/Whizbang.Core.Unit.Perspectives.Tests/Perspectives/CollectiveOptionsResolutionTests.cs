@@ -79,11 +79,13 @@ public class CollectiveOptionsResolutionTests {
   [Arguments(0)]
   [Arguments(1)]
   [Arguments(2)]
+  [Arguments(3)]
   public async Task Validate_APassBoundBelowOne_IsRefused_NamingItAsync(int which) {
     var (defaults, name) = which switch {
       0 => (new CollectiveDefaults { RecaptureBatchSize = 0 }, nameof(CollectiveDefaults.RecaptureBatchSize)),
       1 => (new CollectiveDefaults { MaxBatchesPerCycle = 0 }, nameof(CollectiveDefaults.MaxBatchesPerCycle)),
-      _ => (new CollectiveDefaults { DriftReportCountCap = 0 }, nameof(CollectiveDefaults.DriftReportCountCap)),
+      2 => (new CollectiveDefaults { DriftReportCountCap = 0 }, nameof(CollectiveDefaults.DriftReportCountCap)),
+      _ => (new CollectiveDefaults { ReplayCollectiveReadBatchSize = 0 }, nameof(CollectiveDefaults.ReplayCollectiveReadBatchSize)),
     };
 
     var refused = await Assert.That(defaults.Validate).Throws<InvalidOperationException>()

@@ -44,6 +44,12 @@ internal interface ICompiledCollectiveApply {
 internal interface ICompilingCollectiveInMemoryExecutor {
   /// <summary>Compiles <paramref name="spec"/>, a spec of the executor's model.</summary>
   ICompiledCollectiveApply Compile(object spec);
+
+  /// <summary>
+  /// Whether every value <paramref name="spec"/> sets is immutable, so rows may fold it from one copy of its event. Read
+  /// from the setters' expression tree; nothing is compiled.
+  /// </summary>
+  bool SharesValues(object spec);
 }
 
 /// <summary>

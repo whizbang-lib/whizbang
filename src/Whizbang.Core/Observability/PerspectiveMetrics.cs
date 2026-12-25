@@ -319,6 +319,19 @@ public sealed class PerspectiveMetrics {
   public PassiveCounter<long> CollectiveReplaySpecs { get; }
 
   /// <summary>
+  /// Collectives the rebuilds and rewinds of this process read, by whether the replay holds a payload of its own or the
+  /// one another replay holds. Tags: result (<c>own</c>, <c>shared</c>).
+  /// </summary>
+  /// <remarks>
+  /// Replays that run together hold one copy of each collective, so while many run <c>shared</c> grows and <c>own</c>
+  /// stays near the number of collectives. An <c>own</c> count that keeps pace with the replays says the model's
+  /// collectives set values a row could change in place (a list, a class), which each replay must hold its own copy of.
+  /// </remarks>
+  /// <docs>fundamentals/messaging/collective-events#replays-hold-one-copy-of-each-collective</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayEventsTests.cs:TheCounter_TellsCopiesReadFromCopiesSharedAsync</tests>
+  public PassiveCounter<long> CollectiveReplayEvents { get; }
+
+  /// <summary>
   /// Collectives recorded as lost (#3031): applied before stamping, so no stamp says which rows they reached, and their
   /// payload gone (their stream archived and the archive deleted, or purged, by an operator). Counted once each, when the
   /// first replay that meets one records it on its apply; that replay also raises the collective's one alert.
@@ -547,6 +560,9 @@ public sealed class PerspectiveMetrics {
     CollectiveReplaySpecs = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.specs",
       description: "Collective specs a replay folded into a row, by whether it compiled the spec, reused an earlier row's, or reused it with its immutable values");
     CollectiveReplaySpecs.Touch("result", ["compiled", "reused", "shared"]);
+    CollectiveReplayEvents = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.events",
+      description: "Collectives a replay read, by whether it holds a payload of its own or the one another replay holds");
+    CollectiveReplayEvents.Touch("result", ["own", "shared"]);
     CollectiveRedecisions = meter.CreateHistogram<long>("whizbang.collective.redecisions_per_rewind", "{apply}",
       "Applies one rewind decided again after its row's history changed");
     CollectivesLost = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.collectives_lost",
