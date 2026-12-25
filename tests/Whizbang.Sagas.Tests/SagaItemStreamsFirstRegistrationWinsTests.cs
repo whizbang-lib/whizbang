@@ -104,9 +104,10 @@ public class SagaItemStreamsFirstRegistrationWinsTests {
   /// </summary>
   [Test]
   public async Task ResetForTesting_ARegistrationOnAnotherFlow_DoesNotReachTheScopeAsync() {
+    var anotherTest = ExecutionContext.Capture()!;
     using var _ = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
 
-    await _onAnotherFlowAsync(() => SagaItemStreams.RegisterAppDefaultNamespace(SagaItemStreams.DefaultNamespace));
+    _onFlow(anotherTest, () => SagaItemStreams.RegisterAppDefaultNamespace(SagaItemStreams.DefaultNamespace));
     var logger = new RecordingLogger();
     await _reportAsync(o => o.PerItemStreamNamespace = _second, logger);
 
@@ -118,10 +119,11 @@ public class SagaItemStreamsFirstRegistrationWinsTests {
   /// <summary>The other direction (#3307): what a test registers inside its reset scope is not seen by another test.</summary>
   [Test]
   public async Task ResetForTesting_ARegistrationInsideTheScope_IsNotSeenOnAnotherFlowAsync() {
+    var anotherTest = ExecutionContext.Capture()!;
     using var _ = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
 
     SagaItemStreams.RegisterAppDefaultNamespace(_second);
-    var seenElsewhere = await _onAnotherFlowAsync(() => SagaItemStreams.AppDefaultNamespace);
+    var seenElsewhere = _onFlow(anotherTest, () => SagaItemStreams.AppDefaultNamespace);
 
     await Assert.That(SagaItemStreams.AppDefaultNamespace).IsEqualTo(_second);
     await Assert.That(seenElsewhere).IsNotEqualTo(_second)
@@ -129,15 +131,14 @@ public class SagaItemStreamsFirstRegistrationWinsTests {
   }
 
   /// <summary>
-  /// Runs <paramref name="action"/> on a thread-pool thread with this flow's execution context suppressed, as a test
-  /// running alongside this one would: its async-local values are not this test's.
+  /// Runs <paramref name="action"/> synchronously in <paramref name="flow"/>, the execution context this test had before
+  /// it opened its reset scope: the context a test running alongside has. No thread is involved; only the async-local
+  /// values differ, which is what the scope isolates.
   /// </summary>
-  private static async Task<T> _onAnotherFlowAsync<T>(Func<T> action) {
-    Task<T> run;
-    using (ExecutionContext.SuppressFlow()) {
-      run = Task.Run(action);
-    }
-    return await run;
+  private static T _onFlow<T>(ExecutionContext flow, Func<T> action) {
+    var result = default(T)!;
+    ExecutionContext.Run(flow, _ => result = action(), null);
+    return result;
   }
 
   /// <summary>
