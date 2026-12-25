@@ -135,13 +135,13 @@ jobs:
 
       - name: Run PostgreSQL Integration Tests (pre-built)
         if: inputs.artifact-name != ''
-        run: pwsh scripts/Run-Tests.ps1 -Mode Integration -Configuration Release -Tag Postgres -NoBuild -ModuleCoverage -ReportTrx -ProjectFilter '${{ inputs.project-filter }}' -TestFilter '${{ inputs.test-filter }}' -HangDumpTimeout 15m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
+        run: pwsh scripts/Run-Tests.ps1 -Mode Integration -Configuration Release -Tag Postgres -NoBuild -ModuleCoverage -ReportTrx -ProjectFilter '${{ inputs.project-filter }}' -TestFilter '${{ inputs.test-filter }}' -HangDumpTimeout 20m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
 
       - name: Run PostgreSQL Integration Tests (built here)
         if: inputs.artifact-name == ''
-        run: pwsh scripts/Run-Tests.ps1 -Mode Integration -ModuleCoverage -Configuration Release -Tag Postgres -ReportTrx -ProjectFilter '${{ inputs.project-filter }}' -TestFilter '${{ inputs.test-filter }}' -HangDumpTimeout 15m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
+        run: pwsh scripts/Run-Tests.ps1 -Mode Integration -ModuleCoverage -Configuration Release -Tag Postgres -ReportTrx -ProjectFilter '${{ inputs.project-filter }}' -TestFilter '${{ inputs.test-filter }}' -HangDumpTimeout 20m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
 

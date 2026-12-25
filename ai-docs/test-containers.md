@@ -125,11 +125,16 @@ deadline is a constant in the shared file, because not every test project refere
 A hook that ignores its `CancellationToken` is not bounded by TUnit at all: TUnit's hook timeout only cancels the token.
 Most hooks here take none, so the starts' own deadlines are what end them.
 
-Two things are still outside the rule and are follow-ups: a test that waits on a *shared* resource's first start
+CI's hang dump timeout follows the same rule (#3311): every suite whose test projects start containers dumps a module
+only after 20 minutes with no test activity, the start deadline plus a five-minute margin, so a module whose only
+activity is one long start fails naming its step before it can be dumped. Each such job's limit is at least twice that,
+so a late hang still dumps and uploads before the job is canceled. `.github/scripts/tests/TestSuiteHangDump.Tests.ps1`
+reads the deadline from `tests/DefaultHookTimeout.cs`, finds the container suites from the projects they select, and
+fails if either bound is broken.
+
+One thing is still outside the rule and is a follow-up: a test that waits on a *shared* resource's first start
 (Azurite, Lowkey Vault) under the default five-minute test timeout still times out during a cold pull while the start
-carries on for later tests (see "Why" above); and CI's hang dump timeouts (10 and 15 minutes with no test activity) are
-not longer than the start deadline, so a module whose only activity is one long start can be dumped before the start
-fails by itself.
+carries on for later tests (see "Why" above).
 
 ## The trade-off
 
