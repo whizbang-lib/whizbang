@@ -15,8 +15,8 @@ using Whizbang.Core.Observability;
 using Whizbang.Core.Routing;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.Transports;
-using Whizbang.Core.Workers;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Testing.Containers;
 
 #pragma warning disable CA1707 // Identifiers should not contain underscores (test method names use underscores by convention)
@@ -297,7 +297,7 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
   /// A consumer on a dead-letter queue: it signals once every expected message id has been delivered from that queue,
   /// with every id it saw, so the test waits on the dead-lettered delivery itself.
   /// </summary>
-  private sealed class DeadLetterWatcher : IAsyncDisposable {
+  internal sealed class DeadLetterWatcher : IAsyncDisposable {
     private readonly IChannel _channel;
     private readonly HashSet<string> _pending;
     private readonly List<string> _seen = [];
