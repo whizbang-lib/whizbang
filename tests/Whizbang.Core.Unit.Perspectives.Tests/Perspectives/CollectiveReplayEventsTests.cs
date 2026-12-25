@@ -20,7 +20,7 @@ using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres.Collective;
 
-namespace Whizbang.Data.EFCore.Postgres.Tests.Collective;
+namespace Whizbang.Core.Tests.Perspectives;
 
 /// <summary>
 /// What the replays of one process hold of their tenant's collectives: one copy of each payload and its hops between them,
@@ -99,6 +99,9 @@ public class CollectiveReplayEventsTests {
     public int MostAtOnce { get; private set; }
     public int ReadingNow => Volatile.Read(ref _reading);
     public IReadOnlyList<Guid> Ids => _ids;
+    public long CommitOffset { get; set; }
+    public int FirstVersion { get; init; } = 1;
+    public bool Lists { get; init; } = true;
 
     private MessageEnvelope<IEvent> _stored(int i) => new() {
       MessageId = MessageId.From(_ids[i]),
@@ -110,20 +113,20 @@ public class CollectiveReplayEventsTests {
         ServiceInstance = ServiceInstanceInfo.Unknown,
         Topic = $"topic-{i}",
       }],
-      LocalCommitSequence = i + 1,
+      LocalCommitSequence = CommitOffset + i + 1,
     };
 
-    public IQueryable<EventStoreRecord> Query => _ids.Select((id, i) => new EventStoreRecord {
+    public IQueryable<EventStoreRecord> Query => _ids.Where(_ => Lists).Select((id, i) => new EventStoreRecord {
       Id = id,
       StreamId = id,
       AggregateId = id,
       AggregateType = "Collective",
-      Version = 1,
+      Version = FirstVersion,
       EventType = TypeNameFormatter.Format(make[i]().GetType()),
       EventData = null,
       Metadata = null,
       Scope = new PerspectiveScope { TenantId = TENANT },
-      CommitSequence = i + 1,
+      CommitSequence = CommitOffset + i + 1,
     }).AsQueryable();
     public IQueryable<EventStoreRecord> GetStreamEvents(Guid streamId) => Query;
     public IQueryable<EventStoreRecord> GetEventsByType(string eventType) => Query;
@@ -477,20 +480,122 @@ public class CollectiveReplayEventsTests {
     await Assert.That(folded.Select(static e => ((Rename)e.Payload).Name)).IsEquivalentTo(["n0", "n1", "n2", "n3", "n4"], CollectionOrdering.Matching);
   }
 
-  // ===== registration, defaults and the counter =====
+  // ===== one read for the rows of a rebuild batch =====
 
   [Test]
-  public async Task TheDefaults_BoundTheReads_AndTheDriverRegistersOneForTheProcessAsync() {
-    var services = new ServiceCollection();
-    services.AddCollectiveEventsEFCore<BranchCoverage.EFCore.CollectiveDefaultsRegistrationTests.PolicyContext>();
-    await using var provider = services.BuildServiceProvider();
-    using var one = provider.CreateScope();
-    using var two = provider.CreateScope();
+  public async Task TheRowsOfOneBatch_ReadEachCollectiveStreamOnceAsync() {
+    var store = new Store([static () => new Rename("a"), static () => new Rename("b")]);
+    await using var host = _host();
+    var applier = _applier(host, store, [_rename]);
 
-    await Assert.That((new CollectiveDefaults().ReplayCollectiveReadBatchSize, new CollectiveDefaults().MaxConcurrentReplayCollectiveReads))
-      .IsEqualTo((1000, 4));
-    await Assert.That(one.ServiceProvider.GetRequiredService<CollectiveReplayEvents>())
-      .IsSameReferenceAs(two.ServiceProvider.GetRequiredService<CollectiveReplayEvents>());
+    List<IReadOnlyList<MessageEnvelope<IEvent>>> rows = [];
+    using (CollectiveReplayBatch.Begin()) {
+      for (var i = 0; i < 5; i++) {
+        rows.Add(await _replayAsync<Ticket>(applier));
+      }
+    }
+    var readForTheBatch = store.Reads.Count;
+    _ = await _replayAsync<Ticket>(applier);
+
+    await Assert.That(readForTheBatch).IsEqualTo(1).Because("five rows of a batch fold the same collectives from one read");
+    await Assert.That(store.Reads.Count).IsEqualTo(2).Because("the batch over, nothing it kept is used");
+    await Assert.That(rows.Select(static r => string.Join(',', r.Select(static e => e.LocalCommitSequence + ((Rename)e.Payload).Name + e.Hops[0].Topic))).Distinct())
+      .IsEquivalentTo(["1atopic-0,2btopic-1"]);
+    await Assert.That(rows.SelectMany(static r => r).Distinct(ReferenceEqualityComparer.Instance).Count()).IsEqualTo(10)
+      .Because("each row's envelopes are its own");
+    await Assert.That(rows.SelectMany(static r => r).Select(static e => e.Hops).Distinct(ReferenceEqualityComparer.Instance).Count()).IsEqualTo(10);
+  }
+
+  // What the store lists decides, afresh for every row: a stream stamped since, or listed from past its first version (an
+  // archived prefix), is read, as is one whose payload each row must hold its own copy of, or that the bound leaves out.
+  [Test]
+  public async Task ARowOfABatch_ReadsAStreamAgain_WhenItIsListedOtherwise_OrMayNotBeKeptAsync() {
+    async Task<int> readsAsync(Func<IEvent> make, CollectiveApplyEntry entry, int most, Action<Store>? between = null, int version = 1, bool shares = true) {
+      var store = new Store([make]) { FirstVersion = version };
+      await using var host = _host(new CollectiveDefaults { MaxReplayCollectivesKept = most }, shares: shares);
+      var applier = _applier(host, store, [entry]);
+      using var batch = CollectiveReplayBatch.Begin();
+      _ = await _replayAsync<Ticket>(applier);
+      between?.Invoke(store);
+      _ = await _replayAsync<Ticket>(applier);
+      _ = await _replayAsync<Ticket>(applier);
+      return store.Reads.Count;
+    }
+    static Rename rename() => new("a");
+
+    await Assert.That(await readsAsync(rename, _rename, most: 1)).IsEqualTo(1).Because("the control: one collective, a bound of one");
+    await Assert.That(await readsAsync(rename, _rename, most: 1, between: static s => s.CommitOffset = 100)).IsEqualTo(2)
+      .Because("the store lists another commit sequence, so the second row reads it again, and the third folds that read");
+    await Assert.That(await readsAsync(rename, _rename, most: 0)).IsEqualTo(3);
+    await Assert.That(await readsAsync(rename, _rename, most: 1, version: 2)).IsEqualTo(3);
+    await Assert.That(await readsAsync(static () => new Retag(["x"]), _retag, most: 1)).IsEqualTo(3);
+    await Assert.That(await readsAsync(rename, _rename, most: 1, shares: false)).IsEqualTo(3);
+  }
+
+  // A key's stream another tenant or type also writes to is listed in part, so what was read of it is not what is listed.
+  [Test]
+  public async Task AStreamThePositionsListInPart_IsNotKeptAsync() {
+    var kept = new CollectiveReplayKept(10);
+    var (listed, unlisted) = (_envelope(new Rename("a")), _envelope(new Rename("b")));
+    var stream = Guid.CreateVersion7();
+    var at = new List<CollectiveReplayApplier.CollectivePosition> { new(stream, listed.MessageId.Value, null) { Version = 1 } };
+
+    kept.Keep(typeof(Ticket), stream, at, [listed, unlisted]);
+    await Assert.That(kept.Take(typeof(Ticket), stream, at)).IsNull();
+    kept.Keep(typeof(Ticket), stream, at, [listed]);
+    await Assert.That(kept.Take(typeof(Ticket), stream, at)!.Single().MessageId).IsEqualTo(listed.MessageId);
+    await Assert.That(kept.Take(typeof(Board), stream, at)).IsNull();
+  }
+
+  [Test]
+  public async Task AnArchivedStream_WhichNoPositionLists_IsReadForEveryRowOfABatchAsync() {
+    var store = new Store([static () => new Rename("a")]) { Lists = false };
+    await using var host = _host();
+    var applier = _applier(host, store, [_rename], sources: new CollectiveReplayApplier.ReplaySources(
+      ArchivedStreams: (_, _, _) => Task.FromResult<IReadOnlyList<Guid>>(store.Ids), Reach: null, FanOuts: []));
+
+    using var batch = CollectiveReplayBatch.Begin();
+    var first = await _replayAsync<Ticket>(applier);
+    var second = await _replayAsync<Ticket>(applier);
+
+    await Assert.That((first.Count, second.Count, store.Reads.Count)).IsEqualTo((1, 1, 2));
+  }
+
+  // A row folds its tenant's collectives in one order, so a cache smaller than that many evicts each spec before the next
+  // row asks for it. A rebuild batch's rows are known to fold the same ones, so the cache grows to hold them, to the bound.
+  [Test]
+  [Arguments(true, 25_000, 3)]
+  [Arguments(true, 2, 9)]
+  [Arguments(false, 25_000, 9)]
+  public async Task ABatchWhoseRowsFoldMoreCollectivesThanTheSpecCacheHolds_CompilesEachOnceAsync(bool batch, int kept, int compiles) {
+    var store = new Store([static () => new Rename("a"), static () => new Rename("b"), static () => new Rename("c")]);
+    var handler = new Handler();
+    await using var host = _host(new CollectiveDefaults { ReplaySpecCacheCapacity = 1, MaxReplayCollectivesKept = kept }, handler);
+    var applier = _applier(host, store, [_rename]);
+    const int ASKED = 3;
+
+    using (batch ? CollectiveReplayBatch.Begin() : null) {
+      List<object> held = [];
+      for (var i = 0; i < 3; i++) {
+        var merged = await _replayAsync<Ticket>(applier);
+        held.Add(merged);
+        var row = merged.Aggregate((object)new Ticket(), (model, e) => applier.ApplyInMemory(typeof(Ticket), model, _row, e.Payload));
+        await Assert.That(((Ticket)row).Name).IsEqualTo("c");
+      }
+    }
+
+    await Assert.That(handler.Builds - ASKED).IsEqualTo(compiles)
+      .Because("the handler builds a spec for each compile, and once for each collective to say whether it may be shared");
+  }
+
+  // ===== defaults and the counter =====
+
+  [Test]
+  public async Task TheDefaults_BoundTheReads_AndWhatABatchKeepsAsync() {
+    var defaults = new CollectiveDefaults();
+
+    await Assert.That((defaults.ReplayCollectiveReadBatchSize, defaults.MaxConcurrentReplayCollectiveReads, defaults.MaxReplayCollectivesKept))
+      .IsEqualTo((1000, 4, 25_000));
     await Assert.That(() => new CollectiveReplayEvents(null!)).Throws<ArgumentNullException>();
   }
 

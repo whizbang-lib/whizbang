@@ -51,7 +51,7 @@ public sealed class CollectiveInMemoryExecutor<TModel> : ICollectiveInMemoryExec
     CollectiveInMemoryEvaluator<TModel>.Compile((ICollectiveSpec<TModel>)spec);
 
   /// <inheritdoc/>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayEventsTests.cs:APayloadARowCouldChange_StaysEachReplaysOwn_AndItsHopsAreSharedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayEventsTests.cs:APayloadARowCouldChange_StaysEachReplaysOwn_AndItsHopsAreSharedAsync</tests>
   bool ICompilingCollectiveInMemoryExecutor.SharesValues(object spec) =>
     CollectiveSetterValues.AreImmutable(((ICollectiveSpec<TModel>)spec).Setters);
 

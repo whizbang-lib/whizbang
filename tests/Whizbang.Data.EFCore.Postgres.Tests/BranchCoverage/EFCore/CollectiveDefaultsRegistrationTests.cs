@@ -7,6 +7,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres.Collective;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.BranchCoverage.EFCore;
 
@@ -41,6 +42,18 @@ public class CollectiveDefaultsRegistrationTests {
     await Assert.That(custom.BatchSize).IsEqualTo(7);
     await Assert.That(custom.StatementTimeoutSeconds).IsEqualTo(9);
     await Assert.That(custom.ReplaySpecCacheCapacity).IsEqualTo(11);
+  }
+
+  [Test]
+  public async Task TheCopiesReplaysShare_AreTheProcesss_NotAScopesAsync() {
+    var services = new ServiceCollection();
+    services.AddCollectiveEventsEFCore<PolicyContext>();
+    await using var provider = services.BuildServiceProvider();
+    await using var one = provider.CreateAsyncScope();
+    await using var two = provider.CreateAsyncScope();
+
+    await Assert.That(one.ServiceProvider.GetRequiredService<CollectiveReplayEvents>())
+      .IsSameReferenceAs(two.ServiceProvider.GetRequiredService<CollectiveReplayEvents>());
   }
 
   // #3028 addendum A.3: the consumer's defaults never inherit; an incomplete one fails at its first use.

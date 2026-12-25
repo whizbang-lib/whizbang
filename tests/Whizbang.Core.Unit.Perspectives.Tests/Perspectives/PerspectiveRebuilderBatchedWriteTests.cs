@@ -70,6 +70,19 @@ public class PerspectiveRebuilderBatchedWriteTests {
     await Assert.That(batched.Rows.Has(_ignoredOnly)).IsFalse();
   }
 
+  [Test]
+  public async Task EachBatchOfARebuild_IsOneCollectiveReplayBatchAsync() {
+    var seen = new List<object?>();
+    var world = _world(sink: true, onApply: () => seen.Add(CollectiveReplayBatch.Current));
+
+    _ = await world.Rebuilder.RebuildStreamsAsync(NAME, _streams);
+
+    await Assert.That(seen.Count).IsEqualTo(4).Because("the control: the four events the three rows fold");
+    await Assert.That(seen).DoesNotContain((object?)null);
+    await Assert.That(seen.Distinct().Count()).IsEqualTo(2).Because("the stale and the current row are one batch, the new row the next");
+    await Assert.That(CollectiveReplayBatch.Current).IsNull();
+  }
+
   // The rows of a batch are written as soon as what they fold reaches the bound, and the batch goes on with the rest: the
   // stale row folds two events, the current and the new one each one.
   [Test]
@@ -369,7 +382,7 @@ public class PerspectiveRebuilderBatchedWriteTests {
   /// </summary>
   private static World _world(bool sink, bool stampedAbove = false, string? purgeOn = null, bool rekeyed = false,
       PerspectiveWriteMode? writeMode = null, IPerspectiveApplyCoordinator? coordinator = null, int batchSize = 2,
-      IApplyBatchStrategy? flushPolicy = null, bool hideRegistrations = false, int? mostHeld = null) {
+      IApplyBatchStrategy? flushPolicy = null, bool hideRegistrations = false, int? mostHeld = null, Action? onApply = null) {
     var harness = new RbHarness();
     var events = harness.Events;
     events.ReadsInBatches = true;
@@ -393,6 +406,12 @@ public class PerspectiveRebuilderBatchedWriteTests {
       harness.Runner.Apply = (model, @event) => @event is RbMarked marked && marked.Mark == purgeOn
         ? (null, ModelAction.Purge)
         : (model! with { Marks = model.Marks + ((RbMarked)@event).Mark }, ModelAction.None);
+    }
+    if (onApply is not null) {
+      harness.Runner.Apply = (model, @event) => {
+        onApply();
+        return (model! with { Marks = model.Marks + ((RbMarked)@event).Mark }, ModelAction.None);
+      };
     }
     if (rekeyed) {
       // One mover keeps its first event and re-keys its second onto the target; the other re-keys its first and keeps its

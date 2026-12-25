@@ -328,7 +328,7 @@ public sealed class PerspectiveMetrics {
   /// collectives set values a row could change in place (a list, a class), which each replay must hold its own copy of.
   /// </remarks>
   /// <docs>fundamentals/messaging/collective-events#replays-hold-one-copy-of-each-collective</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayEventsTests.cs:TheCounter_TellsCopiesReadFromCopiesSharedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayEventsTests.cs:TheCounter_TellsCopiesReadFromCopiesSharedAsync</tests>
   public PassiveCounter<long> CollectiveReplayEvents { get; }
 
   /// <summary>

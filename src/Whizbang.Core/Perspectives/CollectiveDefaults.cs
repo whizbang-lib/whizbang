@@ -151,8 +151,23 @@ public sealed record CollectiveDefaults {
   /// round trips.
   /// </remarks>
   /// <docs>fundamentals/messaging/collective-events#replays-hold-one-copy-of-each-collective</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayEventsTests.cs:AReplay_ReadsItsCollectiveStreams_ABatchAtATime_InTheSameOrderAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayEventsTests.cs:AReplay_ReadsItsCollectiveStreams_ABatchAtATime_InTheSameOrderAsync</tests>
   public int ReplayCollectiveReadBatchSize { get; set; } = 1000;
+
+  /// <summary>
+  /// The most collectives a rebuild keeps while it folds one batch of rows, so the rows after the first fold them without
+  /// reading them again, and the most compiled specs it keeps to fold them with. Default 25,000; past it, or at zero or
+  /// less, each row reads the rest itself.
+  /// </summary>
+  /// <remarks>
+  /// They are kept for one batch (<see cref="PerspectiveRebuildOptions.StreamReadBatchSize"/> streams), as the batch's own
+  /// events are, and only while the store still lists them as it did when they were read. A kept collective weighs about
+  /// 2 KB, most of it its hops, and its compiled spec about 5.5 KB (<see cref="ReplaySpecCacheCapacity"/>, which a
+  /// rebuild raises to what its rows fold, up to this).
+  /// </remarks>
+  /// <docs>fundamentals/messaging/collective-events#replays-hold-one-copy-of-each-collective</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayEventsTests.cs:TheRowsOfOneBatch_ReadEachCollectiveStreamOnceAsync</tests>
+  public int MaxReplayCollectivesKept { get; set; } = 25_000;
 
   /// <summary>
   /// How many replays of one process read collectives at a time. Default 4; zero or less puts no bound on them.
@@ -164,7 +179,7 @@ public sealed record CollectiveDefaults {
   /// bound covers the read alone, never the fold or the row's write.
   /// </remarks>
   /// <docs>fundamentals/messaging/collective-events#replays-hold-one-copy-of-each-collective</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayEventsTests.cs:ReplaysStartedTogether_ReadCollectives_AtMostTheBoundAtATimeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayEventsTests.cs:ReplaysStartedTogether_ReadCollectives_AtMostTheBoundAtATimeAsync</tests>
   public int MaxConcurrentReplayCollectiveReads { get; set; } = 4;
 
   /// <summary>

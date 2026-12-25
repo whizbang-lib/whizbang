@@ -37,7 +37,7 @@ namespace Whizbang.Data.Postgres.Collective;
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/messaging/collective-events#replays-hold-one-copy-of-each-collective</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayEventsTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayEventsTests.cs</tests>
 internal sealed class CollectiveReplayEvents {
   /// <summary>How many entries are kept before those no replay holds are first removed.</summary>
   internal const int SWEEP_AT = 4096;
@@ -115,6 +115,12 @@ internal sealed class CollectiveReplayEvents {
     _held.TryAdd(copy.Payload is null ? read : read.Payload, copy);
     return another;
   }
+
+  /// <summary>Whether the payload of a collective a replay of <paramref name="model"/> read is one its replays share.</summary>
+  /// <param name="model">The model.</param>
+  /// <param name="collectiveId">The collective's event id.</param>
+  /// <returns>True when it is.</returns>
+  public bool SharesPayload(Type model, Guid collectiveId) => _find((model, collectiveId)).SharesValues == true;
 
   private (Copy? Copy, bool? SharesValues) _find((Type, Guid) key) {
     lock (_gate) {
