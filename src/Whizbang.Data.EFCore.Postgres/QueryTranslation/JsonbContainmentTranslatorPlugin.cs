@@ -54,9 +54,6 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
   /// </summary>
   private static readonly FrozenSet<MethodInfo> _containmentMarkers = JsonbContainment.Overloads.ToFrozenSet();
 
-  /// <summary>The provider's own factory, which every Npgsql context resolves as its SQL expression factory.</summary>
-  private readonly NpgsqlSqlExpressionFactory _npgsql = AsNpgsql(sqlExpressionFactory);
-
   /// <summary>Whether a method is one of the markers this translator answers for.</summary>
   /// <param name="method">The method.</param>
   /// <returns>True for a marker.</returns>
@@ -78,7 +75,7 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
       IReadOnlyList<SqlExpression> arguments,
       IDiagnosticsLogger<DbLoggerCategory.Query> logger) {
     if (_containmentMarkers.Contains(method)) {
-      return JsonbContainment.Emit(_npgsql, _typed(arguments));
+      return JsonbContainment.Emit(AsNpgsql(sqlExpressionFactory), _typed(arguments));
     }
 
     return _emitters.TryGetValue(method, out var emit) ? emit(_typed(arguments)) : null;
@@ -88,7 +85,7 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
   private SqlExpression[] _typed(IReadOnlyList<SqlExpression> arguments) {
     var typed = new SqlExpression[arguments.Count];
     for (var i = 0; i < typed.Length; i++) {
-      typed[i] = _npgsql.ApplyDefaultTypeMapping(arguments[i]);
+      typed[i] = sqlExpressionFactory.ApplyDefaultTypeMapping(arguments[i]);
     }
 
     return typed;
