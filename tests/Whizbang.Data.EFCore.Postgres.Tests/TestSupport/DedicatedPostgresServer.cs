@@ -125,16 +125,27 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// one. Tidying never fails a test: a Docker error is left for the next start.
   /// </para>
   /// </remarks>
-  internal static async Task SweepAbandonedAsync(CancellationToken ct) {
+  internal static Task SweepAbandonedAsync(CancellationToken ct) =>
+    SweepAbandonedAsync((args, cancel) => _dockerAsync(cancel, args), ct);
+
+  /// <summary>
+  /// <see cref="SweepAbandonedAsync(CancellationToken)"/> with the docker commands run by <paramref name="docker"/>, so a
+  /// test can answer them as a busy host does.
+  /// </summary>
+  /// <param name="docker">Runs one docker command and returns its standard output, or throws
+  /// <see cref="InvalidOperationException"/> with its error.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>A task that completes when the sweep is done.</returns>
+  internal static async Task SweepAbandonedAsync(Func<string[], CancellationToken, Task<string>> docker, CancellationToken ct) {
     try {
-      var listed = await _dockerAsync(ct, "ps", "--all", "--filter", $"label={LABEL}",
-        "--format", $"{{{{.ID}}}} {{{{.Label \"{OWNER_LABEL}\"}}}}");
+      var listed = await docker(["ps", "--all", "--filter", $"label={LABEL}",
+        "--format", $"{{{{.ID}}}} {{{{.Label \"{OWNER_LABEL}\"}}}}"], ct);
       var thisMachine = Environment.MachineName + ":";
       foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
         var parts = line.Split(' ', 2);
         if (parts.Length == 2 && parts[1].StartsWith(thisMachine, StringComparison.Ordinal)
             && int.TryParse(parts[1][thisMachine.Length..], out var owner) && !_isRunning(owner)) {
-          _ = await _dockerAsync(ct, "rm", "--force", parts[0]);
+          _ = await docker(["rm", "--force", parts[0]], ct);
         }
       }
     } catch (InvalidOperationException ex) {
