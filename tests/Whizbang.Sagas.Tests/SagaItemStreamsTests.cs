@@ -100,6 +100,8 @@ public class SagaItemStreamsTests {
 
   [Test]
   public async Task AppDefaultNamespace_DefaultsToDefaultNamespaceAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+
     await Assert.That(SagaItemStreams.AppDefaultNamespace)
       .IsEqualTo(SagaItemStreams.DefaultNamespace)
       .Because("Without an explicit AddWhizbangSagas call, the runtime-current namespace must equal the factory default — otherwise fresh consumers would silently derive against an unintended value.");
