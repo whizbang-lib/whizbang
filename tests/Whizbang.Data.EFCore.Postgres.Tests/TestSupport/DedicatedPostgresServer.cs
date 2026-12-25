@@ -31,7 +31,6 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   private static readonly string _image = CiImages.Resolve(CiImages.PGVECTOR);
   private const string USER = "whizbang_user";
   private const string DATABASE = "whizbang_dedicated";
-  private const string READY = "database system is ready to accept connections";
 
   /// <summary>The label every dedicated server carries, so the sweep finds them.</summary>
   internal const string LABEL = "whizbang.dedicated-postgres";
@@ -59,35 +58,61 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// Server settings as <c>name=value</c>, each passed to the server as <c>-c name=value</c> when it starts.
   /// </param>
   /// <returns>The running server, which the caller disposes.</returns>
-  public static async Task<DedicatedPostgresServer> StartAsync(CancellationToken ct, params string[] settings) {
-    await SweepAbandonedAsync(ct);
+  public static Task<DedicatedPostgresServer> StartAsync(CancellationToken ct, params string[] settings) =>
+    StartAsync(ReaperFreeContainers.DefaultStartDeadline, TimeProvider.System, ct, settings);
+
+  /// <summary>
+  /// Starts a server within <paramref name="startDeadline"/>, the sweep, the image pull and the server's first start
+  /// included, as <see cref="ReaperFreeContainers"/> bounds a container start.
+  /// </summary>
+  /// <param name="startDeadline">How long the start may take in all.</param>
+  /// <param name="timeProvider">The clock the deadline runs on.</param>
+  /// <param name="ct">The caller's cancellation, rethrown as it is.</param>
+  /// <param name="settings">Server settings as <c>name=value</c>.</param>
+  /// <returns>The running server, which the caller disposes.</returns>
+  /// <exception cref="TimeoutException">The deadline passed; the message names the server and the step's failure.</exception>
+  /// <exception cref="InvalidOperationException">A docker command failed, or the server stopped before it was ready.</exception>
+  internal static async Task<DedicatedPostgresServer> StartAsync(
+      TimeSpan startDeadline, TimeProvider timeProvider, CancellationToken ct, params string[] settings) {
     var server = new DedicatedPostgresServer();
-    using (var probe = new TcpListener(IPAddress.Loopback, 0)) {
-      probe.Start();
-      server._port = ((IPEndPoint)probe.LocalEndpoint).Port;
-    }
-    string[] run = ["run", "--detach", "--name", server._name,
-      "--label", LABEL, "--label", $"{OWNER_LABEL}={Environment.MachineName}:{Environment.ProcessId}",
-      "-e", $"POSTGRES_USER={USER}", "-e", $"POSTGRES_PASSWORD={server._password}", "-e", $"POSTGRES_DB={DATABASE}",
-      "--publish", $"127.0.0.1:{server._port}:5432", _image];
-    _ = await _dockerAsync(ct, [.. run, .. settings.SelectMany(static s => new[] { "-c", s })]);
+    using var expiry = new CancellationTokenSource(startDeadline, timeProvider);
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, expiry.Token);
     try {
+      await SweepAbandonedAsync(deadline.Token);
+      using (var probe = new TcpListener(IPAddress.Loopback, 0)) {
+        probe.Start();
+        server._port = ((IPEndPoint)probe.LocalEndpoint).Port;
+      }
+      string[] run = ["run", "--detach", "--name", server._name,
+        "--label", LABEL, "--label", $"{OWNER_LABEL}={Environment.MachineName}:{Environment.ProcessId}",
+        "-e", $"POSTGRES_USER={USER}", "-e", $"POSTGRES_PASSWORD={server._password}", "-e", $"POSTGRES_DB={DATABASE}",
+        "--publish", $"127.0.0.1:{server._port}:5432", _image];
+      _ = await _dockerAsync(deadline.Token, [.. run, .. settings.SelectMany(static s => new[] { "-c", s })]);
       // The image's first start initializes the data directory on a temporary, socket-only server and then starts
-      // the real one: ready is the first "ready" line after the init completes.
-      await server._waitForLogAsync(null, "PostgreSQL init process complete", ct);
-    } catch {
-      // A server that never came up is still a container; it goes with the failure.
+      // the real one: ready is the real server's ready line (PostgresLogReadiness).
+      await server._waitForLogAsync(null, deadline.Token);
+      return server;
+    } catch (Exception failure) {
+      // A server that never came up is still a container, or a docker run that was killed may still create one under
+      // this name: it goes with the failure. The removal runs without the start's token, which may have passed.
       await server.DisposeAsync();
+      if (ct.IsCancellationRequested) {
+        throw;
+      }
+      if (expiry.IsCancellationRequested) {
+        throw new TimeoutException(
+          $"The dedicated PostgreSQL server {server._name} did not start and accept connections within {startDeadline}: "
+          + $"the sweep, pulling the image, running the container or the server's first start: {failure.Message}", failure);
+      }
       throw;
     }
-    return server;
   }
 
   /// <summary>
   /// Removes the dedicated servers on this Docker host that a process on this machine started and that process is gone.
   /// </summary>
   /// <param name="ct">Cancellation token.</param>
-  /// <returns>A task that completes when the sweep is done; it never fails the caller.</returns>
+  /// <returns>A task that completes when the sweep is done.</returns>
   /// <remarks>
   /// <para>
   /// A test session removes its server when it ends, but a process that is killed (a timeout, a crash, a canceled run)
@@ -97,26 +122,65 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// <para>
   /// A server another machine started is left alone, since its process id means nothing here; so is one whose process
   /// is running, which removes its own. A reused process id can only make the sweep keep a server, never remove a live
-  /// one. Tidying never fails a test: a Docker error is left for the next start.
+  /// one. Every start on a Docker host sweeps it, so test processes sharing a build server sweep the same servers at once:
+  /// each removal is handled on its own, a container another sweep is removing or has removed counts as handled, and any
+  /// other refusal fails the sweep, naming the container, once every other one has been tried (#3301). A refused listing
+  /// is left for the next start.
   /// </para>
   /// </remarks>
-  internal static async Task SweepAbandonedAsync(CancellationToken ct) {
+  internal static Task SweepAbandonedAsync(CancellationToken ct) =>
+    SweepAbandonedAsync((args, cancel) => _dockerAsync(cancel, args), ct);
+
+  /// <summary>
+  /// <see cref="SweepAbandonedAsync(CancellationToken)"/> with the docker commands run by <paramref name="docker"/>, so a
+  /// test can answer them as a busy host does.
+  /// </summary>
+  /// <param name="docker">Runs one docker command and returns its standard output, or throws
+  /// <see cref="InvalidOperationException"/> with its error.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>A task that completes when the sweep is done.</returns>
+  /// <exception cref="InvalidOperationException">
+  /// Docker refused to remove an abandoned server for a reason other than its being removed already; every other one has
+  /// been tried first, and the message names each it refused.
+  /// </exception>
+  internal static async Task SweepAbandonedAsync(Func<string[], CancellationToken, Task<string>> docker, CancellationToken ct) {
+    string listed;
     try {
-      var listed = await _dockerAsync(ct, "ps", "--all", "--filter", $"label={LABEL}",
-        "--format", $"{{{{.ID}}}} {{{{.Label \"{OWNER_LABEL}\"}}}}");
-      var thisMachine = Environment.MachineName + ":";
-      foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
-        var parts = line.Split(' ', 2);
-        if (parts.Length == 2 && parts[1].StartsWith(thisMachine, StringComparison.Ordinal)
-            && int.TryParse(parts[1][thisMachine.Length..], out var owner) && !_isRunning(owner)) {
-          _ = await _dockerAsync(ct, "rm", "--force", parts[0]);
+      listed = await docker(["ps", "--all", "--filter", $"label={LABEL}",
+        "--format", $"{{{{.ID}}}} {{{{.Label \"{OWNER_LABEL}\"}}}}"], ct);
+    } catch (InvalidOperationException ex) {
+      // Docker refused the listing; the next start lists again.
+      Console.WriteLine($"[DedicatedPostgresServer] Could not list abandoned dedicated servers: {ex.Message}");
+      return;
+    }
+    var thisMachine = Environment.MachineName + ":";
+    var refused = new List<string>();
+    foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
+      var parts = line.Split(' ', 2);
+      if (parts.Length == 2 && parts[1].StartsWith(thisMachine, StringComparison.Ordinal)
+          && int.TryParse(parts[1][thisMachine.Length..], out var owner) && !_isRunning(owner)) {
+        try {
+          _ = await docker(["rm", "--force", parts[0]], ct);
+        } catch (InvalidOperationException ex) when (_isBeingRemovedElsewhere(ex)) {
+          // Another start's sweep on this host is removing it, or has: it is handled.
+          Debug.WriteLine($"[DedicatedPostgresServer] {parts[0]} is already being removed: {ex.Message}");
+        } catch (InvalidOperationException ex) {
+          refused.Add($"{parts[0]}: {ex.Message}");
         }
       }
-    } catch (InvalidOperationException ex) {
-      // Docker refused the listing or the removal; the next start tries again.
-      Console.WriteLine($"[DedicatedPostgresServer] Could not remove abandoned dedicated servers: {ex.Message}");
+    }
+    if (refused.Count > 0) {
+      throw new InvalidOperationException(
+        "Docker refused to remove abandoned dedicated servers: " + string.Join("; ", refused));
     }
   }
+
+  /// <summary>
+  /// Whether a refused removal means another sweep has the container: it is removing it, or it is gone.
+  /// </summary>
+  private static bool _isBeingRemovedElsewhere(InvalidOperationException refusal) =>
+    refusal.Message.Contains("is already in progress", StringComparison.OrdinalIgnoreCase)
+    || refusal.Message.Contains("No such container", StringComparison.OrdinalIgnoreCase);
 
   private static bool _isRunning(int processId) {
     try {
@@ -133,34 +197,59 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   public async Task RestartAsync(CancellationToken ct) {
     _ = await _dockerAsync(ct, "restart", "--time", "5", _name);
     var started = (await _dockerAsync(ct, "inspect", "--format", "{{.State.StartedAt}}", _name)).Trim();
-    await _waitForLogAsync(started, null, ct);
+    await _waitForLogAsync(started, ct);
   }
 
-  private async Task _waitForLogAsync(string? since, string? after, CancellationToken ct) {
+  /// <summary>
+  /// Follows the server's log until it shows the server accepting connections (<see cref="PostgresLogReadiness"/>). A log
+  /// that ends first, because the server stopped, fails the wait with the end of that log.
+  /// </summary>
+  private async Task _waitForLogAsync(string? since, CancellationToken ct) {
     var args = since is null ? new[] { "logs", "--follow", _name } : ["logs", "--follow", "--since", since, _name];
     using var logs = Process.Start(_startInfo(args)) ?? throw new InvalidOperationException("docker logs did not start");
     var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var seenAfter = after is null;
-    void read(string? line) {
-      if (line is null) {
-        return;
-      }
-      lock (ready) {
-        if (!seenAfter && line.Contains(after!, StringComparison.Ordinal)) {
-          seenAfter = true;
-        } else if (seenAfter && line.Contains(READY, StringComparison.Ordinal)) {
-          ready.TrySetResult();
+    var readiness = new PostgresLogReadiness();
+    var tail = new Queue<string>();
+    var streamsOpen = 2;
+    void read(LogStream stream, string? line) {
+      lock (tail) {
+        if (line is null) {
+          // The stream ended: once both have, docker logs has exited and no ready line can follow.
+          if (--streamsOpen == 0) {
+            _ = ready.TrySetException(new InvalidOperationException(
+              $"The dedicated PostgreSQL server {_name} stopped before it accepted connections; the end of its log:"
+              + Environment.NewLine + string.Join(Environment.NewLine, tail)));
+          }
+          return;
+        }
+        tail.Enqueue(line);
+        if (tail.Count > LOG_TAIL_LINES) {
+          _ = tail.Dequeue();
+        }
+        if (readiness.Observe(stream, line)) {
+          _ = ready.TrySetResult();
         }
       }
     }
-    logs.OutputDataReceived += (_, e) => read(e.Data);
-    logs.ErrorDataReceived += (_, e) => read(e.Data);
+    logs.OutputDataReceived += (_, e) => read(LogStream.StandardOutput, e.Data);
+    logs.ErrorDataReceived += (_, e) => read(LogStream.StandardError, e.Data);
     logs.BeginOutputReadLine();
     logs.BeginErrorReadLine();
     try {
       await ready.Task.WaitAsync(ct);
     } finally {
-      logs.Kill();
+      _kill(logs);
+    }
+  }
+
+  /// <summary>How many of the last log lines a failed start reports.</summary>
+  private const int LOG_TAIL_LINES = 20;
+
+  private static void _kill(Process process) {
+    try {
+      process.Kill(entireProcessTree: true);
+    } catch (InvalidOperationException) {
+      // It has exited already.
     }
   }
 
@@ -178,12 +267,23 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
     return info;
   }
 
+  /// <summary>
+  /// Runs a docker command to its exit. Both streams are read while it runs, so neither pipe can fill and block it, and a
+  /// canceled wait kills it: a docker command left running after its start gave up still acts on the daemon.
+  /// </summary>
   private static async Task<string> _dockerAsync(CancellationToken ct, params string[] args) {
     using var process = Process.Start(_startInfo(args)) ?? throw new InvalidOperationException("docker did not start");
-    var output = await process.StandardOutput.ReadToEndAsync(ct);
-    var error = await process.StandardError.ReadToEndAsync(ct);
-    await process.WaitForExitAsync(ct);
-    return process.ExitCode == 0 ? output : throw new InvalidOperationException($"docker {string.Join(' ', args)} failed: {error}");
+    var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+    var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
+    try {
+      await process.WaitForExitAsync(ct);
+    } catch (OperationCanceledException) {
+      _kill(process);
+      throw;
+    }
+    return process.ExitCode == 0
+      ? await output
+      : throw new InvalidOperationException($"docker {string.Join(' ', args)} failed: {await error}");
   }
 
   /// <summary>Removes the container, whatever state it is in.</summary>
