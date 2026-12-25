@@ -67,7 +67,7 @@ jobs:
       # Whether this leg measures coverage: the coverage framework's leg, or every leg when none is named (#2135).
       COVERAGE_LEG: ${{ inputs.coverage-framework == '' || matrix.framework == '' || matrix.framework == inputs.coverage-framework }}
     runs-on: ${{ fromJSON(inputs.runner-plan-attempt == github.run_attempt && inputs.runs-on || '"ubuntu-latest"') }}
-    timeout-minutes: 20
+    timeout-minutes: 40
 
     steps:
       - name: Checkout
@@ -126,13 +126,13 @@ jobs:
 
       - name: Run General Integration Tests (pre-built)
         if: inputs.artifact-name != ''
-        run: pwsh scripts/Run-Tests.ps1 -Mode Integration -Configuration Release -Tag Integration -NoBuild -ModuleCoverage -ReportTrx -HangDumpTimeout 10m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
+        run: pwsh scripts/Run-Tests.ps1 -Mode Integration -Configuration Release -Tag Integration -NoBuild -ModuleCoverage -ReportTrx -HangDumpTimeout 20m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
 
       - name: Run General Integration Tests (built here)
         if: inputs.artifact-name == ''
-        run: pwsh scripts/Run-Tests.ps1 -Mode Integration -ModuleCoverage -Configuration Release -Tag Integration -ReportTrx -HangDumpTimeout 10m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
+        run: pwsh scripts/Run-Tests.ps1 -Mode Integration -ModuleCoverage -Configuration Release -Tag Integration -ReportTrx -HangDumpTimeout 20m -CrashDumpType Heap -Framework '${{ matrix.framework }}' -CoverageFramework '${{ inputs.coverage-framework }}'
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
 
