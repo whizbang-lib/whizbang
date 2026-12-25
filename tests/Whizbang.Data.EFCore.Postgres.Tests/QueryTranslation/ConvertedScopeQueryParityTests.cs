@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Npgsql;
@@ -9,6 +8,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
+using Whizbang.Core.Perspectives;
 using Whizbang.Core.Security;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
@@ -22,6 +22,7 @@ using Whizbang.Data.EFCore.Postgres.Perspectives;
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 
 /// <summary>The model of the scope query parity fixture.</summary>
+[SuppressIndexAdvisory("parity fixture of four rows: each query runs on both mappings and compares the rows")]
 public class ScopeParityModel {
   public string Name { get; set; } = string.Empty;
 }
@@ -46,7 +47,9 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
   private sealed class ParityContext(DbContextOptions<ParityContext> options, bool converted) : DbContext(options) {
     public bool Converted { get; } = converted;
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      // The scope table functions, as every generated context maps them (ConfigureWhizbangInfrastructure).
+      PerspectiveScopeTables.Map(modelBuilder);
       modelBuilder.Entity<PerspectiveRow<ScopeParityModel>>(entity => {
         entity.ToTable(TABLE);
         entity.HasKey(e => e.Id);
@@ -68,6 +71,7 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
           });
         }
       });
+    }
   }
 
   private sealed class MappingCacheKeyFactory : IModelCacheKeyFactory {
@@ -93,7 +97,7 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
     new() { TenantId = "tenant-a", UserId = "bob", OrganizationId = "org-a", AllowedPrincipals = ["group:sales", "user:bob"],
       Extensions = [new("region", "south"), new("tier", "gold")] },
     new() { TenantId = "tenant-b", CustomerId = "customer-b", AllowedPrincipals = [], Extensions = [new("region", null)] },
-    new() { UserId = "carol", AllowedPrincipals = ["user:carol"], Extensions = [], IsSystem = true },
+    new() { UserId = "carol", AllowedPrincipals = ["user:carol"], Extensions = [new("owner", "carol")], IsSystem = true },
   ];
 
   private async Task _seedAsync() {
@@ -199,31 +203,62 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// The limitation (dotnet/efcore#40026): a predicate over the scope's collections other than the shapes above
-  /// translates on the complex mapping and not on the converted scope.
+  /// Any other predicate over the scope's extensions, read through the extensions table function: operators other than
+  /// equality, inequality, alternatives, a member of the row inside the predicate, and the other element operators.
   /// </summary>
   [Test]
-  [Arguments("an operator other than equality")]
-  [Arguments("an inequality")]
-  [Arguments("an alternative")]
-  [Arguments("a member of the row inside the predicate")]
-  [Arguments("a projection of the collection")]
-  public async Task OtherCollectionPredicates_TranslateOnlyOnTheComplexMappingAsync(string shape) {
+  public async Task AnyExtensionPredicate_SelectsTheSameRowsAsync() {
     await _seedAsync();
-    Expression<Func<PerspectiveRow<ScopeParityModel>, bool>> predicate = shape switch {
-      "an operator other than equality" => r => r.Scope.Extensions.Any(e => e.Key.StartsWith("re")),
-      "an inequality" => r => r.Scope.Extensions.Any(e => e.Value != "north"),
-      "an alternative" => r => r.Scope.Extensions.Any(e => e.Key == "tier" || e.Value == "north"),
-      "a member of the row inside the predicate" => r => r.Scope.Extensions.Any(e => e.Value == r.Data.Name),
-      _ => r => r.Scope.AllowedPrincipals.Select(p => p.Length).Any(n => n > 9),
-    };
 
+    await _assertSameRowsAsync("wh_scope_extensions", q => q.Where(r => r.Scope.Extensions.Any(e => e.Key.StartsWith("re"))));
+    await _assertSameRowsAsync("wh_scope_extensions", q => q.Where(r => r.Scope.Extensions.Any(e => e.Value != "north")));
+    await _assertSameRowsAsync("wh_scope_extensions", q => q.Where(r => r.Scope.Extensions.Any(e => e.Key == "tier" || e.Value == "north")));
+    await _assertSameRowsAsync("wh_scope_extensions", q => q.Where(r => r.Scope.Extensions.Any(e => e.Value == r.Data.Name)));
+    await _assertSameRowsAsync("wh_scope_extensions", q => q.Where(r => r.Scope.Extensions.All(e => e.Value != null)));
+    await _assertSameRowsAsync("wh_scope_extensions", q => q.Where(r => r.Scope.Extensions.Count(e => e.Key == "region") == 1));
+    await _assertSameRowsAsync("wh_scope_extensions", q => q.Where(r => r.Scope.Extensions.Where(e => e.Key != "tier").Any(e => e.Value == "south")));
+    await _assertSameRowsAsync("wh_scope_extensions", q => q.Where(r => r.Scope.Extensions.Select(e => e.Value).Contains("gold")));
+  }
+
+  /// <summary>Any other predicate over the scope's allowed principals, read through the principals table function.</summary>
+  [Test]
+  public async Task AnyPrincipalPredicate_SelectsTheSameRowsAsync() {
+    await _seedAsync();
+
+    await _assertSameRowsAsync("wh_scope_allowed_principals", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => p.StartsWith("group:"))));
+    await _assertSameRowsAsync("wh_scope_allowed_principals", q => q.Where(r => r.Scope.AllowedPrincipals.All(p => p.StartsWith("user:"))));
+    await _assertSameRowsAsync("wh_scope_allowed_principals", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => p.EndsWith(r.Data.Name))));
+    await _assertSameRowsAsync("wh_scope_allowed_principals", q => q.Where(r => r.Scope.AllowedPrincipals.Select(p => p.Length).Any(n => n > 9)));
+    await _assertSameRowsAsync("wh_scope_allowed_principals", q => q.Where(r => r.Scope.AllowedPrincipals.Count(p => p != "user:bob") == 1));
+  }
+
+  /// <summary>A projection of either collection returns the same values, in the same order.</summary>
+  [Test]
+  public async Task ProjectionsOfTheCollections_ReturnTheSameValuesAsync() {
+    await _seedAsync();
     await using var complex = _context(converted: false);
     await using var converted = _context(converted: true);
-    await complex.Set<PerspectiveRow<ScopeParityModel>>().Where(predicate).CountAsync();
 
-    await Assert.That(async () => await converted.Set<PerspectiveRow<ScopeParityModel>>().Where(predicate).CountAsync())
-      .Throws<InvalidOperationException>()
-      .Because("this is the documented limitation of a converted scope; when it starts translating, update the docs");
+    static IQueryable<string> keys(IQueryable<PerspectiveRow<ScopeParityModel>> rows) =>
+      rows.OrderBy(r => r.Data.Name).Select(r => r.Data.Name + ":" + string.Join(",", r.Scope.Extensions.Select(e => e.Key)));
+    static IQueryable<int> userPrincipals(IQueryable<PerspectiveRow<ScopeParityModel>> rows) =>
+      rows.OrderBy(r => r.Data.Name).Select(r => r.Scope.AllowedPrincipals.Count(p => p.StartsWith("user:")));
+
+    var complexKeys = await keys(complex.Set<PerspectiveRow<ScopeParityModel>>()).ToListAsync();
+    var convertedKeys = keys(converted.Set<PerspectiveRow<ScopeParityModel>>());
+    await Assert.That(await convertedKeys.ToListAsync()).IsEquivalentTo(complexKeys, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the converted scope's SQL was: " + convertedKeys.ToQueryString());
+
+    var complexCounts = await userPrincipals(complex.Set<PerspectiveRow<ScopeParityModel>>()).ToListAsync();
+    var convertedCounts = userPrincipals(converted.Set<PerspectiveRow<ScopeParityModel>>());
+    await Assert.That(await convertedCounts.ToListAsync()).IsEquivalentTo(complexCounts, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the converted scope's SQL was: " + convertedCounts.ToQueryString());
+
+    var complexLists = await complex.Set<PerspectiveRow<ScopeParityModel>>().OrderBy(r => r.Data.Name)
+      .Select(r => r.Scope.Extensions.Where(e => e.Value != null).Select(e => e.Value!).ToList()).ToListAsync();
+    var convertedLists = await converted.Set<PerspectiveRow<ScopeParityModel>>().OrderBy(r => r.Data.Name)
+      .Select(r => r.Scope.Extensions.Where(e => e.Value != null).Select(e => e.Value!).ToList()).ToListAsync();
+    await Assert.That(convertedLists.Select(l => string.Join(",", l)))
+      .IsEquivalentTo(complexLists.Select(l => string.Join(",", l)), TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 }

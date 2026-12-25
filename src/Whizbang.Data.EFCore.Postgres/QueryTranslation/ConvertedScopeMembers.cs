@@ -71,6 +71,11 @@ internal static class ConvertedScopeMembers {
   [SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "A query marker: the parameters are read by its translation.")]
   internal static int Count(PerspectiveScope? scope, string key) => throw new NotSupportedException(MARKER_ONLY);
 
+  /// <summary>The scope column as jsonb text, the argument a scope table function takes.</summary>
+  [SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "A query marker: the parameters are read by its translation.")]
+  internal static string Column(PerspectiveScope? scope) => throw new NotSupportedException(MARKER_ONLY);
+
+  internal static readonly MethodInfo ColumnMethod = ((Func<PerspectiveScope?, string>)Column).Method;
   internal static readonly MethodInfo AnyAllowedPrincipalMethod = ((Func<PerspectiveScope?, IEnumerable<string>, bool>)AnyAllowedPrincipal).Method;
   internal static readonly MethodInfo HasAllowedPrincipalMethod = ((Func<PerspectiveScope?, string?, bool>)HasAllowedPrincipal).Method;
   internal static readonly MethodInfo HasExtensionKeyMethod = ((Func<PerspectiveScope?, string?, bool>)HasExtensionKey).Method;
@@ -82,6 +87,12 @@ internal static class ConvertedScopeMembers {
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
     Justification = "The provider's jsonb mapping has no public constructor surface; JsonbDocument builds its documents the same way.")]
   private static readonly RelationalTypeMapping _jsonb = new NpgsqlJsonTypeMapping("jsonb", typeof(string), null);
+
+  /// <summary>The scope column itself, typed as jsonb text for a table function's argument.</summary>
+  internal static SqlExpression EmitColumn(IReadOnlyList<SqlExpression> args) =>
+    args[0] is ColumnExpression column
+      ? new ColumnExpression(column.Name, column.TableAlias, typeof(string), _jsonb, column.IsNullable)
+      : new SqlUnaryExpression(System.Linq.Expressions.ExpressionType.Convert, args[0], typeof(string), _jsonb);
 
   /// <summary><c>COALESCE((scope -&gt; 'ap') ?| principals, false)</c>.</summary>
   internal static SqlExpression EmitAnyAllowedPrincipal(IReadOnlyList<SqlExpression> args) =>

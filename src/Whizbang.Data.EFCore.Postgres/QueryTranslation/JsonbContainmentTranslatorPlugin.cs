@@ -97,6 +97,7 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
     emitters[ConvertedScopeMembers.HasExtensionValueMethod] = ConvertedScopeMembers.EmitHasExtensionValue;
     emitters[ConvertedScopeMembers.HasExtensionMethod] = ConvertedScopeMembers.EmitHasExtension;
     emitters[ConvertedScopeMembers.CountMethod] = ConvertedScopeMembers.EmitCount;
+    emitters[ConvertedScopeMembers.ColumnMethod] = ConvertedScopeMembers.EmitColumn;
 
     return emitters.ToFrozenDictionary();
   }

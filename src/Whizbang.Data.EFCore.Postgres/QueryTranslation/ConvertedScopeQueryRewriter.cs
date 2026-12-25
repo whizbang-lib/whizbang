@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Whizbang.Core.Lenses;
 using Whizbang.Data.EFCore.Postgres.Functions;
+using Whizbang.Data.EFCore.Postgres.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
@@ -89,7 +90,7 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
       return Expression.Call(ConvertedScopeMembers.HasAllowedPrincipalMethod, Visit(instanceScope), Visit(node.Arguments[0]));
     }
 
-    if (method.DeclaringType != typeof(Enumerable) || node.Arguments.Count == 0
+    if (!method.IsStatic || node.Arguments.Count == 0
         || node.Arguments[0] is not MemberExpression source
         || _convertedScopeCollection(source) is not (var scope, var key)) {
       return null;
@@ -97,6 +98,28 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
 
     var visitedScope = Visit(scope);
 
+    if (method.DeclaringType == typeof(Enumerable) && _indexable(node, method, visitedScope, key) is { } indexable) {
+      return indexable;
+    }
+
+    // Anything else reads the collection's rows through its table function, as the complex mapping read them through
+    // jsonb_to_recordset: the call keeps its operator and its lambdas, over a source Entity Framework can query.
+    var rows = _rows(visitedScope, key);
+    if (rows is null || !method.GetParameters()[0].ParameterType.IsAssignableFrom(rows.Type)) {
+      return null;
+    }
+
+    var arguments = new Expression[node.Arguments.Count];
+    arguments[0] = rows;
+    for (var i = 1; i < arguments.Length; i++) {
+      arguments[i] = Visit(node.Arguments[i]);
+    }
+
+    return node.Update(null, arguments);
+  }
+
+  /// <summary>The shapes a GIN index on the scope answers, with their own operators: null for any other.</summary>
+  private Expression? _indexable(MethodCallExpression node, MethodInfo method, Expression visitedScope, string key) {
     switch (method.Name) {
       case nameof(Enumerable.Count) when node.Arguments.Count == 1:
         return Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key));
@@ -116,6 +139,32 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
       default:
         return null;
     }
+  }
+
+  /// <summary>
+  /// The collection's rows from its table function, in the array's order, as the elements the scope holds; null when
+  /// the model does not map the function (a context built without the Whizbang infrastructure).
+  /// </summary>
+  private MethodCallExpression? _rows(Expression scope, string key) {
+    var column = Expression.Call(ConvertedScopeMembers.ColumnMethod, scope);
+
+    if (key == ConvertedScopeMembers.EXTENSIONS) {
+      if (model?.FindDbFunction(PerspectiveScopeTables.ExtensionsMethod) is null) {
+        return null;
+      }
+
+      var extensions = Expression.Call(PerspectiveScopeTables.ExtensionsMethod, column);
+      var ordered = Expression.Call(PerspectiveScopeTables.OrderExtensionsMethod, extensions, Expression.Quote(PerspectiveScopeTables.ExtensionOrdinal));
+      return Expression.Call(PerspectiveScopeTables.SelectExtensionsMethod, ordered, Expression.Quote(PerspectiveScopeTables.AsExtension));
+    }
+
+    if (model?.FindDbFunction(PerspectiveScopeTables.AllowedPrincipalsMethod) is null) {
+      return null;
+    }
+
+    var principals = Expression.Call(PerspectiveScopeTables.AllowedPrincipalsMethod, column);
+    var inOrder = Expression.Call(PerspectiveScopeTables.OrderPrincipalsMethod, principals, Expression.Quote(PerspectiveScopeTables.PrincipalOrdinal));
+    return Expression.Call(PerspectiveScopeTables.SelectPrincipalsMethod, inOrder, Expression.Quote(PerspectiveScopeTables.AsPrincipal));
   }
 
   /// <summary><c>p =&gt; values.Contains(p)</c>, the values an array or a list of strings rather than something read from the row.</summary>
