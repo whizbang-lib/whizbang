@@ -23,6 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
 public class ThreeServiceArchivedEdgeCaseTests : EFCoreTestBase {
   private const string TYPE = "ThreeService.Contracts.CaseFiled, ThreeService.Contracts";
+  private const string UNCONSUMED = "ThreeService.Contracts.LedgerNoted, ThreeService.Contracts";
   private const string PAYLOAD = """{"k":"v"}""";
   private const int EVENTS_PER_STREAM = 5;
   private const int EPOCH_WIDTH = 10;
@@ -88,7 +89,7 @@ public class ThreeServiceArchivedEdgeCaseTests : EFCoreTestBase {
     // C holds the prefix A archives, and lacks two events of the tail that stays live.
     Guid[] lost = ids[4..];
     await h.DeliverAsync(h.A, h.C, ids[..4]);
-    await _closeAsync(h);
+    await _writeOnAndCloseAsync(h);
     await ThreeServiceHarness.ExecuteAsync(h.A.Store, "SELECT * FROM wh_archive_stream(@s, 3, 'test://origin-archive')", ("s", stream));
     await Assert.That(await ThreeServiceHarness.CountAsync(h.A.Store, "SELECT COUNT(*) FROM wh_event_archive WHERE stream_id = @s",
       ("s", stream))).IsBetween(1L, 4L).Because("precondition: a prefix C holds whole is archived and the rest is live");
@@ -144,8 +145,8 @@ public class ThreeServiceArchivedEdgeCaseTests : EFCoreTestBase {
 
   /// <summary>
   /// A writes <paramref name="streams"/> streams of <see cref="EVENTS_PER_STREAM"/> events; B receives every one, C every
-  /// one but the stream at <paramref name="lostStream"/>. A closes its epochs and archives every stream whole, each to one
-  /// object, and announces its head. Returns the streams in id order, the order an answer reads them in.
+  /// one but the stream at <paramref name="lostStream"/>. A writes on, closes its epochs, archives every stream
+  /// whole, each to one object, and announces its head. Returns the streams in id order, the order an answer reads them in.
   /// </summary>
   private static async Task<(Guid[] Streams, Dictionary<Guid, Guid[]> Ids)> _archivedStreamsAsync(ThreeServiceHarness h, int streams, int lostStream) {
     await _settingsAsync(h);
@@ -159,7 +160,7 @@ public class ThreeServiceArchivedEdgeCaseTests : EFCoreTestBase {
         await h.DeliverAsync(h.A, h.C, ids[stream]);
       }
     }
-    await _closeAsync(h);
+    await _writeOnAndCloseAsync(h);
     foreach (var stream in ordered) {
       await ThreeServiceHarness.ArchiveWholeAsync(h.A, stream);
     }
@@ -170,17 +171,25 @@ public class ThreeServiceArchivedEdgeCaseTests : EFCoreTestBase {
     return (ordered, ids);
   }
 
+  /// <summary>Narrow epochs, and the cut gate on, as a host has it while sealing runs: A archives only what its epochs hold.</summary>
   private static Task _settingsAsync(ThreeServiceHarness h) => ThreeServiceHarness.ExecuteAsync(h.A.Store, $"""
     INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_epoch_width', '{EPOCH_WIDTH}', 'integer', 'test')
     ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
-    INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_cut_waits_for_seal', 'false', 'boolean', 'test')
+    INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_cut_waits_for_seal', 'true', 'boolean', 'test')
     ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
     """);
 
-  private static Task _closeAsync(ThreeServiceHarness h) => ThreeServiceHarness.ExecuteAsync(h.A.Store, """
-    UPDATE wh_stream_digests SET updated_at = NOW() - INTERVAL '2 hours';
-    SELECT close_digest_epochs(NOW(), 0, 1000);
-    """);
+  /// <summary>
+  /// A writes on, one event of a type no one here consumes, so its settled head lies above everything written before it, and closes
+  /// the epochs below: what it then archives lies wholly under its closed frontier, as the cut gate requires.
+  /// </summary>
+  private static async Task _writeOnAndCloseAsync(ThreeServiceHarness h) {
+    await h.PublishAsync(h.A, await h.WriteAsync(h.A, new ThreeServiceEmit((Guid)TrackedGuid.New(), UNCONSUMED, PAYLOAD)));
+    await ThreeServiceHarness.ExecuteAsync(h.A.Store, """
+      UPDATE wh_stream_digests SET updated_at = NOW() - INTERVAL '2 hours';
+      SELECT close_digest_epochs(NOW(), 0, 1000);
+      """);
+  }
 
   /// <summary>
   /// C's audit walks A's history a window at a time from its seal; cycles until the window that holds the deficit is
