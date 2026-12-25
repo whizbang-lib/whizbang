@@ -667,6 +667,14 @@ order, and a statement that need not wait does not:
    `OutboxStreamRunDeadlockSqlTests.OnePass` reads the executed plans (auto_explain, nested statements):
    every lock step over `wh_outbox` is fed by a sort on that order, or locks one row by its key inside a
    loop driven in that order; the race itself cannot be forced, so the order is what is asserted.
+   What the claim leases of a stream is a prefix of its pending rows, whichever of them were heads
+   (1690, #2995), and the drain's fetch returns a stream only up to its first pending row the instance
+   does not hold (1691, #3001). A head is a reading that chooses a stream; leased on its own, it went out
+   ahead of an earlier row in someone else's hands. Any new way to lease or fetch outbox rows keeps the
+   prefix. Two planner traps came with it: a `LIMIT` the planner cannot read (a subquery) is taken for a
+   tenth of the stream, which on a deep backlog priced the claim into JIT compilation (576 ms against 32),
+   so the walk carries an outer bound it can read as well; and an `unnest` of an array parameter is taken
+   for ten rows on a generic plan, which joined every fetched row to every stream's gate by a loop.
 4. A lock re-asserts the predicate that chose the row. The rows a CTE read are the snapshot's; a
    lock whose `WHERE` tests only the id also locks a row that has since changed hands, and holds it
    to the end of the transaction without writing it.
