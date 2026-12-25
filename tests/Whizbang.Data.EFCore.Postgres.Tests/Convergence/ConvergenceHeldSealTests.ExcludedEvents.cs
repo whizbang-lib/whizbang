@@ -25,11 +25,16 @@ public partial class ConvergenceHeldSealTests {
   /// are the ones earlier releases wrote, unknown to the origin, and nobody names an id again. The audit must find by digest
   /// which of them each epoch still counts, record the epoch on those marks only, and take the seal to the head.
   /// </summary>
+  /// <param name="epochsPerWindow">The audit window's width in epochs: one, or several as a deployed window is, which has to
+  /// narrow to the short epoch before its marks can be searched.</param>
   [Test]
-  public async Task ASealHeldByExcludedEventsTheOriginStillCounts_ProvesThemByDigest_LeavesTheNeverCountedOnesUnknown_AndReachesTheHeadAsync() {
+  [Arguments(1)]
+  [Arguments(5)]
+  public async Task ASealHeldByExcludedEventsTheOriginStillCounts_ProvesThemByDigest_LeavesTheNeverCountedOnesUnknown_AndReachesTheHeadAsync(
+      int epochsPerWindow) {
     string[] types = [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<ItemCompleted>()];
-    await using var pair = await ConvergencePair.CreateAsync("seal-held-by-excluded-unknown", ConnectionString, DbContextOptions,
-      types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    await using var pair = await ConvergencePair.CreateAsync($"seal-held-by-excluded-unknown-{epochsPerWindow}", ConnectionString, DbContextOptions,
+      types, o => o.MaxAuditWindowSequences = epochsPerWindow * (int)WIDTH);
     var h = pair.Harness;
     await EraFixtures.UseEpochWidthAsync(h, WIDTH);
     var fillers = TrackedGuid.New().Value;
