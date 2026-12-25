@@ -179,6 +179,23 @@ public class ClaimWorkerDoorbellInFlightTests {
   }
 
   [Test]
+  public async Task ADrainEnd_OfAStreamThatWasNotInFlight_IsNotReportedAsync() {
+    var reported = new List<Guid>();
+    var channel = new PerspectiveDrainChannel();
+    channel.StreamDrained += reported.Add;
+    var drained = TrackedGuid.New().Value;
+    var neverMarked = TrackedGuid.New().Value;
+
+    channel.MarkDraining(drained);
+    channel.MarkDrained(drained);
+    channel.MarkDrained(drained);
+    channel.MarkDrained(neverMarked);
+
+    await Assert.That(reported).IsEquivalentTo([drained])
+      .Because("only a marker the drain actually cleared is a drain end; clearing nothing reports nothing");
+  }
+
+  [Test]
   public async Task AChannelThatKeepsNoMarkers_ReportsNoDrainEndAsync() {
     var reported = new List<Guid>();
     void onDrained(Guid streamId) => reported.Add(streamId);
