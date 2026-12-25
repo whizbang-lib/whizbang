@@ -51,7 +51,7 @@ public class DedicatedPostgresServerStepTests {
       .Because("the run's last words say whether it was pulling the image or waiting on the daemon");
     await Assert.That(failure.Message).DoesNotContain("docker ps")
       .Because("the failure names the one step it was in, not every step it might have been in");
-    await Assert.That(docker.Removals).Contains(["rm", "--force", "--volumes", docker.ContainerName!])
+    await Assert.That(docker.RemovedWithItsVolume(docker.ContainerName!)).IsTrue()
       .Because("a run given up on may still create its container, and that goes with its volume");
   }
 
@@ -74,7 +74,7 @@ public class DedicatedPostgresServerStepTests {
     await Assert.That(failure.Message).Contains("for 00:15:00");
     await Assert.That(failure.Message).Contains("waiting for server to shut down....")
       .Because("the end of the server's log is what it was doing when the start gave up");
-    await Assert.That(docker.Removals).Contains(["rm", "--force", "--volumes", docker.ContainerName!]);
+    await Assert.That(docker.RemovedWithItsVolume(docker.ContainerName!)).IsTrue();
   }
 
   [Test]
@@ -102,7 +102,7 @@ public class DedicatedPostgresServerStepTests {
     var server = await DedicatedPostgresServer.StartAsync(_deadline, new FakeTimeProvider(), docker.RunAsync, CancellationToken.None);
     await server.DisposeAsync();
 
-    await Assert.That(docker.Removals).IsEquivalentTo(new[] { new[] { "rm", "--force", "--volumes", docker.ContainerName! } });
+    await Assert.That(docker.Removals).IsEquivalentTo([new[] { "rm", "--force", "--volumes", docker.ContainerName! }]);
     await Assert.That(docker.Following).IsEqualTo(0)
       .Because("the log follower is stopped once the ready line is in");
   }
@@ -185,6 +185,10 @@ public class DedicatedPostgresServerStepTests {
         }
       }
     }
+
+    /// <summary>Whether <paramref name="name"/> was removed with <c>docker rm --force --volumes</c>.</summary>
+    internal bool RemovedWithItsVolume(string name) =>
+      Removals.Any(removal => removal.SequenceEqual(["rm", "--force", "--volumes", name]));
 
     internal int Following => Volatile.Read(ref _following);
 
