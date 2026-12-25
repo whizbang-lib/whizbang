@@ -27,6 +27,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 /// </remarks>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Chaos/RoleAssignmentDatabaseRestartChaosTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TestIsolation/CleanupHorizonServerTests.cs</tests>
+internal delegate Task<int> DockerProcess(IReadOnlyList<string> args, Action<LogStream, string> line, CancellationToken ct);
+
 internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   private static readonly string _image = CiImages.Resolve(CiImages.PGVECTOR);
   private const string USER = "whizbang_user";
@@ -108,6 +110,15 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
       throw;
     }
   }
+
+  /// <summary>Stub.</summary>
+  internal static Task<DedicatedPostgresServer> StartAsync(
+      TimeSpan startDeadline, TimeProvider timeProvider, DockerProcess docker, CancellationToken ct, params string[] settings) =>
+    throw new NotImplementedException();
+
+  /// <summary>Stub.</summary>
+  internal static Task<int> RunDockerAsync(IReadOnlyList<string> args, Action<LogStream, string> line, CancellationToken ct) =>
+    throw new NotImplementedException();
 
   /// <summary>
   /// Removes the dedicated servers on this Docker host that a process on this machine started and that process is gone.

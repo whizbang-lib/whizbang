@@ -32,6 +32,38 @@ public class DedicatedPostgresServerStartTests {
   }
 
   [Test]
+  [ContainerStartTimeout(300_000)] // a hang guard only: the start ends when the server's log ends
+  public async Task AServerThatIsRemoved_TakesItsDataVolumeWithItAsync(CancellationToken cancellationToken) {
+    // #3313: the image declares a data volume; a removal without --volumes left one behind per server.
+    var volumes = new List<string>();
+    async Task<int> docker(IReadOnlyList<string> args, Action<LogStream, string> line, CancellationToken ct) {
+      if (args[0] == "rm" && args[^1].StartsWith("whizbang-dedicated-", StringComparison.Ordinal)) {
+        // This start's own server (named), not one a sweep removes (by id), which an older start elsewhere may share.
+        _ = await DedicatedPostgresServer.RunDockerAsync(
+          ["inspect", "--format", "{{range .Mounts}}{{.Name}}{{\"\\n\"}}{{end}}", args[^1]],
+          (stream, mount) => {
+            if (stream == LogStream.StandardOutput && !string.IsNullOrWhiteSpace(mount)) {
+              volumes.Add(mount.Trim());
+            }
+          },
+          ct);
+      }
+      return await DedicatedPostgresServer.RunDockerAsync(args, line, ct);
+    }
+
+    _ = await Assert.ThrowsAsync<InvalidOperationException>(async () => {
+      await using var server = await DedicatedPostgresServer.StartAsync(
+        ReaperFreeContainers.DefaultStartDeadline, TimeProvider.System, docker, cancellationToken, "whizbang_no_such_setting=on"); // review-checks:allow
+    });
+
+    await Assert.That(volumes).IsNotEmpty().Because("the server's data directory is a volume the image declares");
+    foreach (var volume in volumes) {
+      var inspected = await DedicatedPostgresServer.RunDockerAsync(["volume", "inspect", volume], static (_, _) => { }, cancellationToken);
+      await Assert.That(inspected).IsNotEqualTo(0).Because($"volume {volume} went with its server");
+    }
+  }
+
+  [Test]
   public async Task AStartPastItsDeadline_FailsWithATimeoutNamingTheServerAsync(CancellationToken cancellationToken) {
     var failure = await Assert.ThrowsAsync<TimeoutException>(async () => {
       await using var server = await DedicatedPostgresServer.StartAsync(TimeSpan.Zero, new FakeTimeProvider(), cancellationToken);
