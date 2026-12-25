@@ -23,8 +23,10 @@ namespace Whizbang.Transports.AzureServiceBus.Integration.Tests.Containers;
 /// </para>
 /// </remarks>
 public sealed class ServiceBusEmulatorFixtureSource : IAsyncInitializer {
-  /// <summary>How long the setup may take in all.</summary>
-  internal static readonly TimeSpan SetupDeadline = TimeSpan.FromMinutes(10);
+  /// <summary>
+  /// How long the setup may take in all: the start deadline every container start has (#3306), not ten minutes of its own.
+  /// </summary>
+  internal static readonly TimeSpan SetupDeadline = ReaperFreeContainers.DefaultStartDeadline;
   private static readonly SharedTestResource<ServiceBusEmulatorFixture> _started = new("The Service Bus emulator", _startAsync);
 
   /// <summary>Constructed during test discovery, so it starts nothing.</summary>
