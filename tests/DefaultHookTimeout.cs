@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Threading.Tasks;
+using TUnit.Core;
+using TUnit.Core.Interfaces;
+
+[assembly: Whizbang.Tests.Shared.HooksOutlastContainerStartsAttribute]
 
 namespace Whizbang.Tests.Shared;
 
@@ -41,4 +46,31 @@ internal static class DefaultHookTimeout {
 
   /// <summary>The least time a hook may run: every start it waits on reports its own failure first.</summary>
   internal static TimeSpan Floor => TimeSpan.FromMinutes((START_DEADLINE_MINUTES * STARTS_PER_HOOK) + HOOK_WORK_MINUTES);
+
+  /// <summary>
+  /// The timeout a hook runs under: <paramref name="declared"/> (its own, its class's or its assembly's
+  /// <c>[Timeout]</c>) when that is at least <see cref="Floor"/>, else the floor. No declared timeout means TUnit's
+  /// five-minute default, so the floor too.
+  /// </summary>
+  internal static TimeSpan RaiseToFloor(TimeSpan? declared) => declared is { } timeout && timeout >= Floor ? timeout : Floor;
+}
+
+/// <summary>
+/// Raises every hook of the assembly to <see cref="DefaultHookTimeout.Floor"/> as TUnit registers it (#3306). Applied to
+/// every test assembly by <c>tests/DefaultHookTimeout.cs</c> itself, so no project or hook opts in.
+/// </summary>
+/// <remarks>
+/// TUnit runs the hook-registration receivers it finds on the hook, its class and its assembly in <see cref="Order"/>;
+/// this one runs last, after <see cref="TimeoutAttribute"/> has set whatever timeout was declared.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Assembly)]
+internal sealed class HooksOutlastContainerStartsAttribute : Attribute, IHookRegisteredEventReceiver {
+  /// <inheritdoc />
+  public int Order => int.MaxValue;
+
+  /// <inheritdoc />
+  public ValueTask OnHookRegistered(HookRegisteredContext context) {
+    context.Timeout = DefaultHookTimeout.RaiseToFloor(context.Timeout);
+    return default;
+  }
 }
