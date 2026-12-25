@@ -54,8 +54,19 @@ internal sealed class InFlightDrainMarkers {
     _markers[streamId] = _time.GetUtcNow().UtcTicks;
   }
 
-  /// <summary>Clears the marker of <paramref name="streamId"/>, whose drain ended.</summary>
-  internal void Clear(Guid streamId) => _markers.TryRemove(streamId, out _);
+  /// <summary>
+  /// Raised when a stream stops being in flight: its drain cleared its marker, or the marker lapsed (#3314). A claim that
+  /// passed the stream over for a doorbell is owed a claim from here, since nothing else announces that the stream can be
+  /// offered again.
+  /// </summary>
+  internal event Action<Guid>? Ended;
+
+  /// <summary>Clears the marker of <paramref name="streamId"/>, whose drain ended, and reports the end when it held one.</summary>
+  internal void Clear(Guid streamId) {
+    if (_markers.TryRemove(streamId, out _)) {
+      Ended?.Invoke(streamId);
+    }
+  }
 
   /// <summary>The streams marked now, lapsed markers evicted first.</summary>
   internal IEnumerable<Guid> Streams {
@@ -89,6 +100,7 @@ internal sealed class InFlightDrainMarkers {
       return false;
     }
     _evicted?.Invoke(observed.Key);
+    Ended?.Invoke(observed.Key);
     return true;
   }
 }

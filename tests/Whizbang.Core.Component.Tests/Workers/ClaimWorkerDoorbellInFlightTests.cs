@@ -147,6 +147,63 @@ public class ClaimWorkerDoorbellInFlightTests {
     await worker.StopAsync(CancellationToken.None);
   }
 
+  [Test]
+  [Timeout(30000)]
+  public async Task ADrainWhoseMarkerLapses_AnswersTheDoorbellAsync(CancellationToken testToken) {
+    var stream = TrackedGuid.New().Value;
+    // The drain lane's own clock, apart from the worker's: a hung drain's marker lapses on it, and the worker's waits
+    // never run out.
+    var laneClock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 25, 0, 0, 0, TimeSpan.Zero));
+    var channels = new Channels(new PerspectiveDrainChannel(laneClock, TimeSpan.FromSeconds(10)));
+    var coord = new InFlightCoordinator(channels, Lane.Perspective, stream);
+
+    using var worker = _createWorker(coord, channels);
+    var firstClaimHandled = _firstClaimHandled(worker);
+    await worker.StartAsync(testToken);
+    await firstClaimHandled.WaitAsync(testToken);
+    channels.MarkDraining(Lane.Perspective, stream);
+
+    worker.SignalNewWork();
+    await coord.Claimed(2).WaitAsync(testToken);
+
+    // The drain never ends; its marker lapses, and the next reader of the lane evicts it.
+    laneClock.Advance(TimeSpan.FromSeconds(11));
+    _ = channels.Perspective.IsInFlight(stream);
+    await coord.Claimed(3).WaitAsync(testToken);
+
+    await worker.StopAsync(CancellationToken.None);
+    await Assert.That(coord.InFlightOn(2)).IsTrue()
+      .Because("precondition: the doorbell's claim found the stream in flight");
+    await Assert.That(coord.OfferedOn(3)).IsTrue()
+      .Because("a lapsed marker ends the drain as far as the claim is concerned, so the owed claim is asked for");
+  }
+
+  [Test]
+  public async Task AChannelThatKeepsNoMarkers_ReportsNoDrainEndAsync() {
+    var reported = new List<Guid>();
+    void onDrained(Guid streamId) => reported.Add(streamId);
+    var stream = TrackedGuid.New().Value;
+    IPerspectiveDrainChannel perspective = new MarkerlessChannel();
+    IOutboxDrainChannel outbox = new MarkerlessChannel();
+    IInboxDrainChannel inbox = new MarkerlessChannel();
+
+    perspective.StreamDrained += onDrained;
+    outbox.StreamDrained += onDrained;
+    inbox.StreamDrained += onDrained;
+    perspective.MarkDraining(stream);
+    perspective.MarkDrained(stream);
+    outbox.MarkDraining(stream);
+    outbox.MarkDrained(stream);
+    inbox.MarkDraining(stream);
+    inbox.MarkDrained(stream);
+    perspective.StreamDrained -= onDrained;
+    outbox.StreamDrained -= onDrained;
+    inbox.StreamDrained -= onDrained;
+
+    await Assert.That(reported).IsEmpty()
+      .Because("a channel with no in-flight markers has no drain end to report; a doorbell it held waits for the next claim");
+  }
+
   /// <summary>
   /// Completes once the loop has handled its first claim, the one that offers the stream: a doorbell rung before then is
   /// taken by that claim, not by the next one.
@@ -186,8 +243,8 @@ public class ClaimWorkerDoorbellInFlightTests {
       timeProvider: sp.GetRequiredService<TimeProvider>());
   }
 
-  private sealed class Channels {
-    public PerspectiveDrainChannel Perspective { get; } = new();
+  private sealed class Channels(PerspectiveDrainChannel? perspective = null) {
+    public PerspectiveDrainChannel Perspective { get; } = perspective ?? new();
     public OutboxDrainChannel Outbox { get; } = new();
     public InboxDrainChannel Inbox { get; } = new();
 
@@ -270,6 +327,15 @@ public class ClaimWorkerDoorbellInFlightTests {
       Lane.Outbox => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [], OutboxStreamIds = [stream] },
       _ => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [], InboxStreamIds = [stream] },
     };
+  }
+
+  /// <summary>A drain channel of every lane that implements only what the interfaces require.</summary>
+  private sealed class MarkerlessChannel : IPerspectiveDrainChannel, IOutboxDrainChannel, IInboxDrainChannel {
+    private readonly System.Threading.Channels.Channel<Guid> _channel = System.Threading.Channels.Channel.CreateUnbounded<Guid>();
+    public System.Threading.Channels.ChannelReader<Guid> Reader => _channel.Reader;
+    public ValueTask WriteAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+      _channel.Writer.WriteAsync(streamId, cancellationToken);
+    public bool TryWrite(Guid streamId) => _channel.Writer.TryWrite(streamId);
   }
 
   private sealed class AvailableGate : INotifySignalingGate {
