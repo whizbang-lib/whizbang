@@ -81,7 +81,16 @@ public static class SagaItemStreams {
   }
 
   /// <summary>The process-wide registration: first wins, atomically.</summary>
-  private static readonly FirstRegistrationSlot _registration = new();
+  private static readonly FirstRegistrationSlot _processRegistration = new();
+
+  /// <summary>
+  /// The registration a test's reset scope owns, on that test's execution flow only; null outside every scope, which is
+  /// always the case outside tests.
+  /// </summary>
+  private static readonly AsyncLocal<FirstRegistrationSlot?> _scopedRegistration = new();
+
+  /// <summary>The registration in effect on this execution flow: a test's scope, or the process-wide one.</summary>
+  private static FirstRegistrationSlot _registration => _scopedRegistration.Value ?? _processRegistration;
 
   /// <summary>
   /// Registers <paramref name="namespaceId"/> as the process-wide namespace unless one is registered already.
@@ -93,11 +102,24 @@ public static class SagaItemStreams {
   internal static Guid RegisterAppDefaultNamespace(Guid namespaceId) => _registration.Register(namespaceId);
 
   /// <summary>
-  /// Clears the registration so the next one is the first; for tests that share this process-wide value. Disposing the
-  /// returned scope puts back exactly what was there, including no registration at all.
+  /// Starts a registration of the test's own with nothing registered, so the next registration is the first; for tests
+  /// that share this process-wide value. The scope holds on the test's execution flow only (and every task and thread it
+  /// starts): a test running alongside neither sees what is registered inside it nor reaches it with a registration of
+  /// its own (#3307). Disposing the returned scope puts back the registration in effect before it.
   /// </summary>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamsFirstRegistrationWinsTests.cs:ResetForTesting_DisposingTheScope_PutsBackTheRegistrationItClearedAsync</tests>
-  internal static IDisposable ResetAppDefaultNamespaceForTesting() => _registration.Reset();
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamsFirstRegistrationWinsTests.cs:ResetForTesting_ARegistrationOnAnotherFlow_DoesNotReachTheScopeAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamsFirstRegistrationWinsTests.cs:ResetForTesting_ARegistrationInsideTheScope_IsNotSeenOnAnotherFlowAsync</tests>
+  internal static IDisposable ResetAppDefaultNamespaceForTesting() {
+    var outer = _scopedRegistration.Value;
+    _scopedRegistration.Value = new FirstRegistrationSlot();
+    return new RegistrationScope(outer);
+  }
+
+  /// <summary>Puts back the registration that was in effect on this flow when the scope began.</summary>
+  private sealed class RegistrationScope(FirstRegistrationSlot? outer) : IDisposable {
+    public void Dispose() => _scopedRegistration.Value = outer;
+  }
 
   /// <summary>
   /// Derives the per-item stream id for <paramref name="sagaId"/> /

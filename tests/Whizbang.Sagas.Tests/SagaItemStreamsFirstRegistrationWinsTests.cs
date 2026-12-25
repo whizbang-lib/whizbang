@@ -97,6 +97,50 @@ public class SagaItemStreamsFirstRegistrationWinsTests {
   }
 
   /// <summary>
+  /// A test that runs outside this key and resolves saga options from a container that never customized (a generated
+  /// saga's receptor, say) registers the factory default when it finds no registration (#3307). Inside a reset scope a
+  /// test owns the registration: that other test's registration, on its own execution flow, must not become this
+  /// test's first one.
+  /// </summary>
+  [Test]
+  public async Task ResetForTesting_ARegistrationOnAnotherFlow_DoesNotReachTheScopeAsync() {
+    using var _ = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+
+    await _onAnotherFlowAsync(() => SagaItemStreams.RegisterAppDefaultNamespace(SagaItemStreams.DefaultNamespace));
+    var logger = new RecordingLogger();
+    await _reportAsync(o => o.PerItemStreamNamespace = _second, logger);
+
+    await Assert.That(SagaItemStreams.AppDefaultNamespace).IsEqualTo(_second)
+      .Because("a registration made by another test while this one holds a reset scope is not this test's registration");
+    await Assert.That(logger.Entries.Any(e => e.Level >= LogLevel.Warning)).IsFalse();
+  }
+
+  /// <summary>The other direction (#3307): what a test registers inside its reset scope is not seen by another test.</summary>
+  [Test]
+  public async Task ResetForTesting_ARegistrationInsideTheScope_IsNotSeenOnAnotherFlowAsync() {
+    using var _ = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+
+    SagaItemStreams.RegisterAppDefaultNamespace(_second);
+    var seenElsewhere = await _onAnotherFlowAsync(() => SagaItemStreams.AppDefaultNamespace);
+
+    await Assert.That(SagaItemStreams.AppDefaultNamespace).IsEqualTo(_second);
+    await Assert.That(seenElsewhere).IsNotEqualTo(_second)
+      .Because("a test running alongside, which never registered this namespace, must not derive its stream ids under it");
+  }
+
+  /// <summary>
+  /// Runs <paramref name="action"/> on a thread-pool thread with this flow's execution context suppressed, as a test
+  /// running alongside this one would: its async-local values are not this test's.
+  /// </summary>
+  private static async Task<T> _onAnotherFlowAsync<T>(Func<T> action) {
+    Task<T> run;
+    using (ExecutionContext.SuppressFlow()) {
+      run = Task.Run(action);
+    }
+    return await run;
+  }
+
+  /// <summary>
   /// Registers sagas in a container of its own and has every namespace-conflict warning it registered report, as each
   /// does when its host starts (the start itself is covered in the Component project). A registration that agrees
   /// registers no warning at all.

@@ -29,11 +29,4 @@ internal sealed class FirstRegistrationSlot {
 
   /// <summary>Tests only: replaces whatever is registered.</summary>
   public void Overwrite(Guid value) => Volatile.Write(ref _registered, new Registration(value));
-
-  /// <summary>Clears the registration; disposing the result puts back exactly what was there, including none.</summary>
-  public IDisposable Reset() => new Restore(this, Interlocked.Exchange(ref _registered, null));
-
-  private sealed class Restore(FirstRegistrationSlot slot, Registration? saved) : IDisposable {
-    public void Dispose() => Volatile.Write(ref slot._registered, saved);
-  }
 }
