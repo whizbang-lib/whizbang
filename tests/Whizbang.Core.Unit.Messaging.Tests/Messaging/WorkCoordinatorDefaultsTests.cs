@@ -1243,6 +1243,17 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityBucketsWithUnknownExclusionsAsync_WithoutProviderSupport_NamesNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var buckets = await coordinator.IntegrityBucketsWithUnknownExclusionsAsync(Guid.Empty,
+      [new StreamDigest { EventType = "Contracts.T", StreamId = Guid.Empty, DigestLo = 1, DigestHi = 1, EventCount = 1 }]);
+
+    await Assert.That(buckets).IsEmpty()
+      .Because("a store that cannot tell names no bucket, so none is sent to the search for its excluded events (#3321)");
+  }
+
+  [Test]
   public async Task ComputeCarriedUnplacedDigestsAsync_WithoutProviderSupport_ReturnsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

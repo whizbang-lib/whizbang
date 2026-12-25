@@ -33,6 +33,11 @@ internal sealed record IntegrityExclusionAdjusted(IntegrityManifest Message, IRe
 /// answer, as an origin that holds nothing there answers.
 /// </para>
 /// <para>
+/// An event the origin answered unknown is one it never counted, or one it purged before it kept per-event positions and
+/// still counts (#3321). A mark says the second only once a digest proved it, with the epoch the origin counts it in: a
+/// type window that holds that epoch whole, and the whole history, then have it removed.
+/// </para>
+/// <para>
 /// Cost: one indexed read (<c>wh_integrity_exclusion_adjustment</c>), which for an origin with no marks is one probe
 /// that returns nothing; with marks, a range over that origin's marks of the compared types.
 /// </para>

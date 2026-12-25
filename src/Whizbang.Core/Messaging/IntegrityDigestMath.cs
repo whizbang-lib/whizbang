@@ -220,9 +220,11 @@ public readonly record struct HeldWindowPlacement(HeldWindowVerdict Verdict, Str
 /// <param name="Placed">The events placed; 0 unless the outcome is <c>placed</c>.</param>
 /// <param name="Candidates">The bucket's held events the search could place (#3243); 0 when the window was not one epoch.</param>
 /// <param name="Deficit">The events the epoch lacked (#3243); null when the window was not one epoch.</param>
+/// <param name="Excluded">Of <paramref name="Placed"/>, the events an operator had excluded as unknown to the origin that the
+/// digest proved it still counts in the epoch (#3321): they stay excluded, and come out of the origin's answer there.</param>
 /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
 public readonly record struct HeldSubsetOutcome(string TenantScope, string EventType, string Outcome, int Placed, int Candidates = 0,
-  int? Deficit = null) {
+  int? Deficit = null, int Excluded = 0) {
   /// <summary>The outcome of a search by digest that stopped at <see cref="OriginPositionFillOptions.HeldSubsetMaxPairs"/> (#3243).</summary>
   public const string SEARCH_OVER_BOUND = "search-over-bound";
 }
