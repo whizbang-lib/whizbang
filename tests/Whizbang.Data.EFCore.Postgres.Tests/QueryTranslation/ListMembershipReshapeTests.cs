@@ -139,6 +139,19 @@ public class ListMembershipReshapeTests {
   public async Task AMemberThatIsNotAList_IsLeftAloneAsync() =>
     await Assert.That(_reshape(_sql.Contains(_list(type: typeof(string)), _toJsonb(_parameter())))).IsNull();
 
+  /// <summary>
+  /// Only a literal's cast to its own type is read through: a cast of a parameter, or another operator over a literal, is
+  /// not a value the provider writes for an element.
+  /// </summary>
+  [Test]
+  public async Task AnElementComputedFromAValue_IsLeftAloneAsync() {
+    var castParameter = new SqlUnaryExpression(ExpressionType.Convert, _parameter(), typeof(string), _text);
+    var negated = new SqlUnaryExpression(ExpressionType.Negate, new SqlConstantExpression(7, typeof(int), IntTypeMapping.Default), typeof(int), IntTypeMapping.Default);
+
+    await Assert.That(_reshape(_sql.Contains(_list(), _toJsonb(castParameter)))).IsNull();
+    await Assert.That(_reshape(_sql.Contains(_list(type: typeof(int[])), _toJsonb(negated)))).IsNull();
+  }
+
   /// <summary>A value read from the row, and a null written into the query.</summary>
   [Test]
   public async Task AValueFromTheRowOrALiteralNull_IsLeftAloneAsync() {
