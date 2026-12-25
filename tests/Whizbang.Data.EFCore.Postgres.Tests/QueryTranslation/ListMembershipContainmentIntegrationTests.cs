@@ -226,17 +226,17 @@ public class ListMembershipContainmentIntegrationTests {
   }
 
   /// <summary>
-  /// A null value matches nothing, as in the provider's form, although one list holds a JSON null: a document built from
-  /// the value would hold <c>[null]</c> and match that row.
+  /// A null value keeps the provider's form, so it is answered as before: the database refuses the provider's
+  /// <c>to_jsonb(NULL)</c> over an untyped parameter. A document built from the value would instead hold <c>[null]</c> and
+  /// quietly match the list that holds one.
   /// </summary>
   [Test]
   [Timeout(120000)]
-  public async Task ANullValue_MatchesNothingAsTheProvidersFormDoesAsync(CancellationToken cancellationToken) {
+  public async Task ANullValue_IsAnsweredAsTheProvidersFormIsAsync(CancellationToken cancellationToken) {
     string? tag = null;
 
-    var (ids, sql, _) = await _runAsync(r => r.Data.Tags.Contains(tag!), cancellationToken);
-
-    await Assert.That(ids).IsEmpty().Because(sql);
+    await Assert.That(async () => await _runAsync(r => r.Data.Tags.Contains(tag!), cancellationToken))
+      .Throws<PostgresException>().WithMessageContaining("42804");
     await Assert.That(await _countAsync($"SELECT count(*) FROM {TABLE} WHERE data @> '{{\"Tags\":[null]}}'", cancellationToken))
       .IsEqualTo(1).Because("the trap is real: a document holding a null matches the list that holds one");
   }

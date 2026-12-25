@@ -105,6 +105,26 @@ public static class JsonbContainmentSql {
       BoolTypeMapping.Default);
   }
 
+  /// <summary>
+  /// <c>&lt;column&gt; @&gt; jsonb_build_object('Key', jsonb_build_array(&lt;element&gt;))</c>: the root document holds the list
+  /// with the one element (#3318), nested one object per path segment, so the GIN index on the column answers it.
+  /// </summary>
+  /// <param name="sql">The provider's expression factory, whose public containment builder makes the test.</param>
+  /// <param name="list">The translated list member, which carries both the column and the path.</param>
+  /// <param name="element">The element as the provider built it for its own test, <c>to_jsonb(value)</c>.</param>
+  /// <returns>The containment test, or null when a segment of the path is a position rather than a key.</returns>
+  internal static SqlExpression? TryBuildListMembership(NpgsqlSqlExpressionFactory sql, JsonScalarExpression list, SqlExpression element) {
+    var jsonb = list.Json.TypeMapping!;
+    var array = new SqlFunctionExpression(
+      "jsonb_build_array", [element], nullable: true, argumentsPropagateNullability: _elementPropagatesNullability,
+      typeof(string), jsonb);
+
+    return _document(list, array, jsonb) is { } document ? sql.Contains(list.Json, document) : null;
+  }
+
+  /// <summary>The element of a built array does not make the array null on its own.</summary>
+  private static readonly bool[] _elementPropagatesNullability = [false];
+
   /// <summary>The member an id's object form keeps its value under.</summary>
   private const string STRONG_ID_VALUE = "Value";
 
