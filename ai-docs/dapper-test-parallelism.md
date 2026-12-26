@@ -98,6 +98,12 @@ spare, 8 x 20 x 2 + 100 = 420 of the container's 500. It was 15 (700, more than 
 from when every test started a container of its own. On a build server a Dapper run can share the container with an EF
 Core shard, and the sum still fits.
 
+The budget is held, not assumed: `PostgresTestBase` caps each test's pool at `PostgresContainerLimit.CONNECTIONS_PER_TEST`
+(#3175). A test with more concurrent calls than that waits for a connection of its own; before, one test of a hundred
+concurrent calls opened a hundred connections at once. Npgsql bounds that wait by the connection string's `Timeout`
+(15 seconds by default), so a test whose calls outnumber its connections sets `Timeout = 0` and lets its own timeout
+name a hang.
+
 ## Enforcement
 
 | Guard | Fails when |

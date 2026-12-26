@@ -18,7 +18,8 @@ namespace Whizbang.Core.Tests.Workers;
 /// tests are what make that count truthful: if a runtime ever stops releasing a canceled wait, or starts releasing an
 /// abandoned one, they fail here first and the counting reader's premise is reopened. Each wait is made and dropped in
 /// a method of its own, so nothing on the test's stack keeps it alive; whatever is still alive after a full collection
-/// is kept by the channel.
+/// is kept by the channel. The channel takes a canceled waiter off its queue in a thread-pool work item, so the released
+/// case waits for the release instead of looking once (#3278); the kept cases have nothing pending, so one look decides.
 /// </remarks>
 [NotInParallel("ChannelWaitReleaseTests")]
 public class ChannelWaitReleaseTests {
@@ -35,17 +36,15 @@ public class ChannelWaitReleaseTests {
   }
 
   [Test]
-  [Timeout(30_000)]
   public async Task AbandonedWait_WhoseTokenIsCanceled_IsReleasedByTheChannelAsync(CancellationToken cancellationToken) {
     var channel = _channel();
     using var stopping = new CancellationTokenSource();
 
-    // Canceling the wait's token takes the waiter off the channel's queue. The runtime does that in a thread pool work
-    // item, and on .NET 10 the waiter still refers to the wait until then (.NET 11 clears the reference on completion),
-    // so a collection right after the cancel read the wait as kept whenever the pool was busy (#3277). Completing is the
-    // assertion: a wait the channel kept for good would run into the timeout.
-    await ReleaseCheck.UntilReleasedAsync(() => _abandonThenCancel(channel.Reader, stopping.Token), cancellationToken);
-
+    // A waiter the channel kept would end this at the test's timeout.
+    await Assert.That(async () => await ReleaseCheck.WaitUntilReleasedAsync(
+        () => _abandonThenCancel(channel.Reader, stopping.Token), cancellationToken))
+      .ThrowsNothing()
+      .Because("canceling the wait's token takes the waiter off the channel's queue");
     GC.KeepAlive(channel);
   }
 
@@ -76,12 +75,6 @@ public class ChannelWaitReleaseTests {
     return wait;
   }
 
-  /// <summary>
-  /// An unbounded channel, the kind the perspective consumer loop waits on, that runs a completed wait's continuations
-  /// inline. With the default, a canceled wait finishes on the thread pool, and a work item still queued or just run
-  /// can keep it reachable for a moment after the channel let it go. Inline, the cancel has completed the wait before it
-  /// returns, and only taking the waiter off the channel's queue is left for the pool.
-  /// </summary>
-  private static Channel<int> _channel() =>
-    Channel.CreateUnbounded<int>(new UnboundedChannelOptions { AllowSynchronousContinuations = true });
+  /// <summary>An unbounded channel, the kind the perspective consumer loop waits on.</summary>
+  private static Channel<int> _channel() => Channel.CreateUnbounded<int>();
 }

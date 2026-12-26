@@ -33,12 +33,6 @@ public partial class ParallelismPolicyGuardTests {
   private const string RETIRED_KEY = "PostgreSQL";
 
   /// <summary>
-  /// The connections one test may hold at its peak: its own connections, the hosts and workers it starts, and the
-  /// admin connection that creates and drops its database. The EF Core project's budget, which was measured.
-  /// </summary>
-  internal const int CONNECTIONS_PER_TEST = 20;
-
-  /// <summary>
   /// The test processes that share one container at once: two build-server slots on one server. A CI leg runs alone on
   /// its runner.
   /// </summary>
@@ -206,9 +200,9 @@ public partial class ParallelismPolicyGuardTests {
     var maxConnections = int.Parse((string)(await show.ExecuteScalarAsync(cancellationToken))!, CultureInfo.InvariantCulture);
 
     var limit = new PostgresContainerLimit().Limit;
-    var needed = (limit * CONNECTIONS_PER_TEST * PROCESSES_PER_CONTAINER) + HEADROOM_CONNECTIONS;
+    var needed = (limit * PostgresContainerLimit.CONNECTIONS_PER_TEST * PROCESSES_PER_CONTAINER) + HEADROOM_CONNECTIONS;
     await Assert.That(maxConnections).IsGreaterThanOrEqualTo(needed)
-      .Because($"{PROCESSES_PER_CONTAINER} processes x {limit} tests x {CONNECTIONS_PER_TEST} connections + "
+      .Because($"{PROCESSES_PER_CONTAINER} processes x {limit} tests x {PostgresContainerLimit.CONNECTIONS_PER_TEST} connections + "
         + $"{HEADROOM_CONNECTIONS} headroom must fit max_connections; recreate the container "
         + "(docker rm -f whizbang-test-postgres) or lower the limit");
   }

@@ -25,8 +25,8 @@ namespace Whizbang.Core.Tests.Observability;
 /// marker string per test plus a real throw/catch (FirstChanceException fires synchronously on
 /// this thread), so a concurrent unrelated exception elsewhere in the process cannot produce a
 /// false pass. Shares that file's <c>[NotInParallel("WhizbangBackgroundServiceTests")]</c>
-/// constraint key because both manipulate the same process-wide static registration slot and the
-/// same static <see cref="AppDomain.FirstChanceException"/> event.
+/// constraint key because both subscribe to the same static
+/// <see cref="AppDomain.FirstChanceException"/> event.
 /// </remarks>
 /// <docs>operations/dead-letter-queue/internal-dlq</docs>
 [NotInParallel("WhizbangBackgroundServiceTests")]
