@@ -91,3 +91,10 @@ dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Sni
 dotnet/efcore#40026 | ai-docs/efcore-aot-support.md | the converted scope section and its limitation
 dotnet/efcore#40026 | tests/Whizbang.Generators.Tests/PerspectivePropertyAccessGenerationTests.cs | TheRowsScope_IsMappedByTheLibraryAsOneConvertedValueAsync: expect the complex scope mapping again
 dotnet/efcore#40026 | tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/PerspectivePropertyAccessTests.cs | EveryMemberOfTheRow_UsesItsPropertyAsync: the scope is a complex property again, with its collections
+
+# The Npgsql provider renders the code literal of a JsonElement as JsonDocument.Parse(element.ToString()), which throws
+# for default(JsonElement), the default sentinel of a required JsonElement, so a compiled model crashes while it
+# initializes (#3327). PENDING: no upstream report exists yet (filing one needs the owner's approval). Once it is filed,
+# uncomment the line with its reference, and put the marker "upstream-workaround:" with that reference in the comment
+# above _requiredJsonElementSentinel.
+# npgsql/efcore.pg#<number> | src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs | the HasSentinel call on EventBodyRecord.EventData and _requiredJsonElementSentinel; keep the CompiledModelCompilationTests sentinel test, which should then pass with the default sentinel

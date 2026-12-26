@@ -19,6 +19,25 @@ against the ECommerce BFF's `BffDbContext`). Two rules keep it that way:
 - **A value converter a compiled model re-creates must call public members.** The compiled model is generated into
   the consumer's assembly, so `ConverterFor<T>()` helpers and what their lambdas call are public
   (`PerspectiveDocumentSerialization`, `InfrastructureDocumentSerialization`).
+- **A JSON reader/writer the model names by type is a public top-level type with a public static `Instance`.** The
+  compiled-model generator (`CSharpRuntimeAnnotationCodeGenerator.CreateJsonValueReaderWriter(Type, ...)`, the same
+  on EF Core 10.0.16 and 11.0.1) writes `Type.Instance` only when `Type.IsPublic`, which is false for every nested
+  type, and `new Type()` otherwise; it ignores `ConstructorExpression`. The canonical temporal reader/writers were
+  nested with private constructors and every perspective row's compiled model failed with CS1729 (#3320).
+  `CompiledModelCompilationTests` compiles the generated model with Roslyn, so a model that generates but does not
+  compile fails there.
+- **A required `JsonElement` property needs a sentinel the provider can render (#3327, found by #3320; EF Core 10.0.16
+  with Npgsql 10.0.0, EF Core 11.0.1 with Npgsql 11.0.0).** A compiled model writes each property's sentinel as a code
+  literal, and `NpgsqlJsonTypeMapping.GenerateCodeLiteral` renders a `JsonElement` as
+  `JsonDocument.Parse(element.ToString())`. The default sentinel, `default(JsonElement)`, renders as
+  `JsonDocument.Parse("")`, which throws `JsonReaderException` in `EventBodyRecordEntityType.Create` on the model's
+  initialization thread and ends the process. JSON `null` is no better: `JsonElement.ToString()` is empty for it too.
+  `EventBodyRecord.EventData` therefore has the sentinel `{}` (`WhizbangModelBuilderExtensions`), which renders as
+  `JsonDocument.Parse("{}")`. A sentinel only marks a value as unset for value generation and store defaults, and the
+  column has neither, so stored and read data are unchanged. Any new required `JsonElement` property needs the same:
+  `CompiledModelCompilationTests.RunTimeModel_RequiredJsonElement_HasASentinelTheProviderRendersAsJsonAsync` runs the
+  provider's literal for every `JsonElement` property and fails otherwise. `CompiledModelLoadTests` loads the compiled
+  model in a child process of the test host, so a crash while it initializes fails the test, not the host.
 - **Keep `Microsoft.EntityFrameworkCore.Design` out of `Whizbang.Data.EFCore.Postgres.Tests`.** It lifts
   `Microsoft.EntityFrameworkCore.Relational` from 10.0.0, the version the library resolves through the Npgsql provider,
   to 10.0.16, and EF behavior differs between them (the JSON key of a renamed nested complex property, and two EF
