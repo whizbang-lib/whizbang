@@ -54,10 +54,25 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
   /// </summary>
   private static readonly FrozenSet<MethodInfo> _containmentMarkers = JsonbContainment.Overloads.ToFrozenSet();
 
+  /// <summary>
+  /// upstream-workaround: dotnet/efcore#40026. The markers of a perspective row's converted scope (#3297) whose
+  /// translation builds an operator through the provider's public factory (#3317), so they read it as the containment
+  /// markers do.
+  /// </summary>
+  private static readonly FrozenDictionary<MethodInfo, Func<NpgsqlSqlExpressionFactory, IReadOnlyList<SqlExpression>, SqlExpression>>
+    _factoryEmitters = new Dictionary<MethodInfo, Func<NpgsqlSqlExpressionFactory, IReadOnlyList<SqlExpression>, SqlExpression>> {
+      [ConvertedScopeMembers.AnyAllowedPrincipalMethod] = ConvertedScopeMembers.EmitAnyAllowedPrincipal,
+      [ConvertedScopeMembers.HasAllowedPrincipalMethod] = ConvertedScopeMembers.EmitHasAllowedPrincipal,
+      [ConvertedScopeMembers.HasExtensionKeyMethod] = ConvertedScopeMembers.EmitHasExtensionKey,
+      [ConvertedScopeMembers.HasExtensionValueMethod] = ConvertedScopeMembers.EmitHasExtensionValue,
+      [ConvertedScopeMembers.HasExtensionMethod] = ConvertedScopeMembers.EmitHasExtension,
+    }.ToFrozenDictionary();
+
   /// <summary>Whether a method is one of the markers this translator answers for.</summary>
   /// <param name="method">The method.</param>
   /// <returns>True for a marker.</returns>
-  internal static bool IsMarker(MethodInfo method) => _emitters.ContainsKey(method) || _containmentMarkers.Contains(method);
+  internal static bool IsMarker(MethodInfo method) =>
+    _emitters.ContainsKey(method) || _containmentMarkers.Contains(method) || _factoryEmitters.ContainsKey(method);
 
   /// <summary>The factory as the Npgsql provider's own, which builds the containment operator.</summary>
   /// <param name="sqlExpressionFactory">The context's SQL expression factory.</param>
@@ -76,6 +91,10 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
       IDiagnosticsLogger<DbLoggerCategory.Query> logger) {
     if (_containmentMarkers.Contains(method)) {
       return JsonbContainment.Emit(AsNpgsql(sqlExpressionFactory), _typed(arguments));
+    }
+
+    if (_factoryEmitters.TryGetValue(method, out var emitWithFactory)) {
+      return emitWithFactory(AsNpgsql(sqlExpressionFactory), _typed(arguments));
     }
 
     return _emitters.TryGetValue(method, out var emit) ? emit(_typed(arguments)) : null;
@@ -110,11 +129,7 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
     emitters[StoredScopeMember.TextMethod] = StoredScopeMember.EmitText;
 
     // upstream-workaround: dotnet/efcore#40026. The collections of a perspective row's converted scope (#3297).
-    emitters[ConvertedScopeMembers.AnyAllowedPrincipalMethod] = ConvertedScopeMembers.EmitAnyAllowedPrincipal;
-    emitters[ConvertedScopeMembers.HasAllowedPrincipalMethod] = ConvertedScopeMembers.EmitHasAllowedPrincipal;
-    emitters[ConvertedScopeMembers.HasExtensionKeyMethod] = ConvertedScopeMembers.EmitHasExtensionKey;
-    emitters[ConvertedScopeMembers.HasExtensionValueMethod] = ConvertedScopeMembers.EmitHasExtensionValue;
-    emitters[ConvertedScopeMembers.HasExtensionMethod] = ConvertedScopeMembers.EmitHasExtension;
+    // Its operator markers are in _factoryEmitters.
     emitters[ConvertedScopeMembers.CountMethod] = ConvertedScopeMembers.EmitCount;
     emitters[ConvertedScopeMembers.ColumnMethod] = ConvertedScopeMembers.EmitColumn;
 

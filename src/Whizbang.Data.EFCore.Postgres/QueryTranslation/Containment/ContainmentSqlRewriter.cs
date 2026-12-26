@@ -181,7 +181,7 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
       // upstream-workaround: dotnet/efcore#40026. A text member of a perspective row's converted scope (#3297) is the
       // provider's extraction from the column; it reaches the scope's GIN index the same way.
       if (candidateValue is SqlConstantExpression { Value: null } || !_isValue(candidateValue)
-          || JsonbContainment.ConvertedScopeContainment(candidateMember, candidateValue) is not { } scopeContainment) {
+          || JsonbContainment.ConvertedScopeContainment(_sql, candidateMember, candidateValue) is not { } scopeContainment) {
         return null;
       }
 

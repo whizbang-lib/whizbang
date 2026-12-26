@@ -303,7 +303,7 @@ public static class JsonbContainment {
 
     // upstream-workaround: dotnet/efcore#40026. A text member of a perspective row's converted scope (#3297) arrives
     // as the provider's own extraction from the column, not as a JSON scalar of a complex property.
-    if (ConvertedScopeContainment(args[0], args[1]) is { } scopeContainment) {
+    if (ConvertedScopeContainment(sql, args[0], args[1]) is { } scopeContainment) {
       return scopeContainment;
     }
 
@@ -363,15 +363,16 @@ public static class JsonbContainment {
   /// <remarks>
   /// upstream-workaround: dotnet/efcore#40026. Used by the expression-tree rewrite (through <see cref="Emit"/>) and by
   /// the translated-tree reshaping, so a tenant filter reaches the scope's GIN index in either containment mode.
-  /// Remove with the converted scope.
+  /// Remove with the converted scope. The operator is built by the provider's public factory, as every other containment
+  /// test is (#3317).
   /// </remarks>
+  /// <param name="sql">The provider's expression factory.</param>
   /// <param name="member">The translated member.</param>
   /// <param name="value">The translated value it is compared with.</param>
   /// <returns>The containment test, or null.</returns>
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "As Emit: the containment operator has no public expression type.")]
-  internal static SqlExpression? ConvertedScopeContainment(SqlExpression member, SqlExpression value) =>
+  internal static SqlExpression? ConvertedScopeContainment(NpgsqlSqlExpressionFactory sql, SqlExpression member, SqlExpression value) =>
     _convertedScopeText(member) is (var column, var key)
-      ? new PgUnknownBinaryExpression(column, _object(key, value, _jsonbDocument), "@>", typeof(bool), BoolTypeMapping.Default)
+      ? sql.Contains(column, _object(key, value, _jsonbDocument))
       : null;
 
   /// <summary>The column a perspective row's scope is stored in.</summary>

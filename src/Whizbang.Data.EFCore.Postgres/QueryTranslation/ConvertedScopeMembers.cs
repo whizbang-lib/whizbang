@@ -5,6 +5,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Storage.Internal.Mapping;
 using Whizbang.Core.Lenses;
@@ -97,33 +99,35 @@ internal static class ConvertedScopeMembers {
       : new SqlUnaryExpression(System.Linq.Expressions.ExpressionType.Convert, args[0], typeof(string), _jsonb);
 
   /// <summary><c>COALESCE((scope -&gt; 'ap') ?| principals, false)</c>.</summary>
-  internal static SqlExpression EmitAnyAllowedPrincipal(IReadOnlyList<SqlExpression> args) =>
-    _falseWhenNull(_operator(_member(args[0], ALLOWED_PRINCIPALS), args[1], "?|"));
+  /// <remarks>Built by the provider's public factory, as the stored scope's own any-principal translation is (#3317).</remarks>
+  internal static SqlExpression EmitAnyAllowedPrincipal(NpgsqlSqlExpressionFactory sql, IReadOnlyList<SqlExpression> args) =>
+    _falseWhenNull(sql.MakePostgresBinary(PgExpressionType.JsonExistsAny, _member(args[0], ALLOWED_PRINCIPALS), args[1]));
 
   /// <summary>
   /// <c>scope @&gt; jsonb_build_object('ap', jsonb_build_array(principal))</c>: containment of the whole scope, which its
   /// GIN index answers, rather than an operator on the extracted array, which no index covers.
   /// </summary>
-  internal static SqlExpression EmitHasAllowedPrincipal(IReadOnlyList<SqlExpression> args) {
+  /// <remarks>Built by the provider's public factory, as every containment test is (#3317).</remarks>
+  internal static SqlExpression EmitHasAllowedPrincipal(NpgsqlSqlExpressionFactory sql, IReadOnlyList<SqlExpression> args) {
     var array = new SqlFunctionExpression(
       "jsonb_build_array", [args[1]], nullable: false, argumentsPropagateNullability: _one, typeof(string), _jsonb);
     var document = new SqlFunctionExpression(
       "jsonb_build_object", [_text(ALLOWED_PRINCIPALS), array], nullable: false,
       argumentsPropagateNullability: _two, typeof(string), _jsonb);
-    return _operator(args[0], document, "@>");
+    return sql.Contains(args[0], document);
   }
 
   /// <summary><c>scope @&gt; jsonb_build_object('ex', jsonb_build_array(jsonb_build_object('k', key)))</c>.</summary>
-  internal static SqlExpression EmitHasExtensionKey(IReadOnlyList<SqlExpression> args) =>
-    _containsExtension(args[0], [EXTENSION_KEY, args[1]]);
+  internal static SqlExpression EmitHasExtensionKey(NpgsqlSqlExpressionFactory sql, IReadOnlyList<SqlExpression> args) =>
+    _containsExtension(sql, args[0], [EXTENSION_KEY, args[1]]);
 
   /// <summary><c>scope @&gt; jsonb_build_object('ex', jsonb_build_array(jsonb_build_object('v', value)))</c>.</summary>
-  internal static SqlExpression EmitHasExtensionValue(IReadOnlyList<SqlExpression> args) =>
-    _containsExtension(args[0], [EXTENSION_VALUE, args[1]]);
+  internal static SqlExpression EmitHasExtensionValue(NpgsqlSqlExpressionFactory sql, IReadOnlyList<SqlExpression> args) =>
+    _containsExtension(sql, args[0], [EXTENSION_VALUE, args[1]]);
 
   /// <summary><c>scope @&gt; jsonb_build_object('ex', jsonb_build_array(jsonb_build_object('k', key, 'v', value)))</c>.</summary>
-  internal static SqlExpression EmitHasExtension(IReadOnlyList<SqlExpression> args) =>
-    _containsExtension(args[0], [EXTENSION_KEY, args[1], EXTENSION_VALUE, args[2]]);
+  internal static SqlExpression EmitHasExtension(NpgsqlSqlExpressionFactory sql, IReadOnlyList<SqlExpression> args) =>
+    _containsExtension(sql, args[0], [EXTENSION_KEY, args[1], EXTENSION_VALUE, args[2]]);
 
   /// <summary><c>jsonb_array_length(scope -&gt; key)</c>.</summary>
   internal static SqlExpression EmitCount(IReadOnlyList<SqlExpression> args) =>
@@ -131,10 +135,11 @@ internal static class ConvertedScopeMembers {
       "jsonb_array_length", [_member(args[0], (string)((SqlConstantExpression)args[1]).Value!)], nullable: true,
       argumentsPropagateNullability: _one, typeof(int), IntTypeMapping.Default);
 
-  /// <summary>The element document: each name a constant key, each other entry the value under the key before it.</summary>
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's seam for an arbitrary operator, the one StoredScopeMember and the containment translation use.")]
-  private static PgUnknownBinaryExpression _containsExtension(SqlExpression scope, object[] pairs) {
+  /// <summary>
+  /// Containment of the element document, built by the provider's public factory (#3317): each name a constant key, each
+  /// other entry the value under the key before it.
+  /// </summary>
+  private static SqlExpression _containsExtension(NpgsqlSqlExpressionFactory sql, SqlExpression scope, object[] pairs) {
     var arguments = new SqlExpression[pairs.Length];
     for (var i = 0; i < pairs.Length; i++) {
       arguments[i] = pairs[i] is string key ? _text(key) : (SqlExpression)pairs[i];
@@ -148,19 +153,19 @@ internal static class ConvertedScopeMembers {
     var document = new SqlFunctionExpression(
       "jsonb_build_object", [_text(EXTENSIONS), array], nullable: false,
       argumentsPropagateNullability: _two, typeof(string), _jsonb);
-    return _operator(scope, document, "@>");
+    return sql.Contains(scope, document);
   }
 
   /// <summary><c>scope -&gt; key</c>, as jsonb.</summary>
+  /// <remarks>
+  /// The provider's public factory has no single-key <c>-&gt;</c> of its own (its JSON traversal is the expression a
+  /// complex property's member is, which the library's other rewrites read as one), so this is the arbitrary-operator
+  /// expression, as <see cref="StoredScopeMember"/>'s <c>-&gt;&gt;</c> is.
+  /// </remarks>
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's seam for an arbitrary operator, the one StoredScopeMember and the containment translation use.")]
+    Justification = "PgUnknownBinaryExpression is the provider's seam for an operator its public factory cannot build, as StoredScopeMember uses it.")]
   private static PgUnknownBinaryExpression _member(SqlExpression scope, string key) =>
     new PgUnknownBinaryExpression(scope, _text(key), "->", typeof(string), _jsonb);
-
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's seam for an arbitrary operator, the one StoredScopeMember and the containment translation use.")]
-  private static PgUnknownBinaryExpression _operator(SqlExpression left, SqlExpression right, string op) =>
-    new PgUnknownBinaryExpression(left, right, op, typeof(bool), BoolTypeMapping.Default);
 
   private static SqlFunctionExpression _falseWhenNull(SqlExpression predicate) =>
     new SqlFunctionExpression(

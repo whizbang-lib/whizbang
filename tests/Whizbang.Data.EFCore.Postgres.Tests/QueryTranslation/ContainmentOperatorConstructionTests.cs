@@ -53,19 +53,26 @@ public class ContainmentOperatorConstructionTests {
     var builders = Scan(_library).Where(m => m.BuildsInternalOperator).Select(m => m.Name).Order(StringComparer.Ordinal).ToList();
 
     await Assert.That(builders).IsEquivalentTo(new[] {
+      NS + "ConvertedScopeMembers::_member",
       NS + "JsonbContainment::_containsAny",
       NS + "JsonbDocument::EmitMerge",
       NS + "StoredScopeMember::EmitText",
     }).Because(string.Join("; ", builders));
   }
 
-  /// <summary>Both containment builders reach the public factory, so the empty answer above is not a scan that saw nothing.</summary>
+  /// <summary>
+  /// Every containment builder reaches the public factory, so the empty answer above is not a scan that saw nothing:
+  /// the member's builder, the equality rewrite's builder, and the converted scope's builder (#3297, dotnet/efcore#40026).
+  /// </summary>
   [Test]
-  public async Task BothContainmentBuilders_CallThePublicFactoryAsync() {
+  public async Task EveryContainmentBuilder_CallsThePublicFactoryAsync() {
     var callers = Scan(_library).Where(m => m.CallsPublicContains).Select(m => m.Name).ToList();
 
     await Assert.That(callers).Contains(NS + "JsonbContainment::_contains").Because(string.Join("; ", callers));
     await Assert.That(callers).Contains(NS + "Containment.JsonbContainmentSql::TryBuild").Because(string.Join("; ", callers));
+    await Assert.That(callers).Contains(NS + "JsonbContainment::ConvertedScopeContainment").Because(string.Join("; ", callers));
+    await Assert.That(callers).Contains(NS + "ConvertedScopeMembers::_containsExtension").Because(string.Join("; ", callers));
+    await Assert.That(callers).Contains(NS + "ConvertedScopeMembers::EmitHasAllowedPrincipal").Because(string.Join("; ", callers));
   }
 
   /// <summary>What one method body does that these tests ask about.</summary>
