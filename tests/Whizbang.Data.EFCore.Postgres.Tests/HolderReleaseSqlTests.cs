@@ -267,12 +267,14 @@ public partial class HolderReleaseSqlTests : EFCoreTestBase {
 
   // --- one function ---------------------------------------------------------------------------------------------
 
+  // The safety sweep is not one of them since 1714 (#3108): it releases every holder's rows at once, table by table, so it
+  // writes them itself. That it stamps, keeps the attempts and rings as this function does is held by the sweep's tests
+  // above and by LapsedLeaseReleaseLockOrderSqlTests.
   [Test]
   [Arguments("cleanup_stale_instances")]
   [Arguments("deregister_instance")]
   [Arguments("wh_acknowledge_handover")]
   [Arguments("wh_complete_expired_handovers")]
-  [Arguments("wh_release_lapsed_leases")]
   public async Task EveryWholeHolderRelease_GoesThroughTheOneReleaseFunction_AndWritesNoLeaseOfItsOwnAsync(string function) {
     await using var conn = await OpenAsync(ConnectionString);
     var definition = await ScalarAsync<string>(conn, """

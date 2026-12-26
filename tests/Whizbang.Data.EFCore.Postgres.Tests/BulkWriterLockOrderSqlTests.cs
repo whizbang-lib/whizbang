@@ -81,7 +81,7 @@ public class BulkWriterLockOrderSqlTests : EFCoreTestBase {
 
   [Test]
   [Arguments("SELECT count(*) FROM recompute_partition_numbers(10000)")]
-  [Arguments("SELECT count(*) FROM wh_recompute_partition_batch(10000, 'wh_inbox')")]
+  [Arguments("SELECT count(*) FROM wh_recompute_partition_batch(10000, 'wh_inbox_state')")]
   [Arguments("SELECT count(*) FROM wh_purge_streams(ARRAY(SELECT DISTINCT stream_id FROM wh_inbox_state), FALSE, gen_random_uuid(), 0, 'test', 'test')")]
   public async Task TheRecomputeAndThePurge_TakeTheirInboxRowsInMessageIdOrderAsync(string bulk) {
     await using var setup = await OpenAsync(ConnectionString);
@@ -234,11 +234,11 @@ public class BulkWriterLockOrderSqlTests : EFCoreTestBase {
     await using var context = CreateDbContext();
     var logged = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(context, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions(), log);
     var handing = await logged.GetPartitionsHandingOverAsync(A);
-    var flipped = await logged.AcknowledgeHandoverAsync(A, handing);
-    var unlogged = await _coordinator(context).AcknowledgeHandoverAsync(A, handing);
+    var flipped = await logged.AcknowledgeHandoverAsync(A, [handing[0]]);
+    var unlogged = await _coordinator(context).AcknowledgeHandoverAsync(A, [.. handing.Skip(1)]);
 
-    await Assert.That(flipped).IsNotEmpty().Because("the acknowledgement stands");
-    await Assert.That(unlogged).IsEmpty();
+    await Assert.That(flipped).IsEquivalentTo([handing[0].Partition]).Because("the acknowledgement stands");
+    await Assert.That(unlogged.Count).IsEqualTo(handing.Count - 1).Because("and so does one by a coordinator with no logger");
     await Assert.That(log.Warnings).Count().IsEqualTo(1);
     await Assert.That(await ScalarAsync<bool>(conn, "SELECT rewrite_pending FROM wh_partition_flips WHERE old_owner_instance_id = @a", ("a", A))).IsTrue();
   }
@@ -301,7 +301,7 @@ public class BulkWriterLockOrderSqlTests : EFCoreTestBase {
     public List<string> Warnings { get; } = [];
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
     public bool IsEnabled(LogLevel logLevel) => true;
-    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
       if (logLevel == LogLevel.Warning) {
         Warnings.Add(formatter(state, exception));
       }
