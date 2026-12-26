@@ -113,6 +113,12 @@ public class JsonbContainmentRewriterGuardTests {
     public string Code { get; init; } = string.Empty;
   }
 
+  /// <summary>A model whose row maps no scope at all.</summary>
+  [SuppressIndexAdvisory("compile-only fixture, never run")]
+  public class ScopelessModel {
+    public string Code { get; init; } = string.Empty;
+  }
+
   private sealed class GuardDbContext(DbContextOptions<GuardDbContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
       modelBuilder.Entity<PerspectiveRow<GuardModel>>(entity => {
@@ -146,6 +152,19 @@ public class JsonbContainmentRewriterGuardTests {
         entity.Property(e => e.Data).HasColumnName("data").HasColumnType("jsonb");
         entity.Property(e => e.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
         entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType("jsonb");
+        entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
+        entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
+        entity.Property(e => e.Version).HasColumnName("version").IsRequired();
+      });
+
+      // A row with no scope: nothing says how a scope member would be stored.
+      modelBuilder.Entity<PerspectiveRow<ScopelessModel>>(entity => {
+        entity.ToTable("wh_per_scopeless");
+        entity.HasKey(e => e.Id);
+        entity.Property(e => e.Id).HasColumnName("id");
+        entity.ComplexProperty(e => e.Data, d => d.ToJson("data"));
+        entity.ComplexProperty(e => e.Metadata, m => m.ToJson("metadata"));
+        entity.Ignore(e => e.Scope);
         entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
         entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
         entity.Property(e => e.Version).HasColumnName("version").IsRequired();
@@ -453,4 +472,19 @@ public class JsonbContainmentRewriterGuardTests {
   public async Task AnOpaquelyStoredModelIsDeclinedAsync() =>
     await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Data.Code == "v")).IsFalse()
       .Because("the document is one value, so there is no mapped property behind this member at all");
+
+  /// <summary>
+  /// A text member of a scope stored as one value (dotnet/efcore#40026, #3297) is containment, as it was on the complex
+  /// mapping: the string is stored as a JSON string, its natural form.
+  /// </summary>
+  [Test]
+  public async Task ATextMemberOfAScopeStoredAsOneValueIsRewrittenAsync() =>
+    await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Scope.TenantId == "t")).IsTrue()
+      .Because("the scope is a mapped property and TenantId one of its four text members");
+
+  /// <summary>A scope member of a row that maps no scope is declined: nothing says how it is stored.</summary>
+  [Test]
+  public async Task AScopeMemberOfARowWithoutAScopeIsDeclinedAsync() =>
+    await Assert.That(_plantsAMarkerFor<ScopelessModel>(r => r.Scope.TenantId == "t")).IsFalse()
+      .Because("the row has neither a complex scope nor a scope property");
 }
