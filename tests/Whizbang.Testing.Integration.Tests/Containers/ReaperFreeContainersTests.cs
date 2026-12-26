@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
+using System.Globalization;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Time.Testing;
@@ -49,6 +51,31 @@ public class ReaperFreeContainersTests {
     return seen!;
   }
 
+  /// <summary>
+  /// Waits for Docker's destroy event for <paramref name="containerId"/>. Docker removes an auto-remove container after
+  /// its stop returns, so a listing taken straight after disposal can still show it on a loaded host; the event is the
+  /// removal itself, and <c>--since</c> replays it when the removal finished before the wait began.
+  /// </summary>
+  private static async Task _destroyedAsync(string containerId, DateTimeOffset since, CancellationToken cancellationToken) {
+    using var events = new Process {
+      StartInfo = new ProcessStartInfo {
+        FileName = DockerExecutable.PathOrThrow,
+        Arguments = string.Create(CultureInfo.InvariantCulture,
+          $"events --since {since.ToUnixTimeSeconds()} --filter container={containerId} --filter event=destroy --format {{{{.ID}}}}"),
+        RedirectStandardOutput = true,
+        UseShellExecute = false,
+        CreateNoWindow = true
+      }
+    };
+    events.Start();
+    try {
+      var line = await events.StandardOutput.ReadLineAsync(cancellationToken);
+      await Assert.That(line).IsNotNull().Because("docker events streams until it is stopped, so its output ends only if it failed");
+    } finally {
+      events.Kill(entireProcessTree: true);
+    }
+  }
+
   private static async Task<string> _containersLabeledAsync(string testCase) {
     var listed = await ProcessRunner.RunAsync(
       DockerExecutable.PathOrThrow, $"ps -aq --filter label={LABEL}={testCase}", CancellationToken.None);
@@ -87,7 +114,10 @@ public class ReaperFreeContainersTests {
     await Assert.That(readinessRan).IsTrue().Because("readiness is checked on the started container, before it is handed back");
     await Assert.That(await _containersLabeledAsync(testCase)).IsNotEmpty();
 
+    var disposedAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+    var id = container.Id;
     await container.DisposeAsync();
+    await _destroyedAsync(id, disposedAt, cancellationToken);
 
     await Assert.That(await _containersLabeledAsync(testCase)).IsEmpty()
       .Because("Docker removes a container started this way when its disposal stops it");
