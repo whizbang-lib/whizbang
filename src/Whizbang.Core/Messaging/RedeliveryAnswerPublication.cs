@@ -174,7 +174,9 @@ public sealed class RedeliveryAnswerPublication {
       CompositeEnvelopePlan<RedeliveryEvent> plan, RedeliveryAnswerWindow window, int? bundleCount, List<string>? notServed,
       List<Guid>? purged, CancellationToken cancellationToken) {
     var part = new RedeliveryAnswerPart(_answerId, _nextIndex++, bundleCount, AnswersWholeType);
-    return _pump.PublishBundleAsync(plan, _pump.AnswerBundle(plan, _originServiceId, window with { MoreRemains = MoreRemains }, part, notServed, purged), _topic, _target,
+    // #2977: only the answer's end, the bundle that carries the count, can say that something was left behind.
+    var answered = window with { MoreRemains = MoreRemains && bundleCount is not null };
+    return _pump.PublishBundleAsync(plan, _pump.AnswerBundle(plan, _originServiceId, answered, part, notServed, purged), _topic, _target,
       _stateOnly, cancellationToken);
   }
 }

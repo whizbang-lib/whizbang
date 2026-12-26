@@ -620,8 +620,8 @@ public sealed class RedeliveryPump(
       // #2311: whether more bundles of this answer follow, so the receiver judges a whole-type answer as a whole. A
       // planned bundle (no place yet) is published only through an answer, which builds it again with its place.
       AnswerContinues = part is { } placed ? placed.BundleCount is null : answeredWindow is not null,
-      // #2977: only the answer's end can say that something was left behind.
-      AnswerMoreRemains = part?.BundleCount is not null && answeredWindow is { MoreRemains: true },
+      // #2977: the answer says it of its last bundle's window only (RedeliveryAnswerPublication).
+      AnswerMoreRemains = answeredWindow is { MoreRemains: true },
       // #2340: the answer and the bundle's place in it, so the receiver judges the answer once all of it is in.
       AnswerId = part?.AnswerId,
       AnswerBundleIndex = part?.BundleIndex ?? 0,

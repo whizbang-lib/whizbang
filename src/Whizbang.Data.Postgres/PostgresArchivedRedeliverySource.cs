@@ -126,7 +126,7 @@ public sealed partial class PostgresArchivedRedeliverySource(
     }
     await using var command = new WhizbangNpgsqlCommand(
       $"SELECT EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest m WHERE NOT m.positions_indexed)", connection);
-    return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   /// <inheritdoc />
