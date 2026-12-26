@@ -643,6 +643,16 @@ order, and a statement that need not wait does not:
    `SELECT ... ORDER BY <order> FOR UPDATE OF <alias>`, joined into the `UPDATE`/`DELETE`; a bare
    multi-row `UPDATE ... WHERE id = ANY(...)` or `UPDATE ... FROM` locks in whatever order the plan
    chooses, which is primary-key order, heap order or join order depending on the day.
+   `wh_inbox_state` by `message_id` (#3002) and `wh_perspective_events` by `(stream_id,
+   perspective_name, event_id)` (#3003), the primary key and the unique key, since 1710 to 1712; a
+   pair's work rows come before its cursor. A row loop sorts its input. Where the statement names its
+   rows, lock them in a materialized CTE and write them by key (`= ANY(ARRAY(SELECT ... FROM locked))`),
+   with the other tests written `(...) IS TRUE`: joined to the queue, or read through a lease index, the
+   write was planned over every leased row. A bulk writer (1713, #3004) does the same in batches, each a
+   transaction of its own, and one that runs with later tables' rows already held (a flip's intake
+   rewrite) skips what is locked and finishes afterwards rather than wait. A release over several holders
+   goes table by table, never holder by holder (1714, #3108). `WorkTableLockOrder` in the EF Core
+   Postgres tests asserts the order, from the executed plan or from the rows a waiting writer holds.
 3. A write that is not load-bearing (an activity timestamp, a run that can stop early) locks with
    `SKIP LOCKED` and treats a locked row as absent. Only a write that must happen waits, and then
    only in the order above. **`SKIP LOCKED` is not a promise never to wait, so a skipping statement
@@ -671,10 +681,17 @@ order, and a statement that need not wait does not:
    (1690, #2995), and the drain's fetch returns a stream only up to its first pending row the instance
    does not hold (1691, #3001). A head is a reading that chooses a stream; leased on its own, it went out
    ahead of an earlier row in someone else's hands. Any new way to lease or fetch outbox rows keeps the
-   prefix. Two planner traps came with it: a `LIMIT` the planner cannot read (a subquery) is taken for a
+   prefix. The inbox and perspective claims keep it too (1711, 1712, #3325): the inbox's lanes choose the
+   streams, and the stream is then walked from its first pending row, commands and events apart. A
+   stream whose first row cannot be taken must also be left out of the lanes' budgets, or streams that
+   wait for a retry fill every batch and starve the ones behind them. Two planner traps came with it: a `LIMIT` the planner cannot read (a subquery) is taken for a
    tenth of the stream, which on a deep backlog priced the claim into JIT compilation (576 ms against 32),
    so the walk carries an outer bound it can read as well; and an `unnest` of an array parameter is taken
    for ten rows on a generic plan, which joined every fetched row to every stream's gate by a loop.
+   Two more came with the inbox and perspective claims: a CTE that holds the batch as an array and is joined
+   into a `FOR UPDATE` step is copied beside every row it locks (1.4 GB of sort for 5,000 rows), so read it
+   by subquery, `unnest((SELECT ids FROM c))`; and two CTEs joined to each other before the queue has
+   statistics are a nested loop, the batch squared, so match them by `GROUP BY` or a hashed `IN` instead.
 4. A lock re-asserts the predicate that chose the row. The rows a CTE read are the snapshot's; a
    lock whose `WHERE` tests only the id also locks a row that has since changed hands, and holds it
    to the end of the transaction without writing it.
