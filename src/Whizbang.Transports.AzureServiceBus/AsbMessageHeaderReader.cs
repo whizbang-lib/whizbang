@@ -25,7 +25,7 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// preserved exactly as delivered — the dispatcher records DeserializationFailed on the inbox
 /// row at handler-invoke time if the payload turns out to be malformed.
 /// </remarks>
-/// <docs>fundamentals/transport/asb-receive</docs>
+/// <docs>messaging/transports/message-headers#asb-header-reader</docs>
 [SuppressMessage("Performance", "CA1822:Mark members as static",
   Justification = "Instance method enables DI registration as singleton; future revisions may inject ILogger / counters.")]
 public sealed class AsbMessageHeaderReader {

@@ -96,7 +96,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// health.</para>
   /// <para>The task completes exactly once per worker lifetime.</para>
   /// </remarks>
-  /// <docs>messaging/transports/transport-consumer-readiness</docs>
+  /// <docs>messaging/transports/transport-consumer#subscriptions-ready</docs>
   public Task SubscriptionsReady => _subscriptionsReadyTcs.Task;
 
   /// <summary>
@@ -1150,7 +1150,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// it dead-letter custody — never a silent skip (#915). Logs and the failure
   /// metric are recorded here either way.
   /// </summary>
-  /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
   private async Task<(InboxMessage? InboxMessage, Whizbang.Core.Offloads.MessageBodyClaim? PendingCleanupClaim, UnstorableMessage? Unstorable)>
       _tryBuildInboxMessageFromTransportAsync(
@@ -1696,7 +1696,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private static partial void LogSubscriptionStatusHandlerFailed(ILogger logger, Exception exception, string address, SubscriptionStatus status);
 
   /// <summary>Logs that an owned event was discarded (owned events arriving from transport are always echo).</summary>
-  /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
   [LoggerMessage(
     Level = LogLevel.Debug,
@@ -1705,7 +1705,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private static partial void LogOwnedEventEchoDiscarded(ILogger logger, string messageType);
 
   /// <summary>Logs that a self-echo command was discarded (owned command from this service arriving back via transport).</summary>
-  /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
   /// <docs>resilience/stream-integrity#an-event-this-service-wrote-comes-back</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerStoresBeforeSkippingTests.cs:AnOwnEventAttributedToAnotherService_IsStoredSettled_AsReturned_AndLoggedNamingTheSenderAsync</tests>
@@ -1800,7 +1800,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// The batch builds the set before it checks any message for an echo, and this is reached only from that check, so
   /// the set is never null here.
   /// </remarks>
-  /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
   private bool _isKnownEventType(string envelopeType) =>
     _knownEventTypeNames!.Contains(EventTypeMatchingHelper.NormalizeTypeName(envelopeType));

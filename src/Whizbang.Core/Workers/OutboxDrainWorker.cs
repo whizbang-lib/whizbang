@@ -114,7 +114,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// Mirrors <see cref="OutboxPublishWorker.IsIdle"/> so fixtures that previously polled the
   /// legacy publisher keep working against the drain-worker path.
   /// </summary>
-  /// <docs>operations/workers/publisher-worker</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public bool IsIdle => _isIdle;
 
   /// <summary>
@@ -127,7 +127,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// immediately pending in the drain channel). Use this in test fixtures to wait
   /// deterministically for the drain pipeline to quiesce.
   /// </summary>
-  /// <docs>operations/workers/publisher-worker</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public event WorkProcessingIdleHandler? OnWorkProcessingIdle;
 
   /// <summary>
@@ -138,7 +138,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// the active publisher. Public hook by design: production code can wire post-publish
   /// observability or test fixtures can wire deterministic completion signals.
   /// </summary>
-  /// <docs>operations/workers/publisher-worker</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public event OutboxMessagePublishedHandler? OnOutboxMessagePublished;
 
   /// <summary>

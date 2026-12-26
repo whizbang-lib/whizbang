@@ -71,7 +71,7 @@ public interface IWorkChannelWriter {
   /// Event raised when new outbox work has been stored and is ready for processing.
   /// The publisher worker subscribes to wake its coordinator loop immediately.
   /// </summary>
-  /// <docs>operations/workers/publisher-worker#immediate-poll</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#immediate-poll</docs>
   event Action? OnNewWorkAvailable;
 
   /// <summary>

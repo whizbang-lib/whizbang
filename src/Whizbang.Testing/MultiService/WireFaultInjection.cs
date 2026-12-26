@@ -20,7 +20,7 @@ namespace Whizbang.Testing.MultiService;
 /// receives the message — a per-consumer delivery loss, not a publish failure. Register via
 /// <see cref="MultiServiceHarness.SuppressDeliveries"/>; dispose the registration to lift the fault.
 /// </summary>
-/// <docs>testing/multi-service-harness</docs>
+/// <docs>operations/testing/multi-service-harness</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/MultiService/StreamIntegrityRedeliveryE2ETests.cs</tests>
 public sealed class WireFaultInjector {
   private readonly Lock _lock = new();

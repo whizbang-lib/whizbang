@@ -47,7 +47,7 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// association for a message that has none.
 /// </para>
 /// </remarks>
-/// <docs>transports/azure-service-bus</docs>
+/// <docs>messaging/transports/azure-service-bus</docs>
 internal static class AsbSessionKey {
 
   /// <summary>
