@@ -27,6 +27,7 @@ names, the version rules, and recovery. This file is only a map of the workflow 
 | Test Shard Report | `test-shard-report.yml` | schedule (monthly), dispatch | Measures every test suite and the EFCore shards, and posts the report on the tracking issue (`ai-docs/test-sharding.md`) |
 | Cache Cleanup | `cache-cleanup-scheduled.yml` | schedule, dispatch | Prunes stale Actions caches |
 | Samples with native AOT | `samples-aot.yml` | schedule (nightly, `develop`); dispatch | Publishes every runnable sample with native AOT and fails on any publish error or trim/AOT warning not in `.github/samples-aot-known-failures.txt` (#3117). Too long for every pull request (about 45 minutes); a failing night opens or rewrites one `ci-nightly` issue with the samples table, and a passing night closes it (`.github/scripts/Update-NightlyFailureIssue.ps1`). The library's own native AOT paths are checked on every change by `Test · Native AOT` in `ci.yml` |
+| Samples on Windows and macOS | `samples-cross-os.yml` | PRs and `develop` pushes that change the samples, the library, the build settings or the SDK setup; dispatch | Builds the samples on Windows and macOS (#3119); ci.yml builds them on Linux through `Whizbang.slnx`, so there is no Linux leg. Windows builds on every run; macOS on every push and dispatch, and on a pull request only when it touches `.github/samples-macos-paths.txt`. A macOS leg GitHub never gives a runner is re-run by `CI runner fallback`; not a required check |
 | Upstream workaround fixes | `upstream-workarounds.yml` | schedule (weekly, Mondays); dispatch | Asks GitHub about every upstream issue or pull request in `.github/upstream-workarounds.txt`; one closed as completed or merged gets one `upstream-fixed` issue naming the paths and what to remove (the open one is rewritten, a closed one is left closed, so never a duplicate). A failed API call fails the run. Writes only on `develop`; a dispatch from a branch reports what it would do (`.github/scripts/Update-UpstreamFixedIssue.ps1`). The list is kept in step with the code's `upstream-workaround:` markers by `Test-UpstreamWorkarounds.ps1` in Test · Pipeline scripts |
 | Mirror CI images | `mirror-ci-images.yml` | dispatch, schedule (weekly), `develop` pushes and PRs that change `.github/ci-images.txt` | Copies the Docker Hub images CI pulls to `ghcr.io/whizbang-lib/ci-mirror` (`ai-docs/ci-image-mirror.md`) |
 | Notify PR Created / Merged | `notify-pr-created.yml`, `notify-pr-merged.yml` | PRs | Push notifications |
@@ -178,7 +179,10 @@ run's edges. Rules: `.github/scripts/Invoke-CiRunnerFallback.ps1`.
   when the watcher canceled it, or when CI failed and every failed job was a pool job whose machine was
   lost (its annotations say it lost communication, received a shutdown signal, exceeded its time, or was
   never acquired), or the gate failing after it. If any job failed for another reason, nothing is re-run:
-  a re-run would not change the result, and no flaky test gets a second try. At most 3 attempts.
+  a re-run would not change the result, and no flaky test gets a second try. At most 3 attempts. It also
+  re-runs a failed `Samples on Windows and macOS` run whose every failed job was never acquired by a
+  GitHub-hosted runner: no step ran and its annotation says no runner took it. A leg that ran a step and
+  failed is a build failure, and nothing is re-run.
 - The re-run jobs take `ubuntu-latest` (next paragraph), and must pass there: no gate is relaxed.
 
 The trade-off: the watcher never touches a running job, so a slow but alive machine is left to the job's

@@ -1,0 +1,21 @@
+# Paths whose change can break a macOS build of the samples: Samples on Windows and macOS (samples-cross-os.yml)
+# builds them on macOS for a pull request only when the change touches one of these
+# (.github/scripts/Test-DiffTouchesPathList.ps1), and on every push to develop and every dispatch whatever changed.
+# Windows builds them for every change that starts the workflow.
+#
+# Left out on purpose: src/**. A library change that breaks the samples breaks them on Linux too, where ci.yml builds
+# them through Whizbang.slnx, or on Windows here; what only macOS can catch is the samples' own build steps and the
+# SDK and build settings, which are listed. A library change that breaks only macOS is caught on the push to develop.
+# The Windows-only SDK installer is left out too.
+#
+# Every entry is also a path of the workflow's pull_request trigger (SamplesCrossOs.Tests.ps1).
+# Syntax: globs relative to the repo root. `**` crosses directories, `*` does not.
+
+samples/**
+Directory.Build.props
+Directory.Build.targets
+Directory.Packages.props
+global.json
+.github/actions/setup-dotnet-retry/**
+.github/scripts/Install-DotnetSdk.ps1
+.github/workflows/samples-cross-os.yml
