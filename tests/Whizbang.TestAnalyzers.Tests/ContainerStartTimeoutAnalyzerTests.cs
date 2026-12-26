@@ -161,8 +161,51 @@ public class ContainerStartTimeoutAnalyzerTests {
         public async Task SetUpAsync() => await Fixture.EnsureStartedAsync();
         [Test]
         public async Task PlainAsync() => await Fixture.UnrelatedAsync();
+        [Test]
+        public async Task RunsTheHookAgainAsync() => await SetUpAsync();
       }
       """)).IsEmpty();
+
+  /// <summary>
+  /// A contract test class in another assembly runs its tests over a store the derived class creates: their bodies call the
+  /// override, which this project's code never does.
+  /// </summary>
+  [Test]
+  public async Task AClassThatInheritsTestsFromAnotherAssembly_IsReportedWhenItsOverrideWaitsAsync() {
+    var contract = AnalyzerHarness.Compile([PRELUDE + """
+      public abstract class ContractTests {
+        protected abstract Task CreateAsync();
+        protected virtual Task NameAsync() => Task.CompletedTask;
+        [Test] public async Task StoresAsync() => await CreateAsync();
+      }
+      """], "Contract", []);
+    var compilation = AnalyzerHarness.Compile(["""
+      using System.Threading.Tasks;
+      using TUnit.Core;
+      using Whizbang.Testing.Containers;
+      [InheritsTests]
+      public class Waits : ContractTests { protected override Task CreateAsync() => new Shared<int>().GetAsync(); }
+      [InheritsTests]
+      public class WaitsThroughItsBase : Middle;
+      public abstract class Middle : ContractTests { protected override Task CreateAsync() => new Shared<int>().GetAsync(); }
+      [InheritsTests]
+      [ContainerStartTimeout(1000)]
+      public class Covered : Middle;
+      [InheritsTests]
+      public class CallsNoStart : ContractTests {
+        protected override Task CreateAsync() => Task.CompletedTask;
+        private static Task _unusedAsync() => new Shared<int>().GetAsync();
+      }
+      [InheritsTests]
+      public class OverridesOnlyThisProjects : Own { protected override Task OpenAsync() => new Shared<int>().GetAsync(); }
+      public abstract class Own { protected abstract Task OpenAsync(); }
+      public class RunsNoTests : ContractTests { protected override Task CreateAsync() => new Shared<int>().GetAsync(); }
+      """], "Subject", [contract.ToMetadataReference()]);
+
+    var reported = await AnalyzerHarness.AnalyzeAsync(new ContainerStartTimeoutAnalyzer(), compilation, ImmutableDictionary<string, string>.Empty);
+
+    await Assert.That(reported.Select(d => d.GetMessage(CultureInfo.InvariantCulture).Split('\'')[1])).IsEquivalentTo(["Waits", "WaitsThroughItsBase"]);
+  }
 
   [Test]
   public async Task MethodsThatCallEachOther_AreFollowedOnceAsync() =>
