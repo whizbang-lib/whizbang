@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Linq.Expressions;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage.Json;
@@ -8,6 +10,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 
@@ -120,6 +123,27 @@ public class CompiledModelCompilationTests {
     await Assert.That(element).IsSameReferenceAs(CanonicalInstantJsonReaderWriter.Instance);
     await Assert.That(element.ToJsonString(new DateTime(2026, 12, 26, 1, 2, 3, 456, 789, DateTimeKind.Utc)))
       .IsEqualTo("1798246923456789");
+  }
+
+  [Test]
+  public async Task RunTimeModel_RequiredJsonElement_HasASentinelTheProviderRendersAsJsonAsync() {
+    await using var context = CompiledModelHarness.NewContext();
+
+    var properties = context.Model.GetEntityTypes()
+      .SelectMany(e => e.GetProperties())
+      .Where(p => p.ClrType == typeof(JsonElement))
+      .ToList();
+
+    await Assert.That(properties.Select(p => $"{p.DeclaringType.ClrType.Name}.{p.Name}"))
+      .Contains($"{nameof(EventBodyRecord)}.{nameof(EventBodyRecord.EventData)}");
+    foreach (var property in properties) {
+      // What the compiled model runs while it initializes: the provider's literal for the sentinel (#3327).
+      var literal = property.GetTypeMapping().GenerateCodeLiteral(property.Sentinel!);
+      var rendered = Expression.Lambda<Func<object>>(Expression.Convert(literal, typeof(object))).Compile()();
+
+      await Assert.That(((JsonElement)rendered).ValueKind).IsEqualTo(JsonValueKind.Null)
+        .Because($"{property.Name}: the provider renders default(JsonElement) as JsonDocument.Parse(\"\"), which throws");
+    }
   }
 
   private static JsonValueReaderWriter _singleton(StoredTemporalKind kind) => kind switch {
