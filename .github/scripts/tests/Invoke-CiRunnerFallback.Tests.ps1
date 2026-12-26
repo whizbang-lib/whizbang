@@ -21,10 +21,11 @@ BeforeAll {
 
   function New-Job {
     param([long]$Id = 1, [string]$Name = 'Test · Unit', [string]$Status = 'queued', [string]$Conclusion = '',
-      [string[]]$Labels = $script:Pool, [double]$MinutesAgo = 0, [string]$RunnerName = '')
+      [string[]]$Labels = $script:Pool, [double]$MinutesAgo = 0, [string]$RunnerName = '', [int]$Steps = 3)
     [pscustomobject]@{
       id = $Id; name = $Name; status = $Status; conclusion = $(if ($Conclusion) { $Conclusion } else { $null })
       labels = $Labels; created_at = $script:Now.AddMinutes(-$MinutesAgo).ToString('o'); runner_name = $RunnerName
+      steps = @(1..$Steps | Where-Object { $Steps -gt 0 } | ForEach-Object { [pscustomobject]@{ number = $_; name = "step $_" } })
     }
   }
 
@@ -265,6 +266,45 @@ Describe 'Get-FallbackDecision' {
   }
 }
 
+# The samples workflow's macOS leg sometimes gets no GitHub-hosted runner at all; that is re-run, a build failure is not.
+Describe 'Get-FallbackDecision with -HostedNeverAcquired' {
+  BeforeAll {
+    function script:Get-HostedDecision {
+      param([object[]]$Jobs, [hashtable]$Messages = @{}, [switch]$Off)
+      Get-FallbackDecision -Run (New-Run) -Jobs $Jobs -Messages $Messages -Trigger 'workflow_run' -MaxAttempts 3 -HostedNeverAcquired:(-not $Off)
+    }
+    $script:NotAcquired = 'The job was not acquired by Runner of type hosted even after multiple attempts'
+    $script:Mac = @('macos-latest')
+  }
+
+  It 're-runs a GitHub-hosted job that was never acquired: it failed without running a step' {
+    $jobs = @(
+      (New-Job -Id 1 -Name 'Build · Samples on macOS' -Status 'completed' -Conclusion 'failure' -Labels $Mac -Steps 0)
+      (New-Job -Id 2 -Name 'Build · Samples on Windows' -Status 'completed' -Conclusion 'success' -Labels @('windows-latest')))
+    $d = Get-HostedDecision -Jobs $jobs -Messages @{ 1 = @($NotAcquired) }
+    $d.Rerun | Should -BeTrue
+    $d.Reason | Should -BeLike '*Build · Samples on macOS*never acquired*'
+  }
+
+  It 'does not re-run a GitHub-hosted job when <Case>' -ForEach @(
+    @{ Case = 'it ran steps, so its build failed'; Steps = 4; Messages = @('Process completed with exit code 1.') }
+    @{ Case = 'it ran steps, even if a runner message is among its annotations'; Steps = 4; Messages = @('The job was not acquired by Runner of type hosted even after multiple attempts') }
+    @{ Case = 'it ran no step but says nothing about a runner'; Steps = 0; Messages = @('Process completed with exit code 1.') }
+    @{ Case = 'it lost its runner during the build'; Steps = 4; Messages = @('The hosted runner: GitHub Actions 12 lost communication with the server.') }
+  ) {
+    $jobs = @(New-Job -Id 1 -Name 'Build · Samples on macOS' -Status 'completed' -Conclusion 'failure' -Labels $Mac -Steps $Steps)
+    $d = Get-HostedDecision -Jobs $jobs -Messages @{ 1 = $Messages }
+    $d.Rerun | Should -BeFalse
+    $d.Reason | Should -BeLike '*Build · Samples on macOS failed for another reason*'
+  }
+
+  It 'leaves a never-acquired GitHub-hosted job alone without the switch, as for CI' {
+    $jobs = @(New-Job -Id 1 -Name 'Build · Samples on macOS' -Status 'completed' -Conclusion 'failure' -Labels $Mac -Steps 0)
+    $d = Get-HostedDecision -Jobs $jobs -Messages @{ 1 = @($NotAcquired) } -Off
+    $d.Rerun | Should -BeFalse
+  }
+}
+
 Describe 'Invoke-RunnerRerun' {
   BeforeAll {
     $script:RunPath = "/repos/$script:Repo/actions/runs/500"
@@ -291,6 +331,20 @@ Describe 'Invoke-RunnerRerun' {
     $Calls[-1] | Should -Be "POST $RunPath/rerun-failed-jobs"
     @($Calls | Where-Object { $_ -like '*annotations*' }).Count | Should -Be 1
     Get-Content -Raw $Summary | Should -BeLike '*Re-ran the failed jobs on GitHub-hosted runners*'
+  }
+
+  It 'with -HostedNeverAcquired, reads the annotations of a failed GitHub-hosted job and re-runs one never acquired' {
+    $api = New-FakeApi @{
+      "GET $RunPath"                                          = (New-Run)
+      "GET $JobsPath"                                         = [pscustomobject]@{ jobs = @(
+          (New-Job -Id 7 -Name 'Build · Samples on macOS' -Status 'completed' -Conclusion 'failure' -Labels @('macos-latest') -Steps 0)) }
+      "GET /repos/$Repo/check-runs/7/annotations?per_page=50" = @([pscustomobject]@{ message = 'The job was not acquired by Runner of type hosted even after multiple attempts' })
+    }
+    $script:Summary = Join-Path $TestDrive "summary-$([guid]::NewGuid().ToString('N')).md"
+    $script:Decision = Invoke-RunnerRerun -InvokeApi $api -Repository $Repo -RunId '500' -Trigger 'workflow_run' -SummaryFile $Summary `
+      -Sleep { } -PollSeconds 30 -MaxPolls 5 -Aggregators @() -HostedNeverAcquired 6>$null
+    $Decision.Rerun | Should -BeTrue
+    $Calls[-1] | Should -Be "POST $RunPath/rerun-failed-jobs"
   }
 
   It 'waits for a run the watcher canceled to finish, then re-runs it' {
@@ -379,6 +433,16 @@ Describe 'Invoke-CiRunnerFallback' {
     Should -Invoke Invoke-RunnerRerun -Times 1 -ParameterFilter { $Trigger -eq 'watcher' -and $RunId -eq '500' }
   }
 
+  It 'passes -HostedNeverAcquired on to the re-run when asked, and leaves it off otherwise' {
+    Mock Invoke-RunnerRerun { 'reran' }
+    $rerun = $EntryArgs.Clone(); $rerun.Mode = 'Rerun'; $rerun.Trigger = 'workflow_run'
+    Invoke-CiRunnerFallback -Arguments $rerun -Token 't' -Api (New-FakeApi @{}) -Now $Clock -Sleep $NoSleep | Should -Be 'reran'
+    Should -Invoke Invoke-RunnerRerun -Times 1 -Exactly -ParameterFilter { -not $HostedNeverAcquired }
+    $rerun.HostedNeverAcquired = $true
+    Invoke-CiRunnerFallback -Arguments $rerun -Token 't' -Api (New-FakeApi @{}) -Now $Clock -Sleep $NoSleep | Should -Be 'reran'
+    Should -Invoke Invoke-RunnerRerun -Times 1 -Exactly -ParameterFilter { $HostedNeverAcquired }
+  }
+
   It 'warns, and never throws, when anything inside throws' {
     Mock Invoke-RunnerRerun { throw 'boom' }
     $rerun = $EntryArgs.Clone(); $rerun.Mode = 'Rerun'
@@ -446,12 +510,19 @@ Describe 'The workflows' {
 
   It 're-runs from the default branch on the CI run finishing or on the watcher asking, with only the rights it needs' {
     $Fallback | Should -Match '(?m)^  workflow_run:\s*$'
-    $Fallback | Should -Match '(?m)^    workflows: \[CI\]\s*$'
+    $Fallback | Should -Match '(?m)^    workflows: \[CI, Samples on Windows and macOS\]\s*$'
     $Fallback | Should -Match '(?m)^  workflow_dispatch:\s*$'
     $Fallback | Should -Match '(?m)^      actions: write\b'
     $Fallback | Should -Match '(?m)^      checks: read\b'
     $Fallback | Should -Match '-Mode Rerun'
     # Never checks out the code of the run it judges.
     $Fallback | Should -Not -Match 'head_sha|head_branch'
+  }
+
+  It 're-runs a never-acquired GitHub-hosted job only for the samples workflow, whose name it matches exactly' {
+    $Samples = Get-Content -Raw (Join-Path $Root '.github' 'workflows' 'samples-cross-os.yml')
+    $Samples | Should -Match '(?m)^name: Samples on Windows and macOS\s*$'
+    $Fallback | Should -Match 'HOSTED_NEVER_ACQUIRED: \$\{\{ github\.event\.workflow_run\.name == ''Samples on Windows and macOS'' \}\}'
+    $Fallback | Should -Match '-HostedNeverAcquired:\(\$env:HOSTED_NEVER_ACQUIRED -eq .true.\)'
   }
 }
