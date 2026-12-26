@@ -88,7 +88,7 @@
     <!-- #3239: every string literal of an assembly shares one heap of 16,777,215 bytes, and past it the project does not
          compile (CS8103). These two settings keep this assembly well under it; UserStringHeapGuardTests measures the heap
          and fails when they stop working or the tests outgrow them.
-         - Features: the compiler writes literals of 200 characters and more to the data section as UTF-8, which its own
+         - Features: the compiler writes literals longer than 200 characters to the data section as UTF-8, which its own
            CS8103 message suggests. It calls the feature experimental, so it is used for this test project alone. To make
            more room, lower the length (and DATA_SECTION_LENGTH in the guard).
          - PathMap: TUnit's generated files create each test's attributes, whose [CallerFilePath] captures the generated

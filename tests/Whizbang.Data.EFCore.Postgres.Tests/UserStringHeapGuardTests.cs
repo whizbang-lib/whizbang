@@ -21,7 +21,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// the heap of the assembly they are in, and fail on the change that crosses the line, well before the build would.
 /// </summary>
 /// <remarks>
-/// Two settings in the project file keep the heap down. The compiler writes literals of 200 characters and more (SQL,
+/// Two settings in the project file keep the heap down. The compiler writes literals longer than 200 characters (SQL,
 /// documents, generated declarations) to the data section, and the path of each file TUnit generates, which its test
 /// attributes capture and nothing reads, is mapped to a short one. Hand-written files keep their real paths, so failure
 /// locations, coverage and source links are as they were.
@@ -38,7 +38,7 @@ public class UserStringHeapGuardTests {
   /// </summary>
   private const double ALLOWED_SHARE = 0.85;
 
-  /// <summary>The literal length the project file sends to the data section.</summary>
+  /// <summary>The longest literal the project file leaves in the heap; longer ones go to the data section.</summary>
   private const int DATA_SECTION_LENGTH = 200;
 
   private sealed record HeapString(int Bytes, string Text);
@@ -63,13 +63,18 @@ public class UserStringHeapGuardTests {
   }
 
   /// <summary>What a string is, by its look, so the report says what grew.</summary>
-  private static string _kindOf(string text) =>
-    text.EndsWith(".cs", StringComparison.Ordinal) && text.AsSpan().ContainsAny('/', '\\') ? "source file paths"
-    : text.StartsWith("Whizbang.", StringComparison.Ordinal) && text.EndsWith("Async", StringComparison.Ordinal) ? "full test names"
-    : text.EndsWith("Async", StringComparison.Ordinal) && text.All(c => char.IsLetterOrDigit(c) || c == '_') ? "test and method names"
-    : text.Contains("SELECT ", StringComparison.Ordinal) || text.Contains("CREATE ", StringComparison.Ordinal)
-      || text.Contains("INSERT ", StringComparison.Ordinal) || text.Contains("UPDATE ", StringComparison.Ordinal) ? "SQL"
-    : "other text (assertion expressions, reasons, values)";
+  private static string _kindOf(string text) {
+    var async = text.EndsWith("Async", StringComparison.Ordinal);
+    return text switch {
+      _ when text.EndsWith(".cs", StringComparison.Ordinal) && text.AsSpan().ContainsAny('/', '\\') => "source file paths",
+      _ when async && text.StartsWith("Whizbang.", StringComparison.Ordinal) => "full test names",
+      _ when async && text.All(c => char.IsLetterOrDigit(c) || c == '_') => "test and method names",
+      _ when _sqlVerbs.Any(verb => text.Contains(verb, StringComparison.Ordinal)) => "SQL",
+      _ => "other text (assertion expressions, reasons, values)",
+    };
+  }
+
+  private static readonly string[] _sqlVerbs = ["SELECT ", "CREATE ", "INSERT ", "UPDATE "];
 
   /// <summary>What is wrong with a heap that fills more than <paramref name="allowed"/> bytes, naming what fills it; null when it does not.</summary>
   private static string? _problemWith(int size, List<HeapString> strings, int allowed) {
@@ -105,10 +110,10 @@ public class UserStringHeapGuardTests {
   /// </summary>
   [Test]
   public async Task LongLiteralsAndGeneratedFilePaths_AreKeptOutOfTheHeapAsync() {
-    var strings = _thisAssembly().Strings.Select(s => s.Text).ToList();
+    var strings = _thisAssembly().Strings.ConvertAll(s => s.Text);
 
-    var tooLong = strings.Where(s => s.Length >= DATA_SECTION_LENGTH).Select(s => s[..80]).Take(5).ToList();
-    var generatedPaths = strings.Where(s => s.Contains("TestMetadataGenerator", StringComparison.Ordinal)).Take(5).ToList();
+    var tooLong = strings.FindAll(s => s.Length > DATA_SECTION_LENGTH);
+    var generatedPaths = strings.FindAll(s => s.Contains("TestMetadataGenerator", StringComparison.Ordinal));
 
     await Assert.That(tooLong).IsEmpty().Because("the project's experimental-data-section-string-literals feature moves them to the data section");
     await Assert.That(generatedPaths).IsEmpty().Because("the project's PathMap shortens the path of every file TUnit generates");
@@ -123,7 +128,7 @@ public class UserStringHeapGuardTests {
           "{{big}}", "SELECT 1 FROM one_table", "/repo/tests/One.cs", "ATest_DoesThisAsync", "Whizbang.One.ATest_DoesThisAsync"];
       }
       """;
-    using var assembly = new MemoryStream();
+    await using var assembly = new MemoryStream();
     var emitted = CSharpCompilation.Create("probe", [CSharpSyntaxTree.ParseText(source)],
       [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
       new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).Emit(assembly);

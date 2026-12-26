@@ -938,6 +938,6 @@ public class WhizbangIdEntityColumnTests {
 
     var refused = Assert.Throws<InvalidOperationException>(() => _migrationsAdd(earlier, current));
 
-    await Assert.That(refused.Message).Contains("air_ref").And.Contains("by hand");
+    await Assert.That(refused.Message).Contains("Entity Framework paired parcels.").And.Contains("_ref holds a strongly-typed id").And.Contains("by hand");
   }
 }

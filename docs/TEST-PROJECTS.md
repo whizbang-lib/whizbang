@@ -306,7 +306,7 @@ and the summary names the file:
 
 An assembly's string literals share one heap of 16,777,215 bytes, and past it the project does not compile (CS8103).
 `Whizbang.Data.EFCore.Postgres.Tests` is the largest test assembly, so its project file keeps two kinds of string out of
-the heap (#3239): literals of 200 characters and more, and the paths of TUnit's generated files.
+the heap (#3239): literals longer than 200 characters, and the paths of TUnit's generated files.
 `UserStringHeapGuardTests` fails when the heap passes 85% of the limit and lists what fills it. When it does, lower the
 literal length in the project file and in the guard, or split the project by area.
 
