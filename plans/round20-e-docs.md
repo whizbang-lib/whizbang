@@ -16,6 +16,11 @@
 > stamps names it. A collective applied before stamping is read by every replay until the settling pass records its
 > decisions. Collective streams archived whole are read by every replay.
 >
+> **A rebuild reads them once for a batch.** The rows of one rebuild batch (`Whizbang:Perspectives:Rebuild:StreamReadBatchSize`
+> streams) fold the collectives the batch's first row read, as they fold their own events from one read. Each row still asks
+> the store where the tenant's collectives stand, and a stream listed otherwise than when it was read is read again. A
+> rebuild also keeps the compiled spec of every collective its rows fold, so each is compiled once.
+>
 > **What is not shared.** A payload whose handler sets a value a row could change in place (a list, a class, a record) is
 > read for each replay, so no row holds another row's list. Its hops are still shared. The counter below shows it. Carry
 > values of immutable types on a collective, or settle the collectives applied before stamping, when a tenant has many.
@@ -24,13 +29,14 @@
 > |---|---|---|
 > | `MaxConcurrentReplayCollectiveReads` | 4 | How many replays of a process read collectives at a time. The rest wait for their turn, holding no read of their own. Zero or less: no bound. |
 > | `ReplayCollectiveReadBatchSize` | 1000 | How many collective streams one read takes. At least 1. |
+> | `MaxReplayCollectivesKept` | 25000 | How many collectives, and compiled specs, a rebuild keeps while it folds one batch of rows (about 2 KB and 5.5 KB each). Past it, each row reads and compiles the rest. Zero or less keeps none. |
 >
 > `whizbang.perspective.collective_replay.events{result}` counts the collectives read: `shared` took the payload another
 > replay holds, `own` holds one of its own. `own` keeping pace with the replays means the model's collectives set values
 > that cannot be shared.
 
 Frontmatter/code references: `src/Whizbang.Data.Postgres/Collective/CollectiveReplayEvents.cs`,
-`src/Whizbang.Data.Postgres/Collective/CollectiveReplayApplier.Reads.cs`, tests `CollectiveReplayEventsTests`,
+`src/Whizbang.Data.Postgres/Collective/CollectiveReplayApplier.Reads.cs`, `src/Whizbang.Data.Postgres/Collective/CollectiveReplayKept.cs`, tests `CollectiveReplayEventsTests`,
 `CollectiveStampedReplayTests`, `CollectiveReplayAgreementTests`.
 
 ### fundamentals/perspectives/rebuild, section "Batched writes"
@@ -40,9 +46,14 @@ Frontmatter/code references: `src/Whizbang.Data.Postgres/Collective/CollectiveRe
 > events (default 20,000) they are written, and the batch goes on with the rest. Zero or less writes every batch's rows
 > together. The rows, cursors and counts are the same either way.
 
+### fundamentals/messaging/collective-events, section "Replay compiles each collective once"
+
+`ReplaySpecCacheCapacity` bounds a rewind's cache. A rebuild raises its own to what its rows fold, up to
+`MaxReplayCollectivesKept`; a capacity of zero still keeps none.
+
 ### operations/configuration (the `Whizbang:Collectives` table) and the metrics reference
 
-Add the two collective settings, the rebuild setting and the counter above.
+Add the three collective settings, the rebuild setting and the counter above.
 
 ## CHANGELOG (`[Unreleased]`, Fixed, Perspectives)
 
@@ -52,6 +63,8 @@ Add the two collective settings, the rebuild setting and the counter above.
   now hold one copy of each collective between them, a replay reads only the collectives it can fold, and at most four
   replays read collectives at a time (`Whizbang:Collectives:MaxConcurrentReplayCollectiveReads`), 1000 streams a read
   (`Whizbang:Collectives:ReplayCollectiveReadBatchSize`). The order and the result of a replay are unchanged.
+  The rows of a rebuild batch fold their tenant's collectives from one read and compile each once, up to 25,000
+  (`Whizbang:Collectives:MaxReplayCollectivesKept`); past 4,096 collectives every fold used to compile again.
   A rebuild also writes the rows it has folded once they hold 20,000 events
   (`Whizbang:Perspectives:Rebuild:MaxFoldedEventsHeld`) instead of holding a whole batch's.
   `whizbang.perspective.collective_replay.events` counts what is shared.
