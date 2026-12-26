@@ -64,11 +64,11 @@ public class UserStringHeapGuardTests {
 
   /// <summary>What a string is, by its look, so the report says what grew.</summary>
   private static string _kindOf(string text) {
-    var async = text.EndsWith("Async", StringComparison.Ordinal);
+    var endsInAsync = text.EndsWith("Async", StringComparison.Ordinal);
     return text switch {
       _ when text.EndsWith(".cs", StringComparison.Ordinal) && text.AsSpan().ContainsAny('/', '\\') => "source file paths",
-      _ when async && text.StartsWith("Whizbang.", StringComparison.Ordinal) => "full test names",
-      _ when async && text.All(c => char.IsLetterOrDigit(c) || c == '_') => "test and method names",
+      _ when endsInAsync && text.StartsWith("Whizbang.", StringComparison.Ordinal) => "full test names",
+      _ when endsInAsync && text.All(c => char.IsLetterOrDigit(c) || c == '_') => "test and method names",
       _ when _sqlVerbs.Any(verb => text.Contains(verb, StringComparison.Ordinal)) => "SQL",
       _ => "other text (assertion expressions, reasons, values)",
     };
@@ -113,7 +113,8 @@ public class UserStringHeapGuardTests {
     var strings = _thisAssembly().Strings.ConvertAll(s => s.Text);
 
     var tooLong = strings.FindAll(s => s.Length > DATA_SECTION_LENGTH);
-    var generatedPaths = strings.FindAll(s => s.Contains("TestMetadataGenerator", StringComparison.Ordinal));
+    var generatedPaths = strings.FindAll(s => s.Contains("TestMetadataGenerator", StringComparison.Ordinal)
+      && s.AsSpan().ContainsAny('/', '\\'));
 
     await Assert.That(tooLong).IsEmpty().Because("the project's experimental-data-section-string-literals feature moves them to the data section");
     await Assert.That(generatedPaths).IsEmpty().Because("the project's PathMap shortens the path of every file TUnit generates");
