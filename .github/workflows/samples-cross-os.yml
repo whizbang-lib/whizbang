@@ -7,6 +7,16 @@ name: Samples on Windows and macOS
 # builds there but not on a contributor's Windows or Mac machine (a shell-only build step, a path that is too long,
 # a platform-specific package) would otherwise go unnoticed until someone tried.
 #
+# No Linux leg, on purpose: ci.yml builds every one of these samples on Linux, through Whizbang.slnx, on every pull
+# request and in the merge queue. SamplesCrossOs.Tests.ps1 fails if a sample this workflow builds is not in the
+# solution, which would leave it with no Linux build.
+#
+# Windows builds on every run. macOS builds on every push to develop and every dispatch, but on a pull request only
+# when the change touches .github/samples-macos-paths.txt (the samples, the SDK setup, the build settings): its
+# runners are scarce (5 to 10 minutes queued, 8 to 17 building), and a library change that breaks only macOS is
+# caught on the push to develop instead. When GitHub never gives the macOS leg a runner at all, the job fails without
+# running a step; ci-runner-fallback.yml re-runs exactly that case, and a leg that ran a step and failed stays failed.
+#
 # Each leg first runs the sample's own prerequisite check with --build-only, so a runner image that loses a tool the
 # build needs (PowerShell 7, the pinned SDK) fails with the check's message rather than an MSBuild error. Running the
 # sample (containers, the Angular UI) is not part of this job: the macOS runners have no container engine.
@@ -54,18 +64,49 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  # Which legs this run builds: Windows always; macOS unless a pull request touches nothing it could break.
+  legs:
+    name: Plan · Choose the legs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.choose.outputs.matrix }}
+    steps:
+      - name: Checkout the pipeline scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Choose the legs
+        id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          windows='{"os":"windows-latest","name":"Windows"}'
+          macos='{"os":"macos-latest","name":"macOS"}'
+          # A push or a dispatch always builds both; a diff that cannot be read counts as touching the list.
+          if [ "$EVENT" != pull_request ] || pwsh -NoProfile -File .github/scripts/Test-DiffTouchesPathList.ps1 -Base "$BASE" -Head "$HEAD" -List .github/samples-macos-paths.txt; then
+            echo "matrix={\"include\":[$windows,$macos]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "macOS left out: nothing in .github/samples-macos-paths.txt changed; the push to develop builds it."
+            echo "matrix={\"include\":[$windows]}" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build · Samples on ${{ matrix.name }}
+    needs: legs
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: Windows
-          - os: macos-latest
-            name: macOS
+      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
