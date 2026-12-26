@@ -1010,6 +1010,46 @@ Describe 'Write-TestProcessCrash' {
   }
 }
 
+# The images the selected projects' fixtures start are pulled before the tests, where no test's timeout runs (#3309).
+# scripts/lib/TestFixtureImages.psm1 reads which; its own tests are TestFixtureImages.Tests.ps1.
+Describe 'Run-Tests.ps1 pulls the fixture images before the tests start (#3309)' -Skip:$NoPosixShell {
+  BeforeAll {
+    function New-ImageRepo([string]$TestType) {
+      $repo = New-FakeRepo -TestType $TestType
+      # `docker image inspect` finds nothing local, so each image is pulled.
+      Set-Content -LiteralPath (Join-Path $repo '.fake' 'bin' 'docker') -Value @'
+#!/bin/sh
+echo "docker $*" >> "$FAKE_LOG"
+case "$1" in
+  image) exit 1;;
+  inspect) echo running;;
+esac
+exit 0
+'@
+      $containers = Join-Path $repo 'src' 'Whizbang.Testing' 'Containers'
+      New-Item -ItemType Directory -Path $containers | Out-Null
+      Set-Content -LiteralPath (Join-Path $containers 'FakeImages.cs') -Value 'public const string EMULATOR = "registry.example/emulator:1"; public const string OTHER = "registry.example/other:1";'
+      Set-Content -LiteralPath (Join-Path $repo 'tests' 'A.Tests' 'Fixture.cs') -Value 'Start(FakeImages.EMULATOR);'
+      Set-Built $repo 'Release'
+      $repo
+    }
+  }
+
+  It 'an Integration run pulls what its projects start, and nothing else, before it runs them' {
+    $r = Invoke-RunTests -Repo (New-ImageRepo 'Integration') -Arguments @('-Mode', 'Integration', '-Configuration', 'Release', '-NoBuild', '-NoFailFast')
+    $r.ExitCode | Should -Be 0
+    $calls = @($r.Calls)
+    @($calls | Where-Object { $_ -like 'docker pull*' }) | Should -Be 'docker pull --quiet registry.example/emulator:1'
+    $calls.IndexOf('docker pull --quiet registry.example/emulator:1') | Should -BeLessThan ($calls.IndexOf(@($calls | Where-Object { $_ -like 'dotnet test*' })[0]))
+  }
+
+  It 'a Unit run pulls nothing' {
+    $r = Invoke-RunTests -Repo (New-ImageRepo 'Unit') -Arguments @('-Mode', 'Unit', '-Configuration', 'Release', '-NoBuild', '-NoFailFast')
+    $r.ExitCode | Should -Be 0
+    @($r.Calls | Where-Object { $_ -like 'docker pull*' }) | Should -BeNullOrEmpty
+  }
+}
+
 # Several runs share one Docker on a build server, and the first to finish used to remove every whizbang-test-*
 # container (the shared postgres and rabbitmq among them) and every Testcontainers reaper, failing the runs still
 # in progress (#2952). A run now removes nothing by default; -FullCleanup and -CleanupOnly remove them only when
