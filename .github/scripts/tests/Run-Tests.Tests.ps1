@@ -1067,7 +1067,7 @@ case "$1" in
     case "$*" in
       *name=whizbang-test-*)
         case "$*" in
-          *Names*) printf 'id-pg whizbang-test-postgres\nid-rabbit whizbang-test-rabbitmq\nid-sb whizbang-test-servicebus-5672\nid-mssql whizbang-test-mssql-5672\n';;
+          *Names*) printf 'id-pg whizbang-test-postgres\nid-rabbit whizbang-test-rabbitmq\nid-sb whizbang-test-servicebus-transport-0\nid-mssql whizbang-test-mssql-transport-0\n';;
           *) printf 'id-pg\nid-rabbit\nid-sb\nid-mssql\n';;
         esac;;
       *testcontainers/ryuk*) printf 'id-ryuk-other\n';;
