@@ -2076,7 +2076,7 @@ public sealed partial class IntegrityManifestReceptor(
         mismatched.Add(origin.EventType);
       }
       mismatchedBuckets.Add((origin, mine));
-      // Bulk-deficit escalation candidates (WINDOWED roll-ups only — an unwindowed count spans
+      // Bulk-deficit escalation candidates (WINDOWED roll-ups only: an unwindowed count spans
       // all history and a range-unbounded backfill is the re-ship-everything storm this whole
       // subsystem exists to avoid). Only a DEFICIT escalates, same taxonomy as the stream level.
       var deficit = origin.EventCount - (mine?.EventCount ?? 0);

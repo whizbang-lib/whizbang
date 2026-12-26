@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -44,9 +45,9 @@ public partial class CutsCarryTheirDigestSqlTests {
     await Assert.That(async () => await RemovedRowGiveBack.RunAsync(conn, "\"public\"", 1, 0, null, null, CancellationToken.None))
       .Throws<ArgumentOutOfRangeException>();
     await Assert.That(async () => await RemovedRowGiveBack.RunAsync(conn, "\"public\"",
-        new DoubledDigestBucketRepairOptions { RemovedRowCheckMaxDuration = TimeSpan.Zero }, TimeProvider.System, null, null, CancellationToken.None))
+        new DoubledDigestBucketRepairOptions { RemovedRowCheckMaxDuration = TimeSpan.Zero }, new FakeTimeProvider(), null, null, CancellationToken.None))
       .Throws<ArgumentOutOfRangeException>();
-    await Assert.That(async () => await RemovedRowGiveBack.RunAsync(conn, "\"public\"", null!, TimeProvider.System, null, null, CancellationToken.None))
+    await Assert.That(async () => await RemovedRowGiveBack.RunAsync(conn, "\"public\"", null!, new FakeTimeProvider(), null, null, CancellationToken.None))
       .Throws<ArgumentNullException>();
     await Assert.That(async () => await RemovedRowGiveBack.RunAsync(
         conn, "\"public\"", new DoubledDigestBucketRepairOptions(), null!, null, null, CancellationToken.None))

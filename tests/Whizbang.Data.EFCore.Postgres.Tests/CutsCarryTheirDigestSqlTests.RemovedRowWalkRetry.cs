@@ -87,7 +87,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     await Assert.That(failure).IsNull();
     await Assert.That((await _removedRowAsync(conn, decidable, -1)).Count).IsEqualTo(0L);
     await Assert.That((await _removedRowAsync(conn, undecidable, -1)).Count).IsEqualTo(0L);
-    await Assert.That(await _shapesAsync(conn, slow)).IsEquivalentTo(new[] { $"{TYPE_B}=unchecked" });
+    await Assert.That(await _shapesAsync(conn, slow)).IsEquivalentTo([$"{TYPE_B}=unchecked"]);
   }
 
   [Test]
@@ -104,7 +104,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     await Assert.That(failure?.Message ?? "").Contains("the check is broken").Because("only running out of time is expected of such a group");
     await Assert.That((await _removedRowAsync(conn, decidable, -1)).Count).IsEqualTo(0L);
     await Assert.That(await _stepFailureAsync(options, new StepLogger())).IsNull();
-    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_B}=unchecked", $"{TYPE_C}=unbalanced" });
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo([$"{TYPE_B}=unchecked", $"{TYPE_C}=unbalanced"]);
   }
 
   [Test]
@@ -117,7 +117,7 @@ public partial class CutsCarryTheirDigestSqlTests {
 
     await Assert.That(await _stepFailureAsync(new StreamIntegrityOptions(), new StepLogger(), clock)).IsNull();
     await Assert.That(await _shapesAsync(conn, origin))
-      .IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced", $"{TYPE_B}=unbalanced", $"{TYPE_C}=unchecked" });
+      .IsEquivalentTo([$"{TYPE_A}=unbalanced", $"{TYPE_B}=unbalanced", $"{TYPE_C}=unchecked"]);
 
     await Assert.That(await _stepFailureAsync(new StreamIntegrityOptions(), new StepLogger(), clock)).IsNull();
     await Assert.That(await _shapesAsync(conn, origin)).Contains($"{TYPE_C}=unbalanced");
@@ -134,11 +134,11 @@ public partial class CutsCarryTheirDigestSqlTests {
       await _executeAsync(holder, "SELECT 1 FROM wh_settings WHERE setting_key = 'removed_row_retry_cursor' FOR UPDATE");
       await Assert.That(await _stepFailureAsync(new StreamIntegrityOptions(), new StepLogger())).IsNull();
     }
-    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_B}=unchecked" })
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo([$"{TYPE_B}=unchecked"])
       .Because("another instance takes the lap's groups, so none is tried twice in it");
 
     await Assert.That(await _stepFailureAsync(new StreamIntegrityOptions(), new StepLogger())).IsNull();
-    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_B}=unbalanced" });
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo([$"{TYPE_B}=unbalanced"]);
   }
 
   [Test]
@@ -153,7 +153,7 @@ public partial class CutsCarryTheirDigestSqlTests {
 
     await Assert.That(await _stepFailureAsync(new StreamIntegrityOptions(), logger)).IsNotNull();
 
-    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_B}=unchecked" });
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo([$"{TYPE_B}=unchecked"]);
     await Assert.That(logger.Entries.Count(e => e.Message.Contains(TYPE_B, StringComparison.Ordinal) && e.Message.Contains("Removed rows not checked", StringComparison.Ordinal)))
       .IsEqualTo(0).Because("the group was reported when it was first set aside");
   }

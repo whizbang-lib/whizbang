@@ -11,7 +11,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <summary>
 /// The coordinator must own the timeout of its own SQL. Its raw commands used to inherit the consumer's
 /// connection-string <c>Command Timeout</c> (30 s in one consumer, 5 s for Dapper consumers by default),
-/// and under a bulk-import backlog the commit batch's 13-30 s tail crossed it: the batch was cancelled, its
+/// and under a bulk-import backlog the commit batch's 13-30 s tail crossed it: the batch was canceled, its
 /// completions were dropped, the rows re-claimed as lease expiries, and the poison gate throttled the drain
 /// to one row per cycle. <see cref="CoordinatorCommandExtensions.CreateCoordinatorCommand"/> is
 /// what every coordinator command creation site composes with.
@@ -43,7 +43,7 @@ public class CoordinatorCommandTimeoutSqlTests : EFCoreTestBase {
 
     Exception? plainFailure = null;
     try {
-      // Far longer than the timeout, so it can only end by being cancelled, however late the client notices.
+      // Far longer than the timeout, so it can only end by being canceled, however late the client notices.
       await using var plain = conn.CreateCommand();
       plain.CommandText = "SELECT pg_sleep(60)";
       await plain.ExecuteNonQueryAsync();
@@ -51,9 +51,9 @@ public class CoordinatorCommandTimeoutSqlTests : EFCoreTestBase {
       plainFailure = ex;
     }
     await Assert.That(plainFailure).IsNotNull()
-      .Because("with a 1 s connection-string timeout a longer command is cancelled - the consumer's setting reaches the framework's SQL");
+      .Because("with a 1 s connection-string timeout a longer command is canceled - the consumer's setting reaches the framework's SQL");
 
-    // On its own connection: a cancelled command can leave the first one closed.
+    // On its own connection: a canceled command can leave the first one closed.
     await using var ownedConn = _openWithConnectionStringTimeout(1);
     await ownedConn.OpenAsync();
     await using var owned = ownedConn.CreateCoordinatorCommand();

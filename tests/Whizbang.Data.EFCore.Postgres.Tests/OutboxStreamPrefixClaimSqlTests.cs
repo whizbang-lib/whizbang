@@ -81,7 +81,7 @@ public class OutboxStreamPrefixClaimSqlTests : EFCoreTestBase {
 
     await Assert.That(taken).IsEquivalentTo(rows.Take(1), TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the stream's rows end at the first one another session holds, a head behind it included");
-    await Assert.That(await _countAsync(conn, rows.Skip(1).ToList(), "instance_id IS NULL AND attempts = 0")).IsEqualTo(2)
+    await Assert.That(await _countAsync(conn, [.. rows.Skip(1)], "instance_id IS NULL AND attempts = 0")).IsEqualTo(2)
       .Because("the rows from the held one on are neither leased nor charged");
   }
 
@@ -102,7 +102,7 @@ public class OutboxStreamPrefixClaimSqlTests : EFCoreTestBase {
 
     await Assert.That(taken).IsEmpty()
       .Because("the stream's first row is still leased elsewhere, so none of the rows behind it may be leased here");
-    await Assert.That(await _countAsync(conn, rows.Skip(1).ToList(), "instance_id IS NULL AND attempts = 0")).IsEqualTo(2);
+    await Assert.That(await _countAsync(conn, [.. rows.Skip(1)], "instance_id IS NULL AND attempts = 0")).IsEqualTo(2);
   }
 
   [Test]
@@ -279,7 +279,7 @@ public class OutboxStreamPrefixClaimSqlTests : EFCoreTestBase {
 
     await Assert.That(first.Order()).IsEquivalentTo(rows.Take(2).Order(), TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("a run is a prefix: it ends before the first row another session holds, never past it");
-    await Assert.That(await _countAsync(conn, rows.Skip(2).ToList(), "instance_id IS NULL AND attempts = 0")).IsEqualTo(3)
+    await Assert.That(await _countAsync(conn, [.. rows.Skip(2)], "instance_id IS NULL AND attempts = 0")).IsEqualTo(3)
       .Because("the rows from the held one on are neither leased nor charged");
 
     await hold.RollbackAsync();

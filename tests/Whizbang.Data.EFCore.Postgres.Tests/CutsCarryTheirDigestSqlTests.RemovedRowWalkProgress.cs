@@ -52,7 +52,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     var first = await _stepFailureAsync(new StreamIntegrityOptions(), logger);
     await Assert.That(await _walkCursorTypeAsync(conn)).IsEqualTo(TYPE_A)
       .Because("the group checked before the slow one keeps its progress, though the pass failed");
-    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced" });
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo([$"{TYPE_A}=unbalanced"]);
     await Assert.That(first).IsNotNull().Because("a pass whose walk failed is counted as a failed step");
 
     var second = await _stepFailureAsync(new StreamIntegrityOptions(), logger);
@@ -66,7 +66,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     var third = await _stepFailureAsync(new StreamIntegrityOptions(), logger);
     await Assert.That(third).IsNull().Because("the groups after the slow one are checked as usual");
     await Assert.That(await _shapesAsync(conn, origin))
-      .IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced", $"{TYPE_B}=unchecked", $"{TYPE_C}=unbalanced" });
+      .IsEquivalentTo([$"{TYPE_A}=unbalanced", $"{TYPE_B}=unchecked", $"{TYPE_C}=unbalanced"]);
     await Assert.That(await _scalarAsync(conn, "SELECT setting_value::int FROM wh_settings WHERE setting_key = 'removed_row_check_version'"))
       .IsEqualTo(1L).Because("the walk finishes");
     await Assert.That(logger.Entries.Count(e => e.Message.Contains(TYPE_B, StringComparison.Ordinal) && e.Message.Contains("not checked", StringComparison.Ordinal)))
@@ -145,7 +145,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     await Assert.That(async () => await RemovedRowGiveBack.RunAsync(walker, "\"public\"", groups: 4, logger: null, metrics: null, CancellationToken.None))
       .Throws<NpgsqlException>().Because("a walk that failed fails its cycle");
 
-    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_A}=unchecked" })
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo([$"{TYPE_A}=unchecked"])
       .Because("the group had the pass to itself and did not finish within the command timeout");
     await Assert.That(await _walkCursorTypeAsync(conn)).IsEqualTo(TYPE_A).Because("the next pass goes on behind it");
   }
@@ -167,7 +167,7 @@ public partial class CutsCarryTheirDigestSqlTests {
       .Throws<OperationCanceledException>().Because("a shutdown is not a failure of the walk: nothing after it runs");
 
     await using var after = await _openAsync();
-    await Assert.That(await _shapesAsync(after, origin)).IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced" })
+    await Assert.That(await _shapesAsync(after, origin)).IsEquivalentTo([$"{TYPE_A}=unbalanced"])
       .Because("the group checked before the shutdown is saved");
   }
 
@@ -200,14 +200,14 @@ public partial class CutsCarryTheirDigestSqlTests {
 
     await Assert.That(await _scalarAsync(conn, SET_ASIDE, ("c", seen))).IsEqualTo(0L)
       .Because("another instance walked past the group, so the one now after the cursor is not the one that ran out of time");
-    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced" });
+    await Assert.That(await _shapesAsync(conn, origin)).IsEquivalentTo([$"{TYPE_A}=unbalanced"]);
 
     for (var group = 0; group < 2; group++) {
       seen = await _textAsync(conn, "SELECT setting_value FROM wh_settings WHERE setting_key = 'removed_row_check_cursor'");
       await Assert.That(await _scalarAsync(conn, SET_ASIDE, ("c", seen))).IsEqualTo(1L);
     }
     await Assert.That(await _shapesAsync(conn, origin))
-      .IsEquivalentTo(new[] { $"{TYPE_A}=unbalanced", $"{TYPE_B}=unchecked", $"{TYPE_C}=unchecked" });
+      .IsEquivalentTo([$"{TYPE_A}=unbalanced", $"{TYPE_B}=unchecked", $"{TYPE_C}=unchecked"]);
     await Assert.That(await _scalarAsync(conn, "SELECT wh_removed_row_groups_left()")).IsEqualTo(0L);
     seen = await _textAsync(conn, "SELECT setting_value FROM wh_settings WHERE setting_key = 'removed_row_check_cursor'");
     await Assert.That(await _scalarAsync(conn, SET_ASIDE, ("c", seen))).IsEqualTo(0L).Because("a walk that is done has no group to set aside");

@@ -666,7 +666,7 @@ public static class JsonContextRegistry {
   /// them (#3253): a type info references its options and every type resolved through them, and keeping it by the options'
   /// hash code kept every set of options a process ever used, and let two sets with one hash code share an entry.
   /// </summary>
-  /// <tests>tests/Whizbang.Core.Tests/Serialization/JsonContextRegistryRetentionTests.cs:OptionsNoOneHolds_AreCollected_WithEveryPolymorphicTypeInfoReadThroughThemAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Serialization/JsonContextRegistryRetentionTests.cs:OptionsNoOneHolds_AreCollected_WithEveryPolymorphicTypeInfoReadThroughThemAsync</tests>
   private static readonly ConditionalWeakTable<JsonSerializerOptions, PolymorphicTypeInfos> _polymorphicTypeInfos = [];
 
   private static PolymorphicTypeInfos _polymorphicTypeInfosOf(JsonSerializerOptions options) =>

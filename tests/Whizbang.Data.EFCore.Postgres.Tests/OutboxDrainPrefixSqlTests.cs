@@ -68,7 +68,7 @@ public class OutboxDrainPrefixSqlTests : EFCoreTestBase {
       await fail.ExecuteNonQueryAsync();
     }
     await claimTx.CommitAsync();
-    await Assert.That(await _countAsync(conn, rows.Skip(2).ToList(), $"instance_id = '{instance}'")).IsEqualTo(2)
+    await Assert.That(await _countAsync(conn, [.. rows.Skip(2)], $"instance_id = '{instance}'")).IsEqualTo(2)
       .Because("the premise: r3, r4 stay leased to the instance after the flush");
 
     // 4. The next fetch must not return r3, r4 ahead of r1's retry.
