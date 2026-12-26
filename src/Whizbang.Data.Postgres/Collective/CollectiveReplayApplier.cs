@@ -53,6 +53,9 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/CollectiveReplayRebuildIntegrationTests.cs:Rebuild_FoldsCollectiveEvent_OnlyIntoTheTargetRowAsync</tests>
 public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private const string STAMP_FOLD_PREFIX = "whizbang.collective-stamp-fold.v1";
+
+  /// <summary>The tag that says what a replay did with a compiled spec or a collective it read.</summary>
+  private const string RESULT_TAG = "result";
   private readonly IReadOnlyList<CollectiveApplyEntry> _entries;
   private readonly IServiceProvider _services;
   private readonly IEventStore _eventStore;
@@ -101,10 +104,10 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private readonly PerspectiveMetrics? _metrics;
   // The copies this process's replays share; null when the host registered none, and each replay holds its own.
   private readonly CollectiveReplayEvents? _events;
-  private static readonly KeyValuePair<string, object?> _compiledTag = new("result", "compiled");
-  private static readonly KeyValuePair<string, object?> _reusedTag = new("result", "reused");
-  private static readonly KeyValuePair<string, object?> _sharedTag = new("result", "shared");
-  private static readonly KeyValuePair<string, object?> _ownTag = new("result", "own");
+  private static readonly KeyValuePair<string, object?> _compiledTag = new(RESULT_TAG, "compiled");
+  private static readonly KeyValuePair<string, object?> _reusedTag = new(RESULT_TAG, "reused");
+  private static readonly KeyValuePair<string, object?> _sharedTag = new(RESULT_TAG, "shared");
+  private static readonly KeyValuePair<string, object?> _ownTag = new(RESULT_TAG, "own");
 
   /// <summary>Creates a replay applier that finds collective streams through the hot event store only.</summary>
   /// <param name="entries">The host's collective apply handlers, every assembly's (<c>GetCollectiveApplyEntries</c>).</param>

@@ -255,7 +255,7 @@ public partial class VerifiedPlacementSqlTests {
     var (origin, excluded) = await _excludedLaneAsync(conn, 1);
     await using var ctx = CreateDbContext();
     IWorkCoordinator coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
-    StreamDigest bucket(string? tenant, string type) => new() { TenantScope = tenant, EventType = type, StreamId = Guid.Empty, DigestLo = 1, DigestHi = 1, EventCount = 1 };
+    static StreamDigest bucket(string? tenant, string type) => new() { TenantScope = tenant, EventType = type, StreamId = Guid.Empty, DigestLo = 1, DigestHi = 1, EventCount = 1 };
     StreamDigest[] asked = [bucket(TENANT, TYPE), bucket(null, TYPE), bucket(TENANT, "Other.Type")];
 
     var found = await coordinator.IntegrityBucketsWithUnknownExclusionsAsync(origin, asked);
