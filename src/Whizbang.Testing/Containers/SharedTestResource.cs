@@ -24,6 +24,11 @@ namespace Whizbang.Testing.Containers;
 /// No resource reaper removes a container after the run, so the resource is disposed when the process exits, and by
 /// <see cref="DisposeAsync"/> for a fixture that ends it sooner.
 /// </para>
+/// <para>
+/// A test that waits for the resource in its own body needs a timeout that outlasts the start. The build finds such a
+/// test through the start function given here (WHIZ616, #3309): one that starts a container some other way than
+/// <see cref="ReaperFreeContainers"/> carries <see cref="WaitsOnContainerStartAttribute"/>.
+/// </para>
 /// </remarks>
 /// <typeparam name="TResource">The shared resource.</typeparam>
 /// <tests>tests/Whizbang.Testing.Tests/Containers/SharedTestResourceTests.cs</tests>

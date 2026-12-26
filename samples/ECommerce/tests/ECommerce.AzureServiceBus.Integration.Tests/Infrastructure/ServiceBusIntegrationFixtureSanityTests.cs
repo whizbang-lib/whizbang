@@ -153,12 +153,12 @@ public class ServiceBusIntegrationFixtureSanityTests {
     // Assert - Verify product materialized in InventoryWorker perspective
     var inventoryProduct = await fixture.InventoryProductLens.GetByIdAsync(testProductId);
     await Assert.That(inventoryProduct).IsNotNull();
-    await Assert.That(inventoryProduct!.Name).IsEqualTo("Inventory Perspective Test");
+    await Assert.That(inventoryProduct.Name).IsEqualTo("Inventory Perspective Test");
 
     // Assert - Verify inventory level materialized
     var inventoryLevel = await fixture.InventoryLens.GetByProductIdAsync(testProductId);
     await Assert.That(inventoryLevel).IsNotNull();
-    await Assert.That(inventoryLevel!.Quantity).IsEqualTo(10);
+    await Assert.That(inventoryLevel.Quantity).IsEqualTo(10);
 
     Console.WriteLine("[SANITY] InventoryWorker perspectives materialized successfully");
   }
@@ -320,13 +320,13 @@ public class ServiceBusIntegrationFixtureSanityTests {
     // Assert - Check InventoryWorker perspective has correct data
     var inventoryProduct = await fixture.InventoryProductLens.GetByIdAsync(testProductId);
     await Assert.That(inventoryProduct).IsNotNull();
-    await Assert.That(inventoryProduct!.Name).IsEqualTo("Data Propagation Test");
+    await Assert.That(inventoryProduct.Name).IsEqualTo("Data Propagation Test");
     await Assert.That(inventoryProduct.Price).IsEqualTo(expectedPrice);
 
     var inventoryLevel = await fixture.InventoryLens.GetByProductIdAsync(testProductId);
     await Assert.That(inventoryLevel).IsNotNull();
 
-    Console.WriteLine($"[SANITY-PROPAGATION] InventoryWorker perspective: Quantity={inventoryLevel!.Quantity} (expected {expectedStock})");
+    Console.WriteLine($"[SANITY-PROPAGATION] InventoryWorker perspective: Quantity={inventoryLevel.Quantity} (expected {expectedStock})");
 
     if (inventoryLevel.Quantity != expectedStock) {
       Console.WriteLine($"[SANITY-PROPAGATION] FOUND THE BUG: Expected quantity {expectedStock}, got {inventoryLevel.Quantity}");
@@ -388,7 +388,6 @@ public class ServiceBusIntegrationFixtureSanityTests {
         // Column indices match SQL: event_work_id(0), perspective_name(1), event_id(2), status(3), processed_at(4), event_type(5)
         var workId = reader2.GetGuid(0);
         var perspectiveName = reader2.GetString(1);
-        var eventId = reader2.GetGuid(2);
         var status = reader2.GetInt32(3);
         var processedAt = reader2.IsDBNull(4) ? "NULL" : reader2.GetDateTime(4).ToString("O");
         var eventType = reader2.GetString(5);
@@ -430,7 +429,7 @@ public class ServiceBusIntegrationFixtureSanityTests {
   public async Task ServiceBus_TopicsAndSubscriptions_AreConfiguredAsync() {
     // Arrange
     _ = _fixture ?? throw new InvalidOperationException("Fixture not initialized");
-    var (_, sharedClient) = await SharedFixtureSource.GetSharedResourcesAsync();
+    var sharedClient = SharedFixtureSource.SharedServiceBusClient; // started by the hook, outside this test's timeout
 
     Console.WriteLine("[SANITY] Inspecting Service Bus emulator configuration...");
 
@@ -456,7 +455,7 @@ public class ServiceBusIntegrationFixtureSanityTests {
 
     // #3118: no host was told an entity it uses is missing (EmulatorConfigurationTests checks the declared list; this
     // catches one the hosts use that the list does not name).
-    await Assert.That(_fixture!.HostLogs.MissingEntities).IsEmpty()
+    await Assert.That(_fixture.HostLogs.MissingEntities).IsEmpty()
       .Because("the emulator lacks an entity a host subscribes or publishes to; declare it in Config-Named.json");
   }
 }

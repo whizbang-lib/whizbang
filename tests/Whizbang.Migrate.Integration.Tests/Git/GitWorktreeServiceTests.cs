@@ -3,6 +3,7 @@
 
 using Whizbang.Migrate.Core;
 using Whizbang.Migrate.Git;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Migrate.Integration.Tests.Git;
 
@@ -290,23 +291,9 @@ public class GitWorktreeServiceTests {
   // Helper methods
 
   private static async Task _runGitAsync(string workingDirectory, string arguments) {
-    using var process = new System.Diagnostics.Process();
-    process.StartInfo = new System.Diagnostics.ProcessStartInfo {
-      FileName = "git",
-      Arguments = arguments,
-      WorkingDirectory = workingDirectory,
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
-
-    process.Start();
-    await process.WaitForExitAsync();
-
-    if (process.ExitCode != 0) {
-      var error = await process.StandardError.ReadToEndAsync();
-      throw new InvalidOperationException($"Git command failed: git {arguments}\n{error}");
+    var result = await ProcessRunner.RunAsync(GitExecutable.PathOrThrow, $"-C \"{workingDirectory}\" {arguments}");
+    if (result.ExitCode != 0) {
+      throw new InvalidOperationException($"Git command failed: git {arguments}\n{result.StandardError}");
     }
   }
 

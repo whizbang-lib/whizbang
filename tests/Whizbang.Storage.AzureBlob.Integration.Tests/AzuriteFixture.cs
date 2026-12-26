@@ -22,7 +22,7 @@ public static class AzuriteFixture {
   private static readonly SharedTestResource<AzuriteContainer> _azurite = new("Azurite", cancellationToken =>
     ReaperFreeContainers.StartAsync(
       // The Azure SDK sends service API versions ahead of the emulator; the tests exercise the store, not the version.
-      new AzuriteBuilder("mcr.microsoft.com/azure-storage/azurite:latest").WithCommand("--skipApiVersionCheck"),
+      new AzuriteBuilder(AzuriteImages.EMULATOR).WithCommand("--skipApiVersionCheck"),
       "Azurite",
       static (azurite, ready) => new BlobServiceClient(azurite.GetConnectionString()).GetPropertiesAsync(ready),
       cancellationToken));
