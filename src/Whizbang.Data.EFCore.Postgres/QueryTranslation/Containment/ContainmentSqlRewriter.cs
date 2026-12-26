@@ -147,7 +147,16 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
   private SqlExpression? _asContainment(
       SqlExpression comparison, SqlExpression candidateMember, SqlExpression candidateValue) {
     if (candidateMember is not JsonScalarExpression member) {
-      return null;
+      // upstream-workaround: dotnet/efcore#40026. A text member of a perspective row's converted scope (#3297) is the
+      // provider's extraction from the column; it reaches the scope's GIN index the same way.
+      if (candidateValue is SqlConstantExpression { Value: null } || !_isValue(candidateValue)
+          || JsonbContainment.ConvertedScopeContainment(candidateMember, candidateValue) is not { } scopeContainment) {
+        return null;
+      }
+
+      return candidateValue is SqlConstantExpression
+        ? scopeContainment
+        : _guardedAgainstNull(scopeContainment, comparison, candidateValue);
     }
 
     // A null written into the query is the one equality containment cannot reproduce: an extraction

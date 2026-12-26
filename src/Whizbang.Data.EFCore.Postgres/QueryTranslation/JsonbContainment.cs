@@ -301,6 +301,12 @@ public static class JsonbContainment {
       throw new ArgumentException("A containment translation takes exactly two arguments.", nameof(args));
     }
 
+    // upstream-workaround: dotnet/efcore#40026. A text member of a perspective row's converted scope (#3297) arrives
+    // as the provider's own extraction from the column, not as a JSON scalar of a complex property.
+    if (ConvertedScopeContainment(args[0], args[1]) is { } scopeContainment) {
+      return scopeContainment;
+    }
+
     if (_withoutPlantedConversion(args[0]) is not JsonScalarExpression json || json.Json.TypeMapping is null
         || !_storedFormIsNatural(json)) {
       // Not the shape this rewrite understands, or a value converter has changed what the document
@@ -328,6 +334,54 @@ public static class JsonbContainment {
 
   /// <summary>The key a strongly-typed id's object form held its value under.</summary>
   private const string STRONG_ID_VALUE = "Value";
+
+  /// <summary>
+  /// The column and key of <c>scope -&gt;&gt; 'key'</c>, a text member the provider reads out of a perspective row's
+  /// converted scope (dotnet/efcore#40026, #3297); null for any other shape.
+  /// </summary>
+  /// <remarks>
+  /// upstream-workaround: dotnet/efcore#40026. Only the scope's text members reach here as this shape: the rewriter
+  /// plants the marker for a converted scope only for them (<c>JsonbContainmentRewriter._isConvertedScopeText</c>), and a
+  /// string stored as a JSON string is its natural form. Remove with the converted scope.
+  /// </remarks>
+  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
+    Justification = "PgJsonTraversalExpression is the provider's expression for a member read out of a jsonb value; it has no public equivalent.")]
+  private static (SqlExpression Column, string Key)? _convertedScopeText(SqlExpression member) =>
+    member is PgJsonTraversalExpression {
+      ReturnsText: true,
+      Expression: ColumnExpression { Name: CONVERTED_SCOPE_COLUMN } column,
+      Path: [SqlConstantExpression { Value: string key }],
+    } && key is "t" or "u" or "o" or "c"
+      ? (column, key)
+      : null;
+
+  /// <summary>
+  /// <c>scope @&gt; jsonb_build_object(key, value)</c> for a text member of a perspective row's converted scope
+  /// (dotnet/efcore#40026, #3297), the containment test the complex mapping's member compiled to; null for any other
+  /// member, which the caller handles as before.
+  /// </summary>
+  /// <remarks>
+  /// upstream-workaround: dotnet/efcore#40026. Used by the expression-tree rewrite (through <see cref="Emit"/>) and by
+  /// the translated-tree reshaping, so a tenant filter reaches the scope's GIN index in either containment mode.
+  /// Remove with the converted scope.
+  /// </remarks>
+  /// <param name="member">The translated member.</param>
+  /// <param name="value">The translated value it is compared with.</param>
+  /// <returns>The containment test, or null.</returns>
+  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "As Emit: the containment operator has no public expression type.")]
+  internal static SqlExpression? ConvertedScopeContainment(SqlExpression member, SqlExpression value) =>
+    _convertedScopeText(member) is (var column, var key)
+      ? new PgUnknownBinaryExpression(column, _object(key, value, _jsonbDocument), "@>", typeof(bool), BoolTypeMapping.Default)
+      : null;
+
+  /// <summary>The column a perspective row's scope is stored in.</summary>
+  private const string CONVERTED_SCOPE_COLUMN = "scope";
+
+  /// <summary>The jsonb mapping a document built for the converted scope carries.</summary>
+  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
+    Justification = "The provider's jsonb mapping has no public constructor surface; JsonbDocument builds its documents the same way.")]
+  private static readonly RelationalTypeMapping _jsonbDocument =
+    new Npgsql.EntityFrameworkCore.PostgreSQL.Storage.Internal.Mapping.NpgsqlJsonTypeMapping("jsonb", typeof(string), null);
 
   /// <summary>The containment test of a document against the member's column.</summary>
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "As Emit: the containment operator has no public expression type.")]

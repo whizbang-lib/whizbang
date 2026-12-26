@@ -592,7 +592,9 @@ public sealed class JsonbContainmentRewriter(IModel? model) : ExpressionVisitor 
       : _findMappedEntityType(_model, rowType);
     var complex = row?.FindComplexProperty(document)?.ComplexType;
     if (complex is null) {
-      return true;
+      // upstream-workaround: dotnet/efcore#40026. A text member of a converted scope is stored as a JSON string, its
+      // natural form, so containment answers it as it did on the complex mapping (#3297).
+      return !_isConvertedScopeText(row, document, names);
     }
 
     for (var i = 0; i < names.Count - 1; i++) {
@@ -613,6 +615,18 @@ public sealed class JsonbContainmentRewriter(IModel? model) : ExpressionVisitor 
     var converter = leaf.GetValueConverter() ?? leaf.GetTypeMapping().Converter;
     return !JsonbContainment.StoredFormIsNatural(converter, leaf.ClrType);
   }
+
+  /// <summary>
+  /// Whether the member is a text member read straight off a perspective row's scope mapped as one converted value
+  /// (dotnet/efcore#40026, #3297): <c>row.Scope.TenantId</c>, <c>UserId</c>, <c>OrganizationId</c> or <c>CustomerId</c>.
+  /// </summary>
+  /// <remarks>upstream-workaround: dotnet/efcore#40026. Remove with the converted scope.</remarks>
+  private static bool _isConvertedScopeText(IEntityType? row, string? document, List<string> names) =>
+    row is not null
+      && string.Equals(document, nameof(PerspectiveRow<>.Scope), StringComparison.Ordinal)
+      && row.FindProperty(nameof(PerspectiveRow<>.Scope)) is not null
+      && names is [nameof(PerspectiveScope.TenantId) or nameof(PerspectiveScope.UserId)
+        or nameof(PerspectiveScope.OrganizationId) or nameof(PerspectiveScope.CustomerId)];
 
   /// <summary>
   /// Whether the expression is a member read out of a perspective's model document, rather than a

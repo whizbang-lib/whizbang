@@ -207,6 +207,76 @@ public class BaseUpsertStrategyIsModifiedTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// An UPDATE that does not rescope leaves the scope column out of the statement altogether, the converted scope
+  /// (dotnet/efcore#40026, #3297) as the complex one before it: a write that reads the scope and writes it back would
+  /// undo a concurrent rescoping committed between the two.
+  /// </summary>
+  [Test]
+  public async Task UpsertAsync_WhenRecordExists_LeavesTheScopeColumnOutOfTheUpdateAsync() {
+    var strategy = new PostgresUpsertStrategy();
+    Guid testId = Whizbang.Core.ValueObjects.TrackedGuid.New();
+    var metadata = new PerspectiveMetadata {
+      EventType = "OrderCreated",
+      EventId = Whizbang.Core.ValueObjects.TrackedGuid.New().ToString(),
+      Timestamp = DateTime.UtcNow
+    };
+
+    await using (var context = CreateDbContext()) {
+      await strategy.UpsertPerspectiveRowAsync(
+          context, "wh_per_order", testId,
+          new Order { OrderId = new TestOrderId(testId), Amount = 100m, Status = "Created" },
+          metadata, new PerspectiveScope { TenantId = "tenant-A" });
+    }
+
+    // An UPDATE OF trigger fires when the column is in the statement's SET list, whatever value it writes.
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    // The perspective is read and written through a view over its store; the triggers go on the store.
+    var store = await conn.QuerySingleAsync<string>(
+      "SELECT table_name FROM information_schema.view_table_usage WHERE view_name = 'wh_per_order' LIMIT 1");
+    await using (var ddl = conn.CreateCommand()) {
+      ddl.CommandText = $$"""
+        CREATE TABLE scope_writes (id uuid);
+        CREATE FUNCTION record_scope_write() RETURNS trigger LANGUAGE plpgsql AS
+          $fn$ BEGIN INSERT INTO scope_writes VALUES (NEW.id); RETURN NEW; END $fn$;
+        CREATE TRIGGER record_scope_write BEFORE UPDATE OF scope ON {{store}}
+          FOR EACH ROW EXECUTE FUNCTION record_scope_write();
+        CREATE TABLE row_writes (id uuid);
+        CREATE FUNCTION record_row_write() RETURNS trigger LANGUAGE plpgsql AS
+          $fn$ BEGIN INSERT INTO row_writes VALUES (NEW.id); RETURN NEW; END $fn$;
+        CREATE TRIGGER record_row_write BEFORE UPDATE ON {{store}}
+          FOR EACH ROW EXECUTE FUNCTION record_row_write();
+        """;
+      await ddl.ExecuteNonQueryAsync();
+    }
+
+    await using (var context = CreateDbContext()) {
+      await strategy.UpsertPerspectiveRowAsync(
+          context, "wh_per_order", testId,
+          new Order { OrderId = new TestOrderId(testId), Amount = 200m, Status = "Updated" },
+          metadata, new PerspectiveScope { TenantId = "tenant-B" });
+    }
+
+    var rowWrites = await conn.QuerySingleAsync<long>("SELECT count(*) FROM row_writes");
+    var scopeWrites = await conn.QuerySingleAsync<long>("SELECT count(*) FROM scope_writes");
+    await Assert.That(rowWrites).IsEqualTo(1L).Because("the second upsert updates the row");
+    await Assert.That(scopeWrites).IsEqualTo(0L)
+      .Because("the scope is set on INSERT and by a rescoping event only, so an UPDATE leaves it out of its SET list");
+
+    // The detector itself: a rescoping update does write the scope, and the trigger sees it.
+    await using (var context = CreateDbContext()) {
+      await strategy.UpsertPerspectiveRowAsync(
+          context, "wh_per_order", testId,
+          new Order { OrderId = new TestOrderId(testId), Amount = 300m, Status = "Rescoped" },
+          metadata, new PerspectiveScope { TenantId = "tenant-C" }, forceUpdateScope: true);
+    }
+
+    await Assert.That(await conn.QuerySingleAsync<long>("SELECT count(*) FROM scope_writes")).IsEqualTo(1L);
+    await Assert.That(await conn.QuerySingleAsync<string>("SELECT scope->>'t' FROM wh_per_order WHERE id = @id", new { id = testId }))
+      .IsEqualTo("tenant-C");
+  }
+
+  /// <summary>
   /// INSERT path must still write scope from the parameter.
   /// </summary>
   [Test]

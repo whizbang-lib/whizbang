@@ -39,6 +39,9 @@ public static class WhizbangModelBuilderExtensions {
       WhizbangInfrastructureModel.ConfigureMessageDeduplication(modelBuilder);
       WhizbangInfrastructureModel.ConfigureMessageAssociations(modelBuilder);
       WhizbangInfrastructureModel.ConfigurePerspectiveCursors(modelBuilder);
+      // upstream-workaround: dotnet/efcore#40026. The table functions a perspective row's converted scope is queried
+      // through (#3297).
+      Perspectives.PerspectiveScopeTables.Map(modelBuilder);
       return modelBuilder;
     }
   }

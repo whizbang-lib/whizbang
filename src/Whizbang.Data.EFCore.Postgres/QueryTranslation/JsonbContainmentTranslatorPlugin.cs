@@ -90,6 +90,15 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
     // A member of the event store's converted scope column (#3105), for the filterable event store query.
     emitters[StoredScopeMember.TextMethod] = StoredScopeMember.EmitText;
 
+    // upstream-workaround: dotnet/efcore#40026. The collections of a perspective row's converted scope (#3297).
+    emitters[ConvertedScopeMembers.AnyAllowedPrincipalMethod] = ConvertedScopeMembers.EmitAnyAllowedPrincipal;
+    emitters[ConvertedScopeMembers.HasAllowedPrincipalMethod] = ConvertedScopeMembers.EmitHasAllowedPrincipal;
+    emitters[ConvertedScopeMembers.HasExtensionKeyMethod] = ConvertedScopeMembers.EmitHasExtensionKey;
+    emitters[ConvertedScopeMembers.HasExtensionValueMethod] = ConvertedScopeMembers.EmitHasExtensionValue;
+    emitters[ConvertedScopeMembers.HasExtensionMethod] = ConvertedScopeMembers.EmitHasExtension;
+    emitters[ConvertedScopeMembers.CountMethod] = ConvertedScopeMembers.EmitCount;
+    emitters[ConvertedScopeMembers.ColumnMethod] = ConvertedScopeMembers.EmitColumn;
+
     return emitters.ToFrozenDictionary();
   }
 }
@@ -125,6 +134,8 @@ internal sealed class JsonbContainmentOptionsExtension : IDbContextOptionsExtens
     // Scoped, like the provider's own translators: the SQL expression factory it is built over is scoped.
     services.AddScoped<IMethodCallTranslatorPlugin, JsonbContainmentTranslatorPlugin>();
     services.AddSingleton<IEvaluatableExpressionFilterPlugin, JsonbMarkerEvaluatableExpressionFilterPlugin>();
+    // upstream-workaround: dotnet/efcore#40026. The collection queries of a converted perspective scope (#3297).
+    services.AddScoped<IInterceptor, ConvertedScopeQueryInterceptor>();
   }
 
   public void Validate(IDbContextOptions options) {
