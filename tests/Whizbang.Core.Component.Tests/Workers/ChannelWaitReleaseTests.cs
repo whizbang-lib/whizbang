@@ -35,14 +35,17 @@ public class ChannelWaitReleaseTests {
   }
 
   [Test]
-  public async Task AbandonedWait_WhoseTokenIsCanceled_IsReleasedByTheChannelAsync() {
+  [Timeout(30_000)]
+  public async Task AbandonedWait_WhoseTokenIsCanceled_IsReleasedByTheChannelAsync(CancellationToken cancellationToken) {
     var channel = _channel();
     using var stopping = new CancellationTokenSource();
 
-    var released = ReleaseCheck.IsReleased(() => _abandonThenCancel(channel.Reader, stopping.Token));
+    // Canceling the wait's token takes the waiter off the channel's queue. The runtime does that in a thread pool work
+    // item, and on .NET 10 the waiter still refers to the wait until then (.NET 11 clears the reference on completion),
+    // so a collection right after the cancel read the wait as kept whenever the pool was busy (#3277). Completing is the
+    // assertion: a wait the channel kept for good would run into the timeout.
+    await ReleaseCheck.UntilReleasedAsync(() => _abandonThenCancel(channel.Reader, stopping.Token), cancellationToken);
 
-    await Assert.That(released).IsTrue()
-      .Because("canceling the wait's token takes the waiter off the channel's queue");
     GC.KeepAlive(channel);
   }
 
@@ -76,9 +79,8 @@ public class ChannelWaitReleaseTests {
   /// <summary>
   /// An unbounded channel, the kind the perspective consumer loop waits on, that runs a completed wait's continuations
   /// inline. With the default, a canceled wait finishes on the thread pool, and a work item still queued or just run
-  /// can keep it reachable for a moment after the channel let it go, which a collection would read as kept. Inline,
-  /// the cancel has finished with the wait before it returns, so the released case is also the positive control: the
-  /// same helpers, the same collection, and the only difference left between kept and released is the channel.
+  /// can keep it reachable for a moment after the channel let it go. Inline, the cancel has completed the wait before it
+  /// returns, and only taking the waiter off the channel's queue is left for the pool.
   /// </summary>
   private static Channel<int> _channel() =>
     Channel.CreateUnbounded<int>(new UnboundedChannelOptions { AllowSynchronousContinuations = true });

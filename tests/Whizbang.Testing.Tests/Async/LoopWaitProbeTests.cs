@@ -342,19 +342,45 @@ public class LoopWaitProbeTests {
   // ============== ReleaseCheck ==============
 
   [Test]
-  public async Task ReleaseCheck_AWaitWhoseTokenIsCanceled_IsReleasedAsync() {
+  [Timeout(30_000)]
+  public async Task ReleaseCheck_AWaitWhoseTokenIsCanceled_IsReleasedAsync(CancellationToken cancellationToken) {
     var channel = _syncChannel();
     using var stopping = new CancellationTokenSource();
 
-    var released = ReleaseCheck.IsReleased(() => {
+    // Completing is the assertion: a wait the channel kept would run into the timeout.
+    await ReleaseCheck.UntilReleasedAsync(() => {
       using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
       var wait = channel.Reader.WaitToReadAsync(linked.Token).AsTask();
       linked.Cancel();
       return wait;
-    });
+    }, cancellationToken);
 
-    await Assert.That(released).IsTrue();
     GC.KeepAlive(channel);
+  }
+
+  [Test]
+  [Timeout(30_000)]
+  public async Task ReleaseCheck_UntilReleased_WaitsForAHolderThatLetsGoLaterAsync(CancellationToken cancellationToken) {
+    var holder = new object?[1];
+
+    var released = ReleaseCheck.UntilReleasedAsync(() => holder[0] = new object(), cancellationToken);
+    var releasedWhileHeld = released.IsCompleted;
+    holder[0] = null;
+    await released;
+
+    await Assert.That(releasedWhileHeld).IsFalse().Because("the holder still kept the object");
+  }
+
+  [Test]
+  public async Task ReleaseCheck_UntilReleased_OfAnObjectStillKept_EndsWithTheTokenAsync() {
+    var holder = new object?[1];
+    using var stopping = new CancellationTokenSource();
+
+    var released = ReleaseCheck.UntilReleasedAsync(() => holder[0] = new object(), stopping.Token);
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await released).Throws<OperationCanceledException>();
+    GC.KeepAlive(holder);
   }
 
   [Test]
@@ -384,6 +410,7 @@ public class LoopWaitProbeTests {
   [Test]
   public async Task ReleaseCheck_WithoutAFactory_ThrowsAsync() {
     await Assert.That(() => ReleaseCheck.IsReleased(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await ReleaseCheck.UntilReleasedAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
   }
 
   [MethodImpl(MethodImplOptions.NoInlining)]

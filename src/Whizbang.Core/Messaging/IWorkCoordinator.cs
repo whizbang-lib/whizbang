@@ -6689,6 +6689,21 @@ public record MessageCompletion {
 /// Indicates which stages succeeded before the failure occurred.
 /// </summary>
 public record MessageFailure {
+  /// <summary>Creates a failure; its <see cref="Reason"/> is <see cref="MessageFailureReason.Unknown"/> until set.</summary>
+  public MessageFailure() { }
+
+  /// <summary>
+  /// The constructor JSON is read with. The .NET 10 System.Text.Json source generator assigns every init-only member
+  /// whether or not the JSON names it, and takes the value of an absent one from the constructor parameter it matches, so
+  /// the parameter is what keeps <see cref="Reason"/>'s default there (#3277). A zero is a reason a writer can mean, so
+  /// the accessor cannot tell it from an absent one.
+  /// </summary>
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+#pragma warning disable S3427 // The default is read by the JSON source generator; code calls the parameterless constructor.
+  [JsonConstructor]
+  internal MessageFailure(MessageFailureReason reason = MessageFailureReason.Unknown) => Reason = reason;
+#pragma warning restore S3427
+
   /// <summary>
   /// Message ID that failed.
   /// </summary>
@@ -7099,7 +7114,8 @@ public record PerspectiveCursorCompletion {
   /// as processed, preventing concurrent late-arriving events from being
   /// incorrectly marked as processed via range-based cursor advancement.
   /// </summary>
-  public Guid[] ProcessedEventIds { get; init; } = [];
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+  public Guid[] ProcessedEventIds { get; init => field = value ?? []; } = [];
 
   /// <summary>
   /// The late events this run dropped, without applying them, instead of rewinding for them. Empty when it dropped none.
@@ -7156,7 +7172,8 @@ public record PerspectiveCursorFailure {
   /// as processed, preventing concurrent late-arriving events from being
   /// incorrectly marked as processed via range-based cursor advancement.
   /// </summary>
-  public Guid[] ProcessedEventIds { get; init; } = [];
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+  public Guid[] ProcessedEventIds { get; init => field = value ?? []; } = [];
 }
 
 /// <summary>
@@ -7361,6 +7378,19 @@ public record StreamEventData {
 /// Property names match the SQL function's expected JSONB format (EventWorkId, StatusFlags).
 /// </summary>
 public record PerspectiveEventCompletion {
+  /// <summary>Creates a completion; its <see cref="StatusFlags"/> say completed until set.</summary>
+  public PerspectiveEventCompletion() { }
+
+  /// <summary>
+  /// The constructor JSON is read with: its parameter keeps the default of <see cref="StatusFlags"/> when the JSON leaves
+  /// them out, on .NET 10 too (#3277; see <see cref="MessageFailure"/>).
+  /// </summary>
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+#pragma warning disable S3427 // The default is read by the JSON source generator; code calls the parameterless constructor.
+  [JsonConstructor]
+  internal PerspectiveEventCompletion(int statusFlags = (int)PerspectiveProcessingStatus.Completed) => StatusFlags = statusFlags;
+#pragma warning restore S3427
+
   /// <summary>
   /// Work ID from wh_perspective_events (event_work_id).
   /// </summary>
