@@ -17,6 +17,9 @@
 <!-- #3028 (2026-12-13, pre-1.0 break under the owner's standing rule): the EF Core collective applier, adapter and
      executor take CollectiveDefaults in place of CollectiveApplyOptions, which is now the per-apply options a spec
      carries; the generated registrations follow. Upgrade note in changelog.d/3028.md. -->
+<!-- #3317 (2026-12-25, pre-1.0 break under the owner's standing rule): JsonbContainmentSql.TryBuild takes the Npgsql
+     provider's NpgsqlSqlExpressionFactory first, whose public Contains builds the containment operator in place of the
+     provider's internal arbitrary-operator expression. Upgrade note in changelog.d/3317.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -266,6 +269,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.EFCore.Postgres.Collective.EFCoreCollectiveEventExecutor`1.#ctor(Whizbang.Core.Perspectives.CollectiveApplyOptions,Whizbang.Core.Perspectives.Hooks.CollectiveApplyHookRegistry)</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment.JsonbContainmentSql.TryBuild(Microsoft.EntityFrameworkCore.Query.SqlExpressions.JsonScalarExpression,Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlExpression)</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment.JsonbContainmentSql.TryBuild(Microsoft.EntityFrameworkCore.Query.SqlExpressions.JsonScalarExpression,Microsoft.EntityFrameworkCore.Query.SqlExpressions.SqlExpression)</Target>
     <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

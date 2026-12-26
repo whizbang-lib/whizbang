@@ -6,6 +6,9 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 
@@ -35,6 +38,12 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 /// the caller sees.
 /// </para>
 /// <para>
+/// <strong>List membership (#3318).</strong> The same pass reshapes the provider's own test of a list member,
+/// <c>(data -&gt; 'Tags') @&gt; to_jsonb(value)</c>, into containment of the root document,
+/// <c>data @&gt; {"Tags": [value]}</c>, in either mode that rewrites (see <see cref="ListMembership"/>). That test exists only
+/// in the translated tree, built with the element's own mapping, so this is the one position that can reshape it.
+/// </para>
+/// <para>
 /// No reflection. Every decision is a type test the compiler resolves.
 /// </para>
 /// </remarks>
@@ -56,12 +65,30 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
   /// </remarks>
   private Dictionary<string, string> _tablesByAlias = new(StringComparer.Ordinal);
 
+  /// <summary>The provider's expression factory, which builds the containment operator (#3317).</summary>
+  private readonly NpgsqlSqlExpressionFactory _sql;
+
+  /// <summary>Whether equalities over a JSON member are reshaped: the translated-tree mechanism's work.</summary>
+  private readonly bool _equalities;
+
+  /// <summary>Whether list membership is reshaped (#3318), which only this position can do in either mode.</summary>
+  private readonly bool _lists;
+
   /// <summary>Creates a rewriter that consults the caller about members it should leave alone.</summary>
+  /// <param name="sql">The provider's expression factory, whose public containment builder makes each test.</param>
   /// <param name="standsDown">
   /// Answers, for a table and a document key, whether that field has an index of its own, in which
   /// case rewriting would send the planner to the document index and leave that one unused.
   /// </param>
-  internal ContainmentSqlRewriter(Func<string, string, bool> standsDown) => _standsDown = standsDown;
+  /// <param name="equalities">Whether equalities over a JSON member are reshaped.</param>
+  /// <param name="lists">Whether a list member's membership test is reshaped to containment of the root document.</param>
+  internal ContainmentSqlRewriter(
+      NpgsqlSqlExpressionFactory sql, Func<string, string, bool> standsDown, bool equalities, bool lists) {
+    _sql = sql;
+    _standsDown = standsDown;
+    _equalities = equalities;
+    _lists = lists;
+  }
 
   /// <inheritdoc/>
   protected override Expression VisitExtension(Expression node) {
@@ -119,6 +146,10 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
       return expression;
     }
 
+    if (_lists && ListMembership(_sql, expression, _tablesByAlias.ContainsKey) is { } membership) {
+      return membership;
+    }
+
     if (expression is not SqlBinaryExpression binary) {
       return expression;
     }
@@ -132,7 +163,7 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
         : new SqlBinaryExpression(binary.OperatorType, left, right, binary.Type, binary.TypeMapping);
     }
 
-    if (binary.OperatorType != ExpressionType.Equal) {
+    if (!_equalities || binary.OperatorType != ExpressionType.Equal) {
       return expression;
     }
 
@@ -193,7 +224,7 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
       return null;
     }
 
-    var containment = JsonbContainmentSql.TryBuild(member, candidateValue);
+    var containment = JsonbContainmentSql.TryBuild(_sql, member, candidateValue);
     if (containment is null || candidateValue is SqlConstantExpression) {
       // A constant that survived the null check above is a value, so nothing can turn it null later.
       return containment;
@@ -201,6 +232,79 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
 
     return _guardedAgainstNull(containment, comparison, candidateValue);
   }
+
+  /// <summary>
+  /// The provider's list membership test, <c>(column -&gt; 'Tags') @&gt; to_jsonb(value)</c>, as containment of the root
+  /// document, <c>column @&gt; {"Tags": [value]}</c> (#3318); null for any other expression, or a shape the two forms
+  /// could answer differently, which keeps the provider's form.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The provider's test reads the list out of the document, and no index on the column can answer a test of an
+  /// extracted value. Root containment asks the same question of the column itself, which the GIN index answers. The
+  /// element is the provider's own <c>to_jsonb(value)</c>, reused as it stands, so a value converter on the element and
+  /// the element's type mapping apply exactly as before: the only change is that the element is asked for inside the list
+  /// at its path instead of in the extracted list.
+  /// </para>
+  /// <para>
+  /// The two agree wherever the value at the path is a list, and in a filter they agree where it is not: an absent list
+  /// or a JSON null is null or false in the provider's form and false in root containment, and a filter excludes the row
+  /// either way. So it is reshaped only in a positive filter position, which is all <see cref="_reshape"/> ever offers, and
+  /// stands down for:
+  /// </para>
+  /// <list type="bullet">
+  /// <item>A list read anywhere but a column of a table in this select: a list inside a collection element is read from
+  /// the element's row of a set-returning function, and no document of the row says "some element's list holds this".</item>
+  /// <item>A path with a position in it, which containment has no key for.</item>
+  /// <item>A value read from the row, or a null written into the query: the provider's <c>to_jsonb(NULL)</c> matches no row,
+  /// while a document holding a JSON null matches a list that holds one. A null that arrives as a parameter is answered by
+  /// the guard both forms sit behind, as for an equality.</item>
+  /// <item>An element that is itself a list or a document, whose containment inside an array means a subset, not an
+  /// element.</item>
+  /// </list>
+  /// </remarks>
+  /// <param name="sql">The provider's expression factory.</param>
+  /// <param name="expression">The filter operand.</param>
+  /// <param name="isTableInScope">Whether a table alias is one of this select's own tables.</param>
+  /// <returns>The reshaped test, or null.</returns>
+  internal static SqlExpression? ListMembership(
+      NpgsqlSqlExpressionFactory sql, SqlExpression expression, Func<string, bool> isTableInScope) {
+    if (expression is not PgBinaryExpression {
+      OperatorType: PgExpressionType.Contains,
+      Left: JsonScalarExpression { Json: ColumnExpression { TypeMapping: not null } column } list,
+      Right: SqlFunctionExpression { Name: "to_jsonb", Arguments: [var element] } wrapped,
+    }
+        || !isTableInScope(column.TableAlias)
+        || !_isList(list.Type)) {
+      return null;
+    }
+
+    // A literal arrives cast to its own type, 't7'::text, which is still the literal.
+    var value = element is SqlUnaryExpression { OperatorType: ExpressionType.Convert, Operand: SqlConstantExpression constant }
+      ? constant
+      : element;
+    if (!_isValue(value) || value is SqlConstantExpression { Value: null } || !_isScalar(element)) {
+      return null;
+    }
+
+    var containment = JsonbContainmentSql.TryBuildListMembership(sql, list, wrapped);
+    if (containment is null || value is SqlConstantExpression) {
+      return containment;
+    }
+
+    return _guardedAgainstNull(containment, expression, value);
+  }
+
+  /// <summary>Whether a member's type is a list: any sequence but text.</summary>
+  private static bool _isList(Type type) => type != typeof(string) && typeof(System.Collections.IEnumerable).IsAssignableFrom(type);
+
+  /// <summary>
+  /// Whether an element renders as a JSON scalar: not a sequence (text aside), and not stored as a document or an array.
+  /// </summary>
+  private static bool _isScalar(SqlExpression element) =>
+    !_isList(element.Type)
+    && element.TypeMapping?.StoreType is not ("jsonb" or "json")
+    && element.TypeMapping?.StoreType.EndsWith("[]", StringComparison.Ordinal) != true;
 
   /// <summary>
   /// Both forms of the filter, each behind a test of whether the value is null, so that the one that

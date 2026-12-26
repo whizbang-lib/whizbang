@@ -33,7 +33,9 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// value turns out to be null.</item>
 /// <item>Anything but equality. Ranges, ordering and pattern matching cannot be expressed as
 /// containment at all.</item>
-/// <item>Members reached through a collection, where containment means subset rather than equality.</item>
+/// <item>Members reached through a collection, where containment means subset rather than equality. A list member's own
+/// membership test, <c>r.Data.Tags.Contains(tag)</c>, is reshaped after translation instead, where the provider has built
+/// it with the element's mapping (<see cref="Containment.ContainmentSqlRewriter"/>, #3318).</item>
 /// <item>A comparison anywhere but a filter. In a projection or an ordering the comparison's own
 /// value is surfaced, and an absent key reads as null from an extraction and as false from a
 /// containment test; inside a filter both exclude the row, so the difference cannot be observed.</item>
