@@ -70,7 +70,7 @@ public class HeldBackStreamsClaimSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task Claim_ARowBehindAPredecessorAPeerHolds_IsNotLeasedNorChargedAsync() {
+  public async Task Claim_ARowHeldBackBehindAPredecessorAPeerHolds_IsNotChargedAnAttemptAsync() {
     // Until 1711 the claim leased the row, and the store pass held it back and gave its attempt back.
     await using var ctx = CreateDbContext();
     var conn = await _openAsync(ctx);
@@ -91,7 +91,7 @@ public class HeldBackStreamsClaimSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task Claim_ARowItAlreadyHoldsBehindAPredecessorAPeerHolds_IsHeldBackByTheStore_AndKeepsItsAttemptsAsync() {
+  public async Task Claim_AHeldBackRowAcquiredByAnEarlierClaim_IsNotRefundedAgainAsync() {
     // The store pass still holds back a row this instance already leases while a peer leases the one before it.
     await using var ctx = CreateDbContext();
     var conn = await _openAsync(ctx);

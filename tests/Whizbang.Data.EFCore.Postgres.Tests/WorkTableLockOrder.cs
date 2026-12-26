@@ -106,7 +106,7 @@ internal static class WorkTableLockOrder {
   /// </summary>
   private static readonly Dictionary<string, Dictionary<string, string[]>> _orderedIndexes = new(StringComparer.Ordinal) {
     ["wh_inbox_state"] = new(StringComparer.Ordinal) { ["wh_inbox_state_pkey"] = ["message_id"] },
-    ["wh_outbox"] = [],
+    ["wh_outbox"] = new(StringComparer.Ordinal) { ["idx_outbox_stream_run"] = ["stream_id", "created_at", "message_id"] },
     ["wh_active_streams"] = new(StringComparer.Ordinal) { ["wh_active_streams_pkey"] = ["stream_id"] },
     ["wh_inbox"] = new(StringComparer.Ordinal) { ["wh_inbox_pkey"] = ["message_id"] },
     ["wh_perspective_events"] = new(StringComparer.Ordinal) {
@@ -122,24 +122,21 @@ internal static class WorkTableLockOrder {
   /// forward read of an index whose key, the fixed columns taken out, is the rest; seen through the nodes that keep
   /// their input's order (the outer side of a nested loop, a subquery scan, a result).
   /// </summary>
-  private static bool _fedInOrder(JsonElement node, string table, string[] fixedColumns, string[] key) {
-    switch (NodeType(node)) {
-      case "Sort" or "Incremental Sort":
-        return node.GetProperty("Sort Key").EnumerateArray().Select(k => k.GetString()!.Split('.')[^1]).SequenceEqual(key);
-      case "Index Scan" or "Index Only Scan":
-        return node.GetProperty("Relation Name").GetString() == table
-          && node.GetProperty("Scan Direction").GetString() == "Forward"
-          && _orderedIndexes[table].TryGetValue(node.GetProperty("Index Name").GetString()!, out var columns)
-          && columns.Where(c => !fixedColumns.Contains(c)).SequenceEqual(key);
-      case "Nested Loop" or "Subquery Scan" or "Result":
-        return node.GetProperty("Plans").EnumerateArray()
-          .Where(c => _relationship(c) is "Outer" or "Subquery")
-          .Take(1)
-          .Any(c => _fedInOrder(c, table, fixedColumns, key));
-      default:
-        return false;
-    }
-  }
+  private static bool _fedInOrder(JsonElement node, string table, string[] fixedColumns, string[] key) => NodeType(node) switch {
+    "Sort" or "Incremental Sort" =>
+      node.GetProperty("Sort Key").EnumerateArray().Select(k => k.GetString()!.Split('.')[^1]).SequenceEqual(key),
+    "Index Scan" or "Index Only Scan" =>
+      node.GetProperty("Relation Name").GetString() == table
+        && node.GetProperty("Scan Direction").GetString() == "Forward"
+        && _orderedIndexes[table].TryGetValue(node.GetProperty("Index Name").GetString()!, out var columns)
+        && columns.Where(c => !fixedColumns.Contains(c)).SequenceEqual(key),
+    "Nested Loop" or "Subquery Scan" or "Result" =>
+      node.GetProperty("Plans").EnumerateArray()
+        .Where(c => _relationship(c) is "Outer" or "Subquery")
+        .Take(1)
+        .Any(c => _fedInOrder(c, table, fixedColumns, key)),
+    _ => false,
+  };
 
   /// <summary>
   /// How the plan reads the table beneath each of its lock passes: the scan's node type and the indexes it reads through.
@@ -154,6 +151,26 @@ internal static class WorkTableLockOrder {
           .Distinct();
         return $"{NodeType(n)} using {string.Join("+", indexes)}";
       })];
+
+  /// <summary>
+  /// The CTEs a lock pass over the table joins to the rows it locks. FOR UPDATE keeps a copy of every joined relation's row
+  /// beside each row it locks, so a CTE that holds the batch as an array is copied once per row, the batch squared: 1.4 GB
+  /// of sort for 5,000 rows. The arrays must be read by subquery (an init plan) instead.
+  /// </summary>
+  public static List<string> CtesJoinedIntoLockPasses(IEnumerable<JsonElement> plans, string table) =>
+    [.. LockPasses(plans, table).SelectMany(l => _joined(Input(l)))
+      .Where(n => NodeType(n) == "CTE Scan")
+      .Select(n => n.GetProperty("CTE Name").GetString()!)];
+
+  // The nodes whose rows flow into this one: not its init plans or subplans.
+  private static IEnumerable<JsonElement> _joined(JsonElement node) {
+    yield return node;
+    if (node.TryGetProperty("Plans", out var children)) {
+      foreach (var n in children.EnumerateArray().Where(c => _relationship(c) is not ("InitPlan" or "SubPlan")).SelectMany(_joined)) {
+        yield return n;
+      }
+    }
+  }
 
   public static IEnumerable<JsonElement> Nodes(JsonElement node) {
     yield return node;

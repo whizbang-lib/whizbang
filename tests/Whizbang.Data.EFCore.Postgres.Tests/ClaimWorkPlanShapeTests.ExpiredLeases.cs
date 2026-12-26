@@ -27,9 +27,14 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// reaches only the leases that ran out. A renewed row has a live lease, so the walk lands on it and offers it rather
 /// than passing over it, and no poll after the renewal reads it as an expired lease.
 /// </para>
+/// <para>
+/// Since 1711 (#3002) the renewal is part of the inbox acquisition's one lock pass in message_id order: the rows the
+/// index found are locked by primary key and written by key, where 462 reached them by row address.
+/// </para>
 /// </summary>
 /// <docs>fundamentals/work-coordinator/claim-loop#an-owner-renews-the-leases-it-let-run-out</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/462_HeldLeasesAreRenewedByTheirOwner.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1711_AnInboxClaimLeasesAStreamOnlyFromItsFirstRow.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/ConcurrentIndexBuild.cs</code-under-test>
 public partial class ClaimWorkPlanShapeTests {
   private const string LEASE_ORDER = "idx_inbox_state_lease_order";
@@ -82,15 +87,17 @@ public partial class ClaimWorkPlanShapeTests {
 
     // The renewal: the statement that reads the expired leases and writes them. The fixture's table is small enough
     // that a planner may scan it for other statements (the empty-call probe); this one must reach only the leases
-    // that ran out, by index, and write them by row address.
+    // that ran out, by index, and lock and write them by primary key (1711: the acquisition's one message_id pass).
     var renewal = plans.SingleOrDefault(p => p.Contains($"using {LEASE_ORDER}", StringComparison.Ordinal)
                                              && p.Contains("Update on wh_inbox_state", StringComparison.Ordinal));
     await Assert.That(renewal).IsNotNull()
       .Because("the leases that ran out are reached by the index keyed on lease expiry, not by reading every held row");
     await Assert.That(renewal).DoesNotContain("Seq Scan on wh_inbox_state")
       .Because($"the renewal reads and writes only the rows its window found: {renewal}");
-    await Assert.That(renewal).Contains("Tid Scan on wh_inbox_state")
-      .Because("the lock and the write reach the window's rows by their address");
+    await Assert.That(renewal).Contains("Index Scan using wh_inbox_state_pkey on wh_inbox_state")
+      .Because("the lock pass reaches the window's rows by their primary key, one probe per row");
+    await Assert.That(renewal).Contains("Bitmap Index Scan on wh_inbox_state_pkey")
+      .Because("the write reaches the locked rows by their key, the locked ids as an index condition");
   }
 
   private static async Task<NpgsqlConnection> _openPlanConnectionAsync(DbContext dbContext, CancellationToken cancellationToken) {

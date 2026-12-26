@@ -357,6 +357,8 @@ public class InboxCanonicalLockOrderSqlTests : EFCoreTestBase {
     string[] byPrimaryKey = ["Index Scan using wh_inbox_state_pkey", "Bitmap Heap Scan using wh_inbox_state_pkey"];
     await WorkTableLockOrder.AssertLockedInOrderAsync(plans, TABLE, WorkTableLockOrder.InboxKey, "claim_orphaned_inbox");
     await Assert.That(scans).IsNotEmpty().Because("the lock pass reads the rows it locks");
+    await Assert.That(WorkTableLockOrder.CtesJoinedIntoLockPasses(plans, TABLE)).IsEmpty()
+      .Because("the batch's id array joined to the locked rows is copied beside each of them");
     await Assert.That(scans.All(byPrimaryKey.Contains)).IsTrue()
       .Because($"the lock pass must read the queue by primary key, one probe per row it may take, never the backlog; it read: {string.Join(", ", scans)}");
   }
@@ -685,13 +687,15 @@ public class InboxCanonicalLockOrderSqlTests : EFCoreTestBase {
     return taken;
   }
 
+  // No minimum share: the renewal then takes its whole window beside a full batch, so a poll both acquires and renews
+  // (InboxStreamPrefixClaimSqlTests.ClaimWork_RenewsOnlyWhatTheBatchLeavesOfTheRowBoundAsync has the bound).
   private static async Task _claimWorkAsync(
       NpgsqlConnection conn, Guid instance, int maxRows, bool acquireInbox = true, bool drainStores = true) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = @"SELECT count(*) FROM claim_work(
       p_instance_id => @inst, p_service_name => 'test', p_host_name => 'test-host', p_process_id => 1,
       p_max_streams => 25, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => @rows,
-      p_acquire_inbox => @acquire, p_drain_stores => @stores)";
+      p_acquire_inbox => @acquire, p_drain_stores => @stores, p_minimum_share => 0)";
     cmd.Parameters.AddWithValue("inst", instance);
     cmd.Parameters.AddWithValue("rows", maxRows);
     cmd.Parameters.AddWithValue("acquire", acquireInbox);

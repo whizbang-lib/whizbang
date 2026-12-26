@@ -487,6 +487,8 @@ public class PerspectiveWorkCanonicalLockOrderSqlTests : EFCoreTestBase {
     string[] byPrimaryKey = ["Index Scan using wh_perspective_events_pkey", "Bitmap Heap Scan using wh_perspective_events_pkey"];
     await WorkTableLockOrder.AssertLockedInOrderAsync(plans, TABLE, WorkTableLockOrder.PerspectiveKey, "claim_orphaned_perspective_events");
     await Assert.That(scans).IsNotEmpty().Because("the lock pass reads the rows it locks");
+    await Assert.That(WorkTableLockOrder.CtesJoinedIntoLockPasses(plans, TABLE)).IsEmpty()
+      .Because("the batch's id array joined to the locked rows is copied beside each of them");
     await Assert.That(scans.All(byPrimaryKey.Contains)).IsTrue()
       .Because($"the lock pass must read the queue by primary key, one probe per row it may take, never the backlog; it read: {string.Join(", ", scans)}");
   }
