@@ -32,7 +32,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// </list>
 /// <para>
 /// Anything else over either collection reads its rows through the scope's table functions
-/// (<see cref="PerspectiveScopeTables"/>, migration 1579), in the array's order, so every query the complex mapping
+/// (<see cref="PerspectiveScopeTables"/>, migration 1660), in the array's order, so every query the complex mapping
 /// translated over the collections still translates, with the same rows (<c>ConvertedScopeQueryParityTests</c>). A
 /// scalar member (<c>scope.TenantId</c>) needs nothing here: the provider reads it out of the converted value as
 /// <c>scope -&gt;&gt; 't'</c>, the SQL the complex mapping produced.

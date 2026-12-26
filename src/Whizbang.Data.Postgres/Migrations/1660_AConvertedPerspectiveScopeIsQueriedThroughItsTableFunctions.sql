@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1579_AConvertedPerspectiveScopeIsQueriedThroughItsTableFunctions.sql
+-- Migration: 1660_AConvertedPerspectiveScopeIsQueriedThroughItsTableFunctions.sql
 -- Date: 2026-12-25
 -- Description: The rows of a perspective row's scope collections, as table functions a query over the scope reads
 --              (#3297, dotnet/efcore#40026).
@@ -19,7 +19,12 @@
 --                  position.
 --
 --              A key that is absent or not an array yields no rows, as the complex mapping read it.
--- Reversal: reversible (1579_AConvertedPerspectiveScopeIsQueriedThroughItsTableFunctions.down.sql drops the two functions;
+--
+--              Rolling deploys: new objects only. A service on an earlier release never calls them.
+--
+--              Number 1660: in the range reserved for #3297 (1660 to 1669).
+--
+-- Reversal: reversible (1660_AConvertedPerspectiveScopeIsQueriedThroughItsTableFunctions.down.sql drops the two functions;
 --           nothing else was changed)
 -- Dependencies: none
 -- Objects: wh_scope_extensions, wh_scope_allowed_principals
