@@ -145,7 +145,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
   public async Task<IntegrityExclusionSummary> SummarizeAsync(Guid? originServiceId = null, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, excluded_count, pending_count, unknown_count, last_marked_at, open_requests FROM {_prefix}wh_integrity_exclusion_summary($1)",
+      $"SELECT origin_service_id, excluded_count, pending_count, unknown_count, last_marked_at, open_requests, counted_count FROM {_prefix}wh_integrity_exclusion_summary($1)",
       connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)originServiceId ?? DBNull.Value });
     var origins = new List<IntegrityExclusionOriginSummary>();
@@ -153,7 +153,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
     await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         origins.Add(new IntegrityExclusionOriginSummary(reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
-          reader.GetFieldValue<DateTimeOffset>(4)));
+          reader.GetFieldValue<DateTimeOffset>(4)) { CountedWithoutPosition = reader.GetInt64(6) });
         open = reader.GetInt64(5);
       }
     }

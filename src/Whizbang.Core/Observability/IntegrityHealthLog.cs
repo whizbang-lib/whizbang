@@ -146,6 +146,11 @@ public sealed partial class IntegrityHealthLog {
     [IntegrityPairReport.PINNED] = "repair gave up on a discrepancy at or above it (pinned)",
     [IntegritySealStops.SEALED_EPOCH] =
       "its first unproven position lies inside one of the origin's sealed epochs, which no narrower window can compare (sealed_epoch)",
+    [IntegritySealStops.EXCLUDED_EVENTS] =
+      "the origin's sealed epoch it stands at is short here, and events an operator excluded as unknown to the origin are among " +
+      "what it lacks: the origin can count an event it can no longer name. Those a digest proved were taken out of its answer, " +
+      "and wh_verified_placement_subset_outcomes names each bucket still short, with search-over-bound where more of them fit " +
+      "than Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs lets the search read (excluded_events)",
     [IntegritySealStops.HELD_EVENTS] =
       "the window above it matches only with events held without the origin's position that could not be placed in it (held_events)",
     [IntegritySealStops.EPOCH_ANSWER_OVER_ONE_CHUNK] =
@@ -159,7 +164,8 @@ public sealed partial class IntegrityHealthLog {
       "legacy composite children held without the origin's position have the origin's copy beside them in their streams: " +
       "duplicates an operator can clear now (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_eligible_duplicates)",
     [IntegrityHealthFacts.HELD_SUBSET_SEARCH_OVER_BOUND] =
-      "the search by digest for the events a sealed epoch lacks among those held without the origin's position stopped at its " +
+      "the search by digest for the events a sealed epoch lacks among those held without the origin's position, or excluded as " +
+      "unknown to it, stopped at its " +
       "work bound (Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs); wh_verified_placement_subset_outcomes " +
       "names each epoch with its deficit and candidates (held_subset_search_over_bound)",
     [IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR] =
