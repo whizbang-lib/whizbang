@@ -28,6 +28,11 @@
              flaky test gets a second try. A re-run job takes ubuntu-latest, not the pool: every routed job
              takes the picker's plan only in the attempt it was made for. At most -MaxAttempts attempts.
 
+    -HostedNeverAcquired (the samples workflow, samples-cross-os.yml): a GitHub-hosted job also counts as lost when it
+    was never acquired, that is it failed without running a single step and its annotations say no runner took it
+    ("was not acquired by Runner"). Its macOS leg sometimes waits out GitHub's queue that way, which is a missing
+    machine, not a build failure. A hosted job that ran any step failed in its steps, and still blocks the re-run.
+
     A merge-queue run is never re-run: the queue removes the pull request when its run fails or is canceled, and a
     re-run of that run cannot put it back.
 
@@ -45,6 +50,7 @@ param(
     [ValidateSet('workflow_run', 'watcher', '')][string]$Trigger = '',
     [int]$QueuedMinutes = 10,
     [int]$CeilingMinutes = 45,
+    [switch]$HostedNeverAcquired,
     [string]$SummaryFile = $env:GITHUB_STEP_SUMMARY
 )
 
@@ -56,7 +62,7 @@ $ErrorActionPreference = 'Stop'
 $entry = @{
   Mode = $Mode; Repository = $Repository; RunId = $RunId; SelfName = $SelfName; DefaultBranch = $DefaultBranch
   Organization = $Organization; GroupName = $GroupName; Trigger = $Trigger; QueuedMinutes = $QueuedMinutes
-  CeilingMinutes = $CeilingMinutes; SummaryFile = $SummaryFile
+  CeilingMinutes = $CeilingMinutes; SummaryFile = $SummaryFile; HostedNeverAcquired = [bool]$HostedNeverAcquired
 }
 
 # Get-IdleRunner, Get-RunnerPoolState, New-GitHubApiInvoker and Write-RunnerFile live with the picker.
@@ -157,9 +163,20 @@ function Test-RunnerLost {
   return $false
 }
 
+# Whether a GitHub-hosted job was never acquired: it ran no step, and its annotations say no runner took it.
+function Test-HostedNeverAcquired {
+  param([Parameter(Mandatory)]$Job, [string[]]$Messages = @())
+  if (Test-PoolJob -Job $Job) { return $false }
+  # (@() around the if: an empty array assigned from an if block unrolls to $null.)
+  $steps = @(if ($Job.PSObject.Properties['steps']) { $Job.steps | Where-Object { $null -ne $_ } })
+  if ($steps.Count -gt 0) { return $false }
+  return @(@($Messages) | Where-Object { $_ -like '*was not acquired by Runner*' }).Count -gt 0
+}
+
 # Whether to re-run the run's failed jobs, and why. Messages: job id -> its annotation messages.
 function Get-FallbackDecision {
-  param($Run, [object[]]$Jobs, [hashtable]$Messages = @{}, [string]$Trigger, [int]$MaxAttempts = 3, [string[]]$Aggregators = @())
+  param($Run, [object[]]$Jobs, [hashtable]$Messages = @{}, [string]$Trigger, [int]$MaxAttempts = 3, [string[]]$Aggregators = @(),
+      [switch]$HostedNeverAcquired)
   function No([string]$Why) { [pscustomobject]@{ Rerun = $false; Reason = $Why } }
   if ([string]$Run.status -ne 'completed') { return No 'the run has not finished' }
   if ([string]$Run.event -eq 'merge_group') {
@@ -176,26 +193,30 @@ function Get-FallbackDecision {
 
   $byId = @{}
   foreach ($k in $Messages.Keys) { $byId[[string]$k] = $Messages[$k] }
-  $lost = @(); $blocking = @()
+  $lost = @(); $unacquired = @(); $blocking = @()
   foreach ($job in @($Jobs)) {
     $conclusion = [string]$job.conclusion
     if ($conclusion -notin @('failure', 'cancelled', 'timed_out')) { continue }
     $said = if ($byId.ContainsKey([string]$job.id)) { @($byId[[string]$job.id]) } else { @() }
     if ((Test-PoolJob -Job $job) -and (Test-RunnerLost -Messages $said)) { $lost += [string]$job.name; continue }
+    if ($HostedNeverAcquired -and (Test-HostedNeverAcquired -Job $job -Messages $said)) { $unacquired += [string]$job.name; continue }
     # A canceled job never failed a test: it was stopped because another job failed.
     if ($conclusion -eq 'cancelled' -or $Aggregators -contains [string]$job.name) { continue }
     $blocking += [string]$job.name
   }
   if ($blocking.Count -gt 0) { return No "$($blocking -join ', ') failed for another reason, so a re-run would not change the result" }
-  if ($lost.Count -eq 0) { return No 'no pool machine was lost' }
-  return [pscustomobject]@{ Rerun = $true; Reason = "$($lost -join ', ') lost its pool machine" }
+  if ($lost.Count -eq 0 -and $unacquired.Count -eq 0) { return No 'no pool machine was lost' }
+  $why = @()
+  if ($lost.Count -gt 0) { $why += "$($lost -join ', ') lost its pool machine" }
+  if ($unacquired.Count -gt 0) { $why += "$($unacquired -join ', ') was never acquired by a GitHub-hosted runner" }
+  return [pscustomobject]@{ Rerun = $true; Reason = ($why -join '; ') }
 }
 
 function Invoke-RunnerRerun {
   param(
       [Parameter(Mandatory)][scriptblock]$InvokeApi, [string]$Repository, [string]$RunId, [string]$Trigger, [string]$SummaryFile = '',
       [Parameter(Mandatory)][scriptblock]$Sleep, [int]$PollSeconds = 30, [int]$MaxPolls = 30,
-      [int]$MaxAttempts = 3, [string[]]$Aggregators = @('Gate · CI result')
+      [int]$MaxAttempts = 3, [string[]]$Aggregators = @('Gate · CI result'), [switch]$HostedNeverAcquired
   )
   $runPath = "/repos/$Repository/actions/runs/$RunId"
   $note = ''
@@ -211,12 +232,14 @@ function Invoke-RunnerRerun {
     if ([string]$run.status -eq 'completed') {
       $jobs = @((& $InvokeApi 'GET' "$runPath/jobs?filter=latest&per_page=100" $null).jobs)
       foreach ($job in $jobs) {
-        if ([string]$job.conclusion -notin @('failure', 'cancelled', 'timed_out') -or -not (Test-PoolJob -Job $job)) { continue }
+        if ([string]$job.conclusion -notin @('failure', 'cancelled', 'timed_out')) { continue }
+        if (-not (Test-PoolJob -Job $job) -and -not $HostedNeverAcquired) { continue }
         try { $messages[$job.id] = @(& $InvokeApi 'GET' "/repos/$Repository/check-runs/$($job.id)/annotations?per_page=50" $null | ForEach-Object { [string]$_.message }) }
         catch { $messages[$job.id] = @() }
       }
     }
-    $decision = Get-FallbackDecision -Run $run -Jobs $jobs -Messages $messages -Trigger $Trigger -MaxAttempts $MaxAttempts -Aggregators $Aggregators
+    $decision = Get-FallbackDecision -Run $run -Jobs $jobs -Messages $messages -Trigger $Trigger -MaxAttempts $MaxAttempts -Aggregators $Aggregators `
+      -HostedNeverAcquired:$HostedNeverAcquired
     if ($decision.Rerun) {
       try {
         $null = & $InvokeApi 'POST' "$runPath/rerun-failed-jobs" $null
@@ -276,7 +299,7 @@ function Invoke-CiRunnerFallback {
         }.GetNewClosure()
     }
     return Invoke-RunnerRerun -InvokeApi $Api -Repository $Arguments.Repository -RunId $Arguments.RunId -Trigger $Arguments.Trigger `
-      -SummaryFile $Arguments.SummaryFile -Sleep $Sleep
+      -SummaryFile $Arguments.SummaryFile -Sleep $Sleep -HostedNeverAcquired:([bool]$Arguments['HostedNeverAcquired'])
   }
   catch {
     Write-Host "::warning title=Runner fallback::$($_.Exception.Message)"
