@@ -18,8 +18,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <list type="number">
 /// <item>Acquisition takes a stream's earlier pending events with the rows it picks, whatever their priority, so the
 /// held-back event is stored in order with them.</item>
-/// <item>A row the claim acquired but the store pass held back (its predecessor is held elsewhere) is not charged the
-/// attempt the claim counted: waiting is not failing.</item>
+/// <item>A row whose predecessor is held elsewhere is not charged an attempt: waiting is not failing. The claim does not
+/// lease it (#3325); one the instance held already is held back by the store pass.</item>
 /// </list>
 /// </remarks>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/411_HeldBackStreamsAreClaimedWhole.sql</code-under-test>
@@ -70,7 +70,8 @@ public class HeldBackStreamsClaimSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task Claim_ARowHeldBackBehindAPredecessorAPeerHolds_IsNotChargedAnAttemptAsync() {
+  public async Task Claim_ARowBehindAPredecessorAPeerHolds_IsNotLeasedNorChargedAsync() {
+    // Until 1711 the claim leased the row, and the store pass held it back and gave its attempt back.
     await using var ctx = CreateDbContext();
     var conn = await _openAsync(ctx);
     var instance = Guid.NewGuid();
@@ -83,14 +84,15 @@ public class HeldBackStreamsClaimSqlTests : EFCoreTestBase {
 
     await _claimAsync(conn, instance, maxRows: 2);
 
-    await Assert.That(await _leasedToAsync(conn, waiting)).IsEqualTo(instance).Because("precondition: the claim acquired it");
-    await Assert.That(await _storedAsync(conn, waiting)).IsFalse().Because("precondition: the store pass held it back");
-    await Assert.That(await _attemptsAsync(conn, waiting)).IsEqualTo(3)
-      .Because("a row acquired but not offered because it is held back keeps its attempt count; waiting is not failing");
+    await Assert.That(await _leasedToAsync(conn, waiting)).IsNull()
+      .Because("a stream is leased only up to the first row another instance holds (#3325)");
+    await Assert.That(await _storedAsync(conn, waiting)).IsFalse();
+    await Assert.That(await _attemptsAsync(conn, waiting)).IsEqualTo(3).Because("waiting is not failing");
   }
 
   [Test]
-  public async Task Claim_AHeldBackRowAcquiredByAnEarlierClaim_IsNotRefundedAgainAsync() {
+  public async Task Claim_ARowItAlreadyHoldsBehindAPredecessorAPeerHolds_IsHeldBackByTheStore_AndKeepsItsAttemptsAsync() {
+    // The store pass still holds back a row this instance already leases while a peer leases the one before it.
     await using var ctx = CreateDbContext();
     var conn = await _openAsync(ctx);
     var instance = Guid.NewGuid();
@@ -99,11 +101,12 @@ public class HeldBackStreamsClaimSqlTests : EFCoreTestBase {
     var stream = Guid.CreateVersion7();
     var (predecessor, waiting) = _ordered(Guid.CreateVersion7(), Guid.CreateVersion7());
     await _seedAsync(conn, predecessor, stream, WorkPriority.BACKGROUND, ageMinutes: 50, heldBy: peer);
-    await _seedAsync(conn, waiting, stream, WorkPriority.INTERACTIVE, ageMinutes: 5, heldBy: null, attempts: 3);
-    await _claimAsync(conn, instance, maxRows: 2);
+    await _seedAsync(conn, waiting, stream, WorkPriority.INTERACTIVE, ageMinutes: 5, heldBy: instance, attempts: 3);
 
     await _claimAsync(conn, instance, maxRows: 2);
+    await _claimAsync(conn, instance, maxRows: 2);
 
+    await Assert.That(await _storedAsync(conn, waiting)).IsFalse().Because("precondition: the store pass held it back");
     await Assert.That(await _attemptsAsync(conn, waiting)).IsEqualTo(3)
       .Because("a claim that did not acquire the row charged nothing, so it refunds nothing");
   }
