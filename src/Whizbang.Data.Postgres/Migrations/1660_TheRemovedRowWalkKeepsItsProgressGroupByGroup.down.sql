@@ -4,7 +4,7 @@
 -- Down migration for 1660_TheRemovedRowWalkKeepsItsProgressGroupByGroup.sql (#3312): restores 1621's
 -- wh_check_removed_row_groups verbatim and drops the functions 1660 added. The walk's cursor and done flag mean the same in
 -- both, so a walk in progress goes on from where it is. A finding of shape 'unchecked' goes with the walk that set it aside.
--- Objects: wh_check_removed_row_groups, wh_check_next_removed_row_group, wh_set_aside_removed_row_group, wh_removed_row_groups_left,
+-- Objects: wh_check_removed_row_groups, wh_check_next_removed_row_group, wh_set_aside_removed_row_group, wh_removed_row_groups_left, wh_next_unchecked_removed_row_group,
 --          _wh_move_removed_row_cursor, _wh_finish_removed_row_walk, _wh_lock_removed_row_cursor,
 --          _wh_removed_row_walk_done, _wh_next_removed_row_group
 
@@ -137,6 +137,7 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.wh_check_removed_row_groups(INTEGER, TIMESTAMPTZ) IS
   '1319 (#3074), 1621 (#3237): one slice of the walk that checks every (lane, tenant, type) group a removed row or a recorded event names once for a removed count with no event behind it (wh_check_removed_row_group), from its cursor, until the removed rows and recorded events of the groups checked reach p_limit (at least one group). Returns visited (0 when done, -1 when another caller holds the cursor), found, rows_checked and groups_left (0 once done, NULL while another caller holds the cursor).';
 
+SELECT __SCHEMA__.drop_all_overloads('wh_next_unchecked_removed_row_group');
 SELECT __SCHEMA__.drop_all_overloads('wh_check_next_removed_row_group');
 SELECT __SCHEMA__.drop_all_overloads('wh_set_aside_removed_row_group');
 SELECT __SCHEMA__.drop_all_overloads('wh_removed_row_groups_left');
@@ -147,6 +148,7 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_removed_row_walk_done');
 SELECT __SCHEMA__.drop_all_overloads('_wh_next_removed_row_group');
 
 DELETE FROM __SCHEMA__.wh_removed_row_findings WHERE shape = 'unchecked';
+DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'removed_row_retry_cursor';
 
 COMMENT ON TABLE __SCHEMA__.wh_removed_row_findings IS
   '1319 (#3074): the groups whose removed counts have no event behind them: held-live (a carried part on a wholly live stream) or unbalanced (the removed rows do not sum to the carried parts and the recorded events). A row stays until the group balances again; reported once.';

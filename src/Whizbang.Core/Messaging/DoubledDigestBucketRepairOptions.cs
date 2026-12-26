@@ -58,8 +58,8 @@ public sealed class DoubledDigestBucketRepairOptions {
   /// by its buckets and events, not by its removed rows, so a cycle also stops once it has run this long, whatever is left
   /// of <see cref="RemovedRowCheckRowsPerCycle"/>. It is read between groups: a group once started runs to its end or to the
   /// connection's command timeout, each group keeps its own progress, and a cycle always checks at least one. A group that
-  /// reaches the command timeout as the first of a cycle is set aside and reported, so it cannot hold the walk. Must be
-  /// positive.
+  /// reaches the command timeout as the first of a cycle is set aside and reported, so it cannot hold the walk; once the
+  /// walk is done, the same time bounds the laps that try such groups again. Must be positive.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs:DoubledDigestBucketRepair_WalksTwoThousandStreams_AndRepairsAHundredBucketsPerCycle_ByDefaultAsync</tests>

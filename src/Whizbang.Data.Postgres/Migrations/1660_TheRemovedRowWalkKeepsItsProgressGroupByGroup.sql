@@ -22,6 +22,14 @@
 --                                 driver reports once by name. The driver calls it when that group's check ran out of time
 --                                 as the first of a pass. It does nothing unless the cursor still stands where the caller
 --                                 saw it, so an instance never sets aside a group another one has walked past.
+--                wh_next_unchecked_removed_row_group   (new) the retry of the groups set aside. The walk visits a group
+--                                 once and is then done, so nothing else would reach them again. Once it is done, this
+--                                 answers the next group still recorded as unchecked, in the walk's order, behind a
+--                                 cursor of its own (wh_settings removed_row_retry_cursor), and moves that cursor past
+--                                 it before the driver checks the group: each lap over the unchecked groups tries each
+--                                 one once, whatever becomes of the try. No row at the end of a lap, which the next
+--                                 pass starts again. A try that runs out of time leaves the finding as it was,
+--                                 reported once; one that finishes replaces or removes it.
 --                wh_removed_row_groups_left        (new) the groups the walk has still to check, read once per pass
 --                                 instead of once per group.
 --                _wh_next_removed_row_group, _wh_lock_removed_row_cursor, _wh_move_removed_row_cursor,
@@ -35,7 +43,8 @@
 --              it is. A finding of shape 'unchecked' is replaced, or removed, by any later check of its group.
 --
 --              Cost: per group, the check as before, two primary-key probes for the next group and two for whether one
---              follows, and one update of the cursor's setting row; per pass, one count of the groups left. Never on the
+--              follows, and one update of the cursor's setting row; per pass, one count of the groups left. Once
+--              the walk is done, a pass reads the findings, and per retry moves the retry cursor and checks one group. Never on the
 --              emit, claim, inbox or apply path; only the maintenance step calls it.
 --
 --              Rolling deploys: an instance of the previous release calls wh_check_removed_row_groups with the signature
@@ -46,7 +55,7 @@
 --               wh_removed_row_findings), 460 (wh_digest_epoch_removed), 1312 (wh_unreturned_removed_events)
 -- Objects: _wh_next_removed_row_group, _wh_lock_removed_row_cursor, _wh_move_removed_row_cursor,
 --          _wh_finish_removed_row_walk, _wh_removed_row_walk_done, wh_check_next_removed_row_group, wh_set_aside_removed_row_group, wh_removed_row_groups_left,
---          wh_check_removed_row_groups
+--          wh_next_unchecked_removed_row_group, wh_check_removed_row_groups
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
@@ -80,32 +89,32 @@ COMMENT ON FUNCTION __SCHEMA__._wh_next_removed_row_group(UUID, TEXT, TEXT) IS
   '1660 (#3312): the first (lane, tenant, type) group after the one named that a removed row or a recorded event names; no row past the last.';
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_lock_removed_row_cursor');
--- Takes the walk's cursor for the caller's transaction and answers it; NULL when another caller holds it. A cursor row an
--- operator removed is written again at the start, which is safe because a check is idempotent.
+-- Takes a cursor of the audit (the walk's, or the retry lap's) for the caller's transaction and answers it; NULL when another
+-- caller holds it. A cursor row that is not there is written at the start, which is safe because a check is idempotent.
 -- <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkDriver.cs:AWalkAnotherInstanceHolds_ChecksNothing_AndLeavesTheGaugeUnknownAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkProgress.cs:TheWalk_StartsAgain_WhenItsCursorRowIsGoneAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__._wh_lock_removed_row_cursor() RETURNS TEXT AS $$
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkRetry.cs:ALapAnotherInstanceIsOn_IsLeftToItAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_lock_removed_row_cursor(p_key TEXT) RETURNS TEXT AS $$
 DECLARE
-  c_cursor_key CONSTANT TEXT := 'removed_row_check_cursor';
   v_cursor TEXT;
 BEGIN
   INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
-  SELECT c_cursor_key, '[]', 'string',
-         'The last group the removed-row walk checked, as a JSON array [lane, tenant, type] (#3074, migration 1319).',
+  SELECT p_key, '[]', 'string',
+         'The last group the removed-row walk (or its retry lap) reached, as a JSON array [lane, tenant, type] (#3074, #3312).',
          NOW(), '_wh_lock_removed_row_cursor'
-  WHERE NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_settings s WHERE s.setting_key = c_cursor_key)
+  WHERE NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_settings s WHERE s.setting_key = p_key)
   ON CONFLICT (setting_key) DO NOTHING;
 
   SELECT s.setting_value INTO v_cursor
-  FROM __SCHEMA__.wh_settings s WHERE s.setting_key = c_cursor_key
+  FROM __SCHEMA__.wh_settings s WHERE s.setting_key = p_key
   FOR UPDATE SKIP LOCKED;
   RETURN v_cursor;
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__._wh_lock_removed_row_cursor() IS
-  '1660 (#3312): takes the removed-row walk''s cursor for the caller''s transaction and answers it, a JSON array [lane, tenant, type] or [] at the start; NULL when another caller holds it.';
+COMMENT ON FUNCTION __SCHEMA__._wh_lock_removed_row_cursor(TEXT) IS
+  '1660 (#3312): takes a cursor of the removed-row audit (removed_row_check_cursor or removed_row_retry_cursor) for the caller''s transaction and answers it, a JSON array [lane, tenant, type] or [] at the start; NULL when another caller holds it.';
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_move_removed_row_cursor');
 -- Moves the walk's cursor, which the caller holds, to the group named, and records the walk as done when no group follows.
@@ -176,7 +185,7 @@ BEGIN
     RETURN QUERY SELECT 0, 'none'::text, 0::BIGINT;
     RETURN;
   END IF;
-  v_cursor := __SCHEMA__._wh_lock_removed_row_cursor()::jsonb;
+  v_cursor := __SCHEMA__._wh_lock_removed_row_cursor('removed_row_check_cursor')::jsonb;
   IF v_cursor IS NULL THEN
     RETURN QUERY SELECT -1, 'none'::text, 0::BIGINT;
     RETURN;
@@ -207,7 +216,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_check_next_removed_row_group(TIMESTAMPTZ) IS
 SELECT __SCHEMA__.drop_all_overloads('wh_set_aside_removed_row_group');
 -- Moves the walk past the group after p_cursor without checking it, and records it as a finding of shape 'unchecked'
 -- (one row naming it). No row, and nothing written, when the walk is done, another caller holds the cursor, or the cursor no
--- longer stands at p_cursor.
+-- longer stands at p_cursor. A group already recorded as unchecked keeps its finding as reported.
 -- <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkProgress.cs:AGroupThatRunsOutOfTime_LosesNoProgress_AndCannotHoldTheWalkInPlaceAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkProgress.cs:AGroupIsSetAside_OnlyWhileTheWalkStandsWhereTheCallerSawItAsync</tests>
@@ -221,7 +230,7 @@ BEGIN
   IF __SCHEMA__._wh_removed_row_walk_done() THEN
     RETURN;
   END IF;
-  v_cursor := __SCHEMA__._wh_lock_removed_row_cursor()::jsonb;
+  v_cursor := __SCHEMA__._wh_lock_removed_row_cursor('removed_row_check_cursor')::jsonb;
   IF v_cursor IS DISTINCT FROM p_cursor::jsonb THEN
     RETURN;
   END IF;
@@ -235,7 +244,7 @@ BEGIN
       (origin_service_id, scope_tenant, event_type, shape, events, streams, candidate_epochs, unrecorded, found_at, updated_at)
     VALUES (v_group.o, v_group.t, v_group.ty, 'unchecked', 0, 0, ARRAY[]::BIGINT[], ARRAY[]::INTEGER[], p_now, p_now)
     ON CONFLICT (origin_service_id, scope_tenant, event_type) DO UPDATE SET
-      reported = false, shape = EXCLUDED.shape, events = EXCLUDED.events, streams = EXCLUDED.streams,
+      reported = f.reported AND f.shape = EXCLUDED.shape, shape = EXCLUDED.shape, events = EXCLUDED.events, streams = EXCLUDED.streams,
       candidate_epochs = EXCLUDED.candidate_epochs, unrecorded = EXCLUDED.unrecorded, updated_at = EXCLUDED.updated_at;
     PERFORM __SCHEMA__._wh_move_removed_row_cursor(v_group.o, v_group.t, v_group.ty);
     RETURN QUERY SELECT v_group.o, v_group.t, v_group.ty;
@@ -245,6 +254,59 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_set_aside_removed_row_group(TEXT, TIMESTAMPTZ) IS
   '1660 (#3312): moves the removed-row walk past the group after p_cursor without checking it and records the group in wh_removed_row_findings with the shape unchecked; for a group whose check ran out of time with a pass to itself. Returns the group, or no row, with nothing written, when the walk is done, another caller holds the cursor or the cursor has moved from p_cursor.';
+
+SELECT __SCHEMA__.drop_all_overloads('wh_next_unchecked_removed_row_group');
+-- The next group of the retry lap: once the walk is done, the first group after the lap's cursor whose finding says it was not
+-- checked. The cursor moves past the group here, before anything checks it, so a lap tries each group once. No row, at the
+-- end of a lap (the cursor returns to the start, for the next pass), while another caller holds the cursor, while the walk is
+-- not done, and when no group is unchecked, which costs two reads and writes nothing.
+-- <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkRetry.cs:AGroupSetAside_IsCheckedOnTheNextLap_OnceItsCheckFinishesInTimeAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkRetry.cs:AGroupThatStaysTooSlow_IsTriedOncePerLap_WithoutAnotherWarning_OrAFailedStepAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkRetry.cs:ALapAnotherInstanceIsOn_IsLeftToItAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_next_unchecked_removed_row_group()
+RETURNS TABLE(origin_service_id UUID, scope_tenant TEXT, event_type TEXT) AS $$
+#variable_conflict use_column
+DECLARE
+  c_cursor_key CONSTANT TEXT := 'removed_row_retry_cursor';
+  v_cursor JSONB;
+  v_group RECORD;
+BEGIN
+  IF NOT __SCHEMA__._wh_removed_row_walk_done()
+     OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_removed_row_findings f WHERE f.shape = 'unchecked') THEN
+    RETURN;
+  END IF;
+  v_cursor := __SCHEMA__._wh_lock_removed_row_cursor(c_cursor_key)::jsonb;
+  IF v_cursor IS NULL THEN
+    RETURN;
+  END IF;
+
+  FOR v_group IN
+    SELECT f.origin_service_id AS o, f.scope_tenant AS t, f.event_type AS ty
+    FROM __SCHEMA__.wh_removed_row_findings f
+    WHERE f.shape = 'unchecked'
+      AND (f.origin_service_id, f.scope_tenant, f.event_type)
+        > (COALESCE((v_cursor ->> 0)::uuid, __EMPTY_UUID__::uuid), COALESCE(v_cursor ->> 1, ''), COALESCE(v_cursor ->> 2, ''))
+    ORDER BY f.origin_service_id, f.scope_tenant, f.event_type
+    LIMIT 1
+  LOOP
+    UPDATE __SCHEMA__.wh_settings
+    SET setting_value = jsonb_build_array(v_group.o, v_group.t, v_group.ty)::text, updated_at = NOW(),
+        updated_by = 'wh_next_unchecked_removed_row_group'
+    WHERE setting_key = c_cursor_key;
+    RETURN QUERY SELECT v_group.o, v_group.t, v_group.ty;
+    RETURN;
+  END LOOP;
+
+  -- The lap is over: the next call starts the next one.
+  UPDATE __SCHEMA__.wh_settings
+  SET setting_value = '[]', updated_at = NOW(), updated_by = 'wh_next_unchecked_removed_row_group'
+  WHERE setting_key = c_cursor_key;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_next_unchecked_removed_row_group() IS
+  '1660 (#3312): once the removed-row walk is done, the next group its findings record as unchecked, behind a cursor of its own (removed_row_retry_cursor) that moves past the group before it is checked, so each lap over the unchecked groups tries each one once. No row at the end of a lap, while another caller holds the cursor, while the walk is not done, or when no group is unchecked.';
 
 SELECT __SCHEMA__.drop_all_overloads('wh_removed_row_groups_left');
 -- The groups the walk has still to check: those a removed row or a recorded event names past its cursor; 0 once it is done.
@@ -319,4 +381,4 @@ COMMENT ON FUNCTION __SCHEMA__.wh_check_removed_row_groups(INTEGER, TIMESTAMPTZ)
   '1660 (#3312): the previous release''s call of the removed-row walk (1319 #3074, 1621 #3237), kept for a rolling deploy: checks groups through wh_check_next_removed_row_group until their removed rows and recorded events reach p_limit or five seconds have passed (at least one group). Returns visited (0 when done, -1 when another caller holds the cursor), found, rows_checked and groups_left (0 once done, NULL while another caller holds the cursor).';
 
 COMMENT ON TABLE __SCHEMA__.wh_removed_row_findings IS
-  '1319 (#3074): the groups whose removed counts have no event behind them: held-live (a carried part on a wholly live stream) or unbalanced (the removed rows do not sum to the carried parts and the recorded events). 1660 (#3312): or unchecked, a group the walk set aside because its check did not finish in time. A row stays until a check finds the group balanced; reported once.';
+  '1319 (#3074): the groups whose removed counts have no event behind them: held-live (a carried part on a wholly live stream) or unbalanced (the removed rows do not sum to the carried parts and the recorded events). 1660 (#3312): or unchecked, a group the walk set aside because its check did not finish in time, tried again once on each lap over the unchecked groups. A row stays until a check finds the group balanced; reported once.';

@@ -55,6 +55,12 @@ public readonly record struct RemovedRowGiveBackCycle(int Checked, int Found, in
 /// out later in a pass is tried first in the next.
 /// </para>
 /// <para>
+/// The walk visits every group once and is then done, so a pass that finds it done laps over the groups still recorded as not
+/// checked instead (<c>wh_next_unchecked_removed_row_group</c>), within the same time bound: each lap tries each of them once.
+/// A try that runs out of time again is logged at Information, does not fail the step and does not hold back the next group;
+/// one that finishes replaces the finding, which is reported as any other.
+/// </para>
+/// <para>
 /// Every group given back or rebuilt is reported at Information; every rebuild refused, and every new finding (its shape,
 /// count, streams, candidate epochs and the removed count no record explains in each), at Warning, once. Each outcome is
 /// counted on <see cref="StreamIntegrityMetrics.RemovedRowGiveBacks"/>, and the findings left on the
@@ -130,6 +136,8 @@ public static partial class RemovedRowGiveBack {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkProgress.cs:APass_StartsNoFurtherGroup_OnceItHasRunForItsTimeBound_AndTheNextGoesOnFromThereAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkProgress.cs:AWalkThatFails_StillGivesBackAndRebuilds_AndThenFailsTheStepAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkProgress.cs:AWalkThatLosesItsConnection_StillGivesBackAndRebuildsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkRetry.cs:AGroupSetAside_IsCheckedOnTheNextLap_OnceItsCheckFinishesInTimeAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkRetry.cs:AGroupThatStaysTooSlow_IsTriedOncePerLap_WithoutAnotherWarning_OrAFailedStepAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkProgress.cs:AWalkCanceledInAGroup_StopsTheCycleAsync</tests>
   public static async Task<RemovedRowGiveBackCycle> RunAsync(
       NpgsqlConnection connection, string quotedSchema, DoubledDigestBucketRepairOptions options, TimeProvider clock, ILogger? logger,
@@ -180,14 +188,16 @@ public static partial class RemovedRowGiveBack {
       $"SELECT COALESCE((SELECT setting_value FROM {quotedSchema}.wh_settings WHERE setting_key = 'removed_row_check_cursor'), '[]')",
       cancellationToken).ConfigureAwait(false);
     try {
-      await _checkGroupsAsync(connection, quotedSchema, options, clock, pass, cancellationToken).ConfigureAwait(false);
+      var started = clock.GetTimestamp();
+      bool withinTime() => clock.GetElapsedTime(started) < options.RemovedRowCheckMaxDuration;
+      await _checkGroupsAsync(connection, quotedSchema, options.RemovedRowCheckRowsPerCycle, withinTime, pass, cancellationToken).ConfigureAwait(false);
+      if (pass is { Held: false, Checked: 0 }) {
+        await _retryUncheckedAsync(connection, quotedSchema, withinTime, log, cancellationToken).ConfigureAwait(false);
+      }
       return null;
     } catch (Exception failure) when (failure is not OperationCanceledException) {
       LogWalkFailed(log, failure, pass.Checked);
-      if (connection.State != ConnectionState.Open) {
-        await connection.CloseAsync().ConfigureAwait(false);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-      }
+      await _reopenAsync(connection, cancellationToken).ConfigureAwait(false);
       if (pass.Checked == 0 && _ranOutOfTime(failure)) {
         await using var setAside = new WhizbangNpgsqlCommand($"SELECT 1 FROM {quotedSchema}.wh_set_aside_removed_row_group($1, NOW())", connection);
         setAside.Parameters.AddWithValue(cursor!);
@@ -200,9 +210,7 @@ public static partial class RemovedRowGiveBack {
   // A group per statement, each saving the cursor with it, until the walk is done, another instance holds it, or the pass's
   // rows or time are spent.
   private static async Task _checkGroupsAsync(
-      NpgsqlConnection connection, string quotedSchema, DoubledDigestBucketRepairOptions options, TimeProvider clock, WalkPass pass,
-      CancellationToken cancellationToken) {
-    var started = clock.GetTimestamp();
+      NpgsqlConnection connection, string quotedSchema, int rows, Func<bool> withinTime, WalkPass pass, CancellationToken cancellationToken) {
     do {
       await using var check = new WhizbangNpgsqlCommand(
         $"SELECT visited, shape, rows_checked FROM {quotedSchema}.wh_check_next_removed_row_group(NOW())", connection);
@@ -216,7 +224,51 @@ public static partial class RemovedRowGiveBack {
       pass.Checked++;
       pass.Found += reader.GetString(1) == "none" ? 0 : 1;
       pass.Rows += reader.GetInt64(2);
-    } while (pass.Rows < options.RemovedRowCheckRowsPerCycle && clock.GetElapsedTime(started) < options.RemovedRowCheckMaxDuration);
+    } while (pass.Rows < rows && withinTime());
+  }
+
+  /// <summary>
+  /// #3312: the lap over the groups recorded as not checked, once the walk is done: each taken from the lap's cursor, which
+  /// moves past it first, then checked, until the lap ends or the pass's time is spent. A try that runs out of time
+  /// leaves the group for the next lap.
+  /// </summary>
+  private static async Task _retryUncheckedAsync(
+      NpgsqlConnection connection, string quotedSchema, Func<bool> withinTime, ILogger log, CancellationToken cancellationToken) {
+    do {
+      if (await _nextUncheckedAsync(connection, quotedSchema, cancellationToken).ConfigureAwait(false) is not { } group) {
+        return;
+      }
+      try {
+        await using var check = new WhizbangNpgsqlCommand(
+          $"SELECT shape FROM {quotedSchema}.wh_check_removed_row_group($1, $2, $3, NOW())", connection);
+        check.Parameters.AddWithValue(group.Origin);
+        check.Parameters.AddWithValue(group.Tenant);
+        check.Parameters.AddWithValue(group.Type);
+        var shape = (string)(await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        LogRetried(log, group.Origin, group.Tenant, group.Type, shape);
+      } catch (NpgsqlException failure) when (_ranOutOfTime(failure)) {
+        LogStillUnchecked(log, failure, group.Origin, group.Tenant, group.Type);
+        await _reopenAsync(connection, cancellationToken).ConfigureAwait(false);
+      }
+    } while (withinTime());
+  }
+
+  private static async Task<(Guid Origin, string Tenant, string Type)?> _nextUncheckedAsync(
+      NpgsqlConnection connection, string quotedSchema, CancellationToken cancellationToken) {
+    await using var next = new WhizbangNpgsqlCommand(
+      $"SELECT origin_service_id, scope_tenant, event_type FROM {quotedSchema}.wh_next_unchecked_removed_row_group()", connection);
+    await using var reader = await next.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+      ? (reader.GetGuid(0), reader.GetString(1), reader.GetString(2))
+      : null;
+  }
+
+  // A statement that failed may have taken its connection with it; what follows needs it open.
+  private static async Task _reopenAsync(NpgsqlConnection connection, CancellationToken cancellationToken) {
+    if (connection.State != ConnectionState.Open) {
+      await connection.CloseAsync().ConfigureAwait(false);
+      await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+    }
   }
 
   // The connection's command timeout, or a statement the server canceled at its own.
@@ -335,8 +387,18 @@ public static partial class RemovedRowGiveBack {
   [LoggerMessage(EventId = 8, Level = LogLevel.Warning,
     Message = "Removed rows not checked: origin {OriginServiceId}, tenant '{TenantScope}', type {EventType}. The check of the " +
               "group did not finish within the command timeout, so the walk went on without it. Whether its removed counts have " +
-              "events behind them is not known; it is kept in wh_removed_row_findings with the shape unchecked.")]
+              "events behind them is not known; it is kept in wh_removed_row_findings with the shape unchecked, and once the walk " +
+              "is done each lap over the unchecked groups tries it again.")]
   private static partial void LogUnchecked(ILogger logger, Guid originServiceId, string tenantScope, string eventType);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Information,
+    Message = "Removed rows still not checked: origin {OriginServiceId}, tenant '{TenantScope}', type {EventType}. The check ran " +
+              "out of time again; the group stays unchecked and is tried once more on the next lap.")]
+  private static partial void LogStillUnchecked(ILogger logger, Exception exception, Guid originServiceId, string tenantScope, string eventType);
+
+  [LoggerMessage(EventId = 10, Level = LogLevel.Information,
+    Message = "Removed rows checked on a later try: origin {OriginServiceId}, tenant '{TenantScope}', type {EventType}, found {Shape}.")]
+  private static partial void LogRetried(ILogger logger, Guid originServiceId, string tenantScope, string eventType, string shape);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Removed rows given back: origin {OriginServiceId}, tenant '{TenantScope}', type {EventType}. {Events} event(s) a " +

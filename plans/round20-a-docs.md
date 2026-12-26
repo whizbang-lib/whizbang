@@ -24,11 +24,17 @@ Replace the paragraph on the pace of the audit (1621, #3237) with:
 > If the audit fails for any reason, the give-back and the rebuild of the same cycle still run. The step then fails with the
 > audit's error, so the maintenance worker logs and counts it.
 
-Add below it, for an operator:
+Add below it:
 
-> To check a group that was set aside, run the check for it once with a longer timeout:
+> A group that was set aside is tried again automatically. The audit visits every group once; when it has, each following pass
+> laps over the groups still marked `unchecked`, for at most `RemovedRowCheckMaxDuration`, and tries each of them once per lap. When a try
+> finishes, what it finds replaces the `unchecked` row, or removes it when the group balances. When it runs out of time again
+> the group waits for the next lap: the try is logged at Information, there is no second warning, and the step does not fail.
+>
+> A lap can follow the last one in the next maintenance pass. A group that never finishes in time therefore costs up to one
+> command timeout per lap, so a group that stays `unchecked` is worth a look: raise the maintenance connection's command
+> timeout, or check it once by hand with a longer one, at any time:
 > `SELECT * FROM wh_check_removed_row_group('<origin>', '<tenant>', '<type>', now());`
-> The check replaces the `unchecked` row with what it finds, or removes it when the group balances.
 
 ## Page: resilience/stream-integrity, configuration reference
 
@@ -46,7 +52,7 @@ Add `idx_stream_digests_carried` on `wh_stream_digests (origin_service_id, scope
   command timeout, lost everything, and did the same in every cycle; its failure also skipped the give-back and the rebuild
   behind it. Each group is now checked and saved on its own, a pass stops after
   `Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckMaxDuration` (default 10 seconds), a group that reaches
-  the command timeout with a pass to itself is set aside and reported, and a failed audit no longer skips the repairs. The
+  the command timeout with a pass to itself is set aside, reported once and tried again on every later lap, and a failed audit no longer skips the repairs. The
   check itself reads only the group's own streams instead of the whole event store, helped by a new index built in the
   background after the upgrade (`idx_stream_digests_carried`). No action is needed.
 - **The return of other services' events to their writers no longer JIT-compiles every call (#3148).** Each page of the walk

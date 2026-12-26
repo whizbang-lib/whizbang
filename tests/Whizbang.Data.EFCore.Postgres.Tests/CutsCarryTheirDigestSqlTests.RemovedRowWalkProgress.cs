@@ -119,7 +119,8 @@ public partial class CutsCarryTheirDigestSqlTests {
     var (decidable, undecidable) = await _groupsToGiveBackAndRebuildAsync(conn);
     await _addRemovedRowNoPartExplainsAsync(conn, (Guid)TrackedGuid.New(), TYPE_A, epochs: 1);
     await _restartTheRemovedRowWalkAsync(conn);
-    await _groupCheckAsync(conn, TYPE_A, "PERFORM pg_terminate_backend(pg_backend_pid());");
+    await _groupCheckAsync(conn, TYPE_A,
+      "PERFORM pg_terminate_backend(a.pid) FROM pg_stat_activity a WHERE a.pid = pg_backend_pid() AND a.datname = current_database();");
 
     var failure = await _stepFailureAsync(
       new StreamIntegrityOptions { DoubledDigestBucketRepair = { GroupsPerCycle = 1000 } }, new StepLogger());
