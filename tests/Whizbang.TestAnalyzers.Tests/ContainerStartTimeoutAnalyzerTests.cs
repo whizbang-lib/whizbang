@@ -193,8 +193,9 @@ public class ContainerStartTimeoutAnalyzerTests {
       public class Covered : Middle;
       [InheritsTests]
       public class CallsNoStart : ContractTests {
-        protected override Task CreateAsync() => Task.CompletedTask;
+        private static Task Started { get; } = new Shared<int>().GetAsync();
         private static Task _unusedAsync() => new Shared<int>().GetAsync();
+        protected override Task CreateAsync() => Task.CompletedTask;
       }
       [InheritsTests]
       public class OverridesOnlyThisProjects : Own { protected override Task OpenAsync() => new Shared<int>().GetAsync(); }

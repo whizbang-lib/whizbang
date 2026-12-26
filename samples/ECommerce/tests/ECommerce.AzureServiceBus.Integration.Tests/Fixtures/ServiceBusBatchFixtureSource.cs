@@ -32,7 +32,7 @@ public sealed class ServiceBusBatchFixtureSource {
   /// Initializes the shared ServiceBus emulator fixture once per assembly.
   /// Reuses the emulator from SharedFixtureSource instead of starting a new one.
   /// </summary>
-  private async Task _initializeAsync() {
+  private static async Task _initializeAsync() {
     if (_initialized) {
       return;
     }

@@ -24,4 +24,4 @@ _ = builder.AddPostgres("postgres")
 // See: Fixtures/ServiceBusBatchFixture.cs and Config-Named.json in ECommerce.AzureServiceBus.Integration.Tests
 
 // Export connection strings for tests to consume
-builder.Build().Run();
+await builder.Build().RunAsync();

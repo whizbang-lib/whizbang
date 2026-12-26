@@ -37,12 +37,15 @@ public sealed class ServiceBusEmulatorHostTests : IDisposable {
 
   private int _idOf(ServiceBusEmulatorHost run) => _daemon.Containers[run.EmulatorContainer].Id;
 
-  /// <summary>A whole run: starts, uses the emulator, ends. Returns the emulator it used and whether it was reused.</summary>
-  private async Task<(int Id, bool Reused)> _runToTheEndAsync(string checkout = "a", string config = "{}") {
+  /// <summary>What a run that has ended used: the emulator, and whether an earlier run had left it.</summary>
+  private sealed record Used(int Id, bool Reused);
+
+  /// <summary>A whole run: starts, uses the emulator, ends.</summary>
+  private async Task<Used> _runToTheEndAsync(string checkout = "a", string config = "{}") {
     await using var run = _run(checkout, config);
     var reused = await run.StartOnDaemonAsync(CancellationToken.None);
     run.KeepForReuse();
-    return (_idOf(run), reused);
+    return new(_idOf(run), reused);
   }
 
   [Test]
