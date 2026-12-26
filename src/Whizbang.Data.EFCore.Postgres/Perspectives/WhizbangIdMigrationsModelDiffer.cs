@@ -118,7 +118,7 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   private static List<(IColumn Was, IColumn Becomes)> _pairsOfOneId(List<IColumn> sources, List<IColumn> targets) {
     var gone = _notNamedIn(sources, targets).Where(_heldAnId).ToList();
     // The column of a document maps no property of its own, so it is no member's and never an id's.
-    var added = _notNamedIn(targets, sources).Where(c => c.PropertyMappings.Any()).ToList();
+    var added = _notNamedIn(targets, sources).Where(c => c.PropertyMappings.Count > 0).ToList();
     var pairs = new List<(IColumn Was, IColumn Becomes)>();
     _pair(was => _columnOfTheSameMember(was, gone, added));
     _pair(was => added.Find(c => _isStrongId(c) && string.Equals(c.Name + VALUE_SUFFIX, was.Name, StringComparison.OrdinalIgnoreCase)));
@@ -157,7 +157,7 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   /// stored for the member that holds it, so an id has one path whether it is a complex type or a property.
   /// </summary>
   private static string _memberOf(IColumn column) {
-    var property = column.PropertyMappings.First().Property;
+    var property = column.PropertyMappings[0].Property;
     return property is { Name: VALUE_MEMBER, DeclaringType: IComplexType held }
       ? _pathOf(held)
       : _pathOf(property.DeclaringType) + "." + property.Name;
