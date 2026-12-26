@@ -394,9 +394,11 @@ public class PartitionAssignmentSqlTests : EFCoreTestBase {
 
     var refused = await store.CompleteExpiredHandoversAsync(assigner, epoch + 1, CancellationToken.None);
     var flipped = await store.CompleteExpiredHandoversAsync(assigner, epoch, CancellationToken.None);
+    var nothingLeft = await store.CompleteExpiredHandoversAsync(assigner, epoch, CancellationToken.None);
 
     await Assert.That(refused).IsNull().Because("the fence refuses an epoch the caller does not hold");
     await Assert.That(flipped).IsEqualTo(2);
+    await Assert.That(nothingLeft).IsEqualTo(0);
     await Assert.That(await _scalarAsync<long>(conn, $"SELECT count(*) FROM wh_partition_ownership WHERE owner_instance_id = '{next}'"))
       .IsEqualTo(2L);
   }

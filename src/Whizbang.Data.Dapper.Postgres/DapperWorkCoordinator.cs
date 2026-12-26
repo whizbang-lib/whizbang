@@ -151,20 +151,8 @@ public partial class DapperWorkCoordinator(
     int partitionCount,
     CancellationToken cancellationToken = default) {
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
-    var connection = __scope.Attributed;
-    var prefix = await _prefixAsync(connection, cancellationToken);
-    // #3136: a named row, not a tuple, which Dapper.AOT generates no reader for.
-    var rows = (await connection.QueryAsync<RecomputedRow>(
-      $"SELECT table_name AS TableName, rows_recomputed AS RowsRecomputed FROM {prefix}recompute_partition_numbers(@partitionCount)",
-      new { partitionCount },
-      commandTimeout: CoordinatorCommandTimeout.SECONDS)).ToList();
-
-    long get(string table) => rows.Where(r => r.TableName == table).Select(r => r.RowsRecomputed).FirstOrDefault();
-    return new PartitionRecomputeResult {
-      InboxRowsRecomputed = get("wh_inbox"),
-      OutboxRowsRecomputed = get("wh_outbox"),
-      ActiveStreamsRowsRecomputed = get("wh_active_streams")
-    };
+    var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
+    return await PartitionRecompute.RunAsync(__scope.Connection, prefix + PartitionRecompute.FUNCTION_NAME, partitionCount, cancellationToken);
   }
 
   /// <summary>
@@ -1035,7 +1023,8 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
     return await Whizbang.Data.Postgres.LapsedLeaseSweep.RunAsync(
-      __scope.Connection, prefix + Whizbang.Data.Postgres.LapsedLeaseSweep.FUNCTION_NAME, prefix + DoorbellRinger.FUNCTION_NAME, grace,
+      __scope.Connection, prefix + Whizbang.Data.Postgres.LapsedLeaseSweep.FUNCTION_NAME, prefix + DoorbellRinger.FUNCTION_NAME,
+      prefix + IntakeRewrite.FUNCTION_NAME, grace,
       _logger, cancellationToken).ConfigureAwait(false);
   }
 
@@ -1445,6 +1434,10 @@ public partial class DapperWorkCoordinator(
       $"SELECT partition_number FROM {prefix}wh_acknowledge_handover(@Id, @Partitions, @Epochs)",
       new { Id = instanceId, Partitions = handovers.Select(h => h.Partition).ToArray(), Epochs = handovers.Select(h => h.Epoch).ToArray() },
       commandTimeout: CoordinatorCommandTimeout.SECONDS)];
+    if (flipped.Count > 0) {
+      // #3004: the rest of a large flip's rewrite, before the new owners are rung.
+      _ = await IntakeRewrite.FinishAsync(__scope.Connection, prefix + IntakeRewrite.FUNCTION_NAME, _logger, cancellationToken);
+    }
     await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     return flipped;
   }
@@ -1908,8 +1901,6 @@ public partial class DapperWorkCoordinator(
   internal sealed record HandoverRow(int Partition, long Epoch, Guid NextOwner);
 
   internal sealed record OutstandingWorkRow(long InboxRows, long OutboxRows, long PerspectiveRows);
-
-  internal sealed record RecomputedRow(string TableName, long RowsRecomputed);
 
   internal sealed record LeaveRow(int Owned, int OtherLiveCandidates);
 

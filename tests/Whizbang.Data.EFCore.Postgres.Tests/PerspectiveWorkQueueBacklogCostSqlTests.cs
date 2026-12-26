@@ -84,8 +84,14 @@ public class PerspectiveWorkQueueBacklogCostSqlTests : EFCoreTestBase {
   /// <summary>
   /// Rows a completion may read per stream of its batch: the work row, its event (cursor and applied ledger), the cursor,
   /// the applied ledger, the stream's ledger row (for the owner's doorbell and the unclaimed search), the pending probe.
+  /// 1710 (#3003): two more, both reads of the work row's primary key: the completion locks its rows in the queue's one
+  /// order in a pass of its own (each row found by its key) and then deletes them by key, where the bare delete found
+  /// each once. Measured on this fixture (one row per stream, 1,000 streams, at the deeper backlog): 2,000 more entries
+  /// of <c>wh_perspective_events_pkey</c> than before 1710, every other relation the same (the settings table aside,
+  /// read by a scan or by its key as the plan falls, before and after alike). No row is written that was not written
+  /// before.
   /// </summary>
-  private const int COMPLETE_ROWS_PER_STREAM = 16;
+  private const int COMPLETE_ROWS_PER_STREAM = 18;
 
   /// <summary>Rows an eviction may read per stream of its batch: the ledger row and one probe per work table.</summary>
   private const int CLEANUP_ROWS_PER_STREAM = 3;

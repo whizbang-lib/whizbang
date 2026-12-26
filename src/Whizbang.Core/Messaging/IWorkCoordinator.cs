@@ -1024,7 +1024,7 @@ public interface IWorkCoordinator {
   /// <remarks>
   /// Has a default no-op implementation so test fakes/in-memory coordinators that don't
   /// own a real database don't need to override it. Production Postgres implementations
-  /// override with the real <c>recompute_partition_numbers</c> SQL call.
+  /// override with the real recompute, a bounded batch of rows a transaction (<c>wh_recompute_partition_batch</c>).
   /// </remarks>
   Task<PartitionRecomputeResult> RecomputePartitionNumbersAsync(
     int partitionCount,

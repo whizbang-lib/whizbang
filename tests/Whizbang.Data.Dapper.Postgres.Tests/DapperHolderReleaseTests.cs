@@ -56,6 +56,58 @@ public class DapperHolderReleaseTests : PostgresTestBase {
     await Assert.That(heard).IsEquivalentTo(["orphan"]);
   }
 
+  /// <summary>#3004: the flip rewrites one bounded batch; the coordinator goes on until every row names its new owner.</summary>
+  [Test]
+  public async Task AcknowledgeHandover_ThroughTheCoordinator_FinishesTheRewriteOfALargeFlipAsync() {
+    await using var conn = await _openAsync();
+    var role = await _mapModeAsync(conn);
+    for (var i = 0; i < 5; i++) {
+      _ = await _pendingInboxAsync(conn, MOVED, intakeOwner: _a);
+    }
+    await _batchAsync(conn, 2);
+    await _publishAsync(conn, role, [_a, _b]);
+    var epoch = await conn.ExecuteScalarAsync<long>("SELECT epoch FROM wh_partition_ownership WHERE partition_number = @p", new { p = MOVED });
+
+    _ = await _build().AcknowledgeHandoverAsync(_a, [new PartitionHandover(MOVED, epoch, _b)]);
+
+    await Assert.That(await conn.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_inbox_state WHERE intake_owner = @b", new { b = _b })).IsEqualTo(5L);
+  }
+
+  [Test]
+  public async Task Recompute_ThroughTheCoordinator_RenumbersEveryTableInBatchesAsync() {
+    await using var conn = await _openAsync();
+    for (var i = 0; i < 5; i++) {
+      _ = await _pendingInboxAsync(conn, partition: -1, intakeOwner: null);
+    }
+    await conn.ExecuteAsync("INSERT INTO wh_active_streams (stream_id, partition_number, last_activity_at) SELECT stream_id, -1, NOW() FROM wh_inbox_state LIMIT 3");
+    await _batchAsync(conn, 2);
+
+    var result = await ((IWorkCoordinator)_build()).RecomputePartitionNumbersAsync(10000);
+
+    await Assert.That(result.InboxRowsRecomputed).IsEqualTo(5);
+    await Assert.That(result.ActiveStreamsRowsRecomputed).IsEqualTo(3);
+    await Assert.That(result.OutboxRowsRecomputed).IsEqualTo(0);
+    await Assert.That(await conn.ExecuteScalarAsync<long>(
+      "SELECT count(*) FROM wh_inbox_state WHERE partition_number <> compute_partition(stream_id, 10000)")).IsEqualTo(0L);
+  }
+
+  private static Task<int> _batchAsync(NpgsqlConnection conn, int rows) => conn.ExecuteAsync("""
+    INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('bulk_writer_batch_rows', @v, 'integer', 'test')
+    ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+    """, new { v = rows.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+
+  /// <summary>One pending, unowned inbox command on a stream of its own.</summary>
+  private static async Task<Guid> _pendingInboxAsync(NpgsqlConnection conn, int partition, Guid? intakeOwner) {
+    var id = (Guid)TrackedGuid.New();
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id)
+      VALUES (@id, 'TestHandler', 'TestCommand', '{}', '{}', NOW(), @stream);
+      INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number, intake_owner)
+      VALUES (@id, @stream, NOW(), 150, FALSE, 1, 0, @partition, @intakeOwner);
+      """, new { id, stream = (Guid)TrackedGuid.New(), partition, intakeOwner });
+    return id;
+  }
+
   [Test]
   public async Task Deregister_ThroughTheCoordinator_TheOwnerOfWhatItReleasedHearsItAsync() {
     await using var conn = await _openAsync();

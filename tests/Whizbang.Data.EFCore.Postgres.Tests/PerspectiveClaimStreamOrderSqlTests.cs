@@ -115,9 +115,15 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     }
   }
 
+  /// <summary>
+  /// With the stream-order indexes built and without them (#3053): the immediate completion marks an applied row processed
+  /// and leaves its lease, and the query that ran before the indexes were built read that row as one still in flight.
+  /// </summary>
   [Test]
-  public async Task AnAppliedEarlierRow_DoesNotBlock_EvenWithItsLeaseStillLiveAsync() {
-    await using var s = await _scenarioAsync();
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task AnAppliedEarlierRow_DoesNotBlock_EvenWithItsLeaseStillLiveAsync(bool indexesBuilt) {
+    await using var s = await _scenarioAsync(indexesBuilt);
     // Ids in the stream's order here, so the row behind the applied one is not merely ahead of it by id.
     var applied = await s.QueueWithIdAsync(s.Stream, tail: 101, version: 1);
     var next = await s.QueueWithIdAsync(s.Stream, tail: 102, version: 2);
@@ -128,6 +134,27 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
 
     await Assert.That(claimed).IsEquivalentTo([next])
       .Because("a processed row (debug mode keeps it) was applied; it holds nothing back");
+  }
+
+  /// <summary>
+  /// The outbox's rule (1692): a failed row scheduled for <c>infinity</c> is never tried again, so nothing waits for it; a
+  /// failed row waiting out its backoff holds the rows behind it.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task ARowParkedForGood_HoldsBackNothing_AndARetryOnItsWayHoldsItsStreamAsync(bool indexesBuilt) {
+    await using var s = await _scenarioAsync(indexesBuilt);
+    var parked = await s.QueueAsync(s.Stream, 1, 2);
+    var other = (Guid)TrackedGuid.New();
+    var retrying = await s.QueueAsync(other, 1, 2);
+    await s.ExecAsync("UPDATE wh_perspective_events SET status = status | 32768, scheduled_for = 'infinity' WHERE event_work_id = @w", ("w", parked[1]));
+    await s.ExecAsync("UPDATE wh_perspective_events SET status = status | 32768, scheduled_for = NOW() + INTERVAL '1 minute' WHERE event_work_id = @w", ("w", retrying[1]));
+
+    var claimed = await s.ClaimAsync(maxRows: 10);
+
+    await Assert.That(claimed).IsEquivalentTo([parked[2]])
+      .Because("a retry that never comes holds nothing back, and one that will come holds the rows behind it");
   }
 
   [Test]
@@ -202,9 +229,10 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// #3155: with its indexes built the claim runs 1231's stream-order query, token for token, in the claim's latest
-  /// definition: 1430 removed the fallback around it and added a notice before it, and the no-index branch a later
-  /// migration put back beside it is a query of its own. So the indexed claim's cost is 1231's.
+  /// #3155: with its indexes built the claim chooses its rows by 1231's stream-order query, token for token, in the claim's
+  /// latest definition: 1430 removed the fallback around it and added a notice before it, and the no-index branch a later
+  /// migration put back beside it is a query of its own. 1712 changed what follows the choice (the rows are cut by read and
+  /// then locked in order) and one test: a row parked for good holds nothing back. So choosing costs what 1231's did.
   /// </summary>
   [Test]
   public async Task TheQueryTheIndexedClaimRuns_Is1231sStreamOrderQuery_TokenForTokenAsync() {
@@ -215,8 +243,17 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     var latest = migrations.Last(m => _definesTheClaim().IsMatch(m.Sql));
     var now = _streamOrderQuery(latest.Sql);
 
+    const string parkedForGood = " AND NOT ((earlier.status & 32768) <> 0 AND earlier.scheduled_for = 'infinity'::TIMESTAMPTZ)";
+    await Assert.That(now.Split(parkedForGood).Length - 1).IsEqualTo(2).Because("precondition: 1712's test is in the window's probe and in the walk's");
+    now = now.Replace(parkedForGood, "", StringComparison.Ordinal).Replace("c.c_perspective_name, ", "", StringComparison.Ordinal)
+      .Replace("pe.perspective_name AS c_perspective_name, ", "", StringComparison.Ordinal);
+    // The choice ends where the candidates are ranked for the cut.
+    const string ranked = "candidate_order AS (";
+    now = now[..now.IndexOf(ranked, StringComparison.Ordinal)];
+    earlier = earlier[..earlier.IndexOf(ranked, StringComparison.Ordinal)];
+
     await Assert.That(now.Length).IsGreaterThan(1000).Because($"precondition: the query was found in {latest.Name}");
-    await Assert.That(now).IsEqualTo(earlier).Because($"{latest.Name} runs 1231's query when the indexes are valid");
+    await Assert.That(now).IsEqualTo(earlier).Because($"{latest.Name} chooses its rows as 1231 did when the indexes are valid");
   }
 
   /// <summary>
@@ -240,6 +277,7 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
 
     var before = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
     var after = await s.MeasureClaimAsync("1430_APerspectiveClaimKeepsTheStreamOrderWithoutItsIndexes", maxRows: 10);
+    var ordered = await s.MeasureClaimAsync("1712_APerspectiveClaimLocksItsRowsInOnePass", maxRows: 10);
     var beforeAgain = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
     Console.WriteLine($"indexed claim under 1231: {before}\nindexed claim under 1430: {after}\nindexed claim under 1231 again: {beforeAgain}");
 
@@ -247,6 +285,8 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
       .Because($"a control: the same definition on the same state reads the same rows; 1231: {before}; 1231 again: {beforeAgain}");
     await Assert.That(after.ToString()).IsEqualTo(before.ToString())
       .Because($"1430 runs 1231's query, so it reads the same rows of each index; 1231: {before}; 1430: {after}");
+    await Assert.That(ordered.ToString()).IsEqualTo(before.ToString())
+      .Because($"1712 locks the rows it chose in order, each found by its key as before; 1231: {before}; 1712: {ordered}");
     await Assert.That(after.Total).IsGreaterThan(0).Because("a positive control: the measurement saw the claim");
     await Assert.That(s.Notices).DoesNotContain(PerspectiveClaimIndexNotices.UNINDEXED);
   }
