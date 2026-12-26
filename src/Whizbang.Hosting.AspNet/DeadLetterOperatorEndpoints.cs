@@ -225,7 +225,8 @@ public static class DeadLetterOperatorEndpoints {
 
   public sealed class ScanNowResponse {
     /// <summary>The generation tag that was passed (or auto-resolved).</summary>
-    public string Generation { get; init; } = "";
+    /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+    public string Generation { get; init => field = value ?? ""; } = "";
     /// <summary>Number of DLQ rows scheduled for immediate retry.</summary>
     public int Scheduled { get; init; }
   }
