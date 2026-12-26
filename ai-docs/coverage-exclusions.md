@@ -218,6 +218,12 @@ goes with its fix. The list of what is left is `library-gap.txt` in the `pr-qual
 (`-LibraryGapOutFile`), and `pwsh scripts/Find-UncoveredNewLines.ps1 -FailOnWholeLibrary` runs the same
 gate locally. `/pr-health` prints the same line and reports a gap as a failure.
 
+Run over your working tree, the gate counts only the last run `Run-Tests.ps1` collected coverage in (`-ModuleCoverage`
+or `-Coverage`). Each test project keeps every run's reports, and an earlier one names lines that have since moved. The
+gate says how many reports it left out, and refuses when it cannot tell which run a report is from. To count several
+runs together, or tests run without the script, pass `-RunStartedUtc` with the first run's start. Reports gathered into
+a directory (CI's artifacts, several machines' reports) are all counted (`scripts/lib/RunCoverageReports.psm1`).
+
 ---
 
 ## Reading the gate's list

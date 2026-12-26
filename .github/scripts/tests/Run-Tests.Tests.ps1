@@ -863,7 +863,10 @@ Test run summary: Failed! - A.Tests.dll (net10.0|arm64)
     $results = Join-Path $repo 'tests' 'A.Tests' 'bin' 'Release' 'net10.0' 'TestResults'
     Join-Path $results 'A.Tests_net10.0_x64.trx' | Should -Exist
     Join-Path $results 'run.cobertura.xml' | Should -Exist
-    @(Get-ChildItem -Path (Join-Path $repo 'TestResults') -Recurse -File -ErrorAction SilentlyContinue).Count | Should -Be 0 -Because 'nothing is left at the repository root'
+    # The run's own two files (#3235) belong there; a module's results do not.
+    @(Get-ChildItem -Path (Join-Path $repo 'TestResults') -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne 'coverage-run-started.txt' -and $_.Name -notlike 'run-tests_*_failed-output.log' }).Count |
+      Should -Be 0 -Because 'no module''s result is left at the repository root'
     $r.ExitCode | Should -Be $Exit
   }
 }
@@ -914,6 +917,84 @@ failed A.Tests.SomeTest (12ms)
     $r.Output | Should -Not -Match 'truncated cobertura'
     ($r.Calls -join "`n") | Should -Match '(?m)^reportgenerator -reports:\S*tests/A\.Tests/bin/Release/net10\.0/TestResults/run\.cobertura\.xml'
     $r.ExitCode | Should -Be 1
+  }
+}
+
+# The new-code coverage gate counts the reports of the run it checks (#3235), which it knows by the start this script
+# records in TestResults/coverage-run-started.txt. A run that collects no coverage leaves the last one's record alone.
+Describe 'Run-Tests.ps1 records when a coverage run started (#3235)' -Skip:$NoPosixShell {
+  BeforeAll {
+    $script:Passing = "  total: 1`n  failed: 0`n  succeeded: 1`n  skipped: 0"
+  }
+
+  It 'records the start of a run with <Switch>' -ForEach @(@{ Switch = '-Coverage' }, @{ Switch = '-ModuleCoverage' }) {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    $before = [DateTime]::UtcNow
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'AiUnit', $Switch, '-Configuration', 'Release', '-NoBuild') -TestOutput $Passing
+    $r.ExitCode | Should -Be 0 -Because $r.Output
+    $recorded = [DateTime]::Parse((Get-Content -LiteralPath (Join-Path $repo 'TestResults' 'coverage-run-started.txt') -Raw).Trim(), [cultureinfo]::InvariantCulture, 'RoundtripKind')
+    $recorded.Kind | Should -Be 'Utc'
+    $recorded | Should -BeGreaterOrEqual $before
+    $report = Get-ChildItem -Path (Join-Path $repo 'tests') -Recurse -Filter '*.cobertura.xml'
+    $report.Count | Should -Be 1
+    $report[0].LastWriteTimeUtc | Should -BeGreaterOrEqual $recorded
+  }
+
+  It 'records nothing for a run without coverage' {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'AiUnit', '-Configuration', 'Release', '-NoBuild') -TestOutput $Passing | Out-Null
+    Join-Path $repo 'TestResults' 'coverage-run-started.txt' | Should -Not -Exist
+  }
+}
+
+# The console shows a cut-down view of a failed run, so a failure whose shape it does not know loses its name (#3235).
+# The full output is saved to a file, and the summary names the file.
+Describe 'Run-Tests.ps1 keeps a failed run''s full output (#3235)' -Skip:$NoPosixShell {
+  BeforeAll {
+    $script:Passing = "  total: 1`n  failed: 0`n  succeeded: 1`n  skipped: 0"
+    # A cause in the middle of the output, in no form the script recognizes, more than any console window from both ends.
+    $script:Buried = ((1..200 | ForEach-Object { "before $_" }) + 'THE CAUSE nobody parses' + (1..200 | ForEach-Object { "after $_" }) + $Passing) -join "`n"
+    function Get-SavedOutput([string]$Repo) { @(Get-ChildItem -Path $Repo -Recurse -File -Filter '*_failed-output.log') }
+  }
+
+  It 'saves a failed <Type> project''s output under its TestResults with -Coverage, and names the file in the summary' -ForEach @(
+    @{ Type = 'Unit'; Mode = 'AiUnit' }, @{ Type = 'Integration'; Mode = 'AiIntegrations' }) {
+    $repo = New-FakeRepo -TestType $Type
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', $Mode, '-Coverage', '-Configuration', 'Release') -TestOutput $Buried -TestExitCode 1
+    $r.ExitCode | Should -Be 1
+    $r.Output | Should -Not -Match 'THE CAUSE' -Because 'the console view stays cut down; were the line shown, this test would prove nothing'
+    $saved = Get-SavedOutput $repo
+    $saved.Count | Should -Be 1
+    $saved[0].DirectoryName | Should -BeLike '*/tests/A.Tests/bin/Release/net10.0/TestResults'
+    Get-Content -LiteralPath $saved[0].FullName -Raw | Should -Match '(?s)before 1\b.*THE CAUSE nobody parses.*after 200\b'
+    ($r.Output -split 'Failed Projects:')[1] | Should -Match ([regex]::Escape($saved[0].Name))
+  }
+
+  It 'saves a <Case> run''s output under TestResults and names the file' -ForEach @(
+    @{ Case = 'streamed AiUnit'; Mode = 'AiUnit'; Exit = 1 }
+    @{ Case = 'streamed Unit'; Mode = 'Unit'; Exit = 1 }
+    @{ Case = 'crashed AiUnit'; Mode = 'AiUnit'; Exit = 7 }) {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', $Mode, '-Configuration', 'Release', '-NoBuild') -TestOutput $Buried -TestExitCode $Exit
+    $r.ExitCode | Should -Be 1
+    $saved = Get-SavedOutput $repo
+    $saved.Count | Should -Be 1
+    $saved[0].DirectoryName | Should -BeLike '*/TestResults'
+    Get-Content -LiteralPath $saved[0].FullName -Raw | Should -Match '(?s)before 1\b.*THE CAUSE nobody parses.*after 200\b'
+    $r.Output | Should -Match ([regex]::Escape($saved[0].Name))
+  }
+
+  It 'saves nothing for a run that passed <Case>' -ForEach @(
+    @{ Case = 'streamed'; Extra = @() }, @{ Case = 'with -Coverage'; Extra = @('-Coverage') }) {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    $r = Invoke-RunTests -Repo $repo -Arguments (@('-Mode', 'AiUnit', '-Configuration', 'Release', '-NoBuild') + $Extra) -TestOutput $Buried
+    $r.ExitCode | Should -Be 0 -Because $r.Output
+    (Get-SavedOutput $repo).Count | Should -Be 0
+    @(Get-ChildItem -Path (Join-Path $repo 'TestResults') -Filter '*output*' -ErrorAction SilentlyContinue).Count | Should -Be 0
   }
 }
 
