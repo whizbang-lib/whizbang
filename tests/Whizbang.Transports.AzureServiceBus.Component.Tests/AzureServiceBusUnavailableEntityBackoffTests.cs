@@ -16,9 +16,9 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 
 /// <summary>
 /// A topic or subscription that does not exist, or is disabled, is retried with backoff and reported once (#3118). The
-/// SDK's processor retries a failed receive with no delay of its own and calls the error handler on every attempt, so an
-/// entity that is missing (provisioning off, as on the emulator) produced thousands of Error lines a second for as long
-/// as the processor ran. The transport now stops that processor, restarts it after a delay that doubles from 2s up to
+/// SDK's processor retries a failed receive for as long as it runs and calls the error handler on every attempt of every
+/// receive slot, so an entity that is missing (provisioning off, as on the emulator) produced an Error line for each,
+/// thousands a second before the SDK put a delay between attempts (7.20.2). The transport now stops that processor, restarts it after a delay that doubles from 2s up to
 /// 60s, writes one Error naming the entity, and an Information line when it delivers again. A receive whose identity lost
 /// its rights is held back the same way (#3147).
 /// </summary>
@@ -292,8 +292,8 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
 
     // The rights are back: the restarted processor delivers.
     await harness.DeliverAsync();
+    await harness.Handled.WaitAsync(cancellationToken);
 
-    await Assert.That(harness.Delivered).IsEqualTo(1);
     await Assert.That(harness.Logger.Count(LogLevel.Information, DELIVERING_AGAIN)).IsEqualTo(1);
 
     // Lost again later: a new incident, reported again and backed off from the start.
@@ -339,10 +339,10 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
     public ISubscription Subscription { get; private set; } = null!;
     public RaisableProcessor FirstProcessor { get; private set; } = null!;
     private RaisableSessionProcessor? _sessionProcessor;
-    private int _delivered;
+    private readonly TaskCompletionSource _handled = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary>How many messages the subscriber's handler was given.</summary>
-    public int Delivered => Volatile.Read(ref _delivered);
+    /// <summary>Completes once the subscriber's handler has been given a message.</summary>
+    public Task Handled => _handled.Task;
 
     private bool _sessions => _path is SubscribePath.MessageSession or SubscribePath.BatchSession;
 
@@ -370,13 +370,13 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
       var destination = new TransportDestination(TOPIC, SUBSCRIPTION);
       harness.Subscription = path is SubscribePath.Message or SubscribePath.MessageSession
         ? await transport.SubscribeAsync((_, _, _) => {
-          Interlocked.Increment(ref harness._delivered);
+          harness._handled.TrySetResult();
           return Task.CompletedTask;
         }, destination, cancellationToken)
-        : await transport.SubscribeBatchAsync((messages, _) => {
-          Interlocked.Add(ref harness._delivered, messages.Count);
+        : await transport.SubscribeBatchAsync((_, _) => {
+          harness._handled.TrySetResult();
           return Task.CompletedTask;
-        }, destination, new TransportBatchOptions(), cancellationToken);
+        }, destination, new TransportBatchOptions { BatchSize = 1 }, cancellationToken);
       if (sessions) {
         harness._sessionProcessor = client.LastSessionProcessor!;
       } else {

@@ -495,7 +495,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// check that the entity exists, so it succeeds and its processor fails the same way; the transport itself holds
   /// every such processor back and restarts it with backoff, reporting the entity once
   /// (<see cref="_retryUnavailableEntity"/>, #3118);</description></item>
-  /// <item><description>an <see cref="UnauthorizedAccessException"/>: the identity lost its rights;</description></item>
+  /// <item><description>an <see cref="UnauthorizedAccessException"/>: the identity lost its rights. Held back and
+  /// restarted with backoff the same way, so it receives again once the rights return (#3147);</description></item>
   /// <item><description>an <see cref="ObjectDisposedException"/>: the processor or the client it receives through was
   /// disposed underneath the subscription.</description></item>
   /// </list>
@@ -506,21 +507,13 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// lost, message not found, session cannot be locked) and quota exceeded clear without a new processor.
   /// </para>
   /// </remarks>
-  private static string? _unrecoverableProcessorFailure(ProcessErrorEventArgs args) {
-    if (args.ErrorSource is not (ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession)) {
-      return null;
-    }
+  private static string? _unrecoverableProcessorFailure(ProcessErrorEventArgs args) =>
+    _entityUnavailableReason(args)
+    ?? (_isReceiveFailure(args) && args.Exception is ObjectDisposedException ? "the processor was disposed" : null);
 
-    return args.Exception switch {
-      ServiceBusException {
-        IsTransient: false,
-        Reason: ServiceBusFailureReason.MessagingEntityNotFound or ServiceBusFailureReason.MessagingEntityDisabled
-      } entity => entity.Reason.ToString(),
-      UnauthorizedAccessException => "Unauthorized",
-      ObjectDisposedException => "the processor was disposed",
-      _ => null,
-    };
-  }
+  // A failure to receive or to accept a session, as opposed to one that concerns a single message.
+  private static bool _isReceiveFailure(ProcessErrorEventArgs args) =>
+    args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession;
 
   /// <summary>
   /// Takes a subscription off the receive-liveness watch while it is paused and puts it back, with a fresh window, when
@@ -2359,8 +2352,9 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     Func<Task> startProcessingAsync,
     bool pausesOnThrottle = true
   ) {
-    // An entity that is missing or disabled fails every receive at once, and the SDK calls this handler for each attempt
-    // with no delay between them: it is reported once and retried with backoff instead (#3118).
+    // An entity that is missing or disabled, or that the identity has no right to receive from, fails every receive at
+    // once, and the SDK calls this handler for each attempt on every receive slot: it is reported once and retried with
+    // backoff instead (#3118, #3147).
     if (_entityUnavailableReason(args) is { } unavailable) {
       _reportUnrecoverableProcessorFailure(args, destination, subscription);
       _forgetProvisioningOfMissingEntity(args.Exception, destination);
@@ -2493,12 +2487,12 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   [LoggerMessage(Level = LogLevel.Error,
     Message = "Service Bus entity {TopicName}/{SubscriptionName} is unavailable ({Reason}): its processor is stopped and restarted after {RetrySeconds}s, backing off up to {MaxRetrySeconds}s between attempts. This is reported once; an Information line follows when it delivers again")]
   private static partial void LogEntityUnavailable(ILogger logger, Exception error, string topicName, string subscriptionName,
-    ServiceBusFailureReason reason, double retrySeconds, double maxRetrySeconds);
+    string reason, double retrySeconds, double maxRetrySeconds);
 
   [LoggerMessage(Level = LogLevel.Debug,
     Message = "Service Bus entity {TopicName}/{SubscriptionName} is still unavailable ({Reason}); its processor is restarted after {RetrySeconds}s")]
   private static partial void LogEntityStillUnavailable(ILogger logger, string topicName, string subscriptionName,
-    ServiceBusFailureReason reason, double retrySeconds);
+    string reason, double retrySeconds);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Service Bus entity {TopicName}/{SubscriptionName} is delivering again after it was reported unavailable")]
@@ -2517,24 +2511,33 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   private static partial void LogEntityRetryFailed(ILogger logger, Exception error, string topicName, string subscriptionName);
 
   /// <summary>
-  /// The reason a processor error says its topic or subscription cannot receive at all, or <see langword="null"/> for
-  /// any other error (#3118).
+  /// The reason a processor error says this host cannot receive from its topic or subscription at all, or
+  /// <see langword="null"/> for any other error (#3118, #3147).
   /// </summary>
   /// <remarks>
-  /// Only a failure to receive or to accept a session counts, and only one the SDK does not mark transient whose reason
-  /// is <see cref="ServiceBusFailureReason.MessagingEntityNotFound"/> or
-  /// <see cref="ServiceBusFailureReason.MessagingEntityDisabled"/>: the same failures
-  /// <see cref="_unrecoverableProcessorFailure"/> names for those reasons.
+  /// Only a failure to receive or to accept a session counts, and only one that stands until an operator acts: a
+  /// <see cref="ServiceBusException"/> the SDK does not mark transient whose reason is
+  /// <see cref="ServiceBusFailureReason.MessagingEntityNotFound"/> or
+  /// <see cref="ServiceBusFailureReason.MessagingEntityDisabled"/>, or an <see cref="UnauthorizedAccessException"/>, which
+  /// is how the SDK reports that the identity may not receive.
   /// </remarks>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:EntityNotFound_OnSettlementOrMarkedTransient_IsLoggedAndLeavesTheProcessorRunningAsync</tests>
-  private static ServiceBusFailureReason? _entityUnavailableReason(ProcessErrorEventArgs args) =>
-    args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession
-    && args.Exception is ServiceBusException {
-      IsTransient: false,
-      Reason: ServiceBusFailureReason.MessagingEntityNotFound or ServiceBusFailureReason.MessagingEntityDisabled
-    } entity
-      ? entity.Reason
-      : null;
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:Unauthorized_ManyFailedReceives_IsReportedOnceNamingTheReasonAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:Unauthorized_OnSettlement_IsLoggedAndLeavesTheProcessorRunningAsync</tests>
+  private static string? _entityUnavailableReason(ProcessErrorEventArgs args) {
+    if (!_isReceiveFailure(args)) {
+      return null;
+    }
+
+    return args.Exception switch {
+      ServiceBusException {
+        IsTransient: false,
+        Reason: ServiceBusFailureReason.MessagingEntityNotFound or ServiceBusFailureReason.MessagingEntityDisabled
+      } entity => entity.Reason.ToString(),
+      UnauthorizedAccessException => "Unauthorized",
+      _ => null,
+    };
+  }
 
   /// <summary>The delay before the <paramref name="retry"/>th restart: 2s doubling per retry, capped at 60s.</summary>
   private static TimeSpan _entityRetryDelay(int retry) {
@@ -2543,14 +2546,15 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   /// <summary>
-  /// Holds back a processor whose topic or subscription is unavailable (#3118): stops it, waits a delay that doubles per
+  /// Holds back a processor whose topic or subscription is unavailable to this host, because it is missing or disabled
+  /// (#3118) or the identity lost its rights (#3147): stops it, waits a delay that doubles per
   /// retry from 2s up to 60s, and restarts it, which fails again at once while the entity is still unavailable.
   /// </summary>
   /// <remarks>
   /// <para>
-  /// The SDK's processor retries a receive that fails this way with no delay of its own and calls the error handler for
-  /// every attempt on every receive slot, so without this a missing subscription wrote thousands of Error lines a second
-  /// for as long as the processor ran. Only one retry runs per subscription: the reports from its other slots, and those
+  /// The SDK's processor retries a receive that fails this way for as long as it runs and calls the error handler for
+  /// every attempt on every receive slot. Before 7.20.2 it did so with no delay, thousands of Error lines a second; since
+  /// then each slot waits a few seconds, which is still an Error line per slot every few seconds, for good. Only one retry runs per subscription: the reports from its other slots, and those
   /// that arrive before the stop lands, are absorbed. The stop and the restart run detached, because stopping a processor
   /// waits for its handlers, including the one this is called from.
   /// </para>
@@ -2565,9 +2569,10 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_ManyFailedReceives_IsReportedOnceNamingTheEntityAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_StillMissing_IsRestartedAfterABackoffThatDoublesUpToItsCapAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_ASecondSubscriptionToIt_IsStoppedToo_WithoutASecondReportAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:Unauthorized_RightsReturn_TheProcessorIsRestartedAndDeliversAgainAsync</tests>
   private void _retryUnavailableEntity(
     Exception error,
-    ServiceBusFailureReason reason,
+    string reason,
     TransportDestination destination,
     AzureServiceBusSubscription subscription,
     Func<Task> stopProcessingAsync,
