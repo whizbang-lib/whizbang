@@ -20,7 +20,8 @@
       CiImages.PGVECTOR), which are the constants the fixture's own file names.
     - A digest-pinned image constant the project declares itself.
 
-    A project's code is every .cs file under it, and every file its .csproj links in.
+    A project's code is every .cs file under it, and every file its .csproj links in. A project whose tests give a
+    fixture a Docker of their own names it in <WhizbangStandInFixtures> (names separated by ;), and its images are left out.
     .github/scripts/tests/TestFixtureImages.Tests.ps1 fails on an image written into a container builder as a literal,
     which this list would miss.
 #>
@@ -80,7 +81,8 @@ function Get-TestFixtureImage {
 
   $images = foreach ($project in $ProjectPath) {
     $text = Get-ProjectSource -ProjectPath $project
-    foreach ($name in $starts.Keys) {
+    $standIns = [regex]::Match((Get-Content -Raw -LiteralPath $project), '<WhizbangStandInFixtures>([^<]+)</WhizbangStandInFixtures>').Groups[1].Value -split ';'
+    foreach ($name in $starts.Keys | Where-Object { $_ -notin $standIns }) {
       if ($text -match "\b$([regex]::Escape($name))\b") { $starts[$name] }
     }
     [regex]::Matches($text, $script:ImageConstant) | ForEach-Object { $_.Groups['image'].Value } | Where-Object { $_ -like '*@sha256:*' }

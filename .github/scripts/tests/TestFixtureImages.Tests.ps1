@@ -45,6 +45,11 @@ Describe 'Get-TestFixtureImage reads what the fixtures start' {
     @(Get-TestFixtureImage -RepoRoot $Root -ProjectPath $projects | Where-Object { $_ -like '*azurite*' }) | Should -HaveCount 1
   }
 
+  It 'leaves out a fixture whose tests run on a stand-in, as the project declares' {
+    # Its tests of ServiceBusEmulatorHost give it a Docker of their own, so 3 GB of images would be pulled for nothing.
+    Get-ProjectImage 'Whizbang.Testing.Integration.Tests' | Should -Be 'pgvector/pgvector:pg17'
+  }
+
   It 'answers nothing for no project, and in a repository without the container fixtures' {
     @(Get-TestFixtureImage -RepoRoot $Root -ProjectPath @()) | Should -BeNullOrEmpty
     $project = Join-Path $TestDrive 'Bare.Tests.csproj'
