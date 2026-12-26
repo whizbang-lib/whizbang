@@ -51,6 +51,11 @@ public sealed class CollectiveInMemoryExecutor<TModel> : ICollectiveInMemoryExec
     CollectiveInMemoryEvaluator<TModel>.Compile((ICollectiveSpec<TModel>)spec);
 
   /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayEventsTests.cs:APayloadARowCouldChange_StaysEachReplaysOwn_AndItsHopsAreSharedAsync</tests>
+  bool ICompilingCollectiveInMemoryExecutor.SharesValues(object spec) =>
+    CollectiveSetterValues.AreImmutable(((ICollectiveSpec<TModel>)spec).Setters);
+
+  /// <inheritdoc/>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:FanOutKeyOf_IsTheStreamTheKeyHolds_AStronglyTypedIdByItsGuidAsync</tests>
   public Guid? FanOutKeyOf(PerspectiveFanOutEntry fanOut, object currentModel) {
     ArgumentNullException.ThrowIfNull(fanOut);

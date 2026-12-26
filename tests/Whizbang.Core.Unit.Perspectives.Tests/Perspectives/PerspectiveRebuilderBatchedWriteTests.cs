@@ -71,6 +71,50 @@ public class PerspectiveRebuilderBatchedWriteTests {
   }
 
   [Test]
+  public async Task EachBatchOfARebuild_IsOneCollectiveReplayBatchAsync() {
+    var seen = new List<object?>();
+    var world = _world(sink: true, onApply: () => seen.Add(CollectiveReplayBatch.Current));
+
+    _ = await world.Rebuilder.RebuildStreamsAsync(NAME, _streams);
+
+    await Assert.That(seen.Count).IsEqualTo(4).Because("the control: the four events the three rows fold");
+    await Assert.That(seen).DoesNotContain((object?)null);
+    await Assert.That(seen.Distinct().Count()).IsEqualTo(2).Because("the stale and the current row are one batch, the new row the next");
+    await Assert.That(CollectiveReplayBatch.Current).IsNull();
+  }
+
+  [Test]
+  public async Task Rebuild_InPlace_InAHostWithNoRebuildOptions_WritesItsRowsTogetherUnderTheDefaultsAsync() {
+    var world = _world(sink: true, rebuildOptions: false);
+
+    var result = await world.Rebuilder.RebuildStreamsAsync(NAME, _streams);
+
+    await Assert.That(result.Success).IsTrue().Because(result.Error ?? "");
+    await Assert.That(world.Sink.Writes.Select(w => w.Count)).IsEquivalentTo([3])
+      .Because("the default batch holds all five streams, and the default bound the four events their rows fold");
+  }
+
+  // The rows of a batch are written as soon as what they fold reaches the bound, and the batch goes on with the rest: the
+  // stale row folds two events, the current and the new one each one.
+  [Test]
+  [Arguments(1, new[] { 1, 1, 1 })]
+  [Arguments(2, new[] { 1, 2 })]
+  [Arguments(3, new[] { 2, 1 })]
+  [Arguments(20_000, new[] { 3 })]
+  [Arguments(0, new[] { 3 })]
+  public async Task Rebuild_InPlace_WritesTheRowsItFolded_OnceTheyHoldTheMostEventsAsync(int mostHeld, int[] writes) {
+    var batched = _world(sink: true, batchSize: 5, mostHeld: mostHeld);
+    var perRow = _world(sink: false, batchSize: 5);
+
+    var batchedResult = await batched.Rebuilder.RebuildStreamsAsync(NAME, _streams);
+    var perRowResult = await perRow.Rebuilder.RebuildStreamsAsync(NAME, _streams);
+
+    await Assert.That(batched.Sink.Writes.Select(w => w.Count)).IsEquivalentTo(writes, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(batched.Rows.RowReads).IsEmpty().Because("every write of the batch still prepares its rows from the batch's one read");
+    await _assertParityAsync(batched, batchedResult, perRow, perRowResult);
+  }
+
+  [Test]
   public async Task Rebuild_InPlace_ReadsEachBatchsRowsOnce_AndNoRowOnItsOwnAsync() {
     var world = _world(sink: true);
 
@@ -349,7 +393,8 @@ public class PerspectiveRebuilderBatchedWriteTests {
   /// </summary>
   private static World _world(bool sink, bool stampedAbove = false, string? purgeOn = null, bool rekeyed = false,
       PerspectiveWriteMode? writeMode = null, IPerspectiveApplyCoordinator? coordinator = null, int batchSize = 2,
-      IApplyBatchStrategy? flushPolicy = null, bool hideRegistrations = false) {
+      IApplyBatchStrategy? flushPolicy = null, bool hideRegistrations = false, int? mostHeld = null, Action? onApply = null,
+      bool rebuildOptions = true) {
     var harness = new RbHarness();
     var events = harness.Events;
     events.ReadsInBatches = true;
@@ -374,6 +419,12 @@ public class PerspectiveRebuilderBatchedWriteTests {
         ? (null, ModelAction.Purge)
         : (model! with { Marks = model.Marks + ((RbMarked)@event).Mark }, ModelAction.None);
     }
+    if (onApply is not null) {
+      harness.Runner.Apply = (model, @event) => {
+        onApply();
+        return (model! with { Marks = model.Marks + ((RbMarked)@event).Mark }, ModelAction.None);
+      };
+    }
     if (rekeyed) {
       // One mover keeps its first event and re-keys its second onto the target; the other re-keys its first and keeps its
       // second, so a re-keyed partition comes after the stream's own row once and before it once.
@@ -394,7 +445,12 @@ public class PerspectiveRebuilderBatchedWriteTests {
     services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(harness.Runner));
     services.AddSingleton<IPerspectiveCheckpointCompleter>(completer);
     services.AddSingleton<IDispatcher>(dispatcher);
-    services.AddSingleton(Options.Create(new PerspectiveRebuildOptions { StreamReadBatchSize = batchSize }));
+    if (rebuildOptions) {
+      services.AddSingleton(Options.Create(new PerspectiveRebuildOptions {
+        StreamReadBatchSize = batchSize,
+        MaxFoldedEventsHeld = mostHeld ?? new PerspectiveRebuildOptions().MaxFoldedEventsHeld,
+      }));
+    }
     services.AddSingleton<IPerspectiveStateSource>(new BatchedPerspectiveStateSource());
     if (sink) {
       services.AddScoped<IPerspectiveWriteSink>(_ => recordingSink);

@@ -127,6 +127,8 @@ public static class CollectiveEventsEFCoreExtensions {
       sp.GetService<Whizbang.Data.Postgres.PostgresArchiveConnection>() is { } database
         ? new PostgresFanOutLateApplyRewinds(database, sp.GetService<TimeProvider>()) { FanOuts = sp.GetPerspectiveFanOutEntries() }
         : null!);
+    // The replays of this process hold one copy of each collective between them, and read them a few at a time.
+    services.TryAddSingleton(static sp => new CollectiveReplayEvents(sp.GetRequiredService<CollectiveDefaults>()));
     // Replay/rebuild seam: folds these collective events back into each stream's per-row rebuild so the
     // mutation survives a perspective rebuild (the rebuilder never runs the set-based SQL path). Scoped so it
     // can resolve the request-scoped event-store query. Driver-neutral applier (lives in Whizbang.Data.Postgres).
