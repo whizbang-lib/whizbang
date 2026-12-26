@@ -688,10 +688,11 @@ order, and a statement that need not wait does not:
    tenth of the stream, which on a deep backlog priced the claim into JIT compilation (576 ms against 32),
    so the walk carries an outer bound it can read as well; and an `unnest` of an array parameter is taken
    for ten rows on a generic plan, which joined every fetched row to every stream's gate by a loop.
-   Two more came with the inbox and perspective claims: a CTE that holds the batch as an array and is joined
-   into a `FOR UPDATE` step is copied beside every row it locks (1.4 GB of sort for 5,000 rows), so read it
-   by subquery, `unnest((SELECT ids FROM c))`; and two CTEs joined to each other before the queue has
-   statistics are a nested loop, the batch squared, so match them by `GROUP BY` or a hashed `IN` instead.
+   Two more came with the inbox and perspective claims. Name the rows of a lock step by an index condition,
+   `= ANY(ARRAY(SELECT ...))`, and join nothing to it: the ids unnested and joined to the queue were hashed
+   against a sequential scan, and a CTE that holds the batch as an array, joined in, is copied beside every
+   row `FOR UPDATE` locks (1.4 GB of sort for 5,000 rows). And two CTEs joined to each other before the
+   queue has statistics are a nested loop, the batch squared: match them by `GROUP BY` or a hashed `IN`.
 4. A lock re-asserts the predicate that chose the row. The rows a CTE read are the snapshot's; a
    lock whose `WHERE` tests only the id also locks a row that has since changed hands, and holds it
    to the end of the transaction without writing it.

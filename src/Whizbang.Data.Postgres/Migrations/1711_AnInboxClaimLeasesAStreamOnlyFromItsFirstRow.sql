@@ -1166,23 +1166,18 @@ BEGIN
   -- message_id order, the one order every waiting writer of wh_inbox_state locks in. The cut was made under the lock in
   -- lane order, and claim_work's renewal was a second pass by row address, so a claim that waited (SKIP LOCKED can: 1340
   -- says when) held rows that sort after the one it waited for. In the one order such a wait closes no cycle. A row another
-  -- session holds is skipped and not replaced within the call; the next poll takes it. Driven from the ids, so it is a
-  -- primary-key probe per row and a sort of the ids (a join to the picks could be planned as a pass over the queue). The
-  -- volatile predicates are re-checked under the lock: a row leased, completed or deferred since the snapshot is not taken.
-  lock_ids AS MATERIALIZED (
-    SELECT ARRAY(SELECT c.cut_message_id FROM cut c
-                 UNION ALL
-                 SELECT r.r_message_id FROM renewable r) AS ids
-  ),
+  -- session holds is skipped and not replaced within the call; the next poll takes it. The ids are an
+  -- index condition, so it is a primary-key probe per row (a join to the picks could be planned as a pass over the queue).
+  -- The volatile predicates are re-checked under the lock, written IS TRUE so they stay filters on those rows (536): a row
+  -- leased or completed since the snapshot is not taken.
   acquired AS MATERIALIZED (
     SELECT i.message_id AS acquired_message_id
-    -- The array is read by subquery, not joined in: FOR UPDATE keeps a copy of every joined relation's row beside each row it
-    -- locks, and a copy of the array with every row is the batch squared.
-    FROM unnest((SELECT l.ids FROM lock_ids l)) AS u(message_id)
-    JOIN __SCHEMA__.wh_inbox_state i ON i.message_id = u.message_id
-    WHERE (i.instance_id IS NULL OR i.lease_expiry < p_now)
-      AND i.processed_at IS NULL
-    ORDER BY u.message_id
+    FROM __SCHEMA__.wh_inbox_state i
+    WHERE i.message_id = ANY(ARRAY(SELECT c.cut_message_id FROM cut c
+                                   UNION ALL
+                                   SELECT r.r_message_id FROM renewable r))
+      AND ((i.instance_id IS NULL OR i.lease_expiry < p_now) AND i.processed_at IS NULL) IS TRUE
+    ORDER BY i.message_id
     FOR UPDATE OF i SKIP LOCKED
   ),
   -- 1711 (#3325): a stream ends at its first row the pass did not take. A row locked here and not leased is held until the

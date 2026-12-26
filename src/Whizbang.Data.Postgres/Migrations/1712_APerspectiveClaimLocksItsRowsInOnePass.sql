@@ -410,23 +410,14 @@ BEGIN
     -- wh_perspective_events locks in. It took its rows in whatever order they were found by key, so a claim that waited
     -- (SKIP LOCKED can: 1340 says when) was half of a cycle with any of them; in the one order such a wait closes none. A
     -- candidate another session holds is skipped and not replaced; the next poll takes it.
-    -- 536: the candidates' rows by their key, one probe a row, never a join the planner may turn into a pass over the
-    -- queue; the keys to sort on are the candidates' own.
-    lock_keys AS MATERIALIZED (
-      SELECT array_agg(c.event_work_id) AS ids, array_agg(c.c_stream_id) AS streams,
-             array_agg(c.c_perspective_name) AS names, array_agg(c.event_id) AS events
-      FROM cut c
-    ),
+    -- 536: the candidates' rows by their key (the batch as an index condition, never a join the planner may turn into a pass
+    -- over the queue), and the volatile tests re-checked under the lock, written IS TRUE so they stay filters on those rows.
     acquired AS MATERIALIZED (
       SELECT pe.event_work_id AS acquired_event_work_id
-      -- The arrays are read by subquery, not joined in: FOR UPDATE keeps a copy of every joined relation's row beside each row
-      -- it locks, and a copy of the arrays with every row is the batch squared.
-      FROM unnest((SELECT k.ids FROM lock_keys k), (SELECT k.streams FROM lock_keys k), (SELECT k.names FROM lock_keys k),
-                  (SELECT k.events FROM lock_keys k)) AS u(event_work_id, stream_id, perspective_name, event_id)
-      JOIN __SCHEMA__.wh_perspective_events pe ON pe.event_work_id = u.event_work_id
-      WHERE (pe.instance_id IS NULL OR pe.lease_expiry < p_now)
-        AND pe.processed_at IS NULL
-      ORDER BY u.stream_id, u.perspective_name, u.event_id
+      FROM __SCHEMA__.wh_perspective_events pe
+      WHERE pe.event_work_id = ANY(ARRAY(SELECT c.event_work_id FROM cut c))
+        AND ((pe.instance_id IS NULL OR pe.lease_expiry < p_now) AND pe.processed_at IS NULL) IS TRUE
+      ORDER BY pe.stream_id, pe.perspective_name, pe.event_id
       FOR UPDATE OF pe SKIP LOCKED
     ),
     -- 1712 (#3325): a stream's perspective ends at its first row the pass did not take. That row is in another session's
@@ -817,23 +808,14 @@ BEGIN
     -- wh_perspective_events locks in. It took its rows in whatever order they were found by key, so a claim that waited
     -- (SKIP LOCKED can: 1340 says when) was half of a cycle with any of them; in the one order such a wait closes none. A
     -- candidate another session holds is skipped and not replaced; the next poll takes it.
-    -- 536: the candidates' rows by their key, one probe a row, never a join the planner may turn into a pass over the
-    -- queue; the keys to sort on are the candidates' own.
-    lock_keys AS MATERIALIZED (
-      SELECT array_agg(c.event_work_id) AS ids, array_agg(c.c_stream_id) AS streams,
-             array_agg(c.c_perspective_name) AS names, array_agg(c.event_id) AS events
-      FROM cut c
-    ),
+    -- 536: the candidates' rows by their key (the batch as an index condition, never a join the planner may turn into a pass
+    -- over the queue), and the volatile tests re-checked under the lock, written IS TRUE so they stay filters on those rows.
     acquired AS MATERIALIZED (
       SELECT pe.event_work_id AS acquired_event_work_id
-      -- The arrays are read by subquery, not joined in: FOR UPDATE keeps a copy of every joined relation's row beside each row
-      -- it locks, and a copy of the arrays with every row is the batch squared.
-      FROM unnest((SELECT k.ids FROM lock_keys k), (SELECT k.streams FROM lock_keys k), (SELECT k.names FROM lock_keys k),
-                  (SELECT k.events FROM lock_keys k)) AS u(event_work_id, stream_id, perspective_name, event_id)
-      JOIN __SCHEMA__.wh_perspective_events pe ON pe.event_work_id = u.event_work_id
-      WHERE (pe.instance_id IS NULL OR pe.lease_expiry < p_now)
-        AND pe.processed_at IS NULL
-      ORDER BY u.stream_id, u.perspective_name, u.event_id
+      FROM __SCHEMA__.wh_perspective_events pe
+      WHERE pe.event_work_id = ANY(ARRAY(SELECT c.event_work_id FROM cut c))
+        AND ((pe.instance_id IS NULL OR pe.lease_expiry < p_now) AND pe.processed_at IS NULL) IS TRUE
+      ORDER BY pe.stream_id, pe.perspective_name, pe.event_id
       FOR UPDATE OF pe SKIP LOCKED
     ),
     -- 1712 (#3325): a stream's perspective ends at its first row the pass did not take. That row is in another session's

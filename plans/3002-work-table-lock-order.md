@@ -64,24 +64,25 @@ The recompute walks each table in stream order from where the last batch stopped
 
 | Backlog | Bound | Inbox before | after | Perspective before | after |
 |---|---|---|---|---|---|
-| 100,000 rows, 50,000 streams, 10% commands | 25 | 2,602 | 2,590 | 5,808 | 5,834 |
-| | 1,000 | 52,875 | 48,195 | 14,974 | 15,293 |
-| 100,000 rows, 20 streams | 25 | 3,443 | 2,470 | 108,982 | 109,005 |
-| | 1,000 | 28,855 | 31,244 | 2,192,262 | 2,194,846 |
-| 100,000 rows, 2,000 streams, 60% commands | 25 | 2,620 | 2,595 | 149,212 | 149,244 |
-| | 1,000 | 46,948 | 48,313 | 233,390 | 236,055 |
-| 600,000 rows, 20 streams | 25 | 15,788 | 8,647 | 619,926 | 619,948 |
-| | 1,000 | 41,211 | 38,538 | 10,350,045 | 10,350,678 |
+| 100,000 rows, 50,000 streams, 10% commands | 25 | 2,602 | 2,567 | 5,815 | 5,814 |
+| | 1,000 | 52,901 | 45,615 | 14,964 | 15,010 |
+| 100,000 rows, 20 streams | 25 | 3,444 | 2,450 | 108,964 | 108,982 |
+| | 1,000 | 28,869 | 28,520 | 2,192,052 | 2,192,224 |
+| 100,000 rows, 2,000 streams, 60% commands | 25 | 2,620 | 2,580 | 149,224 | 149,212 |
+| | 1,000 | 46,939 | 45,477 | 233,391 | 233,379 |
+| 600,000 rows, 20 streams | 25 | 15,790 | 8,671 | 619,926 | 619,927 |
+| | 1,000 | 41,219 | 38,818 | 10,350,088 | 10,350,035 |
 
-From 17% fewer to 9% more blocks at a bound of 1,000, and fewer at 25. The walk replaces 411's probe for predecessors,
-which ran on four batches of candidates. No write is added. A completion reads two more primary-key entries per row (the
+The inbox claim reads less in every case: the walk replaces 411's probe for predecessors, which ran on four batches of
+candidates. The perspective claim is level. No write is added. A completion reads two more primary-key entries per row (the
 ordered lock pass), and its row budget in `PerspectiveWorkQueueBacklogCostSqlTests` goes from 16 to 18.
 
-### Two planner traps
+### Planner traps
 
-- **An array joined into a lock step is copied beside every row.** `FROM ids_cte CROSS JOIN LATERAL unnest(ids_cte.ids) JOIN
-  table ... FOR UPDATE OF table` keeps a whole-row copy of every other relation with each locked row, so the batch's id
-  arrays were sorted once per row: 1.4 GB on disk for 5,000 rows. Read the array by subquery inside `unnest(...)`.
+- **The lock step names its rows by an index condition, `= ANY(ARRAY(SELECT ...))`, and joins nothing.** Unnested and joined
+  to the queue, the ids were hashed against a sequential scan of a small table on some runs and not others. Joined together
+  with the CTE that held them as an array, they were copied beside every locked row (`FOR UPDATE` keeps a whole-row copy of
+  each other relation): 1.4 GB of sort for 5,000 rows.
 - **Before a queue has statistics, a CTE joined to a CTE is a nested loop.** 5,400 lapsed leases claimed in one call ran past
   a 30-second timeout. The claim finds each row's place by grouping the two sets on the id, and tests membership with `IN
   (SELECT ...)` as a value, which is hashed, never as a join.
