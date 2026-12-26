@@ -19,6 +19,13 @@ against the ECommerce BFF's `BffDbContext`). Two rules keep it that way:
 - **A value converter a compiled model re-creates must call public members.** The compiled model is generated into
   the consumer's assembly, so `ConverterFor<T>()` helpers and what their lambdas call are public
   (`PerspectiveDocumentSerialization`, `InfrastructureDocumentSerialization`).
+- **A JSON reader/writer the model names by type is a public top-level type with a public static `Instance`.** The
+  compiled-model generator (`CSharpRuntimeAnnotationCodeGenerator.CreateJsonValueReaderWriter(Type, ...)`, the same
+  on EF Core 10.0.16 and 11.0.1) writes `Type.Instance` only when `Type.IsPublic`, which is false for every nested
+  type, and `new Type()` otherwise; it ignores `ConstructorExpression`. The canonical temporal reader/writers were
+  nested with private constructors and every perspective row's compiled model failed with CS1729 (#3320).
+  `CompiledModelCompilationTests` compiles the generated model with Roslyn, so a model that generates but does not
+  compile fails there.
 - **Keep `Microsoft.EntityFrameworkCore.Design` out of `Whizbang.Data.EFCore.Postgres.Tests`.** It lifts
   `Microsoft.EntityFrameworkCore.Relational` from 10.0.0, the version the library resolves through the Npgsql provider,
   to 10.0.16, and EF behavior differs between them (the JSON key of a renamed nested complex property, and two EF

@@ -23,15 +23,15 @@ public class TemporalAndContainmentLookupTests {
   [Test]
   public async Task TypeFor_EveryKind_MapsToItsReaderWriter_AndNoneToNullAsync() {
     await Assert.That(CanonicalTemporalJsonReaderWriters.TypeFor(StoredTemporalKind.Instant))
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.Instant));
+      .IsEqualTo(typeof(CanonicalInstantJsonReaderWriter));
     await Assert.That(CanonicalTemporalJsonReaderWriters.TypeFor(StoredTemporalKind.OffsetInstant))
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.OffsetInstant));
+      .IsEqualTo(typeof(CanonicalOffsetInstantJsonReaderWriter));
     await Assert.That(CanonicalTemporalJsonReaderWriters.TypeFor(StoredTemporalKind.Day))
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.Day));
+      .IsEqualTo(typeof(CanonicalDayJsonReaderWriter));
     await Assert.That(CanonicalTemporalJsonReaderWriters.TypeFor(StoredTemporalKind.TimeOfDay))
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.TimeOfDay));
+      .IsEqualTo(typeof(CanonicalTimeOfDayJsonReaderWriter));
     await Assert.That(CanonicalTemporalJsonReaderWriters.TypeFor(StoredTemporalKind.Duration))
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.Duration));
+      .IsEqualTo(typeof(CanonicalDurationJsonReaderWriter));
     await Assert.That(CanonicalTemporalJsonReaderWriters.TypeFor(null)).IsNull()
       .Because("a member with no temporal kind keeps the provider's own reader/writer");
   }

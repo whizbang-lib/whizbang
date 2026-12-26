@@ -17,6 +17,10 @@
 <!-- #3028 (2026-12-13, pre-1.0 break under the owner's standing rule): the EF Core collective applier, adapter and
      executor take CollectiveDefaults in place of CollectiveApplyOptions, which is now the per-apply options a spec
      carries; the generated registrations follow. Upgrade note in changelog.d/3028.md. -->
+<!-- #3320 (2026-12-26, pre-1.0 break under the owner's standing rule): the canonical temporal JSON reader/writers move
+     out of CanonicalTemporalJsonReaderWriters to top-level types (CanonicalInstantJsonReaderWriter and its siblings),
+     because a compiled model writes a nested reader/writer as `new Type()`, which their private constructors refuse.
+     Upgrade note in changelog.d/3320.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -266,6 +270,76 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.EFCore.Postgres.Collective.EFCoreCollectiveEventExecutor`1.#ctor(Whizbang.Core.Perspectives.CollectiveApplyOptions,Whizbang.Core.Perspectives.Hooks.CollectiveApplyHookRegistry)</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.Day</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.Duration</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.Instant</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.OffsetInstant</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.TimeOfDay</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.Day</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.Duration</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.Instant</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.OffsetInstant</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalJsonReaderWriters.TimeOfDay</Target>
     <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

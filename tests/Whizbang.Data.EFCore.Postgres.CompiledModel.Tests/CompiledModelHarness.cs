@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Reflection;
-using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.EntityFrameworkCore;
@@ -76,18 +74,4 @@ internal static class CompiledModelHarness {
     [.. compilation.GetDiagnostics()
       .Where(d => d.Severity == DiagnosticSeverity.Error)
       .Select(d => d.ToString())];
-
-  /// <summary>Loads the compiled model, as the consumer's <c>UseModel</c> would hand it to Entity Framework.</summary>
-  internal static IModel Load(CSharpCompilation compilation) {
-    using var image = new MemoryStream();
-    var emitted = compilation.Emit(image);
-    if (!emitted.Success) {
-      throw new InvalidOperationException(string.Join(Environment.NewLine, emitted.Diagnostics));
-    }
-
-    image.Position = 0;
-    var assembly = new AssemblyLoadContext(compilation.AssemblyName, isCollectible: true).LoadFromStream(image);
-    var modelType = assembly.GetType($"{MODEL_NAMESPACE}.{nameof(CompiledModelDbContext)}Model", throwOnError: true)!;
-    return (IModel)modelType.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
-  }
 }
