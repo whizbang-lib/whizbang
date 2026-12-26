@@ -21,7 +21,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 internal static class UnobservedTaskReports {
   /// <summary>Whether a log entry reports an unobserved task exception, which may be any test's.</summary>
   public static bool Is(string category, EventId eventId) =>
-    category.Length == 0 && eventId.Id == 0;
+    category == typeof(UnobservedExceptionDiagnostics).FullName
+    || (category == typeof(WhizbangInstanceExit).FullName && eventId == WhizbangInstanceExit.UnobservedTaskEventId);
 
   /// <summary>
   /// Abandons a faulted task, as another test of the process may, and has the runtime report it: every live host has
