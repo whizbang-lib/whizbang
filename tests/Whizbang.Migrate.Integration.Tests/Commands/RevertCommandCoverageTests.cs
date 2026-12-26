@@ -7,10 +7,10 @@
 // are always supported where they execute; the analyzer cannot see that from the call site.
 #pragma warning disable CA1416 // Validate platform compatibility
 
-using System.Diagnostics;
 using Whizbang.Migrate.Commands;
 using Whizbang.Migrate.Git;
 using Whizbang.Migrate.Wizard;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Migrate.Tests.Commands;
 
@@ -23,23 +23,8 @@ namespace Whizbang.Migrate.Tests.Commands;
 /// <tests>Whizbang.Migrate/Commands/RevertCommand.cs:*</tests>
 public class RevertCommandCoverageTests {
 
-  private static async Task _runGitAsync(string workingDirectory, string arguments) {
-    using var process = new Process {
-      StartInfo = new ProcessStartInfo {
-        FileName = GitExecutable.PathOrThrow,
-        Arguments = arguments,
-        WorkingDirectory = workingDirectory,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-        CreateNoWindow = true
-      }
-    };
-    process.Start();
-    await process.StandardOutput.ReadToEndAsync();
-    await process.StandardError.ReadToEndAsync();
-    await process.WaitForExitAsync();
-  }
+  private static Task<ProcessRunner.Result> _runGitAsync(string workingDirectory, string arguments) =>
+    ProcessRunner.RunAsync(GitExecutable.PathOrThrow, $"-C \"{workingDirectory}\" {arguments}");
 
   // Sets up a real git repository with a single commit so RevertCommand's git reset/clean
   // calls have a genuine repository to operate on, rather than failing at the

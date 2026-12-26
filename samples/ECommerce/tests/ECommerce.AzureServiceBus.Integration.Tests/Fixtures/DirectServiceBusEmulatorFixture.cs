@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using System.Security.Cryptography;
 using Whizbang.Testing.Containers;
 
@@ -119,7 +118,7 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
       _currentStep = $"waiting for '{containerName}' to log \"{READY_LINE}\"";
       Console.WriteLine("[DirectEmulator] Waiting for emulator to be ready...");
       await WaitUntilReadyAsync(
-        ct => ReadContainerLogAsync("docker", containerName, ct),
+        ct => ReadContainerLogAsync(DockerExecutable.PathOrThrow, containerName, ct),
         ct => Task.Delay(TimeSpan.FromSeconds(5), ct),
         cancellationToken);
 
@@ -322,10 +321,6 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
   /// <summary>
   /// Runs <c>docker compose</c> and returns its exit code and standard error.
   /// </summary>
-  /// <remarks>
-  /// Both streams are read while the process runs: reading them only after it exits lets a long pull log fill the
-  /// pipe, and the process then blocks writing to it and never exits.
-  /// </remarks>
   private async Task<(int ExitCode, string Error)> _runDockerComposeProcessAsync(string arguments, CancellationToken cancellationToken) {
     if (_activeComposeFile == null) {
       throw new InvalidOperationException("No active compose file - call InitializeAsync first");
@@ -333,23 +328,9 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
 
     // Use "docker compose" (v2) instead of "docker-compose" (v1)
     // GitHub Actions ubuntu-24.04 only has docker compose v2
-    var psi = new ProcessStartInfo {
-      FileName = "docker",
-      Arguments = $"compose -f \"{_activeComposeFile}\" {arguments}",
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
-
-    using var process = Process.Start(psi)
-      ?? throw new InvalidOperationException("Failed to start docker compose process");
-
-    var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-    var error = process.StandardError.ReadToEndAsync(cancellationToken);
-    await process.WaitForExitAsync(cancellationToken);
-    await output;
-    return (process.ExitCode, await error);
+    var result = await ProcessRunner.RunAsync(
+      DockerExecutable.PathOrThrow, $"compose -f \"{_activeComposeFile}\" {arguments}", cancellationToken);
+    return (result.ExitCode, result.StandardError);
   }
 
   private static Task<string?> _getContainerStateAsync(string containerName, CancellationToken ct) =>
@@ -357,47 +338,17 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
 
   /// <summary>Runs <c>docker inspect --format</c>; null when the container does not exist.</summary>
   private static async Task<string?> _inspectContainerAsync(string format, string containerName, CancellationToken ct) {
-    var psi = new ProcessStartInfo {
-      FileName = "docker",
-      Arguments = $"inspect --format={format} {containerName}",
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
-
-    using var process = Process.Start(psi);
-    if (process == null) {
-      return null;
-    }
-
-    var output = await process.StandardOutput.ReadToEndAsync(ct);
-    await process.WaitForExitAsync(ct);
-
-    return process.ExitCode != 0 ? null : output.Trim();
+    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, $"inspect --format={format} {containerName}", ct);
+    return result.ExitCode != 0 ? null : result.StandardOutput.Trim();
   }
 
-  /// <summary>Everything <paramref name="containerName"/> has logged, as <paramref name="docker"/> prints it.</summary>
+  /// <summary>
+  /// Everything <paramref name="containerName"/> has logged, as <paramref name="docker"/> prints it.
+  /// <see cref="ProcessRunner"/> reads both streams while the command runs, so a log larger than a pipe buffer never
+  /// blocks it (#3310).
+  /// </summary>
   internal static async Task<string> ReadContainerLogAsync(string docker, string containerName, CancellationToken cancellationToken) {
-    var psi = new ProcessStartInfo {
-      FileName = docker,
-      Arguments = $"logs {containerName}",
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
-
-    using var process = Process.Start(psi);
-    if (process == null) {
-      return string.Empty;
-    }
-
-    await process.WaitForExitAsync(cancellationToken);
-
-    var stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-    var stderr = await process.StandardError.ReadToEndAsync(cancellationToken);
-
-    return stdout + stderr;
+    var result = await ProcessRunner.RunAsync(docker, $"logs {containerName}", cancellationToken);
+    return result.StandardOutput + result.StandardError;
   }
 }

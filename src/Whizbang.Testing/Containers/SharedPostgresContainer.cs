@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using Npgsql;
 using TUnit.Core.Exceptions;
 
@@ -273,30 +272,23 @@ public static class SharedPostgresContainer {
   /// </summary>
   private static async Task<int> _createContainerWithDockerAsync(CancellationToken ct) {
     // Use docker run with --detach and --publish to create a persistent container
-    var psi = new ProcessStartInfo {
-      FileName = DockerExecutable.PathOrThrow,
-      Arguments = $"run --detach --name {CONTAINER_NAME} " +
-                  $"-e POSTGRES_USER={USERNAME} " +
-                  $"-e POSTGRES_PASSWORD={PASSWORD} " +
-                  $"-e POSTGRES_DB={DATABASE} " +
-                  $"--publish 0:{CONTAINER_PORT} " +
-                  "--restart no " +
-                  $"{CiImages.Resolve(IMAGE_NAME)} " +
-                  "-c max_connections=500 " +
-                  // Durability off from the start; see _stopWaitingOnTheDiskAsync, which also turns it off on a
-                  // container made before this rule.
-                  "-c fsync=off -c synchronous_commit=off -c full_page_writes=off " +
-                  // Loaded at start because that is the only time it can be. It costs a small
-                  // fixed allocation and tracks nothing until a database creates the extension,
-                  // and it is what lets the statement-statistics reader be tested at all.
-                  "-c shared_preload_libraries=pg_stat_statements",
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
+    var arguments = $"run --detach --name {CONTAINER_NAME} " +
+      $"-e POSTGRES_USER={USERNAME} " +
+      $"-e POSTGRES_PASSWORD={PASSWORD} " +
+      $"-e POSTGRES_DB={DATABASE} " +
+      $"--publish 0:{CONTAINER_PORT} " +
+      "--restart no " +
+      $"{CiImages.Resolve(IMAGE_NAME)} " +
+      "-c max_connections=500 " +
+      // Durability off from the start; see _stopWaitingOnTheDiskAsync, which also turns it off on a
+      // container made before this rule.
+      "-c fsync=off -c synchronous_commit=off -c full_page_writes=off " +
+      // Loaded at start because that is the only time it can be. It costs a small
+      // fixed allocation and tracks nothing until a database creates the extension,
+      // and it is what lets the statement-statistics reader be tested at all.
+      "-c shared_preload_libraries=pg_stat_statements";
 
-    var result = await ProcessRunner.RunAsync(psi.FileName, psi.Arguments, ct);
+    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, arguments, ct);
     var stdOut = result.StandardOutput;
     if (result.ExitCode != 0) {
       throw new InvalidOperationException($"Docker run failed: {result.StandardError}");
