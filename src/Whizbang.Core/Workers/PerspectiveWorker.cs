@@ -1516,7 +1516,7 @@ public partial class PerspectiveWorker(
         });
     }
 
-    await _startBatchPostLifecycleAsync(
+    await StartBatchPostLifecycleAsync(
       batchProcessedEvents, groupedWork, batchIsNewByEventId, lifecycleCoordinator, cancellationToken).ConfigureAwait(false);
 
     _logBatchSummary([], [], workBatch);
@@ -1532,7 +1532,7 @@ public partial class PerspectiveWorker(
   /// Starts the batch-level post-lifecycle stages of the events a batch (or a write-behind flush, #2247) processed, after
   /// the previous batch's have ended, so they keep the order the batches applied in.
   /// </summary>
-  private async Task _startBatchPostLifecycleAsync(
+  internal async Task StartBatchPostLifecycleAsync(
       ConcurrentDictionary<Guid, (MessageEnvelope<IEvent> Envelope, Guid StreamId)> batchProcessedEvents,
       List<IGrouping<(Guid StreamId, string PerspectiveName), PerspectiveWork>> groupedWork,
       ConcurrentDictionary<Guid, bool> batchIsNewByEventId,

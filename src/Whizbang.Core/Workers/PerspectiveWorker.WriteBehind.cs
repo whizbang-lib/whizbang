@@ -339,7 +339,7 @@ public partial class PerspectiveWorker {
         await _completeHeldAsync(pair, outcome, ct).ConfigureAwait(false);
       }
     }).ConfigureAwait(false);
-    await _startBatchPostLifecycleAsync(
+    await StartBatchPostLifecycleAsync(
       processed, [], isNew, entries[0].Entry!.Holds[0].Item.BatchContext.LifecycleCoordinator, cancellationToken).ConfigureAwait(false);
   }
 
