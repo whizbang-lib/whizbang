@@ -47,8 +47,8 @@ public sealed class ServiceBusBatchFixtureSource {
       Console.WriteLine("[BATCH FIXTURE SOURCE] Reusing shared ServiceBus emulator...");
       Console.WriteLine("================================================================================");
 
-      // Reuse the emulator from SharedFixtureSource (already running on port 5672)
-      // This avoids Docker container name conflicts
+      // Reuse the emulator from SharedFixtureSource (already running)
+      // This avoids starting a second one
       var (connectionString, sharedClient) = await SharedFixtureSource.GetSharedResourcesAsync();
 
       // Create a lightweight fixture wrapper that doesn't start its own emulator
