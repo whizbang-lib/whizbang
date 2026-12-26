@@ -119,7 +119,7 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
       _currentStep = $"waiting for '{containerName}' to log \"{READY_LINE}\"";
       Console.WriteLine("[DirectEmulator] Waiting for emulator to be ready...");
       await WaitUntilReadyAsync(
-        ct => _getDockerLogsAsync(containerName, ct),
+        ct => ReadContainerLogAsync("docker", containerName, ct),
         ct => Task.Delay(TimeSpan.FromSeconds(5), ct),
         cancellationToken);
 
@@ -377,9 +377,10 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
     return process.ExitCode != 0 ? null : output.Trim();
   }
 
-  private static async Task<string> _getDockerLogsAsync(string containerName, CancellationToken cancellationToken = default) {
+  /// <summary>Everything <paramref name="containerName"/> has logged, as <paramref name="docker"/> prints it.</summary>
+  internal static async Task<string> ReadContainerLogAsync(string docker, string containerName, CancellationToken cancellationToken) {
     var psi = new ProcessStartInfo {
-      FileName = "docker",
+      FileName = docker,
       Arguments = $"logs {containerName}",
       RedirectStandardOutput = true,
       RedirectStandardError = true,
