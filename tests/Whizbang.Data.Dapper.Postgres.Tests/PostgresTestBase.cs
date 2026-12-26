@@ -63,6 +63,8 @@ public abstract class PostgresTestBase {
         // TIMESTAMPTZ columns map to DateTimeOffset in UTC, and PostgreSQL errors carry their detail.
         Timezone = "UTC",
         IncludeErrorDetail = true,
+        // The container's capacity is budgeted per running test; Npgsql's default would let one test take 100 (#3175).
+        MaxPoolSize = PostgresContainerLimit.CONNECTIONS_PER_TEST,
       }.ConnectionString;
       ConnectionFactory = new PostgresConnectionFactory(ConnectionString);
 

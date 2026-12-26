@@ -102,10 +102,10 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
     using var deadline = new CancellationTokenSource(
       _options.BorrowTimeoutMilliseconds > 0
         ? TimeSpan.FromMilliseconds(_options.BorrowTimeoutMilliseconds)
-        : Timeout.InfiniteTimeSpan);
+        : Timeout.InfiniteTimeSpan,
+      Clock);
     using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
 
-    _ = Clock;
     var sw = Stopwatch.StartNew();
     NpgsqlConnection conn;
     try {
