@@ -78,7 +78,7 @@ public class DedicatedPostgresServerSweepTests {
   /// and the start fails: the abandoned stand-in is gone only if the sweep ran first, not after the server was ready.
   /// </summary>
   [Test]
-  [Timeout(300000)] // a hang guard only: the start ends when the refused server's log ends
+  [ContainerStartTimeout(300_000)] // a hang guard only: the start ends when the refused server's log ends
   public async Task StartingAServer_SweepsBeforeItRunsItsOwnServerAsync(CancellationToken cancellationToken) {
     var goneProcess = await _theIdOfAProcessThatHasEndedAsync(cancellationToken);
     var abandonedName = _standInName();

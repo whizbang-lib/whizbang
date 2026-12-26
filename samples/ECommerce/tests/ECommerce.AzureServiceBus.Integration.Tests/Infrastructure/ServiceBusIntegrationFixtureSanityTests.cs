@@ -430,7 +430,7 @@ public class ServiceBusIntegrationFixtureSanityTests {
   public async Task ServiceBus_TopicsAndSubscriptions_AreConfiguredAsync() {
     // Arrange
     _ = _fixture ?? throw new InvalidOperationException("Fixture not initialized");
-    var (_, sharedClient) = await SharedFixtureSource.GetSharedResourcesAsync();
+    var sharedClient = SharedFixtureSource.SharedServiceBusClient; // started by the hook, outside this test's timeout
 
     Console.WriteLine("[SANITY] Inspecting Service Bus emulator configuration...");
 
