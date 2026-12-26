@@ -863,7 +863,10 @@ Test run summary: Failed! - A.Tests.dll (net10.0|arm64)
     $results = Join-Path $repo 'tests' 'A.Tests' 'bin' 'Release' 'net10.0' 'TestResults'
     Join-Path $results 'A.Tests_net10.0_x64.trx' | Should -Exist
     Join-Path $results 'run.cobertura.xml' | Should -Exist
-    @(Get-ChildItem -Path (Join-Path $repo 'TestResults') -Recurse -File -ErrorAction SilentlyContinue).Count | Should -Be 0 -Because 'nothing is left at the repository root'
+    # The run's own two files (#3235) belong there; a module's results do not.
+    @(Get-ChildItem -Path (Join-Path $repo 'TestResults') -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne 'coverage-run-started.txt' -and $_.Name -notlike 'run-tests_*_failed-output.log' }).Count |
+      Should -Be 0 -Because 'no module''s result is left at the repository root'
     $r.ExitCode | Should -Be $Exit
   }
 }
