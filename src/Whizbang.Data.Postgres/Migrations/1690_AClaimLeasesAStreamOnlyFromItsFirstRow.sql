@@ -117,6 +117,7 @@ SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_outbox');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamPrefixClaimSqlTests.cs:ClaimOrphanedOutbox_OnAHotStream_TheLockPassProbesThePrimaryKey_NotTheBacklogAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamPrefixClaimSqlTests.cs:Claim_OnADeepStream_IsEstimatedByItsBounds_AndNeverCompiledByJitAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ConcurrentInstances_PublishEveryStreamInEmissionOrder_ThroughOverlappingClaimsAndLapsingLeasesAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxDrainPrefixSqlTests.cs:Claim_ARowParkedForever_HoldsBackNothingAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.claim_orphaned_outbox(
   p_instance_id UUID,
   p_instance_rank INTEGER,
@@ -348,6 +349,9 @@ BEGIN
           -- scheduled for later (a timer days ahead) is not part of its stream's order until it comes due, so it holds
           -- back nothing emitted after it. Read on the tuple this probe already fetches for scheduled_for.
           AND (earlier.status & 32768) <> 0
+          -- 1690: and only one that will be retried. A row parked for good (Failed, scheduled for 'infinity': an
+          -- at-most-once occurrence that failed, process_outbox_failures) never comes due, so nothing waits for it.
+          AND earlier.scheduled_for < 'infinity'::TIMESTAMPTZ
           -- #668 H3: a coalesce-pending row parks with scheduled_for = created + MaxDelay,
           -- which made it an 'earlier scheduled row' that blocked EVERY later row on the
           -- same stream from claiming for the whole window: re-armed by each new coalesce
@@ -430,7 +434,9 @@ BEGIN
                OR o.lease_expiry <= p_now)
           -- 897 (#2786): a row scheduled for later and never failed is skipped, so it is neither a gap nor a place in
           -- the share; it takes its place when it comes due. A deferred retry (Failed bit) stays, and ends the run below.
-          AND (o.scheduled_for IS NULL OR o.scheduled_for <= p_now OR (o.status & 32768) <> 0)
+          -- 1690: a row parked for good (Failed, scheduled for 'infinity') is skipped too: it never comes due.
+          AND (o.scheduled_for IS NULL OR o.scheduled_for <= p_now
+               OR ((o.status & 32768) <> 0 AND o.scheduled_for < 'infinity'::TIMESTAMPTZ))
         ORDER BY o.emission_position
         LIMIT v_walk
       ) b

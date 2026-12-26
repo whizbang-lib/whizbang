@@ -20,7 +20,7 @@
 --                                       never publishes past it.
 --
 --              The continuation (wh_continue_outbox_streams_in_emission_order, 1340) already stops at the first row
---              neither held here nor takeable, so it is unchanged. The legacy fetch_outbox_batch (559), called only by
+--              neither held here nor takeable; 1692 lets it past a row parked for good, as the gate here does. The legacy fetch_outbox_batch (559), called only by
 --              builds older than 579 during a rolling deploy, is unchanged: those builds publish in id order, not
 --              emission order, and are not order-safe in other ways a gate would not fix.
 --
@@ -75,6 +75,7 @@ SELECT __SCHEMA__.drop_all_overloads('fetch_outbox_batch_in_stream_order');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxDrainPrefixSqlTests.cs:Fetch_OnAGenericPlan_JoinsEachRowToItsStreamsGate_NotToEveryGateAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxDrainPrefixSqlTests.cs:Fetch_AStreamAskedForTwice_ReturnsItsRowsOnceAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ConcurrentInstances_PublishEveryStreamInEmissionOrder_ThroughPublishFailuresAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxDrainPrefixSqlTests.cs:Fetch_ARowParkedForever_HoldsBackNothingAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.fetch_outbox_batch_in_stream_order(
   p_stream_ids UUID[],
   p_instance_id UUID,
@@ -162,6 +163,8 @@ BEGIN
                 AND f.published_at IS NULL
                 AND f.coalesce_group IS NULL
                 AND (f.status & 32768) <> 0
+                -- not a row parked for good (an at-most-once occurrence that failed): it never comes due
+                AND f.scheduled_for < 'infinity'::TIMESTAMPTZ
                 AND (f.instance_id IS DISTINCT FROM p_instance_id OR f.lease_expiry IS NULL OR f.lease_expiry <= NOW()))
            ) AS g_first_foreign
     -- Each stream once, however often it is asked for: a second gate row would return its rows twice. By subscript, which

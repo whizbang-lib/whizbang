@@ -35,6 +35,10 @@ public class OutboxDrainPrefixSqlTests : EFCoreTestBase {
   /// <summary>A continuation cursor before every row.</summary>
   private static readonly long[] _fromTheStart = [0L];
 
+  /// <summary>How process_outbox_failures parks an at-most-once occurrence that failed: never to be retried.</summary>
+  private const string PARKED =
+    "instance_id = NULL, lease_expiry = NULL, status = status | 32768, scheduled_for = 'infinity'::TIMESTAMPTZ";
+
   [Test]
   public async Task Fetch_AFailureReleasedWhileAClaimLeasedPastTheRun_ReturnsNothingAheadOfTheRetryAsync() {
     // #3001, the exact sequence, through the functions a deployed instance calls.
@@ -127,6 +131,61 @@ public class OutboxDrainPrefixSqlTests : EFCoreTestBase {
 
     await Assert.That(fetched).IsEquivalentTo(rows.Skip(1), TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("a timer row that never failed does not hold the rows emitted after it");
+  }
+
+  [Test]
+  public async Task Fetch_ARowParkedForever_HoldsBackNothingAsync() {
+    // An at-most-once occurrence that failed is parked: Failed, scheduled for 'infinity' (process_outbox_failures). It
+    // is no retry to wait for, so the rows behind it are the stream's next ones; held behind it they would never go out.
+    var instance = Guid.CreateVersion7();
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, instance);
+    var stream = Guid.NewGuid();
+    var rows = await _rowsAsync(conn, stream, 3);
+    await _setAsync(conn, rows[0], PARKED);
+    await _leaseAsync(conn, rows.Skip(1), instance);
+
+    var fetched = await _fetchAsync(conn, instance, stream);
+
+    await Assert.That(fetched).IsEquivalentTo(rows.Skip(1), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("nothing will ever publish the parked row, so waiting for it is waiting forever");
+  }
+
+  [Test]
+  public async Task Claim_ARowParkedForever_HoldsBackNothingAsync() {
+    var instance = Guid.CreateVersion7();
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, instance);
+    var stream = Guid.NewGuid();
+    var rows = await _rowsAsync(conn, stream, 3);
+    await _setAsync(conn, rows[0], PARKED);
+
+    var claimed = await _claimAsync(conn, instance, runLength: 10);
+
+    await Assert.That(claimed.Order()).IsEquivalentTo(rows.Skip(1).Order(), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a parked row is no longer in its stream's order: the claim takes the rows behind it");
+  }
+
+  [Test]
+  public async Task Continue_ARowParkedForever_HoldsBackNothingAsync() {
+    var instance = Guid.CreateVersion7();
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, instance);
+    var stream = Guid.NewGuid();
+    await _ledgerAsync(conn, stream, instance);
+    var rows = await _rowsAsync(conn, stream, 3);
+    await _setAsync(conn, rows[0], PARKED);
+    await _leaseAsync(conn, rows.Skip(1), instance);
+
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT message_id FROM wh_continue_outbox_streams_in_emission_order(@inst, @streams, @after, 10)";
+    cmd.Parameters.AddWithValue("inst", instance);
+    cmd.Parameters.AddWithValue("streams", new[] { stream });
+    cmd.Parameters.AddWithValue("after", _fromTheStart);
+    var continued = await _readIdsAsync(cmd);
+
+    await Assert.That(continued).IsEquivalentTo(rows.Skip(1), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the continuation moves past a parked row as the claim and the fetch do");
   }
 
   [Test]

@@ -39,6 +39,12 @@
 > failed row is back in this instance's hands. The rows held back stay leased, and go out after the retry, in order.
 >
 > The continuation follows the same rule.
+>
+> A row that will never be retried holds back nothing: an at-most-once occurrence whose publish failed is parked for good,
+> and the claim, the fetch and the continuation all move past it. A row that keeps failing does hold its stream, until it
+> is published or its attempts run out and it is dead-lettered (`MaxOutboxAttempts`, by default 10, with waits that grow
+> to five minutes). A message sent to a topic that does not exist is the usual cause, so its stream stops visibly rather
+> than going out with a hole in it.
 
 ### `fundamentals/work-coordinator/configuration-reference`
 
@@ -56,3 +62,6 @@ Under **Fixed**:
 >   1690. On a deep backlog of few streams a claim is also several times faster, because it is no longer JIT-compiled.
 > - **After a publish failure, the drain no longer publishes a stream's later rows ahead of the failed row's retry**
 >   (#3001). The fetch returns a stream only up to its first pending row the instance does not hold. Migration 1691.
+> - **A failed at-most-once occurrence no longer holds its stream forever.** It is parked and never retried, but the rows
+>   behind it on its stream waited for the retry. The claim, the fetch and the continuation now move past it. Migrations
+>   1690, 1691 and 1692.
