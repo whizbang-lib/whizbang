@@ -54,13 +54,13 @@ static file class WhizbangInfrastructureModel {
   private const string COLUMN_NAME_METADATA = "metadata";
   private const string COLUMN_NAME_STREAM_ID = "stream_id";
 
-  // A compiled model writes a property's sentinel as a code literal, which the Npgsql provider renders for a
+  // upstream-workaround: npgsql/efcore.pg#4213. A compiled model writes a property's sentinel as a code literal, which the Npgsql provider renders for a
   // JsonElement as JsonDocument.Parse(element.ToString()) (NpgsqlJsonTypeMapping.GenerateCodeLiteral, providers 10.0.0
   // and 11.0.0). The default sentinel of a required JsonElement, default(JsonElement), renders as JsonDocument.Parse(""),
   // which throws while the compiled model initializes and ends the process (#3327). JSON null renders the same way,
   // because JsonElement.ToString() is empty for null too; an empty object renders as JsonDocument.Parse("{}") and
   // parses. A sentinel only marks a value as unset for value generation and store defaults, which this property has
-  // neither of, so what is stored and read is unchanged. Upstream report pending (owner).
+  // neither of, so what is stored and read is unchanged.
   private static readonly JsonElement _requiredJsonElementSentinel = JsonElement.Parse("{}");
 
   internal static void ConfigureInbox(ModelBuilder modelBuilder) {

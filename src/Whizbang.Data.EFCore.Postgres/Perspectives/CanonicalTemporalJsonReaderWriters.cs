@@ -30,7 +30,8 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// the type is public and top-level (<see cref="Type.IsPublic"/>, which is false for a nested type); otherwise it
 /// writes <c>new Type()</c>, which a private constructor refuses (CS1729) and every perspective row needs, since the
 /// row's metadata carries a timestamp. <c>ConstructorExpression</c> is not used there. Nested in this class, they
-/// stopped the consumer's build.
+/// stopped the consumer's build. Reported upstream as dotnet/efcore#40188; top-level types need no change when it is
+/// fixed.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/perspectives/jsonb-containment</docs>
