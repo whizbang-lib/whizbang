@@ -243,7 +243,8 @@ BEGIN
   -- 1670 (#3321): an event placed by verification is counted by its origin in that epoch, whatever the origin answers of its
   -- position. Read before the flag is set: the flag's change forgets the placement (1177).
   UPDATE _wh_exclusion_batch b
-  SET counted_from = p.epoch_id * p.epoch_width, counted_until = (p.epoch_id + 1) * p.epoch_width
+  SET counted_from = __SCHEMA__.wh_epoch_start(p.epoch_id, p.epoch_width),
+      counted_until = __SCHEMA__.wh_epoch_start(p.epoch_id + 1, p.epoch_width)
   FROM __SCHEMA__.wh_verified_placements p
   WHERE p.event_id = b.event_id AND b.outcome = 'mark';
 
@@ -419,7 +420,8 @@ BEGIN
         AND b.counted_from = __SCHEMA__.wh_epoch_start(__SCHEMA__.wh_epoch_of(b.counted_from, w.width), w.width)
       ORDER BY b.event_id
       ON CONFLICT (event_id) DO NOTHING
-      RETURNING event_id, origin_service_id, scope_tenant, event_type, epoch_id * epoch_width AS epoch_from
+      RETURNING event_id, origin_service_id, scope_tenant, event_type,
+                __SCHEMA__.wh_epoch_start(epoch_id, epoch_width) AS epoch_from
     ),
     left_held AS (
       INSERT INTO __SCHEMA__.wh_unsequenced_digest_changes

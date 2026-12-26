@@ -296,8 +296,9 @@ BEGIN
               v_near := floor((1 + sqrt(1 + 8 * GREATEST(p_max_pairs, 0)::double precision)) / 2)::int;
               SELECT es.event_id INTO v_near_id
               FROM __SCHEMA__.wh_event_store es
-              WHERE es.origin_service_id = p_origin AND es.origin_commit_sequence >= p_since
-              ORDER BY es.origin_commit_sequence LIMIT 1;
+              WHERE es.origin_service_id = p_origin AND es.origin_commit_sequence = (
+                SELECT min(n.origin_commit_sequence) FROM __SCHEMA__.wh_event_store n
+                WHERE n.origin_service_id = p_origin AND n.origin_commit_sequence >= p_since);
               SELECT GREATEST(1, LEAST(count(*)::int - v_near / 2, v_candidates - v_near + 1)) INTO v_near_from
               FROM unnest(v_held_ids) AS h(id) WHERE v_near_id IS NULL OR h.id < v_near_id;
               SELECT r.picks INTO v_picks
