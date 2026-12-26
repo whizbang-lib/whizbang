@@ -83,6 +83,17 @@ public class PerspectiveRebuilderBatchedWriteTests {
     await Assert.That(CollectiveReplayBatch.Current).IsNull();
   }
 
+  [Test]
+  public async Task Rebuild_InPlace_InAHostWithNoRebuildOptions_WritesItsRowsTogetherUnderTheDefaultsAsync() {
+    var world = _world(sink: true, rebuildOptions: false);
+
+    var result = await world.Rebuilder.RebuildStreamsAsync(NAME, _streams);
+
+    await Assert.That(result.Success).IsTrue().Because(result.Error ?? "");
+    await Assert.That(world.Sink.Writes.Select(w => w.Count)).IsEquivalentTo([3])
+      .Because("the default batch holds all five streams, and the default bound the four events their rows fold");
+  }
+
   // The rows of a batch are written as soon as what they fold reaches the bound, and the batch goes on with the rest: the
   // stale row folds two events, the current and the new one each one.
   [Test]
@@ -382,7 +393,8 @@ public class PerspectiveRebuilderBatchedWriteTests {
   /// </summary>
   private static World _world(bool sink, bool stampedAbove = false, string? purgeOn = null, bool rekeyed = false,
       PerspectiveWriteMode? writeMode = null, IPerspectiveApplyCoordinator? coordinator = null, int batchSize = 2,
-      IApplyBatchStrategy? flushPolicy = null, bool hideRegistrations = false, int? mostHeld = null, Action? onApply = null) {
+      IApplyBatchStrategy? flushPolicy = null, bool hideRegistrations = false, int? mostHeld = null, Action? onApply = null,
+      bool rebuildOptions = true) {
     var harness = new RbHarness();
     var events = harness.Events;
     events.ReadsInBatches = true;
@@ -433,10 +445,12 @@ public class PerspectiveRebuilderBatchedWriteTests {
     services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(harness.Runner));
     services.AddSingleton<IPerspectiveCheckpointCompleter>(completer);
     services.AddSingleton<IDispatcher>(dispatcher);
-    services.AddSingleton(Options.Create(new PerspectiveRebuildOptions {
-      StreamReadBatchSize = batchSize,
-      MaxFoldedEventsHeld = mostHeld ?? new PerspectiveRebuildOptions().MaxFoldedEventsHeld,
-    }));
+    if (rebuildOptions) {
+      services.AddSingleton(Options.Create(new PerspectiveRebuildOptions {
+        StreamReadBatchSize = batchSize,
+        MaxFoldedEventsHeld = mostHeld ?? new PerspectiveRebuildOptions().MaxFoldedEventsHeld,
+      }));
+    }
     services.AddSingleton<IPerspectiveStateSource>(new BatchedPerspectiveStateSource());
     if (sink) {
       services.AddScoped<IPerspectiveWriteSink>(_ => recordingSink);

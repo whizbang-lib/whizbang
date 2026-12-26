@@ -30,7 +30,7 @@ internal sealed class CollectiveReplayKept(int most) {
   /// <returns>The collectives, or null.</returns>
   public List<MessageEnvelope<IEvent>>? Take(Type model, Guid stream, List<CollectiveReplayApplier.CollectivePosition> listed) =>
     _streams.TryGetValue((model, stream), out var kept) && kept.Listed.SequenceEqual(listed)
-      ? kept.Collectives.ConvertAll(_copyOf)
+      ? kept.Collectives.ConvertAll(static read => _copyOf(read))
       : null;
 
   /// <summary>Keeps a stream's collectives for the batch's next rows, when the positions list the whole stream and the bound allows it.</summary>
