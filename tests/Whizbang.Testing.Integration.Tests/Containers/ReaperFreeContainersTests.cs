@@ -56,7 +56,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AContainer_Starts_WhenThisProcessesResourceReaperCannotAsync(CancellationToken cancellationToken) {
     var reaperName = $"testcontainers-ryuk-{ResourceReaper.DefaultSessionId:D}";
     var squatter = await ProcessRunner.RunAsync(
@@ -75,7 +75,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AStartedContainer_IsRemovedWhenItIsDisposed_WithNoReaperToRemoveItAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     var readinessRan = false;
@@ -94,7 +94,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AReadinessCheckThatFails_FailsTheStart_NamingTheResourceAndTheCause_AndRemovesItAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     var refused = new IOException("connection refused");
@@ -109,7 +109,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AStartThatMissesItsDeadline_FailsWithATimeoutNamingTheDeadline_AndRemovesItAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     var deadline = TimeSpan.FromMinutes(5);
@@ -129,7 +129,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AFailedStartsLeftovers_AreSweptAgainAtProcessExitAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     // What a create the client gave up on leaves behind: a container carrying the failed start's label, created after
@@ -147,7 +147,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task ADockerFailure_FailsTheStartWithDockersAnswer_AndLeavesOthersContainersAloneAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     var name = $"whizbang-name-taken-{testCase}";
@@ -178,7 +178,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task ANetwork_IsCreatedWithNoReaper_AndDeletedWhenDisposedAsync(CancellationToken cancellationToken) {
     var name = $"whizbang-network-{Guid.NewGuid():N}";
 

@@ -29,7 +29,7 @@ public class PgBouncerPoolerTests : EFCoreTestBase {
   /// in milliseconds. A pooler needs no reaper: it is removed when it is disposed.
   /// </summary>
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task APooler_Starts_WhenThisProcessesResourceReaperCannotAsync(CancellationToken cancellationToken) {
     var reaperName = $"testcontainers-ryuk-{ResourceReaper.DefaultSessionId:D}";
     var squatter = await ProcessRunner.RunAsync(
@@ -51,7 +51,7 @@ public class PgBouncerPoolerTests : EFCoreTestBase {
   /// server; a pooler that cannot log in to its server fails the start, naming the alias and the server's answer.
   /// </summary>
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task APoolerThatCannotReachItsServer_FailsItsStart_NamingTheAliasAndTheCauseAsync(CancellationToken cancellationToken) {
     var refused = new NpgsqlConnectionStringBuilder(ConnectionString) { Password = "not-the-password" }.ConnectionString;
 
@@ -62,6 +62,15 @@ public class PgBouncerPoolerTests : EFCoreTestBase {
     await Assert.That(failure.InnerException).IsAssignableTo<NpgsqlException>()
       .Because("the server's own answer is the cause, kept for whoever reads the failure");
   }
+
+  /// <summary>
+  /// #3306: one bound per start. The pooler had a three-minute deadline of its own and a two-minute port wait inside it,
+  /// while every other container start has the standard deadline; on a loaded build server two pooler tests failed at
+  /// three minutes. Its start now has the standard deadline, and its port wait is bounded by the start's own deadline.
+  /// </summary>
+  [Test]
+  public async Task ThePoolersStart_HasTheStandardDeadlineAsync() =>
+    await Assert.That(PgBouncerPooler.StartDeadline).IsEqualTo(ReaperFreeContainers.DefaultStartDeadline);
 
   private async Task<int> _selectOneThroughAsync(IContainer pooler, CancellationToken cancellationToken) {
     await using var connection = new NpgsqlConnection(PgBouncerPooler.AliasedConnectionString(ConnectionString, pooler, ALIAS));

@@ -198,6 +198,10 @@ public class ConfigurationKeyManifestTests {
       _tryResolve(() => clientProvider.GetService<Whizbang.Central.Client.CentralClientOptions>(), "CentralClientOptions");
     }
 
+    // #3298: the protected storage-change reconcile's timings are read by the registration both Postgres drivers call,
+    // which builds a database connection, so they are read here the way it reads them.
+    _tryResolve(() => Whizbang.Data.Postgres.DataProtection.ProtectedStorageChangeOptions.Read(configuration), "ProtectedStorageChangeOptions");
+
     // The managed-object reconcile reads its settings by hand at schema initialization and in its maintenance step.
     _tryResolve(() => Whizbang.Data.Postgres.Schema.ManagedSchemaSettings.Read(configuration), "ManagedSchemaSettings");
 

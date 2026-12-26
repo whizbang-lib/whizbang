@@ -15,7 +15,7 @@ Every Testcontainers resource a test or sample starts goes through
 | **A failed start leaves nothing** | Each start labels its container `whizbang.test.container-start=<unique>`. On any failure the container is disposed and everything with that label is removed, including a container whose create the Docker client gave up on and so never learned the id of. |
 | **Readiness by a real round trip** | `StartAsync` takes a readiness callback (a query, an HTTP request, a key listing) and returns only once it has answered. A listening port or a log line is not readiness. |
 | **A failure surfaces once, with its cause** | The failure names the resource and keeps the cause as the inner exception: `TimeoutException` when the start deadline passed, `InvalidOperationException` otherwise; the caller's own cancellation is rethrown as it is. A `SharedTestResource<T>` starts once: the first test gets the failure itself, every later test fails at once naming it. |
-| **Docker gets as long as the start does** | Every Docker API request may run as long as the start deadline (`PatientDockerEndpoint`), not Docker.DotNet's default 100 seconds. |
+| **Docker gets as long as the start does** | Every Docker API request may run as long as the start deadline (`PatientDockerEndpoint`), not Docker.DotNet's default 100 seconds. The endpoint is marked with the timeout so Testcontainers' per-process client cache gives each deadline a client of its own (#3300). |
 
 The build enforces the entry point: **WHIZ615** (`src/Whizbang.TestAnalyzers`, loaded by every test and sample
 project) is an error on any `Build()` of a Testcontainers builder (`IAbstractBuilder`, so module builders and
@@ -50,6 +50,121 @@ Tests whose own `[Timeout]` passes during a cold pull still fail; pre-pulling th
 (in `scripts/Run-Tests.ps1`, outside every test timeout) is the remaining step and is not done here, since it adds a pull
 to every leg.
 
+## Why the patient endpoint did not work at first (#3300)
+
+After #3275 five pooler tests still failed together on a loaded build server, three of them at exactly 1m 40s: Docker.DotNet's
+100-second request timeout, which `PatientDockerEndpoint` was meant to replace. Testcontainers keeps one Docker client per
+endpoint address for the whole process (`DockerApiClient`'s static cache, keyed by `IDockerEndpointAuthenticationConfiguration.Endpoint`),
+created by whichever resource is built first. Every `new ContainerBuilder(...)` builds one first: `ContainerBuilder.Init()`
+calls `WithPortForwarding()`, whose `PortForwardingContainer` is built in a static constructor on the discovered endpoint
+with the default timeout. So the discovered address always held a 100-second client before any start, and a patient
+endpoint under the same address got that client. A container create that took more than 100 seconds on a busy daemon was
+given up on, the start failed minutes before its own deadline, and the create could still complete on the daemon.
+
+The patient endpoint now reports the discovered address with a query naming its request timeout
+(`?whizbang-request-timeout=<ticks>`): a cache key of its own per deadline, with the scheme and host Testcontainers reads
+the container's host name from unchanged, while the client it configures still connects to the discovered address.
+`ReaperFreeContainersDockerClientTests` holds it: a stand-in daemon that never answers, so a start ends only when its own
+client's request timeout gives up, with Testcontainers' default client already built for that endpoint.
+
+## Networks and the dedicated server (#3301)
+
+Two paths were still outside the deadline after #3300:
+
+- **`ReaperFreeContainers.CreateNetworkAsync`** built its network on Testcontainers' default client, so a create on a
+  loaded host gave up at 100 seconds. It now takes the patient endpoint and the start deadline like a container start, a
+  failed create is removed by name, and the failure names the network (`TimeoutException` past the deadline, otherwise
+  `InvalidOperationException`). Testcontainers makes the first system-info request of every client under one
+  process-wide lock (`DockerApiClient.RuntimeInitialized`), so one slow request on a 100-second client holds back every
+  other start in the process, which the stand-in daemon showed: while a held network create waited, the #3300 start
+  cases in the same run timed out too.
+- **`DedicatedPostgresServer`** (EF Core tests) starts its server with the `docker` command, since it needs a fixed host
+  port across a restart and labels the cross-process sweep reads. It waited for "init process complete" and then the
+  next "ready to accept connections". The image writes the first to standard output and the real server's ready line to
+  standard error, and `docker logs --follow` hands the two streams to two pipes read on two threads: when the error
+  reader got the ready line first, the wait missed the only line that would ever end it. A follower that starts late,
+  as every docker command does on a loaded host, gets both backlogs at once, which is when that happens.
+  `PostgresLogReadiness` now counts a ready line only after a "listening on IPv4/IPv6 address" line in the same stream
+  (the init server listens only on its socket), a log that ends first fails the start with its last lines, the start is
+  bounded by `ReaperFreeContainers.DefaultStartDeadline`, and a canceled docker command is killed rather than left to
+  create a container after its test has ended.
+
+The sweep tests (`DedicatedPostgresServerSweepTests`) run the sweep itself against stand-ins that are only created: on
+the loaded build server each docker command took one to two and a half minutes, and starting stand-ins and then a whole
+server was more commands in a row than the five-minute test timeout holds.
+
+## One bound per start: hooks, tests and the emulators (#3306)
+
+A full coverage run on loaded build servers (load average about 60 on 12 cores) after #3301 failed three suites on
+bounds that were shorter than the starts they waited on, none on product code:
+
+- **EF Core shard 3**: `RoleAssignmentDatabaseRestartChaosTests.ProvisionAsync`, a `[Before(Class)]` hook, failed with
+  "exceeded timeout of 300000ms". That is TUnit's default hook timeout; the dedicated server it was starting had fifteen
+  minutes.
+- **EF Core shard 2**: two pooler tests failed at the pooler's own three-minute deadline (with a two-minute port wait
+  inside it), while every other start had fifteen.
+- **Service Bus e-commerce** (76 of 99 failed): the shared emulator's setup failed with a bare "A task was canceled". Its
+  startup budget of 240 seconds passed while `docker compose down` was still removing a stale emulator, and its readiness
+  wait had a fixed 180 seconds of its own on top.
+
+The rule now: **a start has one bound, its deadline, and nothing that waits on it gives up first.**
+
+| What waits | Its bound | Where |
+|---|---|---|
+| Any TUnit hook of any test project | At least `DefaultHookTimeout.Floor`: two start deadlines in a row (a pull and a start, or a server and a pooler in front of it) plus five minutes of the hook's own work | `tests/DefaultHookTimeout.cs`, compiled into every test project like `DefaultTestTimeout.cs`. An assembly attribute raises each hook's timeout as TUnit registers it. TUnit bounds a hook by the closest `[Timeout]` on the hook, its class or its assembly (a class's *test* timeout included), else by its five-minute default; every one of those is raised to the floor. |
+| A test that starts a container in its own body | `[ContainerStartTimeout(work)]`: the start deadline plus the test's own work | `Whizbang.Testing.Containers.ContainerStartTimeoutAttribute`, a TUnit `TimeoutAttribute` |
+| The pooler | `ReaperFreeContainers.DefaultStartDeadline`; its port wait gets the same deadline | `PgBouncerPooler` |
+| The Service Bus emulators | The image pull and then the startup each get `DefaultStartDeadline`; a missed startup is a `TimeoutException` naming the step it stopped in; the readiness poll has no bound of its own | `SharedFixtureSource`, `DirectServiceBusEmulatorFixture` (sample), `ServiceBusEmulatorFixtureSource` (transport) |
+
+Held by `DefaultHookTimeoutTests` (reads the timeout TUnit registered for real hooks: none of its own, a class timeout of
+one second, a hook timeout longer than the floor), `ContainerStartTimeoutAttributeTests`, the pooler and emulator
+deadline cases, and `DefaultTestTimeout.Tests.ps1` (the file is compiled into every test project). The floor's start
+deadline is a constant in the shared file, because not every test project references Whizbang.Testing;
+`DefaultHookTimeoutTests` holds it equal to `DefaultStartDeadline`.
+
+A hook that ignores its `CancellationToken` is not bounded by TUnit at all: TUnit's hook timeout only cancels the token.
+Most hooks here take none, so the starts' own deadlines are what end them.
+
+CI's hang dump timeout follows the same rule (#3311): every suite whose test projects start containers dumps a module
+only after 20 minutes with no test activity, the start deadline plus a five-minute margin, so a module whose only
+activity is one long start fails naming its step before it can be dumped. Each such job's limit is at least twice that,
+so a late hang still dumps and uploads before the job is canceled. `.github/scripts/tests/TestSuiteHangDump.Tests.ps1`
+reads the deadline from `tests/DefaultHookTimeout.cs`, finds the container suites from the projects they select, and
+fails if either bound is broken.
+
+One thing is still outside the rule and is a follow-up: a test that waits on a *shared* resource's first start
+(Azurite, Lowkey Vault) under the default five-minute test timeout still times out during a cold pull while the start
+carries on for later tests (see "Why" above).
+
+## A dedicated server's start names its step (#3313)
+
+After #3301/#3306 one EF Core coverage shard failed `RoleAssignmentDatabaseRestartChaosTests` at the dedicated server's
+fifteen-minute deadline with "A task was canceled" and a list of every step it might have been in. The build server's
+Docker events for that container showed where the time went:
+
+| Time (UTC) | Daemon event | Since the start began |
+|---|---|---|
+| about 10:11:53 | the start begins (sweep, then `docker run`) | 0 |
+| 10:18:44 | the anonymous data volume is created | about 6m 50s |
+| 10:25:08 | the container is created | about 13m 15s |
+| 10:25:30 | the container is started; `docker run` returns | about 13m 40s |
+| 10:26:53 | the deadline passes: `docker rm --force` (kill) | 15m |
+| 10:32:26 | the container dies (exit 137), five and a half minutes after the kill | |
+
+So `docker run` itself took nearly fourteen minutes on a daemon starved for disk (12 cores, load average above 40, I/O
+pressure "full" near 20%), and the server had a minute and a half to initialize. Nothing in the fixture hung; the
+failure just did not say so. Two changes:
+
+- **A start that runs out of time names the one step it was in**, how long it had been in that step, and the last
+  lines that step printed: the sweep's `docker ps` or `docker rm`, `docker run` (whose output shows a pull), or the
+  first start's log. The docker commands go through a `DockerProcess` seam that streams each line as it is written, so
+  `DedicatedPostgresServerStepTests` holds each step on a fake clock and reads the failure, with no daemon and no timing.
+- **A server is removed with its data volume** (`docker rm --force --volumes`, in the removal and in the sweep). The
+  image declares one, and a removal without it left one per server: 183 dangling volumes (17 GB) on that build server,
+  whose disk was 89% full, adding to the I/O the daemon was starved of. Volumes already left behind are not the
+  fixture's to find, since nothing ties them to it once their container is gone; `docker volume prune` on the build
+  servers clears them.
+
 ## The trade-off
 
 Without the reaper nothing removes a container when a test process is killed (a hang dump, a canceled job). Docker
@@ -72,7 +187,7 @@ public static async Task<string> EnsureStartedAsync(CancellationToken ct) =>
   (await _azurite.GetAsync(ct)).GetConnectionString();
 ```
 
-A container per test is `await using var container = await ReaperFreeContainers.StartAsync(...)`. A TUnit data source
+A container per test is `await using var container = await ReaperFreeContainers.StartAsync(...)`. Such a test takes `[ContainerStartTimeout(<its own work, ms>)]` rather than `[Timeout]`, so it outlasts the start (#3306); a hook needs nothing, every hook already outlasts its starts. A TUnit data source
 never starts anything in its constructor: implement `IAsyncInitializer` (not `IAsyncDiscoveryInitializer`).
 
 Fixtures that start containers with a plain `docker run` or `docker compose` (`SharedPostgresContainer`,

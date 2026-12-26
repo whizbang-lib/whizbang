@@ -15,12 +15,49 @@
 # against the job, not the suites' durations: at least 5 minutes, far above any wait a passing test makes, and at
 # most half the job's limit, so a hang in a module that starts late still dumps, and uploads, before the job is
 # canceled. The suites are derived from the files, so a new reusable-test-*.yml is checked as well.
+#
+# A suite whose modules start containers has a lower bound of its own (#3311). A container or emulator start has a
+# deadline (ReaperFreeContainers.DefaultStartDeadline, held equal to DefaultHookTimeout.START_DEADLINE_MINUTES in
+# tests/DefaultHookTimeout.cs, #3306) and fails naming the step it waited on when that passes. A start makes no test
+# activity, so a hang dump that fires first kills the module with only "Hang dump timeout" and the start's own
+# diagnosis is lost. Those suites' timeout is therefore at least the start deadline plus a margin, read from that
+# file rather than repeated here; the upper bound still holds, so the job limit is raised with it. The two bounds
+# keep both reports: the start's failure before the hang dump, and the hang dump before the job is canceled.
 
 BeforeDiscovery {
   $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
   $script:Suites = @(Get-ChildItem -Path (Join-Path $root '.github' 'workflows') -Filter 'reusable-test-*.yml' |
       Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match 'Run-Tests\.ps1' } |
       ForEach-Object { @{ Workflow = $_.Name; Path = $_.FullName } })
+
+  # The test projects, as Run-Tests.ps1 selects them: by <WhizbangTestType> for -Mode and <WhizbangTestTags> for -Tag.
+  # A project starts containers when it is tagged Docker or when any of its sources imports the container fixtures or
+  # Testcontainers. Only Integration-type projects count: Unit and Component projects run with no infrastructure, and
+  # Whizbang.Testing.Tests imports the fixtures' namespace only to test their rules.
+  $projects = @(Get-ChildItem -Path (Join-Path $root 'tests'), (Join-Path $root 'samples') -Recurse -Filter '*.csproj' |
+      Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' } |
+      ForEach-Object {
+        $content = Get-Content -LiteralPath $_.FullName -Raw
+        if ($content -notmatch '<WhizbangTestType>([^<]+)</WhizbangTestType>') { return }
+        $type = $Matches[1].Trim()
+        $tags = if ($content -match '<WhizbangTestTags>([^<]+)</WhizbangTestTags>') { @($Matches[1] -split ';' | ForEach-Object Trim) } else { @() }
+        $imports = @(Get-ChildItem -Path $_.DirectoryName -Recurse -Filter '*.cs' |
+            Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' } |
+            Select-String -Pattern '^using (Whizbang\.Testing\.Containers|DotNet\.Testcontainers)\b' -List).Count -gt 0
+        [pscustomobject]@{ Name = $_.BaseName; Type = $type; Tags = $tags; StartsContainers = $type -eq 'Integration' -and ($tags -contains 'Docker' -or $imports) }
+      })
+  $modeTypes = @{ Unit = 'Unit'; AiUnit = 'Unit'; Component = 'Component'; AiComponent = 'Component'; Integration = 'Integration'; AiIntegrations = 'Integration' }
+  foreach ($suite in $Suites) {
+    $text = Get-Content -LiteralPath $suite.Path -Raw
+    $mode = [regex]::Match($text, 'Run-Tests\.ps1 -Mode (\w+)').Groups[1].Value
+    $tag = [regex]::Match($text, 'Run-Tests\.ps1 [^\n]*?-Tag (\w+)').Groups[1].Value
+    $selected = @($projects | Where-Object { $_.Type -eq $modeTypes[$mode] -and (-not $tag -or $_.Tags -contains $tag) })
+    $suite.Projects = $selected.Name
+    $suite.StartsContainers = @($selected | Where-Object StartsContainers).Count -gt 0
+    # The independent fact: the suite configures Testcontainers for its run.
+    $suite.ConfiguresTestcontainers = $text -match 'TESTCONTAINERS_'
+  }
+  $script:ContainerSuites = @($Suites | Where-Object StartsContainers)
 }
 
 BeforeAll {
@@ -90,6 +127,38 @@ Describe 'Every test suite takes a hang dump (#2402)' {
         $text | Should -Match ([regex]::Escape($glob))
       }
       $upload[0].Index | Should -BeGreaterThan ($Runs | Measure-Object -Property Index -Maximum).Maximum
+    }
+  }
+}
+
+Describe 'A suite that starts containers dumps a hang only after a container start has failed on its own (#3311)' {
+  BeforeAll {
+    $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
+    $hook = Get-Content -LiteralPath (Join-Path $root 'tests' 'DefaultHookTimeout.cs') -Raw
+    $script:StartDeadline = [int][regex]::Match($hook, 'const int START_DEADLINE_MINUTES = (\d+);').Groups[1].Value
+    # Time for the start to report its failure and the module to move on before a dump can fire.
+    $script:Margin = 5
+  }
+
+  It 'reads the start deadline from tests/DefaultHookTimeout.cs' {
+    $StartDeadline | Should -BeGreaterThan 0 -Because 'START_DEADLINE_MINUTES must be found, or every bound below is 5 minutes'
+  }
+
+  It 'finds the suites that start containers' {
+    $ContainerSuites.Count | Should -BeGreaterThan 0 -Because 'with none found the check below passes on nothing'
+  }
+
+  # The suites are found from the projects they run; cross-checked against what their workflows configure, so a
+  # derivation that finds too few fails here.
+  It 'finds <Workflow> as one that starts containers when it configures Testcontainers' -ForEach $Suites {
+    $Projects.Count | Should -BeGreaterThan 0 -Because "its -Mode and -Tag must select test projects"
+    if ($ConfiguresTestcontainers) { $StartsContainers | Should -BeTrue -Because "it runs $($Projects -join ', ')" }
+  }
+
+  It 'gives <Workflow> a hang dump timeout at least the start deadline plus the margin' -ForEach $ContainerSuites {
+    foreach ($line in @(Get-Content -LiteralPath $Path | Where-Object { $_ -match '^\s+run:.*Run-Tests\.ps1' })) {
+      $minutes = ConvertTo-Minutes ([regex]::Match($line, '-HangDumpTimeout (\S+)').Groups[1].Value)
+      $minutes | Should -BeGreaterOrEqual ($StartDeadline + $Margin) -Because "a container start may take $StartDeadline minutes before it fails naming its step: $line"
     }
   }
 }

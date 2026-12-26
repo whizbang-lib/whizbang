@@ -279,6 +279,9 @@ as ciphertext (opened on read, refused for filter and sort). The rules, and why:
   `protected-storage`), so it survives a restart and runs on one instance.
 - **The reconcile also runs on an interval** (`PerspectiveProtectedFormsWorker`): that is how a deferred rebuild
   starts once a mixed fleet is gone, and how an instance started before a change toward ciphertext learns of it.
+- **Both timings are settings** (#3298, `ProtectedStorageChangeOptions`, read by the registration both drivers call):
+  `Whizbang:DataProtection:StorageChange:CheckInterval` (30 seconds) and `:RetryAfter` (5 minutes, measured on the
+  database clock). A zero or negative value fails start naming the key. Never put a timing back as a constant.
 - **The erasure cascade treats an unsettled member as plaintext**: rows written before a change toward ciphertext may
   still hold the value in the clear, which destroying the key does not erase.
 
