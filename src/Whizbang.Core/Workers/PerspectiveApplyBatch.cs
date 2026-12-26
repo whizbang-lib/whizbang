@@ -83,7 +83,15 @@ internal static partial class PerspectiveApplyBatch {
       IApplyBatchStrategy FlushPolicy,
       int Width,
       ILogger Logger,
-      IWriteBehindHooks WriteBehind);
+      IWriteBehindHooks WriteBehind) {
+    /// <summary>
+    /// How many folded events the prepared pairs hold before they are written and completed and the batch goes on with the
+    /// rest, one pair at a time; null, or zero or less, prepares every pair before the one write. For a batch in which
+    /// nothing writes behind (a rebuild's): a pair lets go of its prepared apply once it is completed.
+    /// </summary>
+    /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveApplyBatchTests.cs:ABoundedBatch_WritesAndCompletesWhatItHolds_BeforeItPreparesTheRest_AndLetsGoOfItAsync</tests>
+    public int? MaxFoldedEventsHeld { get; init; }
+  }
 
   /// <summary>
   /// The hooks of a batch in which nothing writes behind: the state source's batch as it is, nothing held, nothing to
@@ -156,20 +164,65 @@ internal static partial class PerspectiveApplyBatch {
     var batchState = plan ?? services.StateSource?.BeginBatch([.. pairs.Select(p => new PerspectiveStateRequest(
       p.StreamId, p.PerspectiveName, p.Events[0].MessageId.Value,
       PerspectiveStateRequest.IsKnownNew(p.LastProcessedEventId, p.Events), [.. p.Events.Select(e => e.MessageId.Value)]))]);
-    var writeBehind = services.WriteBehind;
-    batchState = writeBehind.Wrap(batchState);
-    var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, services.Width), CancellationToken = cancellationToken };
+    batchState = services.WriteBehind.Wrap(batchState);
+    if (services.MaxFoldedEventsHeld is not > 0) {
+      await _runTogetherAsync(pairs, services, batchState, cancellationToken).ConfigureAwait(false);
+      return;
+    }
+    await _runBoundedAsync(pairs, services, batchState, services.MaxFoldedEventsHeld.Value, cancellationToken).ConfigureAwait(false);
+  }
 
-    await Parallel.ForEachAsync(pairs, parallel, async (pair, ct) => {
-      try {
-        using var fence = PerspectiveCursorFences.Enter(pair.CursorFence);
-        pair.Prepared = await pair.Runner.PrepareAsync(
-          pair.StreamId, pair.PerspectiveName, pair.LastProcessedEventId, pair.Events, batchState, ct).ConfigureAwait(false);
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
-        pair.Failure = ex;
+  /// <summary>Prepares every pair, writes their rows together and completes them.</summary>
+  private static async Task _runTogetherAsync(
+      IReadOnlyList<Pair> pairs, Services services, IPerspectiveBatchState? batchState, CancellationToken cancellationToken) {
+    await Parallel.ForEachAsync(pairs, _parallel(services, cancellationToken), async (pair, ct) =>
+      await _prepareAsync(pair, batchState, ct).ConfigureAwait(false)).ConfigureAwait(false);
+    await _finishAsync(pairs, services, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Prepares the pairs one at a time, and writes and completes those prepared each time their folds hold
+  /// <paramref name="mostHeld"/> events, letting go of what they hold, so a batch whose every row folds many events holds
+  /// that many and one row's more, never every row's.
+  /// </summary>
+  private static async Task _runBoundedAsync(
+      IReadOnlyList<Pair> pairs, Services services, IPerspectiveBatchState? batchState, int mostHeld, CancellationToken cancellationToken) {
+    var prepared = new List<Pair>();
+    var held = 0L;
+    for (var i = 0; i < pairs.Count; i++) {
+      cancellationToken.ThrowIfCancellationRequested();
+      await _prepareAsync(pairs[i], batchState, cancellationToken).ConfigureAwait(false);
+      prepared.Add(pairs[i]);
+      held += pairs[i].Prepared?.FoldedEventCount ?? 0;
+      if (held < mostHeld && i < pairs.Count - 1) {
+        continue;
       }
-    }).ConfigureAwait(false);
+      await _finishAsync(prepared, services, cancellationToken).ConfigureAwait(false);
+      foreach (var pair in prepared) {
+        pair.Prepared = null;
+      }
+      prepared = [];
+      held = 0;
+    }
+  }
 
+  private static ParallelOptions _parallel(Services services, CancellationToken cancellationToken) =>
+    new() { MaxDegreeOfParallelism = Math.Max(1, services.Width), CancellationToken = cancellationToken };
+
+  /// <summary>Prepares one pair, recording a failure on it.</summary>
+  private static async Task _prepareAsync(Pair pair, IPerspectiveBatchState? batchState, CancellationToken cancellationToken) {
+    try {
+      using var fence = PerspectiveCursorFences.Enter(pair.CursorFence);
+      pair.Prepared = await pair.Runner.PrepareAsync(
+        pair.StreamId, pair.PerspectiveName, pair.LastProcessedEventId, pair.Events, batchState, cancellationToken).ConfigureAwait(false);
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      pair.Failure = ex;
+    }
+  }
+
+  /// <summary>Holds the prepared pairs the write-behind mode takes, writes the others' rows together and completes them.</summary>
+  private static async Task _finishAsync(IReadOnlyList<Pair> pairs, Services services, CancellationToken cancellationToken) {
+    var writeBehind = services.WriteBehind;
     // In batch order, one at a time: the cache's bounds are checked as each model is held.
     foreach (var pair in pairs) {
       pair.Held = pair.Failure is null && pair.Prepared!.WriteBehindRow is not null && writeBehind.TryHold(pair);
@@ -179,7 +232,7 @@ internal static partial class PerspectiveApplyBatch {
 
     await _flushAsync(pairs, services, cancellationToken).ConfigureAwait(false);
 
-    await Parallel.ForEachAsync(pairs, parallel, async (pair, ct) => {
+    await Parallel.ForEachAsync(pairs, _parallel(services, cancellationToken), async (pair, ct) => {
       if (pair.Failure is not null) {
         return;
       }

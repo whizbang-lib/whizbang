@@ -536,6 +536,36 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
     _concurrentRoundsAsync(registerInstances: false);
 
   [Test]
+  public Task ConcurrentProductionDrains_WithLapsingLeases_NeverDeadlockAsync() =>
+    // #2845. The same rounds through the functions a deployed drain calls (fetch_outbox_batch_in_stream_order,
+    // wh_continue_outbox_streams_in_emission_order with position cursors; completions alternately through
+    // flush_completions and through wh_complete_outbox_published_as_sent beside process_outbox_failures), and between
+    // rounds a fifth of the streams in flight have their row and ledger leases lapse, as when their instance stalls.
+    // A lapsed row is then claimable again while its holder's drain and flush still have it: the next claim (often the
+    // same instance's) re-leases it in the same round in which the flush completes it, so the claim's SKIP LOCKED pass
+    // and the completion's waiting pass meet on the same rows. That is the pair that deadlocked once in 12 runs when
+    // the claim locked its heads in arrival order and its runs after them (#2845).
+    _concurrentRoundsAsync(registerInstances: true, production: true);
+
+  [Test]
+  public Task ConcurrentInstances_PublishEveryStreamInEmissionOrder_ThroughOverlappingClaimsAndLapsingLeasesAsync() =>
+    // #2995, end to end. Four instances drain one outbox as a deployed drain does: per cycle a fetch and then a
+    // continuation, one after the other, a stream that failed in the cycle publishing nothing more in it. No instance
+    // is registered, so every claim takes every stream (the overlap a fleet meets when all heartbeats look stale), and
+    // between rounds a fifth of the leases lapse. Every publish, by any instance, is checked against the stream's
+    // emission order: a row is published only once every earlier row of its stream has been. No publish fails here.
+    _concurrentRoundsAsync(registerInstances: false, registerAfterAStaleClaim: false, production: true, inOrder: true);
+
+  [Test]
+  public Task ConcurrentInstances_PublishEveryStreamInEmissionOrder_ThroughPublishFailuresAsync() =>
+    // #3001. The same, with every ninth row failing its first publish. A claim that leased rows past the instance's
+    // in-flight run before a failure was flushed left them leased while the failed row was released, and the next fetch
+    // published them ahead of the retry (16 runs of 33 with the #2995 gate in place). The fetch now returns a stream
+    // only up to its first pending row the instance does not hold.
+    _concurrentRoundsAsync(registerInstances: false, registerAfterAStaleClaim: false, production: true, inOrder: true,
+      injectFailures: true);
+
+  [Test]
   public async Task ConcurrentClaims_WithNoInstanceEverRegistered_NeverDeadlockAsync() {
     // #1238. The sibling above starts unregistered, but its actors register after the first claim that
     // reports a stale registration, as ClaimWorker does, so from the second round on every instance is
@@ -561,7 +591,8 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
   }
 
   private async Task _concurrentRoundsAsync(
-      bool registerInstances, bool registerAfterAStaleClaim = true, Func<NpgsqlConnection, Task>? afterTheRounds = null) {
+      bool registerInstances, bool registerAfterAStaleClaim = true, Func<NpgsqlConnection, Task>? afterTheRounds = null,
+      bool production = false, bool inOrder = false, bool injectFailures = false) {
     // Four instances drain one outbox. Each round releases every instance's claim, drain fetch,
     // continuation and completion flush (then its failure releases) together on one signal, over
     // streams the instances share, and the round ends when all of them have returned. A deadlock is
@@ -569,7 +600,8 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
     const int iterations = 8;
     const int roundCap = 600;
     var instanceIds = Enumerable.Range(0, 4).Select(_ => Guid.CreateVersion7()).ToArray();
-    var actors = instanceIds.Select(id => new Actor(id, registerAfterAStaleClaim)).ToArray();
+    var order = new PublishOrder();
+    var actors = instanceIds.Select(id => new Actor(id, registerAfterAStaleClaim, order, production, inOrder)).ToArray();
     var deadlocks = new ConcurrentBag<string>();
     var failOnce = new ConcurrentDictionary<Guid, byte>();
     await using var control = await _openAsync();
@@ -588,8 +620,11 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
       var rounds = 0;
       for (var iteration = 0; iteration < iterations; iteration++) {
         foreach (var id in await _seedIterationAsync(control, iteration)) {
-          failOnce[id] = 0;
+          if (!inOrder || injectFailures) {
+            failOnce[id] = 0;
+          }
         }
+        await order.RecordAsync(control);
         while (await _pendingAsync(control) > 0 && rounds < roundCap) {
           rounds++;
           var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -599,11 +634,19 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
           foreach (var actor in actors) {
             actor.EndRound();
           }
+          if (production) {
+            await _lapseAFifthOfTheLeasesAsync(control, rounds);
+          }
         }
       }
 
       await Assert.That(deadlocks).IsEmpty()
         .Because($"no pair of these statements may deadlock; seen {deadlocks.Count} in {rounds} rounds, first: {string.Join(" || ", deadlocks.Take(3))}");
+      if (inOrder) {
+        await Assert.That(order.Violations).IsEmpty()
+          .Because($"no instance may publish a row of a stream before every earlier row of that stream was published (#2995); seen {order.Violations.Count} in {rounds} rounds, first: {string.Join(" || ", order.Violations.Take(3))}");
+        await Assert.That(order.Published).IsGreaterThan(0).Because("the rounds must have published rows for the order to mean anything");
+      }
       await Assert.That(await _pendingAsync(control)).IsEqualTo(0)
         .Because($"every row drains within {roundCap} rounds");
       if (afterTheRounds is not null) {
@@ -620,16 +663,21 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
   /// One instance's four sessions, and what passes between its steps from one round to the next: the
   /// streams its claim offered, the cursors its drain published through, and what its flush owes.
   /// </summary>
-  private sealed class Actor(Guid instanceId, bool registerAfterAStaleClaim) : IAsyncDisposable {
+  private sealed class Actor(Guid instanceId, bool registerAfterAStaleClaim, PublishOrder order, bool production = false, bool inOrder = false) : IAsyncDisposable {
     private readonly NpgsqlConnection[] _sessions = new NpgsqlConnection[4];
     private readonly HashSet<Guid> _published = [];
     private readonly Lock _lock = new();
     private List<Guid> _offered = [];
     private Dictionary<Guid, Guid> _cursors = [];
+    private Dictionary<Guid, long> _positions = [];
     private List<Guid> _completed = [];
     private List<Guid> _failed = [];
     private List<Guid> _nextOffered = [];
     private readonly Dictionary<Guid, Guid> _nextCursors = [];
+    private readonly Dictionary<Guid, long> _nextPositions = [];
+    private int _round;
+    // As the deployed drain's _failedStreams: a stream that failed in this cycle publishes nothing more in it.
+    private readonly HashSet<Guid> _failedThisRound = [];
     private readonly List<Guid> _nextCompleted = [];
     private readonly List<Guid> _nextFailed = [];
 
@@ -642,8 +690,16 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
 
     public IEnumerable<Task> Round(Task go, ConcurrentDictionary<Guid, byte> failOnce, ConcurrentBag<string> deadlocks) {
       yield return _stepAsync(go, deadlocks, _claimAsync);
-      yield return _stepAsync(go, deadlocks, () => _drainAsync(failOnce));
-      yield return _stepAsync(go, deadlocks, () => _continueStreamsAsync(failOnce));
+      if (inOrder) {
+        // As the deployed drain does: the fetch, then the continuation, in one cycle.
+        yield return _stepAsync(go, deadlocks, async () => {
+          await _drainAsync(failOnce);
+          await _continueStreamsAsync(failOnce);
+        });
+      } else {
+        yield return _stepAsync(go, deadlocks, () => _drainAsync(failOnce));
+        yield return _stepAsync(go, deadlocks, () => _continueStreamsAsync(failOnce));
+      }
       yield return _stepAsync(go, deadlocks, _flushAsync);
     }
 
@@ -652,6 +708,10 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
       _nextOffered = [];
       _cursors = new Dictionary<Guid, Guid>(_nextCursors);
       _nextCursors.Clear();
+      _positions = new Dictionary<Guid, long>(_nextPositions);
+      _nextPositions.Clear();
+      _round++;
+      _failedThisRound.Clear();
       _completed = [.. _nextCompleted];
       _nextCompleted.Clear();
       _failed = [.. _nextFailed];
@@ -708,13 +768,19 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
         return;
       }
       await using var cmd = _sessions[1].CreateCommand();
-      cmd.CommandText = "SELECT message_id, stream_id FROM fetch_outbox_batch(@streams, @inst, 3)";
+      cmd.CommandText = production
+        ? "SELECT message_id, stream_id, stream_position FROM fetch_outbox_batch_in_stream_order(@streams, @inst, 3)"
+        : "SELECT message_id, stream_id FROM fetch_outbox_batch(@streams, @inst, 3)";
       cmd.Parameters.AddWithValue("streams", _offered.ToArray());
       cmd.Parameters.AddWithValue("inst", instanceId);
       _publish(await _readRowsAsync(cmd), failOnce);
     }
 
     private async Task _continueStreamsAsync(ConcurrentDictionary<Guid, byte> failOnce) {
+      if (production) {
+        await _continueStreamsInEmissionOrderAsync(failOnce);
+        return;
+      }
       if (_cursors.Count == 0) {
         return;
       }
@@ -726,8 +792,32 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
       _publish(await _readRowsAsync(cmd), failOnce);
     }
 
+    private async Task _continueStreamsInEmissionOrderAsync(ConcurrentDictionary<Guid, byte> failOnce) {
+      if (_positions.Count == 0) {
+        return;
+      }
+      await using var cmd = _sessions[2].CreateCommand();
+      cmd.CommandText = "SELECT message_id, stream_id, stream_position FROM wh_continue_outbox_streams_in_emission_order(@inst, @streams, @after, 3)";
+      cmd.Parameters.AddWithValue("inst", instanceId);
+      cmd.Parameters.AddWithValue("streams", _positions.Keys.ToArray());
+      cmd.Parameters.AddWithValue("after", _positions.Values.ToArray());
+      _publish(await _readRowsAsync(cmd), failOnce);
+    }
+
     private async Task _flushAsync() {
       if (_completed.Count == 0 && _failed.Count == 0) {
+        return;
+      }
+      if (production && _round % 2 == 0) {
+        // The composite flusher: completions and failures in one transaction, every outbox row it writes locked in one
+        // canonical pass first (245).
+        await using var flush = _sessions[3].CreateCommand();
+        flush.CommandText = "SELECT flush_completions(@outbox, '[]'::jsonb, ARRAY[]::uuid[], @failures::jsonb)";
+        flush.Parameters.AddWithValue("outbox", _completed.ToArray());
+        flush.Parameters.AddWithValue("failures", _failed.Count == 0
+          ? "[]"
+          : $"[{{\"Category\":\"outbox\",\"Items\":{_failuresJson(_failed)}}}]");
+        await flush.ExecuteNonQueryAsync();
         return;
       }
       // Completions and failures each in a transaction of its own, one statement each, as the
@@ -738,7 +828,9 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
       // retry is due at once (p_now an hour back) so a failed stream keeps moving inside the test.
       if (_completed.Count > 0) {
         await using var complete = _sessions[3].CreateCommand();
-        complete.CommandText = "SELECT complete_outbox_published(@ids)";
+        complete.CommandText = production
+          ? "SELECT wh_complete_outbox_published_as_sent(@ids, FALSE, NULL, NULL)"
+          : "SELECT complete_outbox_published(@ids)";
         complete.Parameters.AddWithValue("ids", _completed.ToArray());
         await complete.ExecuteNonQueryAsync();
       }
@@ -751,31 +843,38 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
     }
 
     /// <summary>Publishes rows in stream order; a row marked to fail stops its stream.</summary>
-    private void _publish(List<(Guid Id, Guid Stream)> rows, ConcurrentDictionary<Guid, byte> failOnce) {
+    private void _publish(List<(Guid Id, Guid Stream, long Position)> rows, ConcurrentDictionary<Guid, byte> failOnce) {
       lock (_lock) {
-        var stopped = new HashSet<Guid>();
-        foreach (var (id, stream) in rows.OrderBy(r => r.Stream).ThenBy(r => r.Id)) {
+        var stopped = new HashSet<Guid>(_failedThisRound);
+        // The order the drain publishes in: a stream's emission position when the function returns one, else its id.
+        foreach (var (id, stream, position) in rows.OrderBy(r => r.Stream).ThenBy(r => r.Position).ThenBy(r => r.Id)) {
           if (stopped.Contains(stream) || !_published.Add(id)) {
             continue;
           }
           if (failOnce.TryRemove(id, out _)) {
             _published.Remove(id);
             stopped.Add(stream);
+            _failedThisRound.Add(stream);
             _nextCursors.Remove(stream);
+            _nextPositions.Remove(stream);
             _nextFailed.Add(id);
             continue;
           }
+          order.Publish(id);
           _nextCursors[stream] = id;
+          if (production) {
+            _nextPositions[stream] = position;
+          }
           _nextCompleted.Add(id);
         }
       }
     }
 
-    private static async Task<List<(Guid, Guid)>> _readRowsAsync(NpgsqlCommand cmd) {
-      var rows = new List<(Guid, Guid)>();
+    private static async Task<List<(Guid, Guid, long)>> _readRowsAsync(NpgsqlCommand cmd) {
+      var rows = new List<(Guid, Guid, long)>();
       await using var reader = await cmd.ExecuteReaderAsync();
       while (await reader.ReadAsync()) {
-        rows.Add((reader.GetGuid(0), reader.GetGuid(1)));
+        rows.Add((reader.GetGuid(0), reader.GetGuid(1), reader.FieldCount > 2 ? reader.GetInt64(2) : 0L));
       }
       return rows;
     }
@@ -785,6 +884,80 @@ public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
         await session.DisposeAsync();
       }
     }
+  }
+
+  /// <summary>
+  /// What every instance published, across all of them, checked against each stream's emission order (#2995): a row is
+  /// published only once every earlier row of its stream has been published (by any instance, at least once). A failed
+  /// publish is not a publish; its retry is. Positions are read from the outbox when each iteration is seeded, so the
+  /// check does not depend on what a drain function returns.
+  /// </summary>
+  private sealed class PublishOrder {
+    private readonly Lock _lock = new();
+    private readonly Dictionary<Guid, (Guid Stream, long Position)> _rows = [];
+    private readonly Dictionary<Guid, SortedSet<long>> _unpublished = [];
+    public List<string> Violations { get; } = [];
+    public int Published { get; private set; }
+
+    public async Task RecordAsync(NpgsqlConnection conn) {
+      await using var cmd = conn.CreateCommand();
+      cmd.CommandText = "SELECT message_id, stream_id, emission_position FROM wh_outbox WHERE processed_at IS NULL AND stream_id IS NOT NULL";
+      await using var reader = await cmd.ExecuteReaderAsync();
+      lock (_lock) {
+        while (reader.Read()) {
+          var id = reader.GetGuid(0);
+          if (_rows.ContainsKey(id)) {
+            continue;
+          }
+          var stream = reader.GetGuid(1);
+          var position = reader.GetInt64(2);
+          _rows[id] = (stream, position);
+          if (!_unpublished.TryGetValue(stream, out var pending)) {
+            _unpublished[stream] = pending = [];
+          }
+          pending.Add(position);
+        }
+      }
+    }
+
+    public void Publish(Guid id) {
+      lock (_lock) {
+        if (!_rows.TryGetValue(id, out var row)) {
+          return;
+        }
+        Published++;
+        var pending = _unpublished[row.Stream];
+        if (pending.Count > 0 && pending.Min < row.Position) {
+          Violations.Add($"stream {row.Stream}: position {row.Position} published while {pending.Min} was not");
+        }
+        pending.Remove(row.Position);
+      }
+    }
+  }
+
+  /// <summary>
+  /// Between rounds, with nothing else running: the row leases and the ledger lease of about a fifth of the streams in
+  /// flight lapse, as when their instance stalls past its lease. Which fifth changes every round. Deferred retries are
+  /// made due.
+  /// </summary>
+  private static async Task _lapseAFifthOfTheLeasesAsync(NpgsqlConnection control, int round) {
+    await using var cmd = control.CreateCommand();
+    cmd.CommandText = @"
+      CREATE TEMP TABLE IF NOT EXISTS lapsing (stream_id uuid);
+      TRUNCATE lapsing;
+      INSERT INTO lapsing
+        SELECT DISTINCT o.stream_id FROM wh_outbox o
+        WHERE o.instance_id IS NOT NULL AND o.processed_at IS NULL AND abs(hashtext(o.stream_id::text || @round)) % 5 = 0;
+      UPDATE wh_outbox SET lease_expiry = NOW() - INTERVAL '1 second'
+        WHERE stream_id IN (SELECT stream_id FROM lapsing) AND instance_id IS NOT NULL AND processed_at IS NULL;
+      UPDATE wh_active_streams SET lease_expiry = NOW() - INTERVAL '1 second'
+        WHERE stream_id IN (SELECT stream_id FROM lapsing);
+      -- A failure flushed through flush_completions is retried after its backoff; due at once here, as the other
+      -- flush path's NOW() - 1 hour makes it, so a failed stream keeps moving inside the test.
+      UPDATE wh_outbox SET scheduled_for = NOW() - INTERVAL '1 second'
+        WHERE processed_at IS NULL AND (status & 32768) <> 0 AND scheduled_for > NOW();";
+    cmd.Parameters.AddWithValue(nameof(round), round.ToString(CultureInfo.InvariantCulture));
+    await cmd.ExecuteNonQueryAsync();
   }
 
   // --- helpers -------------------------------------------------------------------------------------

@@ -1528,8 +1528,9 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
-  /// #2092: the highest stamped commit sequence among this store's events of <paramref name="eventTypes"/>, which a
-  /// windowed backfill answer carries so the requester can estimate what remains. Default: null (unknown).
+  /// #2092: the highest stamped commit sequence among this store's events of <paramref name="eventTypes"/>, live or
+  /// archived (#2977), which a windowed backfill answer carries so the requester can estimate what remains. Default: null
+  /// (unknown).
   /// </summary>
   /// <param name="eventTypes">Stored event type names.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -4315,6 +4316,24 @@ public interface IWorkCoordinator {
   Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
     Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<StreamDigest>>([]);
+
+  /// <summary>
+  /// #3321: which of <paramref name="buckets"/> hold an event an operator excluded that <paramref name="originServiceId"/>
+  /// answered unknown. The origin may still count it: it answers unknown for an event it purged before it kept per-event
+  /// positions, which its sealed epoch keeps counting. A windowed comparison sends such a bucket to the held-subset search
+  /// when it is short, and the search tells by digest which of the excluded events the origin counts there. The default
+  /// returns none: a store that cannot tell compares as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="buckets">The (tenant, type) buckets to look in.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The tenant ('' when none) and type of each bucket that holds one.</returns>
+  /// <docs>resilience/integrity-exclusions#an-excluded-event-the-origin-still-counts</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Excluded.cs:UnknownBuckets_NamesOnlyTheAskedBucketsHoldingAnUnknownMarkAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityBucketsWithUnknownExclusionsAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<(string TenantScope, string EventType)>> IntegrityBucketsWithUnknownExclusionsAsync(
+    Guid originServiceId, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<(string TenantScope, string EventType)>>([]);
 
   /// <summary>
   /// #3014: places, by verification, the events this store holds from <paramref name="originServiceId"/> without the

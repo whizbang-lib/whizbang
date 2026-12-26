@@ -3052,6 +3052,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer_healing_archived");
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+      if (answeredWindow is { MoreRemains: true, Part: { WholeType: true } part }) {
+        await _recordAnswerLeftSomethingOutAsync(__scope.Connection, originServiceId, answeredWindow.Value, part.AnswerId, now, cancellationToken)
+          .ConfigureAwait(false);
+      }
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
       cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
@@ -3124,6 +3128,25 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     _recordClosed(closed, Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_HEALED);
     return new IntegrityBundleAnswer(children, present, absent, refused, adoptable, markedRefused, markedUnchanged) { Healed = healed };
+  }
+
+  /// <summary>
+  /// #2977 (1680): the whole-type answer this bundle ends left something it was asked for behind, recorded before the bundle
+  /// itself, so the answer settles its type lanes without marking one as repair cannot change.
+  /// </summary>
+  private async Task _recordAnswerLeftSomethingOutAsync(
+      Npgsql.NpgsqlConnection connection, Guid originServiceId, RedeliveryAnswerWindow window, Guid answerId, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_answer_left_something_out");
+    await using var cmd = connection.CreateCoordinatorCommand();
+    cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
+    cmd.Parameters.AddWithValue("p_answer_id", answerId);
+    _bindAnsweredWindow(cmd, window);
+    cmd.Parameters.AddWithValue(P_NOW, now);
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+    cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_answer_id,@p_answer_from,@p_answer_to,@p_now)";
+#pragma warning restore S2077
+    _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>Binds the bundle's place in its answer (#2340, 530); all null, and not whole-type, when it names none.</summary>
@@ -5031,6 +5054,32 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call of <c>wh_integrity_exclusion_unknown_buckets</c> (migration 1671): one index probe per bucket.</remarks>
+  public Task<IReadOnlyList<(string TenantScope, string EventType)>> IntegrityBucketsWithUnknownExclusionsAsync(
+      Guid originServiceId, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(buckets);
+    return _withCoordinatorCommandAsync<IReadOnlyList<(string TenantScope, string EventType)>>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT scope_tenant, event_type FROM {BuildSchemaQualifiedName(schema, "wh_integrity_exclusion_unknown_buckets")}" +
+        "(@p_origin, @p_tenants, @p_types)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANTS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.EventType).ToArray()
+      });
+      var found = new List<(string TenantScope, string EventType)>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        found.Add((reader.GetString(0), reader.GetString(1)));
+      }
+      return found;
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
   /// <remarks>One call of <c>wh_verified_placement_place_window</c> (migration 1220), which checks the window, the held
   /// set and the origin's digests in one transaction.</remarks>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldInWindowAsync, whose parameters are the window, the origin's digests, the bound and the settle horizon.")]
@@ -5062,8 +5111,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call of <c>wh_verified_placement_place_subset_within</c> (migration 1560: 1311's placement, searching by
-  /// digest past a cap within the pair bound), which searches, proves, places and records each bucket in one
+  /// <remarks>One call of <c>wh_verified_placement_search_subset</c> (migration 1671: 1311's placement, since 1560 searching by
+  /// digest past a cap within the pair bound, and now the excluded events the origin answered unknown), which searches, proves, places and records each bucket in one
   /// transaction.</remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.DigestSearch.cs:Coordinator_PassesThePairBound_AndReadsEachBucketsCandidatesAndDeficit_NoneOutsideOneEpochAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
@@ -5075,7 +5124,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     ArgumentNullException.ThrowIfNull(originBuckets);
     return _withCoordinatorCommandAsync<IReadOnlyList<HeldSubsetOutcome>>(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, placed, candidates, deficit FROM {BuildSchemaQualifiedName(schema, "wh_verified_placement_place_subset_within")}" +
+      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, placed, candidates, deficit, excluded FROM {BuildSchemaQualifiedName(schema, "wh_verified_placement_search_subset")}" +
         "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_lo, @p_hi, @p_counts, @p_bound, @p_settle, @p_candidates, @p_combinations, NOW(), @p_pairs)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
@@ -5101,7 +5150,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         // #3243: candidates and deficit are null when the window was not one epoch.
         outcomes.Add(new HeldSubsetOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3),
           await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? 0 : reader.GetInt32(4),
-          await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt32(5)));
+          await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt32(5), reader.GetInt32(6)));
       }
       return outcomes;
     }, cancellationToken);
@@ -7274,16 +7323,24 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken).ConfigureAwait(false);
 
   /// <inheritdoc />
-  /// <remarks>One index probe per type (a lateral over idx_event_store_type_commit_sequence, once the concurrent
-  /// framework index build has made it valid), never a scan of the type.</remarks>
+  /// <remarks>
+  /// One index probe per type and table (a lateral over idx_event_store_type_commit_sequence,
+  /// idx_event_archive_written_type_commit and idx_archived_event_positions_type_commit, once the concurrent framework
+  /// index build has made them valid), never a scan of the type. The two archive tables count since #2977: an origin whose
+  /// newest events of a type are archived otherwise reported a head below them, or none.
+  /// </remarks>
   public Task<long?> GetRedeliveryHeadCommitSequenceAsync(IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(eventTypes);
     return _withCoordinatorCommandAsync<long?>(async (cmd, schema) => {
       var normalize = BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION);
       cmd.CommandText =
         "SELECT max(h.head) FROM unnest(@p_types::text[]) AS t CROSS JOIN LATERAL (" +
-        $"SELECT max(es.commit_sequence) AS head FROM {schema}.wh_event_store es " +
-        $"WHERE es.event_type = {normalize}(t) AND es.commit_sequence IS NOT NULL) AS h";
+        "SELECT GREATEST(" +
+        $"(SELECT max(es.commit_sequence) FROM {schema}.wh_event_store es WHERE es.event_type = n.name AND es.commit_sequence IS NOT NULL), " +
+        $"(SELECT max(a.commit_sequence) FROM {schema}.wh_event_archive a WHERE a.event_type = n.name " +
+        "AND a.origin_service_id IS NULL AND a.commit_sequence IS NOT NULL), " +
+        $"(SELECT max(p.commit_sequence) FROM {schema}.wh_archived_event_positions p WHERE p.event_type = n.name)) AS head " +
+        $"FROM (SELECT {normalize}(t) AS name) AS n) AS h";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
         Value = eventTypes.ToArray()
       });

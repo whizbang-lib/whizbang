@@ -91,6 +91,8 @@ public static class CollectiveEventsDapperExtensions {
         new DapperCollectiveExecutorFactory(tables, sp.GetService<CollectiveDefaults>(),
           sp.GetService<Microsoft.Extensions.Logging.ILoggerFactory>(), sp.GetService<CollectiveApplyHookRegistry>())),
       sp.GetService<EventCategoryMetrics>()));
+    // The replays of this process hold one copy of each collective between them, and read them a few at a time.
+    services.TryAddSingleton(static sp => new CollectiveReplayEvents(sp.GetRequiredService<CollectiveDefaults>()));
     // Replay/rebuild seam — folds these collective events back into each stream's per-row rebuild so the
     // mutation survives a perspective rebuild. Driver-neutral applier (Whizbang.Data.Postgres); scoped for the
     // request-scoped event-store query.

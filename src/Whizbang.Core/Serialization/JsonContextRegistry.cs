@@ -662,24 +662,36 @@ public static class JsonContextRegistry {
   private static readonly ConcurrentDictionary<Type, ConcurrentBag<(Type derivedType, string discriminator)>> _derivedTypes = new();
 
   /// <summary>
-  /// Cached polymorphic JsonTypeInfo instances (built lazily at runtime).
-  /// Key is a tuple of (baseType, optionsHashCode) to support multiple options instances.
+  /// The polymorphic metadata built for each set of options. Held by the options themselves, so it is collected with
+  /// them (#3253): a type info references its options and every type resolved through them, and keeping it by the options'
+  /// hash code kept every set of options a process ever used, and let two sets with one hash code share an entry.
   /// </summary>
-  private static readonly ConcurrentDictionary<(Type baseType, int optionsHash), object> _polymorphicTypeInfoCache = new();
+  /// <tests>tests/Whizbang.Core.Component.Tests/Serialization/JsonContextRegistryRetentionTests.cs:OptionsNoOneHolds_AreCollected_WithEveryPolymorphicTypeInfoReadThroughThemAsync</tests>
+  private static readonly ConditionalWeakTable<JsonSerializerOptions, PolymorphicTypeInfos> _polymorphicTypeInfos = [];
 
-  /// <summary>
-  /// Cache for the resolver-supplied (lazy, cycle-safe) polymorphic base typeinfos. Kept separate
-  /// from <see cref="_polymorphicTypeInfoCache"/> (which holds the eager/forcing typeinfos built by
-  /// the explicit <c>GetPolymorphic*TypeInfo</c> helpers) because the resolver path must NOT force
-  /// derived-type resolution — see <see cref="_createPolymorphicTypeInfoLazy{TBase}"/>.
-  /// </summary>
-  private static readonly ConcurrentDictionary<(Type baseType, int optionsHash), JsonTypeInfo> _resolverPolymorphicCache = new();
+  private static PolymorphicTypeInfos _polymorphicTypeInfosOf(JsonSerializerOptions options) =>
+    _polymorphicTypeInfos.GetValue(options, static _ => new PolymorphicTypeInfos());
 
-  /// <summary>
-  /// The top-level (envelope payload) counterpart of <see cref="_resolverPolymorphicCache"/>: the same
-  /// lazy typeinfos, minus the <see cref="UnresolvedMessage"/> fallback for an unresolvable element.
-  /// </summary>
-  private static readonly ConcurrentDictionary<(Type baseType, int optionsHash), JsonTypeInfo> _strictResolverPolymorphicCache = new();
+  /// <summary>What the registry built for one set of options, each by the type it describes.</summary>
+  private sealed class PolymorphicTypeInfos {
+    /// <summary>The eager type infos the explicit <c>GetPolymorphic*TypeInfo</c> helpers build.</summary>
+    public ConcurrentDictionary<Type, JsonTypeInfo> Eager { get; } = new();
+
+    /// <summary>
+    /// The resolver-supplied (lazy, cycle-safe) type infos. Kept apart from <see cref="Eager"/> because the resolver path
+    /// must NOT force derived-type resolution; see <see cref="_createPolymorphicTypeInfoLazy{TBase}"/>.
+    /// </summary>
+    public ConcurrentDictionary<Type, JsonTypeInfo> Resolver { get; } = new();
+
+    /// <summary>
+    /// The top-level (envelope payload) counterpart of <see cref="Resolver"/>: the same lazy type infos, minus the
+    /// <see cref="UnresolvedMessage"/> fallback for an unresolvable element.
+    /// </summary>
+    public ConcurrentDictionary<Type, JsonTypeInfo> StrictResolver { get; } = new();
+
+    /// <summary>Whether each derived type's trial configure succeeded through these options.</summary>
+    public ConcurrentDictionary<Type, bool> TrialResults { get; } = new();
+  }
 
   /// <summary>
   /// Registers a derived type for polymorphic serialization.
@@ -744,8 +756,7 @@ public static class JsonContextRegistry {
       return null;
     }
 
-    var cacheKey = (typeof(TBase), options.GetHashCode());
-    var cached = _polymorphicTypeInfoCache.GetOrAdd(cacheKey, _ => _createPolymorphicTypeInfo<TBase>(options, bag));
+    var cached = _polymorphicTypeInfosOf(options).Eager.GetOrAdd(typeof(TBase), _ => _createPolymorphicTypeInfo<TBase>(options, bag));
     return (JsonTypeInfo<TBase>)cached;
   }
 
@@ -764,8 +775,7 @@ public static class JsonContextRegistry {
       return null;
     }
 
-    var cacheKey = (typeof(List<TBase>), options.GetHashCode());
-    var cached = _polymorphicTypeInfoCache.GetOrAdd(cacheKey, _ =>
+    var cached = _polymorphicTypeInfosOf(options).Eager.GetOrAdd(typeof(List<TBase>), _ =>
       JsonMetadataServices.CreateListInfo<List<TBase>, TBase>(
         options,
         collectionInfo: new JsonCollectionInfoValues<List<TBase>> {
@@ -790,8 +800,7 @@ public static class JsonContextRegistry {
       return null;
     }
 
-    var cacheKey = (typeof(MessageEnvelope<TBase>), options.GetHashCode());
-    var cached = _polymorphicTypeInfoCache.GetOrAdd(cacheKey, _ =>
+    var cached = _polymorphicTypeInfosOf(options).Eager.GetOrAdd(typeof(MessageEnvelope<TBase>), _ =>
       _createPolymorphicEnvelopeTypeInfo<TBase>(options, payloadTypeInfo));
     return (JsonTypeInfo<MessageEnvelope<TBase>>)cached;
   }
@@ -901,14 +910,13 @@ public static class JsonContextRegistry {
       return null;
     }
     // Trial threads build throwaway placeholders bound to throwaway scratch options — never cache
-    // them (the cache is hash-keyed, and a dead scratch entry is at best waste, at worst a hash
-    // collision handing a future options a typeinfo bound to a disposed sibling).
+    // them: a placeholder has no polymorphism, and nothing asks the scratch options again.
     if (_inTrialConfigure) {
       return _createPolymorphicTypeInfoLazy<TBase>(options, bag, strict);
     }
-    var cacheKey = (typeof(TBase), options.GetHashCode());
-    var cache = strict ? _strictResolverPolymorphicCache : _resolverPolymorphicCache;
-    return cache.GetOrAdd(cacheKey, _ => _createPolymorphicTypeInfoLazy<TBase>(options, bag, strict));
+    var built = _polymorphicTypeInfosOf(options);
+    var cache = strict ? built.StrictResolver : built.Resolver;
+    return cache.GetOrAdd(typeof(TBase), _ => _createPolymorphicTypeInfoLazy<TBase>(options, bag, strict));
   }
 
   /// <summary>
@@ -967,8 +975,7 @@ public static class JsonContextRegistry {
           ElementInfo = elementTypeInfo
         });
     }
-    var cacheKey = (typeof(List<TBase>), options.GetHashCode());
-    var cached = _resolverPolymorphicCache.GetOrAdd(cacheKey, _ =>
+    var cached = _polymorphicTypeInfosOf(options).Resolver.GetOrAdd(typeof(List<TBase>), _ =>
       JsonMetadataServices.CreateListInfo<List<TBase>, TBase>(
         options,
         collectionInfo: new JsonCollectionInfoValues<List<TBase>> {
@@ -995,8 +1002,7 @@ public static class JsonContextRegistry {
       // Trial threads: never cache scratch-bound typeinfos (see _getLazyPolymorphicTypeInfo).
       return _createPolymorphicEnvelopeTypeInfo<TBase>(options, payloadTypeInfo);
     }
-    var cacheKey = (typeof(MessageEnvelope<TBase>), options.GetHashCode());
-    var cached = _resolverPolymorphicCache.GetOrAdd(cacheKey, _ =>
+    var cached = _polymorphicTypeInfosOf(options).Resolver.GetOrAdd(typeof(MessageEnvelope<TBase>), _ =>
       _createPolymorphicEnvelopeTypeInfo<TBase>(options, payloadTypeInfo));
     return (JsonTypeInfo<MessageEnvelope<TBase>>)cached;
   }
@@ -1082,8 +1088,8 @@ public static class JsonContextRegistry {
   /// <docs>fundamentals/messages/json-serialization</docs>
   public sealed record QuarantinedDerivedType(Type DerivedType, Type BaseType, string Reason);
 
-  private static readonly ConcurrentDictionary<(Type derivedType, Type baseType, int optionsHash), QuarantinedDerivedType> _quarantined = new();
-  private static readonly ConcurrentDictionary<(Type derivedType, int optionsHash), bool> _trialResults = new();
+  // By type pair, not by options: the reading names the contract that cannot configure, once, however many options meet it.
+  private static readonly ConcurrentDictionary<(Type derivedType, Type baseType), QuarantinedDerivedType> _quarantined = new();
 
   [ThreadStatic]
   private static bool _inTrialConfigure;
@@ -1131,8 +1137,8 @@ public static class JsonContextRegistry {
   /// thread-static typeinfo caches the trial seeds. Results are cached per (type, options).
   /// </summary>
   private static bool _survivesTrialConfigure(Type derivedType, Type baseType, JsonSerializerOptions options) {
-    var key = (derivedType, options.GetHashCode());
-    if (_trialResults.TryGetValue(key, out var cached)) {
+    var trialResults = _polymorphicTypeInfosOf(options).TrialResults;
+    if (trialResults.TryGetValue(derivedType, out var cached)) {
       return cached;
     }
     // The trial runs on a DEDICATED thread, for isolation, not parallelism. Source-generated
@@ -1171,10 +1177,10 @@ public static class JsonContextRegistry {
 
     var survives = failure is null;
     if (failure is not null) {
-      _quarantined.TryAdd((derivedType, baseType, options.GetHashCode()),
+      _quarantined.TryAdd((derivedType, baseType),
         new QuarantinedDerivedType(derivedType, baseType, failure.Message));
     }
-    _trialResults.TryAdd(key, survives);
+    trialResults.TryAdd(derivedType, survives);
     return survives;
   }
 

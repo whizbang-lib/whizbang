@@ -109,8 +109,11 @@ Whizbang:Collectives:LockWaitRenewals
 Whizbang:Collectives:LockWaitSeconds
 Whizbang:Collectives:MaxBatchesPerCycle
 Whizbang:Collectives:MaxCatchUpAppliesPerRewind
+Whizbang:Collectives:MaxConcurrentReplayCollectiveReads
+Whizbang:Collectives:MaxReplayCollectivesKept
 Whizbang:Collectives:RecaptureBatchSize
 Whizbang:Collectives:RedecisionWarnThreshold
+Whizbang:Collectives:ReplayCollectiveReadBatchSize
 Whizbang:Collectives:ReplaySpecCacheCapacity
 Whizbang:Collectives:SerializeApplies
 Whizbang:Collectives:SoftDeletedRows
@@ -344,6 +347,7 @@ Whizbang:PerspectiveRowRetention:AutoAcknowledge
 Whizbang:PerspectiveRowRetention:Enabled
 Whizbang:PerspectiveRowRetention:Overrides:*
 Whizbang:Perspectives:ArchivedStreamRows:*
+Whizbang:Perspectives:Rebuild:MaxFoldedEventsHeld
 Whizbang:Perspectives:Rebuild:StreamReadBatchSize
 Whizbang:Perspectives:Rebuild:StrictHoldTimeout
 Whizbang:Perspectives:Rewind:DebounceWindow
@@ -544,6 +548,7 @@ Whizbang:StreamIntegrity:CoverageCatchUpThreshold
 Whizbang:StreamIntegrity:DivergenceReportCooldownMinutes
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle
+Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckMaxDuration
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckRowsPerCycle
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:ScanStreamsPerCycle
 Whizbang:StreamIntegrity:EpochClosureEnabled

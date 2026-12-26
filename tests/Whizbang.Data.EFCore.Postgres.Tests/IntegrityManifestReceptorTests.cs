@@ -3881,6 +3881,16 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>(SubsetOutcomes);
     }
 
+    /// <summary>#3321: the buckets holding an excluded event the origin answered unknown, and the buckets each read asked.</summary>
+    public List<(string TenantScope, string EventType)> UnknownExclusionBuckets { get; set; } = [];
+    public List<IReadOnlyList<StreamDigest>> UnknownExclusionAsks { get; } = [];
+
+    public Task<IReadOnlyList<(string TenantScope, string EventType)>> IntegrityBucketsWithUnknownExclusionsAsync(
+        Guid originServiceId, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+      UnknownExclusionAsks.Add(buckets);
+      return Task.FromResult<IReadOnlyList<(string TenantScope, string EventType)>>(UnknownExclusionBuckets);
+    }
+
     /// <summary>#3266: what recording a sealed epoch's surplus answers, and the records asked.</summary>
     public List<SurplusAskOutcome> SurplusOutcomes { get; set; } = [];
     public List<(long Since, long Until, IReadOnlyList<SurplusBucket> Buckets, int Bound)> SurplusAsks { get; } = [];

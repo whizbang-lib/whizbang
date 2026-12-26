@@ -58,6 +58,8 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
   private readonly Dictionary<IntegrityServiceNode, (ServiceProvider Provider, IServiceInstanceProvider Instance)> _drains = [];
   private readonly Dictionary<(IntegrityServiceNode Publisher, Guid Id), OutboxWork> _wire = [];
 
+  private readonly Dictionary<string, Convergence.ConvergenceObjectStore> _archiveObjects = new(StringComparer.Ordinal);
+
   private ThreeServiceHarness() { }
 
   public IntegrityServiceNode A { get; private set; } = null!;
@@ -78,9 +80,13 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
   /// <param name="consumedEventTypes">The event types every service consumes (and audits).</param>
   /// <param name="configure">Adjusts the integrity options every service runs with.</param>
   /// <param name="markers">The flags every service's catalog declares, by CLR type name (the part before the comma).</param>
+  /// <param name="pump">What every service's redelivery answers are bounded by; null runs the defaults.</param>
+  /// <param name="objectArchives">Every service archives to an object store of its own (<see cref="ArchiveObjectsOf"/>)
+  /// through the engine's object archive coordinator, and reads its answers through it; false uses the archive table.</param>
   public static async Task<ThreeServiceHarness> CreateAsync(
       string cConnectionString, DbContextOptions<WorkCoordinationDbContext> cOptions, IReadOnlyList<string> consumedEventTypes,
-      Action<StreamIntegrityOptions>? configure = null, Dictionary<string, EventFlags>? markers = null) {
+      Action<StreamIntegrityOptions>? configure = null, Dictionary<string, EventFlags>? markers = null,
+      RedeliveryPumpOptions? pump = null, bool objectArchives = false) {
     var integrity = new StreamIntegrityOptions {
       RepairMode = IntegrityRepairMode.AutoRepairCapped,
       AuditSettleWindowMinutes = 0,
@@ -96,6 +102,8 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
     var options = new IntegrityNodeOptions(integrity, h._json) {
       ConsumedEventTypes = consumedEventTypes,
       Markers = markers ?? [],
+      Pump = pump,
+      ArchiveObjects = objectArchives ? h._makeArchiveObjects : null,
     };
     try {
       h.A = await IntegrityServiceNode.CreateOwnedAsync(A_NAME, options);
@@ -114,6 +122,25 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
       throw;
     }
     return h;
+  }
+
+  /// <summary>#2977: the object store <paramref name="node"/> archives to. Only with <c>objectArchives</c>.</summary>
+  public Convergence.ConvergenceObjectStore ArchiveObjectsOf(IntegrityServiceNode node) => _archiveObjects[node.Name];
+
+  private Convergence.ConvergenceObjectStore _makeArchiveObjects(string name) =>
+    _archiveObjects[name] = new Convergence.ConvergenceObjectStore(_clock, name);
+
+  /// <summary>
+  /// #2977: <paramref name="node"/> archives <paramref name="stream"/> whole through the archive store its services hold.
+  /// Requires <c>objectArchives</c>.
+  /// </summary>
+  public static async Task ArchiveWholeAsync(IntegrityServiceNode node, Guid stream) {
+    var result = await node.Provider.GetRequiredService<Whizbang.Core.Archival.IArchiveStore>()
+      .WriteAsync(Whizbang.Core.Archival.ArchiveBatch.WholeStream(stream));
+    var live = await CountAsync(node.Store, "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @s", ("s", stream));
+    if (live != 0) {
+      throw new InvalidOperationException($"{node.Name} did not archive stream {stream} whole: {result.Status}, {live} event(s) still live");
+    }
   }
 
   public async ValueTask DisposeAsync() {

@@ -1832,9 +1832,10 @@ public sealed class ClaimWorkerOptions {
   /// <remarks>
   /// The oldest pending rows still choose which streams move; each chosen stream then leases up to this
   /// many of its next rows, as an even share of <see cref="MaxOutboxRowsPerBatch"/> when the chosen
-  /// streams cannot all have a full run. Ordering holds because one instance holds the stream lease for
-  /// the whole run and the drain publishes a stream's rows in order; a run stops at the first row it may
-  /// not take, so it never leaves a gap.
+  /// streams cannot all have a full run (or as many as it has among the oldest rows, when that is more).
+  /// Ordering holds because one instance holds the stream lease for the whole run and the drain publishes
+  /// a stream's rows in order. At any run length what a claim leases of a stream is a prefix of its pending
+  /// rows: it starts at the first one and stops at the first it may not take, so it never leaves a gap (#2995).
   /// </remarks>
   /// <docs>fundamentals/work-coordinator/configuration-reference</docs>
   public int OutboxRunLength { get; set; } = 100;

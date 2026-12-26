@@ -99,6 +99,10 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     // 1203 (#2994): the re-sequence apply, which takes the rule its caller planned by; the wrapper is the call of an
     // earlier release, which plans by rule 1.
     ["wh_resequence_stream"] = "wh_resequence_stream_by_rule",
+    // 1671 (#3321): the held-subset search with the excluded events it settles as a seventh column, under a name of its own
+    // (1574 redefines the six-column function without dropping it, so its result cannot change); the wrapper is the call of an
+    // earlier release. Named before the entry below, whose body moved to this one first.
+    ["wh_verified_placement_place_subset_within"] = "wh_verified_placement_search_subset",
     // 1560 (#3243): the held-subset placement with the pair bound of its search by digest, under a name of its own (1442
     // redefines the thirteen-argument function without clearing overloads, so it cannot take a fourteenth argument); the
     // wrapper is the call of an earlier release, at the default bound.

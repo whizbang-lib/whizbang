@@ -86,7 +86,9 @@ public class DebuggerAwareClockCoverageTests {
           return TimeSpan.Zero; // baseline read taken at construction
         }
         sampled.Release();
-        return TimeSpan.FromMilliseconds(50); // >= the 10ms cpu-delta floor: comfortably "active"
+        // 50 ms more on every read, >= the 10ms cpu-delta floor: comfortably "active". A total that moved only once
+        // would read as frozen on the next tick, which a slow machine can reach before the assertion does.
+        return TimeSpan.FromMilliseconds(50 * (call - 1));
       }
     };
     using var clock = new DebuggerAwareClock(options);

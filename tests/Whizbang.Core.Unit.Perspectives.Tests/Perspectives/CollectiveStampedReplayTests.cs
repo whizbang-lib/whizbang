@@ -165,6 +165,90 @@ public class CollectiveStampedReplayTests {
       .Because("a stamp folds whatever tenant or archive its collective now lives in");
   }
 
+  // ===== a replay reads only the collectives it can fold (#3028 bounds, row 4) =====
+
+  [Test]
+  public async Task AReplayOfAStampedTenant_ReadsOnlyTheCollectivesItsRowsStampsName_AndFoldsAsBeforeAsync() {
+    var setup = new Setup();
+    var (e1, e2) = (_event(0x10, 10), _event(0x40, 100));
+    var collectives = Enumerable.Range(0x15, 20).Select(i => setup.Collective((byte)i, i)).ToList();
+    foreach (var c in collectives) {
+      setup.StampedApply(c, Setup.FIRST);
+      setup.StampedApply(c, Setup.SECOND);
+    }
+    setup.Stamp(collectives[3], Setup.FIRST, seq: 1, anchor: e1);
+    var applier = setup.Applier();
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1, e2], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "s:1", "e:100"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(setup.StreamsRead).IsEquivalentTo([setup.StreamOf(collectives[3])])
+      .Because("nineteen of the tenant's twenty collectives were decided not to reach this row, so nothing here folds their payloads");
+    await Assert.That(setup.StampReads).IsEqualTo(1).Because("what decides which to read is the row's one stamp read");
+  }
+
+  [Test]
+  public async Task ACollectiveNotFullyStamped_IsReadAndFoldedByTheRuleBeforeStamping_BesideOnesThatAreAsync() {
+    var setup = new Setup();
+    var e1 = _event(0x10, 10);
+    var unstamped = setup.Collective(0x15, 15);
+    var partly = setup.Collective(0x16, 16);
+    setup.StampedApply(partly, Setup.FIRST);
+    var stamped = setup.Collective(0x17, 17);
+    setup.StampedApply(stamped, Setup.FIRST);
+    setup.StampedApply(stamped, Setup.SECOND);
+    var applier = setup.Applier();
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "c:15", "c:16"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(setup.StreamsRead).IsEquivalentTo([setup.StreamOf(unstamped), setup.StreamOf(partly)]);
+  }
+
+  // A stream archived through a prefix lists only its hot collectives; the read of the stream brings the archived ones.
+  [Test]
+  public async Task AStreamWhoseFirstCollectiveIsArchived_IsReadThoughItsHotOnesAreStamped_AndItsArchivedOneIsAskedAboutAsync() {
+    var setup = new Setup();
+    var e1 = _event(0x10, 10);
+    var hot = setup.Collective(0x16, 16, version: 2);
+    setup.StampedApply(hot, Setup.FIRST);
+    setup.StampedApply(hot, Setup.SECOND);
+    var archivedPrefix = setup.CollectiveInFrontOf(hot, 0x15, 15);
+    var applier = setup.Applier();
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "c:15"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the archived one was applied before stamping, so it folds; the hot one is stamped and did not reach the row");
+    await Assert.That(setup.StampQueries.Select(static q => string.Join(',', q.CollectiveIds)))
+      .IsEquivalentTo([hot.MessageId.Value.ToString(), archivedPrefix.MessageId.Value.ToString()], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the positions name the hot one before the read; the archived one is known only once it is read");
+  }
+
+  // An upcaster that changes a stored collective's type can make it another handler's, which only its payload says.
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task WhereAnUpcasterChangesACollectiveIntoTheModels_EveryCollectiveIsReadAsync(bool changesType) {
+    var setup = new Setup();
+    var c = setup.Collective(0x15, 15);
+    setup.StampedApply(c, Setup.FIRST);
+    setup.StampedApply(c, Setup.SECOND);
+    var applier = setup.Applier(configure: s => s.AddSingleton(new EventUpcasterPipeline([new ToBonus(changesType)])));
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [_event(0x10, 10)], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10"]);
+    await Assert.That(setup.StreamsRead.Count).IsEqualTo(changesType ? 1 : 0);
+  }
+
+  private sealed class ToBonus(bool changesType) : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => changesType ? [typeof(Whizbang.Core.IEvent)] : [];
+    public IReadOnlyList<Type> TargetTypes => changesType ? [typeof(Bonus)] : [];
+    public bool CanUpcast(IEvent storedEvent) => false;
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
+  }
+
   [Test]
   public async Task AStampedCollectiveThatCannotBeRead_FailsTheReplay_NamingItAsync() {
     var setup = new Setup();
@@ -876,7 +960,8 @@ public class CollectiveStampedReplayTests {
       HandlerType: name == FIRST ? typeof(FirstHandler) : typeof(SecondHandler),
       MethodName: "Apply", ScopeHandling: default, SpecKind: default, Invoker: (_, _, _) => name);
 
-    public MessageEnvelope<IEvent> Collective(byte order, long? sequence, bool listed = true, string tenant = TENANT, bool hot = true) {
+    public MessageEnvelope<IEvent> Collective(byte order, long? sequence, bool listed = true, string tenant = TENANT, bool hot = true,
+        int version = 1) {
       var envelope = new MessageEnvelope<IEvent>(MessageId.From(_id(order)), new Bonus { Scope = new TenantCollectiveScope(tenant) }, []) {
         LocalCommitSequence = sequence,
       };
@@ -892,7 +977,7 @@ public class CollectiveStampedReplayTests {
           StreamId = stream,
           AggregateId = stream,
           AggregateType = "Collective",
-          Version = 1,
+          Version = version,
           EventType = TypeNameFormatter.Format(typeof(Bonus)),
           EventData = null,
           Metadata = null,
@@ -902,6 +987,19 @@ public class CollectiveStampedReplayTests {
       }
       return envelope;
     }
+
+    /// <summary>An archived collective in front of <paramref name="behind"/> on its stream, which no position lists.</summary>
+    public MessageEnvelope<IEvent> CollectiveInFrontOf(MessageEnvelope<IEvent> behind, byte order, long sequence) {
+      var envelope = Collective(order, sequence, listed: false, hot: false);
+      _streams[_streamOf[behind]].Insert(0, envelope);
+      return envelope;
+    }
+
+    /// <summary>The stream the collective is stored on.</summary>
+    public Guid StreamOf(MessageEnvelope<IEvent> collective) => _streamOf[collective];
+
+    /// <summary>Every stream read, in order.</summary>
+    public List<Guid> StreamsRead { get; } = [];
 
     // A stamp of a collective every handler of which applied stamped, as an apply recorded since stamping is.
     public void Stamp(MessageEnvelope<IEvent> collective, string handler, long seq, MessageEnvelope<IEvent>? anchor,
@@ -995,7 +1093,7 @@ public class CollectiveStampedReplayTests {
           : null,
       };
       return new CollectiveReplayApplier(
-        [Entry(FIRST), Entry(SECOND)], services, new Store(_streams), new RecordQuery(_listed), [Executor], sources);
+        [Entry(FIRST), Entry(SECOND)], services, new Store(_streams, StreamsRead), new RecordQuery(_listed), [Executor], sources);
     }
   }
 
@@ -1005,7 +1103,7 @@ public class CollectiveStampedReplayTests {
     public IQueryable<EventStoreRecord> GetEventsByType(string eventType) => Query;
   }
 
-  private sealed class Store(Dictionary<Guid, List<MessageEnvelope<IEvent>>> streams) : IEventStore {
+  private sealed class Store(Dictionary<Guid, List<MessageEnvelope<IEvent>>> streams, List<Guid>? read = null) : IEventStore {
     public Task AppendAsync<TMessage>(Guid streamId, MessageEnvelope<TMessage> envelope, CancellationToken cancellationToken = default) =>
       Task.CompletedTask;
 
@@ -1021,8 +1119,10 @@ public class CollectiveStampedReplayTests {
       System.Linq.AsyncEnumerable.Empty<MessageEnvelope<TMessage>>();
 
     public IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
-        Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) =>
-      (streams.GetValueOrDefault(streamId) ?? []).ToAsyncEnumerable();
+        Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) {
+      read?.Add(streamId);
+      return (streams.GetValueOrDefault(streamId) ?? []).ToAsyncEnumerable();
+    }
 
     public Task<List<MessageEnvelope<TMessage>>> GetEventsBetweenAsync<TMessage>(
         Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken = default) =>

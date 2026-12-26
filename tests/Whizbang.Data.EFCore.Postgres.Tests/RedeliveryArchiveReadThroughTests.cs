@@ -103,6 +103,120 @@ public class RedeliveryArchiveReadThroughTests {
       .Because("an answer that stopped at its archive budget is counted once");
   }
 
+  // ── #2977: an answer that left something behind says so, once, at its end ───────────────
+
+  /// <summary>What an answer can leave behind.</summary>
+  public enum LeftBehind {
+    /// <summary>Everything asked for was carried.</summary>
+    Nothing,
+    /// <summary>An object past the archive read budget.</summary>
+    PastTheArchiveBudget,
+    /// <summary>An object that cannot be read.</summary>
+    Unreadable,
+    /// <summary>An archived event past the answer's event cap.</summary>
+    ArchivedPastTheCap,
+    /// <summary>A live event past the answer's event cap.</summary>
+    LivePastTheCap,
+    /// <summary>An object whose positions are not yet recorded.</summary>
+    AwaitingPositions,
+    /// <summary>An object of a stream the request did not name whose positions are not yet recorded.</summary>
+    AwaitingPositionsSomewhere,
+    /// <summary>An event over the transport's message size limit, with no body store to offload it to.</summary>
+    TooLargeToSend,
+  }
+
+  [Test]
+  [Arguments(LeftBehind.Nothing, false)]
+  [Arguments(LeftBehind.PastTheArchiveBudget, true)]
+  [Arguments(LeftBehind.Unreadable, true)]
+  [Arguments(LeftBehind.ArchivedPastTheCap, true)]
+  [Arguments(LeftBehind.LivePastTheCap, true)]
+  [Arguments(LeftBehind.AwaitingPositions, true)]
+  [Arguments(LeftBehind.AwaitingPositionsSomewhere, true)]
+  [Arguments(LeftBehind.TooLargeToSend, true)]
+  public async Task Ordinary_TheAnswersLastBundle_SaysWhetherItLeftSomethingBehindAsync(LeftBehind left, bool expected) {
+    var archive = new FakeArchive();
+    _ = archive.Hold(_s1, version: 1, seq: 1, firstVersion: 1);
+    _ = archive.Hold(_s2, version: 1, seq: 2, firstVersion: 1);
+    List<RedeliveryEvent> live = [_evt(_s3, version: 1, seq: 3)];
+    var options = new RedeliveryPumpOptions { MaxInnerEventsPerComposite = 1 };
+    long? transportLimit = null;
+    switch (left) {
+      case LeftBehind.PastTheArchiveBudget:
+        options.MaxArchiveObjectsPerAnswer = 1;
+        break;
+      case LeftBehind.Unreadable:
+        archive.Unreadable.Add((_s2, 1));
+        break;
+      case LeftBehind.ArchivedPastTheCap:
+        options.MaxEventsPerRequest = 1;
+        break;
+      case LeftBehind.LivePastTheCap:
+        options.MaxEventsPerRequest = 3;
+        live.Add(_evt(_s3, version: 2, seq: 4));
+        break;
+      case LeftBehind.AwaitingPositions:
+        archive.Awaiting.Add(_s2);
+        break;
+      case LeftBehind.AwaitingPositionsSomewhere:
+        archive.PositionsStillAwaited = true;
+        break;
+      case LeftBehind.TooLargeToSend:
+        live.Add(_evt(_s3, version: 2, seq: 4) with { EventData = "{\"pad\":\"" + new string('x', 50_000) + "\"}" });
+        transportLimit = 40_000;
+        break;
+      default:
+        break;
+    }
+    var serializer = new CaptureSerializer();
+    await using var sp = _provider(new FakeCoordinator { Events = live }, serializer, archive, options, transportLimit: transportLimit);
+
+    await _receptor(sp).HandleAsync(_request(streams: [_s1, _s2, _s3]));
+
+    await Assert.That(serializer.Composites).IsNotEmpty();
+    await Assert.That(serializer.Composites[..^1].Any(c => c.AnswerMoreRemains)).IsFalse()
+      .Because("an earlier bundle says only that more of the answer follows");
+    await Assert.That(serializer.Composites[^1].AnswerMoreRemains).IsEqualTo(expected)
+      .Because("the requester gives up on nothing from an answer that left something it was asked for behind");
+  }
+
+  [Test]
+  [Arguments(LeftBehind.Nothing, false)]
+  [Arguments(LeftBehind.Unreadable, true)]
+  [Arguments(LeftBehind.AwaitingPositionsSomewhere, true)]
+  public async Task Window_ThatPassedAnEventItCouldNotCarry_SaysItLeftSomethingBehindAsync(LeftBehind left, bool expected) {
+    var archive = new FakeArchive();
+    _ = archive.Hold(_s1, 1, 1, firstVersion: 1);
+    _ = archive.Hold(_s2, 1, 2, firstVersion: 1);
+    if (left == LeftBehind.Unreadable) {
+      archive.Unreadable.Add((_s1, 1));
+    }
+    archive.PositionsStillAwaited = left == LeftBehind.AwaitingPositionsSomewhere;
+    var serializer = new CaptureSerializer();
+    await using var sp = _provider(new FakeCoordinator(), serializer, archive);
+
+    await _receptor(sp).HandleAsync(_window(TrackedGuid.New().Value, from: null));
+
+    await Assert.That(serializer.Composites[^1].AnswerMoreRemains).IsEqualTo(expected);
+  }
+
+  [Test]
+  public async Task Ordinary_AStreamAlsoHeldLive_IsNamedPartialOnItsArchivedBundle_AndAStreamArchivedWholeIsNotAsync() {
+    var archive = new FakeArchive();
+    var prefix = archive.Hold(_s1, version: 1, seq: 1, firstVersion: 1);
+    var whole = archive.Hold(_s2, version: 1, seq: 2, firstVersion: 1);
+    archive.AlsoLive.Add(_s1);
+    var serializer = new CaptureSerializer();
+    await using var sp = _provider(new FakeCoordinator { Events = [_evt(_s1, version: 2, seq: 3)] }, serializer, archive);
+
+    await _receptor(sp).HandleAsync(_request(streams: [_s1, _s2]));
+
+    await Assert.That(serializer.Composites[0].InnerEventIds).IsEquivalentTo([prefix, whole]);
+    await Assert.That(serializer.Composites[0].AnsweredPartialStreamIds).IsEquivalentTo([_s1])
+      .Because("the stream's tail is live and rides a later bundle, so its archived prefix alone proves nothing of it (#2977); "
+             + "a stream archived whole is carried whole");
+  }
+
   [Test]
   public async Task Ordinary_TheArchiveBudgetInBytes_StopsAtTheObjectPastIt_ButAlwaysReadsTheFirstAsync() {
     var archive = new FakeArchive();
@@ -446,10 +560,10 @@ public class RedeliveryArchiveReadThroughTests {
 
   private static ServiceProvider _provider(
       FakeCoordinator coordinator, CaptureSerializer serializer, FakeArchive? archive,
-      RedeliveryPumpOptions? options = null, StreamIntegrityMetrics? metrics = null) {
+      RedeliveryPumpOptions? options = null, StreamIntegrityMetrics? metrics = null, long? transportLimit = null) {
     var services = new ServiceCollection();
     services.AddSingleton<IWorkCoordinator>(coordinator);
-    services.AddSingleton<ITransport>(new CaptureTransport());
+    services.AddSingleton<ITransport>(new CaptureTransport { MaxMessageSizeBytes = transportLimit });
     services.AddSingleton<IEnvelopeSerializer>(serializer);
     services.AddSingleton(options ?? new RedeliveryPumpOptions());
     services.AddSingleton(Options.Create(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped }));
@@ -486,6 +600,8 @@ public class RedeliveryArchiveReadThroughTests {
     private readonly List<(ArchivedRedeliveryPosition Position, RedeliveryEvent Event, long Bytes)> _held = [];
     public HashSet<(Guid Stream, long FirstVersion)> Unreadable { get; } = [];
     public List<Guid> Awaiting { get; } = [];
+    public List<Guid> AlsoLive { get; } = [];
+    public bool PositionsStillAwaited { get; set; }
     public List<RedeliveryRequest> Selections { get; } = [];
     public List<IReadOnlyList<ArchivedRedeliveryPosition>> ReadCalls { get; } = [];
     public int ObjectsRead { get; private set; }
@@ -504,8 +620,11 @@ public class RedeliveryArchiveReadThroughTests {
           && (request.StreamIds is not { Count: > 0 } s || s.Contains(p.StreamId))
           && (request.EventIds is not { Count: > 0 } ids || ids.Contains(p.EventId)))
         .OrderBy(p => p.CommitSequence).Take(request.MaxEvents);
-      return Task.FromResult(new ArchivedRedeliverySelection([.. query],
-        [.. Awaiting.Where(a => request.StreamIds?.Contains(a) == true)]));
+      List<Guid> awaiting = [.. Awaiting.Where(a => request.StreamIds?.Contains(a) == true)];
+      return Task.FromResult(new ArchivedRedeliverySelection([.. query], awaiting) {
+        StreamsWithLiveEvents = [.. AlsoLive],
+        PositionsStillAwaited = PositionsStillAwaited,
+      });
     }
 
     public Task<ArchivedRedeliveryRead> ReadAsync(
@@ -577,6 +696,7 @@ public class RedeliveryArchiveReadThroughTests {
   }
 
   private sealed class CaptureSerializer : IEnvelopeSerializer {
+    private readonly System.Text.Json.JsonSerializerOptions _json = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
     public List<RedeliveryComposite> Composites { get; } = [];
     public List<IMessageEnvelope<BackfillWindowAnswer>> Answers { get; } = [];
 
@@ -590,7 +710,10 @@ public class RedeliveryArchiveReadThroughTests {
       return new SerializedEnvelope(
         new MessageEnvelope<System.Text.Json.JsonElement> {
           MessageId = envelope.MessageId,
-          Payload = default,
+          // The composite as it is written, which a limited transport's bundles are measured by.
+          Payload = envelope.Payload is RedeliveryComposite written
+            ? System.Text.Json.JsonSerializer.SerializeToElement(written, _json.GetTypeInfo(typeof(RedeliveryComposite)))
+            : default,
           Hops = [.. envelope.Hops],
           DispatchContext = envelope.DispatchContext,
           Target = envelope.Target,
@@ -607,6 +730,7 @@ public class RedeliveryArchiveReadThroughTests {
   private sealed class CaptureTransport : ITransport {
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
+    public long? MaxMessageSizeBytes { get; init; }
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task PublishAsync(IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null, ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) =>
       Task.CompletedTask;
