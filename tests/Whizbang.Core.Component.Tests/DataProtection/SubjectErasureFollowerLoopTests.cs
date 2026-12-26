@@ -136,10 +136,17 @@ public class SubjectErasureFollowerLoopTests {
     await polls.WaitForAsync(1);
     await follower.StopAsync(CancellationToken.None);
 
+    var neverReadyWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     using var neverReady = new SubjectErasureFollower(store, cache, options, null, null, null, clock, null) {
-      BeforeFirstPoll = static ct => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct),
+      BeforeFirstPoll = ct => {
+        neverReadyWaiting.TrySetResult();
+        return new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct);
+      },
     };
     await neverReady.StartAsync(CancellationToken.None);
+    // Stopped only once it waits: on .NET 10 a stop that comes before the pool has picked the worker up cancels its task
+    // without running it (ai-docs/flaky-tests.md, Pattern 7), so nothing here would be tested (#3277).
+    await neverReadyWaiting.Task.WaitAsync(_deadline);
     await neverReady.StopAsync(CancellationToken.None);
 
     await Assert.That(readsWhileWaiting).IsEqualTo(0).Because("the store is not asked for the feed before it says it is ready");
