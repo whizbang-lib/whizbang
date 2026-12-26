@@ -287,7 +287,7 @@ Describe 'Get-FallbackDecision with -HostedNeverAcquired' {
   }
 
   It 're-runs one GitHub reports as canceled, as it reports a macOS leg that waited out the queue' {
-    # The shape seen on the samples workflow: the run concluded failure, the leg cancelled with no step.
+    # The shape seen on the samples workflow: the run concluded failure, the leg canceled with no step.
     $jobs = @(
       (New-Job -Id 1 -Name 'Build · Samples on macOS' -Status 'completed' -Conclusion 'cancelled' -Labels $Mac -Steps 0)
       (New-Job -Id 2 -Name 'Build · Samples on Windows' -Status 'completed' -Conclusion 'success' -Labels @('windows-latest')))
