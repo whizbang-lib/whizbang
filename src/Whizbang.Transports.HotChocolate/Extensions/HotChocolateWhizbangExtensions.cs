@@ -99,6 +99,10 @@ public static class HotChocolateWhizbangExtensions {
     // ActivatorUtilities, and a native AOT publish trims the constructor that needs (#3142).
     builder.TryAddTypeInterceptor(_ => new FieldPermissionTypeInterceptor());
 
+    // A perspective row's soft-delete key is a public property only so native AOT can map it (#3319); no output, filter
+    // or sort field names it, so the live record's sentinel never reaches a client.
+    builder.TryAddTypeInterceptor(_ => new PerspectiveRowStorageKeyTypeInterceptor());
+
     // A [WhizbangId] the schema uses is a UUID-string scalar named after the id (#2073).
     builder.AddWhizbangIds();
 

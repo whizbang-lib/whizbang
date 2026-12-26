@@ -61,9 +61,9 @@ dotnet/efcore#39428 | ai-docs/efcore-aot-support.md | the rule against branching
 
 # EF Core's query precompiler under native AOT (#3176): the generated configuration has Entity Framework reach the generic
 # row's members and the document's collections through their properties, where the precompiler's accessors are not used.
-dotnet/efcore#40022 | src/Whizbang.Core/Lenses/PerspectiveRow.cs | nothing required: the members may stay settable, but the reason in the class remarks goes
+dotnet/efcore#40022 | src/Whizbang.Core/Lenses/PerspectiveRow.cs | nothing required: the members may stay settable, but the reason in the class remarks goes, and StorageOnlyLifeKey may become a private field again (#3319)
 dotnet/efcore#40022 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Snippets/EFCoreSnippets.cs | the UsePropertyAccessMode calls on the row's members (Id, Data, Metadata, Scope, CreatedAt, UpdatedAt, Version) in both perspective snippets
-dotnet/efcore#40022 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCorePerspectiveConfigurationGenerator.cs | the UsePropertyAccessMode call on DeletedAt in the key configuration
+dotnet/efcore#40022 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCorePerspectiveConfigurationGenerator.cs | the UsePropertyAccessMode calls on DeletedAt and StorageOnlyLifeKey in the key configuration
 dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Snippets/EFCoreSnippets.cs | the PerspectivePropertyAccess.UseProperties calls on the scope and the data document, and the DATA_PROPERTY_ACCESS placeholder
 dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCorePerspectiveConfigurationGenerator.cs | the PropertyAccessPaths discovery and the UseProperties statement it emits
 dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/PerspectiveInfo.cs | the PropertyAccessPaths members

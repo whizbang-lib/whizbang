@@ -63,9 +63,11 @@ is not a workaround to reach for.
   with a backtick and the precompiled code does not compile (CS1056). Masked (#3176): every `PerspectiveRow<TModel>`
   member is `{ get; set; }` and the generated configuration sets `PropertyAccessMode.Property` on each one, so no
   accessor is declared for them. Per member, never model-wide: model-wide property access reaches every `init` member of
-  a consumer's model, which precompiled code cannot assign (CS8852). A mapped *field* of the row cannot be masked this
-  way (a field has no property): the soft-delete key `_deletedId` (#3063) still produces a backtick accessor, measured
-  in a native publish; see #3176 for the open decision.
+  a consumer's model, which precompiled code cannot assign (CS8852). The soft-delete key (#3063) was a private field,
+  which this cannot mask, so it is a property too (#3319): `PerspectiveRow.StorageOnlyLifeKey`, hidden
+  (`EditorBrowsable(Never)`), `[JsonIgnore]`, `[NotMapped]` (only the generated configuration maps it, as `deleted_id`;
+  `PerspectiveRowStorageKeyMappingTests` proves the override on both EF Core lines), and left out of every GraphQL type by
+  `PerspectiveRowStorageKeyTypeInterceptor`. Same column, so no migration.
 - dotnet/efcore#40023: a `List<T>` reached through its backing field gets a by-value field accessor that throws
   `BadImageFormatException` at run time. Masked (#3176): the generated configuration sets `PropertyAccessMode.Property`
   on every collection in the document that has a non-init setter (`PerspectivePropertyAccess.UseProperties`, paths
