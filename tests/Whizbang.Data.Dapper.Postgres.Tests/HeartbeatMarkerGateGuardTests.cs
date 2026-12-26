@@ -231,10 +231,47 @@ public partial class HeartbeatMarkerGateGuardTests {
   [Arguments("AND (si.metadata->>'stored_form_level')::int >= 2")]
   [Arguments("AND (si.metadata #>> '{strong_id_document_level}')::NUMERIC >= 1")]
   [Arguments("AND si.metadata ? 'partition_ownership_level'")]
+  [Arguments("AND (si.metadata['stored_form_level'])::int >= 2")]
+  [Arguments("AND jsonb_extract_path_text(si.metadata, 'stored_form_level')::int >= 2")]
+  [Arguments("AND si.metadata @> '{\"stored_form_level\": 2}'")]
+  [Arguments("AND si.metadata @? '$.stored_form_level ? (@ >= 2)'")]
+  [Arguments("AND si.metadata ?| ARRAY['strong_id_document_level']")]
+  [Arguments("AND (SELECT m.stored_form_level FROM jsonb_to_record(si.metadata) AS m(stored_form_level INTEGER)) >= 2")]
+  [Arguments("AND (si.metadata ->> ('stored_form' || '_level'))::NUMERIC >= 2")]
+  [Arguments("AND (si.metadata ->> 'a_marker_no_heartbeat_writes_level')::int >= 1")]
+  [Arguments("AND (si.metadata ->> 'strong_id_document_level')::NUMERIC > 0")]
   public async Task AMarkerReadTheGuardCannotParse_FailsItAsync(string read) {
     var problems = _problemsIn(STRONG_ID_MIGRATION, $"SELECT count(*) FROM wh_service_instances si WHERE true {read};");
 
     await Assert.That(problems).Contains(p => p.Contains("in a form the guard does not recognize", StringComparison.Ordinal));
+  }
+
+  /// <summary>A marker spelled inside dynamic SQL is a mention like any other.</summary>
+  [Test]
+  public async Task AMarkerReadInDynamicSql_FailsTheGuardAsync() {
+    var problems = _problemsIn(STRONG_ID_MIGRATION,
+      "DO $do$ BEGIN EXECUTE format('SELECT 1 FROM %I WHERE (metadata ->> ''stored_form_level'')::NUMERIC >= 2', t); END $do$;");
+
+    await Assert.That(problems).Contains(p => p.Contains("in a form the guard does not recognize", StringComparison.Ordinal));
+  }
+
+  /// <summary>
+  /// Text about a marker is not a read of one: a comment, a <c>COMMENT ON</c>, and a name that only ends in
+  /// <c>_level</c> pass. A quote inside a comment, or <c>--</c> inside a string, does not hide the read after it.
+  /// </summary>
+  [Test]
+  public async Task TextAboutAMarker_IsNoRead_AndHidesNoneAsync() {
+    const string text = """
+      -- an instance's stored_form_level says what it reads
+      /* 'stored_form_level' */
+      COMMENT ON FUNCTION f() IS 'opens when stored_form_level >= 2; '
+        'every instance''s row says so';
+      SELECT log_level, p_level FROM wh_log WHERE setting_key = 'sql_log_level' AND note = '-- not a comment'
+      """;
+
+    await Assert.That(_problemsIn(STRONG_ID_MIGRATION, text + ";")).IsEmpty();
+    await Assert.That(_problemsIn(STRONG_ID_MIGRATION, text + " AND metadata['stored_form_level'] IS NOT NULL;"))
+      .Contains(p => p.Contains("562_StrongIdsStoredAsUuidStrings.sql:5: ", StringComparison.Ordinal));
   }
 
   [Test]

@@ -198,6 +198,107 @@ public class WhizbangIdEntityColumnTests {
       });
   }
 
+  public sealed class AbRoute {
+    public TestOrderId A { get; set; }
+    public TestOrderId B { get; set; }
+  }
+
+  public sealed class AcRoute {
+    public TestOrderId A { get; set; }
+    public TestOrderId C { get; set; }
+  }
+
+  public sealed class AbLeg {
+    public Guid Id { get; set; }
+    public AbRoute Route { get; set; } = new();
+  }
+
+  public sealed class AcLeg {
+    public Guid Id { get; set; }
+    public AcRoute Route { get; set; } = new();
+  }
+
+  /// <summary>#2717: an earlier model whose id <c>B</c> is in a column the application named, <c>b_ref</c>.</summary>
+  private sealed class EarlierNamedColumnContext(DbContextOptions<EarlierNamedColumnContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<AbLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route, r => {
+          r.ComplexProperty(x => x.A);
+          r.ComplexProperty(x => x.B, b => b.Property(x => x.Value).HasColumnName("b_ref"));
+        });
+      });
+  }
+
+  /// <summary>The current model: <c>B</c> gone, and a new id of the same type, <c>C</c>.</summary>
+  private sealed class CurrentAcContext(DbContextOptions<CurrentAcContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<AcLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route);
+      });
+  }
+
+  /// <summary><c>To</c> kept in <c>Ta</c>'s column, as the refusal says to do for a member that was renamed.</summary>
+  private sealed class CurrentToInTasColumnContext(DbContextOptions<CurrentToInTasColumnContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<ToLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route, r => r.Property(x => x.To).HasColumnName("Route_Ta_Value"));
+      });
+  }
+
+  /// <summary>A value object stored as a strongly-typed id was, <c>{ Guid Value }</c>, that is not one.</summary>
+  public sealed class Marker {
+    public Guid Value { get; set; }
+  }
+
+  public sealed class MarkedRoute {
+    public Marker Ta { get; set; } = new();
+  }
+
+  public sealed class MarkedLeg {
+    public Guid Id { get; set; }
+    public MarkedRoute Route { get; set; } = new();
+  }
+
+  private sealed class MarkedContext(DbContextOptions<MarkedContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<MarkedLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route, r => r.ComplexProperty(x => x.Ta));
+      });
+  }
+
+  public class Parcel {
+    public Guid Id { get; set; }
+  }
+
+  public sealed class AirParcel : Parcel {
+    public TaRoute Route { get; set; } = new();
+  }
+
+  public sealed class SeaParcel : Parcel {
+    public TaRoute Route { get; set; } = new();
+  }
+
+  /// <summary>Two entity types in one table, each with its own <c>Route.Ta</c> in a column the application named.</summary>
+  private sealed class EarlierParcelContext(DbContextOptions<EarlierParcelContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      modelBuilder.Entity<Parcel>().ToTable("parcels");
+      modelBuilder.Entity<AirParcel>().ComplexProperty(x => x.Route, r => r.ComplexProperty(x => x.Ta, t => t.Property(x => x.Value).HasColumnName("air_ref")));
+      modelBuilder.Entity<SeaParcel>().ComplexProperty(x => x.Route, r => r.ComplexProperty(x => x.Ta, t => t.Property(x => x.Value).HasColumnName("sea_ref")));
+    }
+  }
+
+  private sealed class CurrentParcelContext(DbContextOptions<CurrentParcelContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      modelBuilder.Entity<Parcel>().ToTable("parcels");
+      modelBuilder.Entity<AirParcel>().ComplexProperty(x => x.Route, r => r.Property(x => x.Ta).HasColumnName("sea_id"));
+      modelBuilder.Entity<SeaParcel>().ComplexProperty(x => x.Route, r => r.Property(x => x.Ta).HasColumnName("air_id"));
+    }
+  }
+
   /// <summary>A value object with a <c>Value</c> member that is not a strongly-typed id.</summary>
   public sealed class Money {
     public decimal Value { get; set; }
@@ -706,5 +807,106 @@ public class WhizbangIdEntityColumnTests {
 
     await Assert.That(operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").ToList())
       .IsEquivalentTo(["Tag_Value->Label_Value"]);
+  }
+
+  private static List<string> _renames(IReadOnlyList<MigrationOperation> operations) =>
+    [.. operations.OfType<RenameColumnOperation>().Select(r => $"{r.Name}->{r.NewName}").Order(StringComparer.Ordinal)];
+
+  /// <summary>
+  /// #2717: an id in a column the application named, <c>b_ref</c>, is known by its mapping, not by a <c>_Value</c> suffix:
+  /// removing it while adding another id of its type is refused, not scaffolded as a rename of one to the other.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_AnIdInAColumnTheApplicationNamed_IsRefused_NotMovedToAnotherIdAsync() {
+    await using var earlier = _context<EarlierNamedColumnContext>(whizbang: false);
+    await using var current = _context<CurrentAcContext>(whizbang: true);
+
+    var refused = Assert.Throws<InvalidOperationException>(() => _migrationsAdd(earlier, current));
+
+    await Assert.That(refused.Message).Contains("b_ref").And.Contains("Route_C").And.Contains("by hand");
+  }
+
+  /// <summary>#2717: the same from a snapshot, where the id's CLR type is not known.</summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_AnIdInAColumnTheApplicationNamed_IsRefused_NotMovedToAnotherIdAsync() {
+    await using var current = _context<CurrentTaToContext>(whizbang: true);
+
+    var refused = Assert.Throws<InvalidOperationException>(
+      () => _migrationsAddFromSnapshot(new RouteSnapshot(("Ta", "ta_ref"), ("Tb", "tb_ref")), current));
+
+    await Assert.That(refused.Message).Contains("tb_ref").And.Contains("Route_To").And.Contains("by hand");
+  }
+
+  /// <summary>
+  /// #2717: an id that stays in the model keeps its values when its column's name changes: its column is paired with the
+  /// column of the same member, whatever either is named, and an id added beside it is added.
+  /// </summary>
+  [Test]
+  [Arguments("ta_ref")]
+  [Arguments("zz_ref")]
+  public async Task MigrationsAdd_FromASnapshot_AnIdInAColumnTheApplicationNamed_GoesToItsOwnMembersColumnAsync(string column) {
+    await using var current = _context<CurrentTaToContext>(whizbang: true);
+
+    var operations = _migrationsAddFromSnapshot(new RouteSnapshot(("Ta", column)), current);
+
+    await Assert.That(_renames(operations)).IsEquivalentTo([$"{column}->Route_Ta"]);
+    await Assert.That(operations.OfType<AddColumnOperation>().Select(a => a.Name).ToList()).IsEquivalentTo(["Route_To"]);
+  }
+
+  /// <summary>
+  /// #2717: a value object stored as an id is, <c>{ Guid Value }</c>, whose column name changes is renamed, not refused:
+  /// it is the same member before and after.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_AValueObjectStoredAsAnId_WhoseColumnNameChanges_IsRenamedAsync() {
+    await using var current = _context<MarkedContext>(whizbang: true);
+
+    var operations = _migrationsAddFromSnapshot(new RouteSnapshot(("Ta", "marker")), current);
+
+    await Assert.That(_renames(operations)).IsEquivalentTo(["marker->Route_Ta_Value"]);
+  }
+
+  /// <summary>
+  /// #2717: a snapshot cannot tell a value object holding only <c>{ Guid Value }</c> from an id, so renaming its member is
+  /// refused too, and the message says so rather than calling it an id.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_RenamingAValueObjectStoredAsAnId_IsRefused_InWordsThatFitItAsync() {
+    await using var current = _context<MarkedContext>(whizbang: true);
+
+    var refused = Assert.Throws<InvalidOperationException>(
+      () => _migrationsAddFromSnapshot(new RouteSnapshot(("Mark", "Route_Mark_Value")), current));
+
+    await Assert.That(refused.Message)
+      .Contains("holds a strongly-typed id, or a value object stored the same way")
+      .And.Contains("Route_Mark_Value").And.Contains("Route_Ta_Value")
+      .And.Contains("HasColumnName(\"Route_Mark_Value\")").And.Contains("by hand");
+  }
+
+  /// <summary>
+  /// #2717: the way forward the refusal names for a renamed member works: with the new member kept in the old column,
+  /// <c>migrations add</c> is not refused and moves nothing.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_ARenamedMemberKeptInItsOldColumn_IsNotRefused_AndMovesNothingAsync() {
+    await using var current = _context<CurrentToInTasColumnContext>(whizbang: true);
+
+    var operations = _migrationsAddFromSnapshot(new EarlierTaSnapshot(), current);
+
+    await Assert.That(operations.Where(o => o is RenameColumnOperation or DropColumnOperation or AddColumnOperation).ToList()).IsEmpty();
+  }
+
+  /// <summary>
+  /// #2717: two entity types of one table can each have a member of one path. Which column is whose cannot be read off the
+  /// path then, so a rename is refused rather than guessed: Entity Framework would swap these two.
+  /// </summary>
+  [Test]
+  public async Task MigrationsAdd_TwoEntityTypesOfOneTableWithTheSameMember_AreRefused_NotSwappedAsync() {
+    await using var earlier = _context<EarlierParcelContext>(whizbang: false);
+    await using var current = _context<CurrentParcelContext>(whizbang: true);
+
+    var refused = Assert.Throws<InvalidOperationException>(() => _migrationsAdd(earlier, current));
+
+    await Assert.That(refused.Message).Contains("air_ref").And.Contains("by hand");
   }
 }
