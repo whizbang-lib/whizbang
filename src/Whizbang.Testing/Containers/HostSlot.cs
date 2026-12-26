@@ -1,6 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Net;
+using System.Net.Sockets;
+
 namespace Whizbang.Testing.Containers;
 
 /// <summary>
@@ -8,9 +11,27 @@ namespace Whizbang.Testing.Containers;
 /// its slot (containers, a compose project) is its own for as long as it holds the slot, and the next run to take the slot
 /// finds what the last one left there.
 /// </summary>
+/// <remarks>
+/// <para>
+/// The hold is a listening loopback port, one per slot. The operating system gives a port to one process at a time and
+/// takes it back when that process ends, however it ends, so two runs never hold one slot and a killed run never leaves
+/// one held: there is no file to go stale and no age to guess at. A port also has the reach the fixtures need. They
+/// connect to <c>localhost</c>, so the runs that could share a container are exactly those that share its ports, whatever
+/// checkout, user or temporary directory each has.
+/// </para>
+/// <para>
+/// Nothing connects to the port. One that some other program holds counts as a taken slot, and the next one is used. The
+/// ports lie below every platform's ephemeral range, so no outgoing connection lands on one.
+/// </para>
+/// </remarks>
 /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/HostSlotTests.cs</tests>
 public sealed class HostSlot : IDisposable {
-  private HostSlot(int index) => Index = index;
+  private readonly TcpListener _hold;
+
+  private HostSlot(int index, TcpListener hold) {
+    Index = index;
+    _hold = hold;
+  }
 
   /// <summary>Which slot this is, from 0; the lowest free one is taken, so runs that follow each other share slot 0.</summary>
   public int Index { get; }
@@ -22,15 +43,20 @@ public sealed class HostSlot : IDisposable {
   /// <returns>The slot, held until it is disposed or the process ends.</returns>
   /// <exception cref="InvalidOperationException">Every slot is held.</exception>
   public static HostSlot Take(string name, int firstPort, int count) {
-    // Today's rule (#3308): one name per machine, whoever is using it.
-    ArgumentException.ThrowIfNullOrEmpty(name);
-    ArgumentOutOfRangeException.ThrowIfNegative(firstPort);
-    ArgumentOutOfRangeException.ThrowIfNegative(count);
-    return new HostSlot(0);
+    for (var index = 0; index < count; index++) {
+      var hold = new TcpListener(IPAddress.Loopback, firstPort + index); // review-checks:allow the hold itself: a port the operating system releases when the process ends
+      try {
+        hold.Start();
+        return new HostSlot(index, hold);
+      } catch (SocketException) {
+        hold.Dispose(); // Held by another run (or not ours to have): the next slot.
+      }
+    }
+    throw new InvalidOperationException(
+      $"Every slot for {name} on this machine is held (loopback ports {firstPort} to {firstPort + count - 1}): "
+      + $"{count} test runs are using one each, or another program holds those ports.");
   }
 
   /// <summary>Lets the slot go; the next run may take it at once.</summary>
-  public void Dispose() {
-    // Nothing is held.
-  }
+  public void Dispose() => _hold.Dispose();
 }
