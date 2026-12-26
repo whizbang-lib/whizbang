@@ -286,6 +286,15 @@ Describe 'Get-FallbackDecision with -HostedNeverAcquired' {
     $d.Reason | Should -BeLike '*Build · Samples on macOS*never acquired*'
   }
 
+  It 're-runs one GitHub reports as canceled, as it reports a macOS leg that waited out the queue' {
+    # The shape seen on the samples workflow: the run concluded failure, the leg cancelled with no step.
+    $jobs = @(
+      (New-Job -Id 1 -Name 'Build · Samples on macOS' -Status 'completed' -Conclusion 'cancelled' -Labels $Mac -Steps 0)
+      (New-Job -Id 2 -Name 'Build · Samples on Windows' -Status 'completed' -Conclusion 'success' -Labels @('windows-latest')))
+    $d = Get-HostedDecision -Jobs $jobs -Messages @{ 1 = @($NotAcquired, 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.') }
+    $d.Rerun | Should -BeTrue
+  }
+
   It 'does not re-run a GitHub-hosted job when <Case>' -ForEach @(
     @{ Case = 'it ran steps, so its build failed'; Steps = 4; Messages = @('Process completed with exit code 1.') }
     @{ Case = 'it ran steps, even if a runner message is among its annotations'; Steps = 4; Messages = @('The job was not acquired by Runner of type hosted even after multiple attempts') }
