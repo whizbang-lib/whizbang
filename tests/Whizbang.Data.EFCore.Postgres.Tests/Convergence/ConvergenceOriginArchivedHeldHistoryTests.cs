@@ -69,6 +69,24 @@ public class ConvergenceOriginArchivedHeldHistoryTests : EFCoreTestBase {
       .IsEqualTo(0L).Because($"the type row repair gave up on is healed once the windows agree\n{result.Report}");
   }
 
+  /// <summary>
+  /// #3312: as above, and the audit of removed rows, which runs between the bucket repair and the give-back, meets a group it
+  /// cannot check in time. Its failure once skipped the give-back in every cycle, so the doubled events stayed counted as
+  /// removed in the consumer's sealed epochs and the seal never passed them. The repairs behind the audit must run in the
+  /// cycle it fails in, and the audit must go on behind the group.
+  /// </summary>
+  [Test]
+  public async Task DoubledBucketsBehindAGroupTheRemovedRowAuditCannotCheckInTime_AreStillGivenBack_AndTheSealPassesThemAsync() {
+    var shape = await DoubledBucketsPastAnUnfinishedWalkAsync(ConnectionString, DbContextOptions);
+    await using var pair = shape.Pair;
+    await _auditMeetsAGroupItCannotCheckInTimeAsync(pair.Harness.Consumer);
+
+    var result = await ConvergenceRunner.RunAsync(pair);
+
+    await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges)
+      .Because($"the give-back runs although the audit before it failed, and the audit fails on the group once\n{result.Report}");
+  }
+
   /// <summary>The pair of <see cref="AnOriginArchivesATenantsTypeTheConsumerHoldsWhole_ThePairSealsPastItAsync"/>.</summary>
   internal static async Task<ConvergencePair> OriginArchivedATenantsTypeTheConsumerHoldsAsync(
       string connectionString, Microsoft.EntityFrameworkCore.DbContextOptions<WorkCoordinationDbContext> options) {
@@ -154,6 +172,28 @@ public class ConvergenceOriginArchivedHeldHistoryTests : EFCoreTestBase {
               NOW() - INTERVAL '1 day', 0, @head, true, 2, 5)
       """, ("o", h.OriginId), ("t", TENANT), ("ty", types[0]), ("z", Guid.Empty), ("head", head + 1));
     return new DoubledPastTheWalk(pair, doubled);
+  }
+
+  /// <summary>
+  /// The removed-row audit at its start on <paramref name="side"/>, and first in its order a group, of an origin no pair
+  /// audits, whose check ends every time as a statement that ran out of time does (57014).
+  /// </summary>
+  private static async Task _auditMeetsAGroupItCannotCheckInTimeAsync(TwoServiceStore side) {
+    await using var connection = new NpgsqlConnection(side.ConnectionString);
+    await connection.OpenAsync();
+    await using var read = new NpgsqlCommand(
+      "SELECT pg_get_functiondef('wh_check_removed_row_group(uuid, text, text, timestamptz)'::regprocedure)", connection);
+    var definition = (string)(await read.ExecuteScalarAsync())!;
+    const string BODY = "BEGIN\n";
+    var at = definition.IndexOf(BODY, StringComparison.Ordinal) + BODY.Length;
+    await TwoServiceHarness.ExecuteAsync(side, definition.Insert(at,
+      "IF p_type = 'Costly' THEN RAISE EXCEPTION 'canceling statement due to statement timeout' USING ERRCODE = '57014'; END IF;\n"));
+    await TwoServiceHarness.ExecuteAsync(side, """
+      INSERT INTO wh_digest_epoch_removed (origin_service_id, scope_tenant, event_type, epoch_id, removed_lo, removed_hi, removed_count, updated_at)
+      VALUES ('00000000-0000-0000-0000-000000000001', '', 'Costly', 0, 1, 1, 1, NOW());
+      UPDATE wh_settings SET setting_value = '0' WHERE setting_key = 'removed_row_check_version';
+      UPDATE wh_settings SET setting_value = '[]' WHERE setting_key = 'removed_row_check_cursor';
+      """);
   }
 
   /// <summary>The framework's concurrent indexes, built on one side as its index maintenance step builds them.</summary>
