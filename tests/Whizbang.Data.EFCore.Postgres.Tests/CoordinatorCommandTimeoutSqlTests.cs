@@ -43,16 +43,20 @@ public class CoordinatorCommandTimeoutSqlTests : EFCoreTestBase {
 
     Exception? plainFailure = null;
     try {
+      // Far longer than the timeout, so it can only end by being cancelled, however late the client notices.
       await using var plain = conn.CreateCommand();
-      plain.CommandText = "SELECT pg_sleep(2)";
+      plain.CommandText = "SELECT pg_sleep(60)";
       await plain.ExecuteNonQueryAsync();
     } catch (Exception ex) {
       plainFailure = ex;
     }
     await Assert.That(plainFailure).IsNotNull()
-      .Because("with a 1 s connection-string timeout a 2 s command is cancelled - the consumer's setting reaches the framework's SQL");
+      .Because("with a 1 s connection-string timeout a longer command is cancelled - the consumer's setting reaches the framework's SQL");
 
-    await using var owned = conn.CreateCoordinatorCommand();
+    // On its own connection: a cancelled command can leave the first one closed.
+    await using var ownedConn = _openWithConnectionStringTimeout(1);
+    await ownedConn.OpenAsync();
+    await using var owned = ownedConn.CreateCoordinatorCommand();
     owned.CommandText = "SELECT pg_sleep(2)";
     await owned.ExecuteNonQueryAsync();
   }
