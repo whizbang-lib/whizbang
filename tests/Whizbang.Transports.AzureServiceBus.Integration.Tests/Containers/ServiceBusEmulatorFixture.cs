@@ -66,7 +66,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
       if (!reused) {
         // Wait for AMQP connections to be fully ready
         _report.Step("waiting 40 seconds for AMQP connections to stabilize");
-        await Task.Delay(TimeSpan.FromSeconds(40), cancellationToken);
+        await Task.Delay(TimeSpan.FromSeconds(40), cancellationToken); // review-checks:allow the emulator is another process and nothing it reports says its AMQP listener has settled; the setup deadline bounds the wait
       }
 
       _client = new ServiceBusClient(ConnectionString);

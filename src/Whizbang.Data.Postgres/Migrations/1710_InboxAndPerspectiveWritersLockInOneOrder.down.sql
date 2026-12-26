@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: MIT
 
 -- Reverses 1710_InboxAndPerspectiveWritersLockInOneOrder.sql: restores each function as it stood before 1710,
--- verbatim.
+-- verbatim but for punctuation in two comments.
 
 -- ---------------------------------------------------------------------------------------------
 -- process_inbox_failures: restored from its last word before 1710 (162), verbatim.
@@ -235,7 +235,7 @@ BEGIN
     WHERE event_work_id = ANY(p_event_work_ids)
       AND processed_at IS NULL;
   ELSE
-    -- Production: row exits the table on completion — claim_work can never re-issue it.
+    -- Production: row exits the table on completion, so claim_work can never re-issue it.
     DELETE FROM __SCHEMA__.wh_perspective_events
     WHERE event_work_id = ANY(p_event_work_ids);
   END IF;
@@ -245,7 +245,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.complete_perspective_events IS
-'Completes wh_perspective_events rows by event_work_id. Production (p_debug_mode=FALSE, default): DELETEs the rows. Debug (p_debug_mode=TRUE): retains rows with processed_at stamped — eligible perspective_events filters processed_at IS NULL so claim_work skips them. Returns rows-affected.';
+'Completes wh_perspective_events rows by event_work_id. Production (p_debug_mode=FALSE, default): DELETEs the rows. Debug (p_debug_mode=TRUE): retains rows with processed_at stamped: eligible perspective_events filters processed_at IS NULL so claim_work skips them. Returns rows-affected.';
 
 -- ---------------------------------------------------------------------------------------------
 -- process_perspective_event_completions: restored from its last word before 1710 (241), verbatim.

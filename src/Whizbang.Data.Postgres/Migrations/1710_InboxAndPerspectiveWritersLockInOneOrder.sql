@@ -311,7 +311,7 @@ BEGIN
         lease_expiry = NULL
     WHERE w.event_work_id = ANY(ARRAY(SELECT l.event_work_id FROM locked l));
   ELSE
-    -- Production: row exits the table on completion — claim_work can never re-issue it.
+    -- Production: row exits the table on completion, so claim_work can never re-issue it.
     -- 1710 (#3003): locked first in the same order, and deleted by key.
     WITH locked AS MATERIALIZED (
       SELECT l.event_work_id
@@ -330,7 +330,7 @@ END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.complete_perspective_events IS
 '1710 (#3003): locks its rows in (stream_id, perspective_name, event_id) order before it writes them. '
-  'Completes wh_perspective_events rows by event_work_id. Production (p_debug_mode=FALSE, default): DELETEs the rows. Debug (p_debug_mode=TRUE): retains rows with processed_at stamped — eligible perspective_events filters processed_at IS NULL so claim_work skips them. Returns rows-affected.';
+  'Completes wh_perspective_events rows by event_work_id. Production (p_debug_mode=FALSE, default): DELETEs the rows. Debug (p_debug_mode=TRUE): retains rows with processed_at stamped: eligible perspective_events filters processed_at IS NULL so claim_work skips them. Returns rows-affected.';
 
 -- ---------------------------------------------------------------------------------------------
 -- process_perspective_event_completions: copied from its last word (241), with the 1710 delta: wh_perspective_events
