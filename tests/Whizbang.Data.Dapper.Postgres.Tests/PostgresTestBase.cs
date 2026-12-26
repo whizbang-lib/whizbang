@@ -62,7 +62,7 @@ public abstract class PostgresTestBase {
       ConnectionString = new NpgsqlConnectionStringBuilder(database.ConnectionString) {
         // TIMESTAMPTZ columns map to DateTimeOffset in UTC, and PostgreSQL errors carry their detail.
         Timezone = "UTC",
-        IncludeErrorDetail = true
+        IncludeErrorDetail = true,
       }.ConnectionString;
       ConnectionFactory = new PostgresConnectionFactory(ConnectionString);
 
