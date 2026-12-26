@@ -12,6 +12,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
@@ -39,25 +40,32 @@ public class CompiledModelLoadTests {
 
   [Test]
   public async Task GeneratedContext_CompiledModel_LoadsInAProcessOfItsOwnAsync() {
-    var (exitCode, output) = await _runProbeAsync();
+    var marker = Path.Combine(Path.GetTempPath(), $"compiled-model-{TrackedGuid.New().Value:N}.loaded");
+    try {
+      var (exitCode, output) = await _runProbeAsync(marker);
 
-    await Assert.That(exitCode).IsEqualTo(0)
-      .Because($"the compiled model must load; the child process reported:{Environment.NewLine}{output}");
-    await Assert.That(output).Contains(CompiledModelLoadProbe.LOADED_MARKER)
-      .Because("an exit code of 0 proves nothing unless the probe itself ran to its end");
+      await Assert.That(exitCode).IsEqualTo(0)
+        .Because($"the compiled model must load; the child process reported:{Environment.NewLine}{output}");
+      await Assert.That(File.Exists(marker)).IsTrue()
+        .Because($"an exit code of 0 proves nothing unless the probe itself ran to its end:{Environment.NewLine}{output}");
+    } finally {
+      File.Delete(marker);
+    }
   }
 
-  private static async Task<(int ExitCode, string Output)> _runProbeAsync() {
+  private static async Task<(int ExitCode, string Output)> _runProbeAsync(string marker) {
     var start = new ProcessStartInfo(_dotnetHost()) {
       RedirectStandardOutput = true,
       RedirectStandardError = true,
       UseShellExecute = false,
+      Environment = { [CompiledModelLoadProbe.MARKER_VARIABLE] = marker },
     };
     start.ArgumentList.Add("exec");
     start.ArgumentList.Add(typeof(CompiledModelLoadProbe).Assembly.Location);
     start.ArgumentList.Add("--treenode-filter");
     start.ArgumentList.Add($"/*/*/{nameof(CompiledModelLoadProbe)}/{nameof(CompiledModelLoadProbe.LoadCompiledModelAsync)}");
-    start.ArgumentList.Add("--no-progress");
+    start.ArgumentList.Add("--progress");
+    start.ArgumentList.Add("off");
 
     using var child = Process.Start(start)!;
     var stdout = child.StandardOutput.ReadToEndAsync();
@@ -85,8 +93,8 @@ public class CompiledModelLoadTests {
 /// Explicit, so it runs only when the parent asks for it by name; loading a model that crashes would end the host.
 /// </summary>
 public class CompiledModelLoadProbe {
-  /// <summary>What the probe writes once the model has loaded and been checked.</summary>
-  internal const string LOADED_MARKER = "compiled-model-loaded";
+  /// <summary>The variable naming the file the probe creates once the model has loaded and been checked.</summary>
+  internal const string MARKER_VARIABLE = "WHIZBANG_COMPILED_MODEL_PROBE_MARKER";
 
   private const string MODEL_TYPE = CompiledModelHarness.MODEL_NAMESPACE + ".CompiledModelDbContextModel";
   private const string UNUSED_CONNECTION = "Host=localhost;Database=compiled-model;Username=u;Password=p";
@@ -117,6 +125,6 @@ public class CompiledModelLoadProbe {
     await Assert.That(compiled.Model.GetEntityTypes().Select(e => e.Name).Order())
       .IsEquivalentTo(context.Model.GetEntityTypes().Select(e => e.Name).Order());
 
-    Console.WriteLine(LOADED_MARKER);
+    await File.WriteAllTextAsync(Environment.GetEnvironmentVariable(MARKER_VARIABLE)!, model.GetType().FullName);
   }
 }

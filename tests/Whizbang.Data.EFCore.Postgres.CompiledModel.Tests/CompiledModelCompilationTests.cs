@@ -141,7 +141,7 @@ public class CompiledModelCompilationTests {
       var literal = property.GetTypeMapping().GenerateCodeLiteral(property.Sentinel!);
       var rendered = Expression.Lambda<Func<object>>(Expression.Convert(literal, typeof(object))).Compile()();
 
-      await Assert.That(((JsonElement)rendered).ValueKind).IsEqualTo(JsonValueKind.Null)
+      await Assert.That(((JsonElement)rendered).ValueKind).IsEqualTo(JsonValueKind.Object)
         .Because($"{property.Name}: the provider renders default(JsonElement) as JsonDocument.Parse(\"\"), which throws");
     }
   }

@@ -73,3 +73,10 @@ dotnet/efcore#40023 | src/Whizbang.Generators/PerspectiveModelCollectionSetterAn
 
 # The Azure Service Bus emulator, in the ECommerce sample's integration tests.
 Azure/azure-service-bus-emulator-installer#51 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the conversion of the Testcontainers AMQP connection string to the Service Bus form
+
+# The Npgsql provider renders the code literal of a JsonElement as JsonDocument.Parse(element.ToString()), which throws
+# for default(JsonElement), the default sentinel of a required JsonElement, so a compiled model crashes while it
+# initializes (#3327). PENDING: no upstream report exists yet (filing one needs the owner's approval). Once it is filed,
+# uncomment the line with its reference, and put the marker "upstream-workaround:" with that reference in the comment
+# above _requiredJsonElementSentinel.
+# npgsql/efcore.pg#<number> | src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs | the HasSentinel call on EventBodyRecord.EventData and _requiredJsonElementSentinel; keep the CompiledModelCompilationTests sentinel test, which should then pass with the default sentinel
