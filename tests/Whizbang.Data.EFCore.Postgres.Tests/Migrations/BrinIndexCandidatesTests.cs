@@ -443,7 +443,7 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
       }
       await _executeAsync(conn, $"VACUUM (INDEX_CLEANUP ON) {table}");
       var kept = await _deletedRowsKeptAsync(conn, table);
-      if (kept >= 0) {
+      if (kept == 0) {
         return vacuums;
       }
       Console.WriteLine($"[#3196] vacuum {vacuums} of {table} left {kept} deleted rows a snapshot can still see");
