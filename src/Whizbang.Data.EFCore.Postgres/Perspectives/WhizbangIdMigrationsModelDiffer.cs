@@ -117,14 +117,15 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   /// </summary>
   private static List<(IColumn Was, IColumn Becomes)> _pairsOfOneId(List<IColumn> sources, List<IColumn> targets) {
     var gone = _notNamedIn(sources, targets).Where(_heldAnId).ToList();
-    var added = _notNamedIn(targets, sources).ToList();
+    // The column of a document maps no property of its own, so it is no member's and never an id's.
+    var added = _notNamedIn(targets, sources).Where(c => c.PropertyMappings.Any()).ToList();
     var pairs = new List<(IColumn Was, IColumn Becomes)>();
     _pair(was => _columnOfTheSameMember(was, gone, added));
     _pair(was => added.Find(c => _isStrongId(c) && string.Equals(c.Name + VALUE_SUFFIX, was.Name, StringComparison.OrdinalIgnoreCase)));
     return pairs;
 
     void _pair(Func<IColumn, IColumn?> find) {
-      var found = gone.Select(was => (Was: was, Becomes: find(was))).ToList();
+      var found = gone.ConvertAll(was => (Was: was, Becomes: find(was)));
       foreach (var (was, becomes) in found) {
         if (becomes is not null) {
           pairs.Add((was, becomes));
@@ -155,11 +156,11 @@ internal sealed class WhizbangIdMigrationsModelDiffer(
   /// The path from the entity to the member a column stores, such as <c>Route.Ta</c>. A complex type's <c>Value</c> is
   /// stored for the member that holds it, so an id has one path whether it is a complex type or a property.
   /// </summary>
-  private static string? _memberOf(IColumn column) {
-    var property = column.PropertyMappings.Select(m => m.Property).FirstOrDefault();
+  private static string _memberOf(IColumn column) {
+    var property = column.PropertyMappings.First().Property;
     return property is { Name: VALUE_MEMBER, DeclaringType: IComplexType held }
       ? _pathOf(held)
-      : property is null ? null : _pathOf(property.DeclaringType) + "." + property.Name;
+      : _pathOf(property.DeclaringType) + "." + property.Name;
   }
 
   /// <summary>The path from the entity to a complex type, empty for the entity itself.</summary>

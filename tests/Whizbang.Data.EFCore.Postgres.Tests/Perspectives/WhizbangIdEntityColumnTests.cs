@@ -270,6 +270,26 @@ public class WhizbangIdEntityColumnTests {
       });
   }
 
+  public sealed class Note {
+    public string Text { get; set; } = string.Empty;
+  }
+
+  public sealed class NotedLeg {
+    public Guid Id { get; set; }
+    public TaRoute Route { get; set; } = new();
+    public Note Note { get; set; } = new();
+  }
+
+  /// <summary>The current model: <c>Ta</c>, and a new document column, which maps no property of its own.</summary>
+  private sealed class CurrentTaAndDocumentContext(DbContextOptions<CurrentTaAndDocumentContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<NotedLeg>(e => {
+        e.ToTable("legs");
+        e.ComplexProperty(x => x.Route);
+        e.ComplexProperty(x => x.Note, n => n.ToJson("note"));
+      });
+  }
+
   public class Parcel {
     public Guid Id { get; set; }
   }
@@ -851,6 +871,17 @@ public class WhizbangIdEntityColumnTests {
 
     await Assert.That(_renames(operations)).IsEquivalentTo([$"{column}->Route_Ta"]);
     await Assert.That(operations.OfType<AddColumnOperation>().Select(a => a.Name).ToList()).IsEquivalentTo(["Route_To"]);
+  }
+
+  /// <summary>#2717: a document column added in the same migration is no id's, and is added.</summary>
+  [Test]
+  public async Task MigrationsAdd_FromASnapshot_ADocumentColumnAddedBesideAnId_IsAdded_AndTheIdKeepsItsColumnAsync() {
+    await using var current = _context<CurrentTaAndDocumentContext>(whizbang: true);
+
+    var operations = _migrationsAddFromSnapshot(new RouteSnapshot(("Ta", "ta_ref")), current);
+
+    await Assert.That(_renames(operations)).IsEquivalentTo(["ta_ref->Route_Ta"]);
+    await Assert.That(operations.OfType<AddColumnOperation>().Select(a => a.Name).ToList()).IsEquivalentTo(["note"]);
   }
 
   /// <summary>
