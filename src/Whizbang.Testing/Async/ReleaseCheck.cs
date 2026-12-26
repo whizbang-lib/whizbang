@@ -57,10 +57,13 @@ public static class ReleaseCheck {
     return _waitUntilCollectedAsync(_abandon(abandon), cancellationToken);
   }
 
-  private static Task _waitUntilCollectedAsync(WeakReference weak, CancellationToken cancellationToken) {
-    cancellationToken.ThrowIfCancellationRequested();
+  private static async Task _waitUntilCollectedAsync(WeakReference weak, CancellationToken cancellationToken) {
     Collect();
-    return weak.IsAlive ? Task.FromException(new InvalidOperationException("still alive after one look")) : Task.CompletedTask;
+    while (weak.IsAlive) {
+      cancellationToken.ThrowIfCancellationRequested();
+      await Task.Yield();
+      Collect();
+    }
   }
 
   /// <summary>A full, blocking collection with finalizers run, twice so objects a finalizer freed are collected too.</summary>
