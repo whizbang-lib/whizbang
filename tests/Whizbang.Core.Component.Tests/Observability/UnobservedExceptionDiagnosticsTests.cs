@@ -274,7 +274,7 @@ public class UnobservedExceptionDiagnosticsTests {
 
     var hit = logger.Snapshot().Single(e => e.Exception?.ToString().Contains(marker, StringComparison.Ordinal) == true);
     await Assert.That(hit.Level).IsEqualTo(LogLevel.Error)
-      .Because("v0.651 design: unobserved exceptions are surface-level forensic signal — Error level matches their operational severity and keeps them out of Information/Warning noise.");
+      .Because("v0.651 design: unobserved exceptions are surface-level forensic signal, so Error level matches their operational severity and keeps them out of Information/Warning noise.");
   }
 
   /// <summary>

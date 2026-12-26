@@ -71,7 +71,7 @@ public sealed class UnobservedExceptionDiagnostics : IDisposable {
   private readonly EventHandler<FirstChanceExceptionEventArgs>? _firstChanceHandler;
   private volatile bool _disposed;
 
-  /// <summary>Constructor — subscribes this instance to the process-wide events until it is disposed.</summary>
+  /// <summary>Constructor: subscribes this instance to the process-wide events until it is disposed.</summary>
   public UnobservedExceptionDiagnostics(
       ILogger<UnobservedExceptionDiagnostics> logger,
       IOptions<UnobservedExceptionDiagnosticsOptions> options) {
@@ -100,10 +100,10 @@ public sealed class UnobservedExceptionDiagnostics : IDisposable {
     }
 #pragma warning disable CA1031, RCS1075 // raised on the finalizer thread, before the other hosts' handlers: nothing may escape
     try {
-#pragma warning disable CA1848  // LoggerMessage source-gen — diagnostic path, low frequency
+#pragma warning disable CA1848  // LoggerMessage source-gen: diagnostic path, low frequency
       _logger.LogError(
         args.Exception,
-        "UnobservedTaskException captured — a fire-and-forget Task threw an exception that escaped its registered catch. Inspect the stack to identify the abandoned operation.");
+        "UnobservedTaskException captured: a fire-and-forget Task threw an exception that escaped its registered catch. Inspect the stack to identify the abandoned operation.");
 #pragma warning restore CA1848
     } catch (Exception) {
       // intentionally swallowed: this host's own logger is what failed, so there is nowhere to say it; an exception out
