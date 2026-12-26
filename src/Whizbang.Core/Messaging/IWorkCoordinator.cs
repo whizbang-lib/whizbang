@@ -1528,8 +1528,9 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
-  /// #2092: the highest stamped commit sequence among this store's events of <paramref name="eventTypes"/>, which a
-  /// windowed backfill answer carries so the requester can estimate what remains. Default: null (unknown).
+  /// #2092: the highest stamped commit sequence among this store's events of <paramref name="eventTypes"/>, live or
+  /// archived (#2977), which a windowed backfill answer carries so the requester can estimate what remains. Default: null
+  /// (unknown).
   /// </summary>
   /// <param name="eventTypes">Stored event type names.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
