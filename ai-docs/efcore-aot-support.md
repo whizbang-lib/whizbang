@@ -26,6 +26,13 @@ against the ECommerce BFF's `BffDbContext`). Two rules keep it that way:
   nested with private constructors and every perspective row's compiled model failed with CS1729 (#3320).
   `CompiledModelCompilationTests` compiles the generated model with Roslyn, so a model that generates but does not
   compile fails there.
+- **Not fixed, found by #3320 (2026-12-26, EF Core 10.0.16 + Npgsql 10.0.0 and EF Core 11.0.1 + Npgsql 11.0.0): the
+  compiled model compiles but throws while it initializes.** A required `JsonElement` property has the sentinel
+  `default(JsonElement)`, and the provider's `NpgsqlJsonTypeMapping.GenerateCodeLiteral` renders it as
+  `JsonDocument.Parse(element.ToString())`, which for the default element is `JsonDocument.Parse("")` and throws
+  `JsonReaderException` in `EventBodyRecordEntityType.Create` (`EventBodyRecord.EventData`). The exception is raised on
+  the model's initialization thread and ends the process, so a test must not load the generated model until this is
+  resolved; `CompiledModelCompilationTests` checks the generated source and the model built at run time instead.
 - **Keep `Microsoft.EntityFrameworkCore.Design` out of `Whizbang.Data.EFCore.Postgres.Tests`.** It lifts
   `Microsoft.EntityFrameworkCore.Relational` from 10.0.0, the version the library resolves through the Npgsql provider,
   to 10.0.16, and EF behavior differs between them (the JSON key of a renamed nested complex property, and two EF
