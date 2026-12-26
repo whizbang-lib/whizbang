@@ -714,6 +714,15 @@ if ($includeIntegrationTests -or $onlyIntegrationTests) {
     }
 }
 
+# Pulls the images the fixtures of these test projects start and Docker does not have yet, before any test runs: a test
+# that waited on a container's first start could time out during the pull (#3309). A Unit run starts no container.
+function Install-RunFixtureImage {
+    param([string[]]$ProjectPath)
+    if (-not ($includeIntegrationTests -or $onlyIntegrationTests)) { return }
+    Import-Module (Join-Path $PSScriptRoot 'lib' 'TestFixtureImages.psm1')
+    Install-TestFixtureImage -Image @(Get-TestFixtureImage -RepoRoot $repoRoot -ProjectPath @($ProjectPath | Sort-Object -Unique))
+}
+
 # Ctrl+C handler — kill dotnet child processes cleanly
 trap {
     # Only handle pipeline-stopping exceptions (Ctrl+C) — re-throw everything else
@@ -1229,6 +1238,8 @@ try {
         } else {
             Write-Host "Unit tests: $($unitTestProjects.Count) (parallel), Integration tests: $($integrationTestProjects.Count) (sequential)" -ForegroundColor Gray
         }
+
+        Install-RunFixtureImage -ProjectPath $integrationTestProjects
 
         # Helper function to run a single test project with coverage
         # Extract test counts from dotnet test output (summary lines or progress indicators)
@@ -2056,6 +2067,9 @@ try {
     }
 
     Build-RunProjects -ModulePaths $script:testModulePaths
+
+    # The images the integration projects' fixtures start, pulled here where no test's timeout runs (#3309).
+    Install-RunFixtureImage -ProjectPath @($script:testModulePaths | ForEach-Object { Get-CsprojForDll ([System.IO.FileInfo]::new($_)) } | Where-Object { $_ })
 
     # Each module's results (TRX, Cobertura, binary coverage, a hang dump) beside its own DLL, in
     # bin/<config>/<framework>/TestResults, where the CI uploads, Test-CoverageCollected.ps1 and the coverage report
