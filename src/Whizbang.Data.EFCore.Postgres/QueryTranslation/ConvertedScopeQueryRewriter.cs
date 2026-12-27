@@ -105,7 +105,9 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
 
     // Anything else reads the collection's rows through its table function, as the complex mapping read them through
     // jsonb_to_recordset: the call keeps its operator and its lambdas, over a source Entity Framework can query.
-    var rows = _rows(visitedScope, key);
+    // The collection was recognized as a converted scope's, which only a model can say (_isConverted), so the model is
+    // there to look the table functions up in.
+    var rows = _rows(model!, visitedScope, key);
     if (rows is null || !method.GetParameters()[0].ParameterType.IsAssignableFrom(rows.Type)) {
       return null;
     }
@@ -120,37 +122,35 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
   }
 
   /// <summary>The shapes a GIN index on the scope answers, with their own operators: null for any other.</summary>
-  private Expression? _indexable(MethodCallExpression node, MethodInfo method, Expression visitedScope, string key) {
-    switch (method.Name) {
-      case nameof(Enumerable.Count) when node.Arguments.Count == 1:
-        return Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key));
+  private Expression? _indexable(MethodCallExpression node, MethodInfo method, Expression visitedScope, string key) =>
+    method.Name switch {
+      nameof(Enumerable.Count) when node.Arguments.Count == 1 =>
+        Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key)),
 
-      case nameof(Enumerable.Any) when node.Arguments.Count == 1:
-        return Expression.GreaterThan(
-          Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key)), Expression.Constant(0));
+      nameof(Enumerable.Any) when node.Arguments.Count == 1 =>
+        Expression.GreaterThan(
+          Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key)), Expression.Constant(0)),
 
-      case nameof(Enumerable.Contains) when node.Arguments.Count == 2 && key == ConvertedScopeMembers.ALLOWED_PRINCIPALS:
-        return Expression.Call(ConvertedScopeMembers.HasAllowedPrincipalMethod, visitedScope, Visit(node.Arguments[1]));
+      nameof(Enumerable.Contains) when node.Arguments.Count == 2 && key == ConvertedScopeMembers.ALLOWED_PRINCIPALS =>
+        Expression.Call(ConvertedScopeMembers.HasAllowedPrincipalMethod, visitedScope, Visit(node.Arguments[1])),
 
-      case nameof(Enumerable.Any) when node.Arguments.Count == 2 && node.Arguments[1] is LambdaExpression predicate:
-        return key == ConvertedScopeMembers.ALLOWED_PRINCIPALS
+      nameof(Enumerable.Any) when node.Arguments.Count == 2 && node.Arguments[1] is LambdaExpression predicate =>
+        key == ConvertedScopeMembers.ALLOWED_PRINCIPALS
           ? _anyPrincipal(visitedScope, predicate)
-          : _anyExtension(visitedScope, predicate);
+          : _anyExtension(visitedScope, predicate),
 
-      default:
-        return null;
-    }
-  }
+      _ => null,
+    };
 
   /// <summary>
   /// The collection's rows from its table function, in the array's order, as the elements the scope holds; null when
   /// the model does not map the function (a context built without the Whizbang infrastructure).
   /// </summary>
-  private MethodCallExpression? _rows(Expression scope, string key) {
+  private static MethodCallExpression? _rows(IModel model, Expression scope, string key) {
     var column = Expression.Call(ConvertedScopeMembers.ColumnMethod, scope);
 
     if (key == ConvertedScopeMembers.EXTENSIONS) {
-      if (model?.FindDbFunction(PerspectiveScopeTables.ExtensionsMethod) is null) {
+      if (model.FindDbFunction(PerspectiveScopeTables.ExtensionsMethod) is null) {
         return null;
       }
 
@@ -159,7 +159,7 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
       return Expression.Call(PerspectiveScopeTables.SelectExtensionsMethod, ordered, Expression.Quote(PerspectiveScopeTables.AsExtension));
     }
 
-    if (model?.FindDbFunction(PerspectiveScopeTables.AllowedPrincipalsMethod) is null) {
+    if (model.FindDbFunction(PerspectiveScopeTables.AllowedPrincipalsMethod) is null) {
       return null;
     }
 
