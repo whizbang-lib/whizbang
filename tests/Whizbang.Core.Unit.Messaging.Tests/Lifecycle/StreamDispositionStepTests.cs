@@ -775,7 +775,15 @@ public class StreamDispositionStepTests {
   private static readonly Guid _tip = new("0192f1a0-0000-7000-8000-0000000000e9");
 
   /// <summary>A ledger that says which snapshots a cut needs, and whether the ones taken stand.</summary>
-  private sealed class CutLedger(IStreamDispositionLedger inner, List<string> log, IReadOnlyList<PrefixCutSnapshot> needed, bool stands = true) : IStreamDispositionLedger {
+  private sealed class CutLedger(IStreamDispositionLedger inner, List<string> log, IReadOnlyList<PrefixCutSnapshot> needed, bool stands = true, IReadOnlyList<UnclosedRun>? unclosed = null) : IStreamDispositionLedger {
+    public List<(int Policies, DateTimeOffset Now, TimeSpan Grace, int Limit)> RunsAsked { get; } = [];
+
+    public Task<IReadOnlyList<UnclosedRun>> GetUnclosedRunsAsync(
+        IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, TimeSpan grace, int limit, CancellationToken cancellationToken = default) {
+      RunsAsked.Add((policies.Count, now, grace, limit));
+      return Task.FromResult(unclosed ?? []);
+    }
+
     public Task<int> ScheduleAsync(TimeSpan grace, int limit, DateTimeOffset now, CancellationToken cancellationToken = default) => inner.ScheduleAsync(grace, limit, now, cancellationToken);
     public Task<IReadOnlyList<DueStreamDisposition>> GetDueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) => inner.GetDueAsync(now, limit, cancellationToken);
     public Task<IReadOnlyList<StreamCursorPosition>> GetCursorsAsync(Guid streamId, CancellationToken cancellationToken = default) => inner.GetCursorsAsync(streamId, cancellationToken);
@@ -902,10 +910,64 @@ public class StreamDispositionStepTests {
     await Assert.That(log).IsEquivalentTo(["truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
+  // ===== #3355: a run that ended before closed claims were taken =====
+
+  private static async Task<(List<string> Log, Ledger Inner, CutLedger Ledger, Store Store)> _runsAsync(
+      IReadOnlyList<StreamPolicyCandidate> picked, IReadOnlyList<UnclosedRun> unclosed, int batch = 25) {
+    var log = new List<string>();
+    var inner = new Ledger(log) { Candidates = picked };
+    var ledger = new CutLedger(inner, log, [], unclosed: unclosed);
+    var store = new Store(log);
+    var lifecycle = _policies();
+    lifecycle.SweepBatchSize = batch;
+    lifecycle.EndedRunGrace = TimeSpan.FromDays(3);
+    var services = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(ledger)
+      .AddSingleton<IArchiveStore>(store)
+      .AddSingleton(Options.Create(lifecycle))
+      .AddSingleton(Options.Create(new MaintenanceWorkerOptions { DestructionRetryBackoffSeconds = BACKOFF_SECONDS }))
+      .BuildServiceProvider();
+    await new StreamDispositionStep(new FakeTimeProvider(_now), new ListLogger()).RunAsync(services, CancellationToken.None);
+    return (log, inner, ledger, store);
+  }
+
   [Test]
-  public async Task ALedgerThatSaysNothingOfSnapshots_NeedsNone_AndLetsATakenOneStandAsync() {
+  public async Task ARunThatEnded_WithNoClosedClaim_IsEndedAsAPickedStreamIsAsync() {
+    var (_, inner, ledger, store) = await _runsAsync([], [new UnclosedRun(_candidate(), UnclosedRunState.Ended)]);
+
+    await Assert.That(store.Written).IsEquivalentTo([ArchiveBatch.WholeStream(_stream)]);
+    await Assert.That(inner.ReadinessQueries.SelectMany(q => q)).IsEquivalentTo([_stream]).Because("owed work and holds defer it like any other");
+    await Assert.That(ledger.RunsAsked).IsEquivalentTo([(1, _now, TimeSpan.FromDays(3), 25)]);
+  }
+
+  [Test]
+  [Arguments(UnclosedRunState.Open)]
+  [Arguments(UnclosedRunState.WorkPending)]
+  public async Task ARunStillOpen_OrWithWorkPending_Stays_AndIsAskedAgainInADayAsync(UnclosedRunState state) {
+    var (log, inner, _, store) = await _runsAsync([], [new UnclosedRun(_candidate(), state)]);
+
+    await Assert.That(store.Written).IsEmpty();
+    await Assert.That(log).IsEquivalentTo(["defer"]);
+    await Assert.That(inner.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddDays(1))])
+      .Because("runs that never end must not fill every batch the oldest-first pick takes");
+  }
+
+  [Test]
+  public async Task TheRunsAskedAbout_FillWhatIsLeftOfTheBatch_AndNoneWhenItIsFullAsync() {
+    var second = new StreamPolicyCandidate(new Guid("0192f1a0-0000-7000-8000-0000000000c2"), POLICY_TYPE, StreamEndOfLifeTrigger.IdleTtl, 1, null);
+
+    var (_, _, room, _) = await _runsAsync([_candidate()], [], batch: 2);
+    var (_, _, full, _) = await _runsAsync([_candidate(), second], [new UnclosedRun(_candidate(), UnclosedRunState.Ended)], batch: 2);
+
+    await Assert.That(room.RunsAsked.Select(a => a.Limit)).IsEquivalentTo([1]);
+    await Assert.That(full.RunsAsked).IsEmpty().Because("one cycle takes at most one batch");
+  }
+
+  [Test]
+  public async Task ALedgerThatSaysNothingOfSnapshotsOrRuns_NeedsNone_FindsNone_AndLetsATakenOneStandAsync() {
     IStreamDispositionLedger ledger = new Ledger([]);
 
+    await Assert.That(await ledger.GetUnclosedRunsAsync([], _now, TimeSpan.FromDays(7), 10)).IsEmpty();
 
     await Assert.That(await ledger.GetPrefixCutSnapshotsAsync(_stream, 9)).IsEmpty();
     await Assert.That(await ledger.KeepPrefixCutSnapshotAsync(_stream, "Orders", _tip)).IsTrue();

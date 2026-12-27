@@ -20,7 +20,8 @@ namespace Whizbang.Sagas.Services;
 /// type as the type of the event that opened it:
 /// <code>
 /// public sealed class ImportSagaService : BaseSagaService&lt;SagaInitiatedEvent, ...&gt;, ISagaRunStreamOwner {
-///   static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) =&gt; SagaRunStreams.Register&lt;ImportInitiatedEvent&gt;(sagaName);
+///   static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) =&gt; 
+///     SagaRunStreams.Register&lt;ImportInitiatedEvent, ImportCompletedEvent, ImportResetEvent&gt;(sagaName);
 /// }
 /// </code>
 /// </para>
@@ -28,7 +29,7 @@ namespace Whizbang.Sagas.Services;
 /// <docs>fundamentals/sagas/whizbang-sagas#registering-a-saga</docs>
 /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs</tests>
 public interface ISagaRunStreamOwner {
-  /// <summary>Registers the run stream of the saga named <paramref name="sagaName"/> (<see cref="SagaRunStreams.Register{TInitiated}"/>).</summary>
+  /// <summary>Registers the run stream of the saga named <paramref name="sagaName"/> (<see cref="SagaRunStreams.Register{TInitiated, TCompleted, TReset}"/>).</summary>
   /// <param name="sagaName">The saga's name: its closed claim is keyed by it.</param>
   /// <docs>fundamentals/sagas/closing-the-books#archived-runs</docs>
   /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs:AddSagaService_RegistersTheRunStreamOfTheServicesInitiatedEvent_WithTheSagasClosedClaimAsync</tests>

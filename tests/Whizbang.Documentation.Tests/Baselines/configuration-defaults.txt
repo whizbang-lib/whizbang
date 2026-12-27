@@ -413,6 +413,7 @@ Whizbang:StreamIntegrity:UnauditedOriginRetentionDays=30
 Whizbang:StreamIntegrity:UnownedTypeOriginSilenceDays=7
 Whizbang:StreamIntegrity:VerifiedPercentGaugeEnabled=true
 Whizbang:StreamLifecycle:Enabled=false
+Whizbang:StreamLifecycle:EndedRunGrace=7.00:00:00
 Whizbang:StreamLifecycle:FinalizeGrace=7.00:00:00
 Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends=3
 Whizbang:StreamLifecycle:SweepBatchSize=500

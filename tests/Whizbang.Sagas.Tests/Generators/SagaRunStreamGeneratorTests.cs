@@ -42,6 +42,24 @@ public class SagaRunStreamGeneratorTests {
       .Because("GenerateService = false does not exempt a saga: its runs are stored the same way");
   }
 
+  /// <summary>
+  /// #3355: every declared saga names the events that end a run of it and those that open one again, in the form the event
+  /// store records a type. A stall and an outcome signal are neither.
+  /// </summary>
+  [Test]
+  public async Task GeneratedSagas_RegisterTheEventsThatEndARun_AndThoseThatOpenItAgainAsync() {
+    var type = _runType<GeneratorTestDefaultSaga.InitiatedEvent>();
+
+    await Assert.That(RunStreamDeclarations.Endings().Where(e => e.StreamType == type)).IsEquivalentTo([
+      _ending<GeneratorTestDefaultSaga.CompletedEvent>(type), _ending<SagaCanceledEvent>(type), _ending<SagaAbandonedEvent>(type),
+      _ending<SagaClosedEvent>(type), _ending<GeneratorTestDefaultSaga.InitiatedEvent>(type, reopens: true),
+      _ending<GeneratorTestDefaultSaga.ResetEvent>(type, reopens: true),
+    ]);
+  }
+
+  private static RunEndingEvent _ending<TEvent>(string streamType, bool reopens = false) =>
+    new(streamType, TypeNameFormatter.Format(typeof(TEvent)), reopens);
+
   /// <summary>The closed claim prefix followed by a run's stream id is exactly the run's closed claim.</summary>
   [Test]
   public async Task TheRegisteredPrefix_FollowedByTheRunsStreamId_IsTheRunsClosedClaimAsync() {

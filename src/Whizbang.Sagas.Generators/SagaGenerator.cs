@@ -678,7 +678,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append(INTERNAL_STATIC_CLASS).Append(info.ClassName).AppendLine("RunStreamRegistration {");
     sb.AppendLine(MODULE_INITIALIZER);
     sb.AppendLine("  internal static void RegisterRunStream() {");
-    sb.Append("    global::Whizbang.Sagas.SagaRunStreams.Register<").Append(info.ClassName).Append(".InitiatedEvent>(")
+    sb.Append("    global::Whizbang.Sagas.SagaRunStreams.Register<").Append(info.ClassName).Append(".InitiatedEvent, ")
+      .Append(info.ClassName).Append(".CompletedEvent, ").Append(info.ClassName).Append(".ResetEvent>(")
       .Append(info.ClassName).AppendLine(".SagaName);");
     sb.AppendLine("  }");
     sb.AppendLine("}");

@@ -14,7 +14,7 @@ namespace Whizbang.Data.Postgres;
 /// (<c>wh_due_stream_dispositions</c>, and the end-of-life policies of #1740: <c>wh_stream_policy_candidates</c>, whose
 /// run-aware definition of migrations 895 and 896 leaves an open run stream alone (#2765, #2772),
 /// <c>wh_stream_disposition_readiness</c>, <c>wh_seal_stream_if_unchanged</c>, <c>wh_set_stream_truncated_through</c>),
-/// and 1770
+/// 1750 (<c>wh_unclosed_run_candidates</c>: runs that ended before closed claims were taken, #3355) and 1770
 /// (<c>wh_prefix_cut_snapshots</c>, <c>wh_keep_prefix_cut_snapshot</c>: the snapshots a version cap takes before it cuts, #3357)
 /// and a read of the stream's perspective cursors. Both drivers register one over
 /// their <see cref="PostgresArchiveConnection"/>, so it reaches the same database and schema as the archive store.
@@ -26,6 +26,7 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamEndOfLifePolicySqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PrefixCutSnapshotSqlTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EndedRunWithoutClaimSqlTests.cs</tests>
 public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection database) : IStreamDispositionLedger {
   private readonly PostgresArchiveConnection _database = database ?? throw new ArgumentNullException(nameof(database));
 
@@ -111,6 +112,45 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   }
 
   /// <inheritdoc />
+  public async Task<IReadOnlyList<UnclosedRun>> GetUnclosedRunsAsync(
+      IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, TimeSpan grace, int limit, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(policies);
+    // Keyed on the claim, not on being a run: a service that only receives a run's stream registers no claim prefix, and its
+    // triggers already end the stream with no claim.
+    var runs = policies.Where(p => p.ClosedClaimKeyPrefixes.Count > 0 && p.RunEndings.Count > 0).ToArray();
+    var unclosed = new List<UnclosedRun>();
+    if (runs.Length == 0) {
+      return unclosed;
+    }
+    var claims = runs.SelectMany(p => p.ClosedClaimKeyPrefixes.Select(prefix => (p.StreamType, Prefix: prefix))).ToArray();
+    var endings = runs.SelectMany(p => p.RunEndings).ToArray();
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      "SELECT run_stream_id, run_stream_type, end_of_life_trigger, run_last_version, run_state " +
+      $"FROM {_prefix}wh_unclosed_run_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", connection);
+    command.Parameters.AddWithValue(now);
+    command.Parameters.AddWithValue(limit);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = grace });
+    command.Parameters.Add(_texts(runs.Select(p => p.StreamType)));
+    command.Parameters.Add(_bigints(runs.Select(p => _microseconds(p.IdleTtl))));
+    command.Parameters.Add(_bigints(runs.Select(p => _microseconds(p.MaxAge))));
+    command.Parameters.Add(_bigints(runs.Select(p => p.TenantByteCap)));
+    command.Parameters.Add(_texts(claims.Select(c => c.StreamType)));
+    command.Parameters.Add(_texts(claims.Select(c => c.Prefix)));
+    command.Parameters.Add(_texts(endings.Select(e => e.StreamType)));
+    command.Parameters.Add(_texts(endings.Select(e => e.EventType)));
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Boolean, Value = endings.Select(e => e.Reopens).ToArray() });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      // The SQL answers with both enums' own numbers.
+      unclosed.Add(new UnclosedRun(
+        new StreamPolicyCandidate(reader.GetGuid(0), reader.GetString(1), (StreamEndOfLifeTrigger)reader.GetInt32(2), reader.GetInt64(3), null),
+        (UnclosedRunState)reader.GetInt32(4)));
+    }
+    return unclosed;
+  }
+
+  /// <inheritdoc />
   public async Task<IReadOnlyDictionary<Guid, StreamDispositionReadiness>> GetReadinessAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(streamIds);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
@@ -172,6 +212,9 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
 
   // A time span as whole microseconds, the resolution PostgreSQL keeps.
   private static long? _microseconds(TimeSpan? span) => span is { } value ? value.Ticks / TimeSpan.TicksPerMicrosecond : null;
+
+  private static NpgsqlParameter _texts(IEnumerable<string> values) =>
+    new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = values.ToArray() };
 
   private static NpgsqlParameter _bigints(IEnumerable<long?> values) =>
     new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = values.ToArray() };

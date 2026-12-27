@@ -38,9 +38,9 @@ public class SagaGeneratorRunStreamTests {
     await Assert.That(registration).IsGreaterThan(0);
     await Assert.That(import[..registration].TrimEnd()).EndsWith("[global::System.Runtime.CompilerServices.ModuleInitializer]");
     await Assert.That(import).Contains("internal static class ImportSagaRunStreamRegistration {");
-    await Assert.That(import).Contains("global::Whizbang.Sagas.SagaRunStreams.Register<ImportSaga.InitiatedEvent>(ImportSaga.SagaName);");
+    await Assert.That(import).Contains("global::Whizbang.Sagas.SagaRunStreams.Register<ImportSaga.InitiatedEvent, ImportSaga.CompletedEvent, ImportSaga.ResetEvent>(ImportSaga.SagaName);");
     var approve = GeneratorTestHelper.GetGeneratedSource(result, "MyApp.Sagas.ApproveSaga.g.cs")!;
-    await Assert.That(approve).Contains("global::Whizbang.Sagas.SagaRunStreams.Register<ApproveSaga.InitiatedEvent>(ApproveSaga.SagaName);")
+    await Assert.That(approve).Contains("global::Whizbang.Sagas.SagaRunStreams.Register<ApproveSaga.InitiatedEvent, ApproveSaga.CompletedEvent, ApproveSaga.ResetEvent>(ApproveSaga.SagaName);")
       .Because("a saga with a generated service is a run stream the same way");
   }
 }

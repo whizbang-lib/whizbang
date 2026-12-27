@@ -23,6 +23,7 @@ namespace Whizbang.Core.Archival;
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
 public static class RunStreamDeclarations {
   private static readonly ConcurrentDictionary<RunStreamDeclaration, byte> _declarations = new();
+  private static readonly ConcurrentDictionary<RunEndingEvent, byte> _endings = new();
 
   /// <summary>
   /// Registers a run stream type with one run's closed claim prefix. Called by the saga generator's code and by a hand-written
@@ -48,7 +49,44 @@ public static class RunStreamDeclarations {
   /// <returns>The declarations: one per distinct pair, so a stream type shared by several runs appears once per prefix.</returns>
   public static IReadOnlyList<RunStreamDeclaration> All() =>
     [.. _declarations.Keys.OrderBy(d => d.StreamType, StringComparer.Ordinal).ThenBy(d => d.ClosedClaimKeyPrefix, StringComparer.Ordinal)];
+
+  /// <summary>
+  /// Registers an event that ends a run of a run stream type, or that opens one again (#3355), so a run that ended before
+  /// closed claims were taken can be told from one that never ended. Called with <see cref="Register(RunStreamDeclaration)"/>.
+  /// Registering the same event again does nothing.
+  /// </summary>
+  /// <param name="ending">The event.</param>
+  /// <exception cref="ArgumentNullException"><paramref name="ending"/> is null.</exception>
+  /// <exception cref="ArgumentException">The stream type or the event type is blank.</exception>
+  /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:RegisterEnding_KeepsEachEventOnce_Ordered_AndRefusesNullOrBlankAsync</tests>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public static void RegisterEnding(RunEndingEvent ending) {
+    ArgumentNullException.ThrowIfNull(ending);
+    if (string.IsNullOrWhiteSpace(ending.StreamType) || string.IsNullOrWhiteSpace(ending.EventType)) {
+      throw new ArgumentException(
+        $"A run ending needs a stream type and an event type; got '{ending.StreamType}' and '{ending.EventType}'.", nameof(ending));
+    }
+    _endings.TryAdd(ending, 0);
+  }
+
+  /// <summary>Every registered run ending, ordered by stream type, then by event type.</summary>
+  /// <returns>One entry per stream type and event.</returns>
+  /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:RegisterEnding_KeepsEachEventOnce_Ordered_AndRefusesNullOrBlankAsync</tests>
+  public static IReadOnlyList<RunEndingEvent> Endings() =>
+    [.. _endings.Keys.OrderBy(e => e.StreamType, StringComparer.Ordinal).ThenBy(e => e.EventType, StringComparer.Ordinal).ThenBy(e => e.Reopens)];
 }
+
+/// <summary>
+/// An event that decides whether a run has ended (#3355): the newest such event on the run's stream says so. An ending ends
+/// it; one that reopens it (the run opened again, an item put back) means it has not ended since.
+/// </summary>
+/// <param name="StreamType">The run stream type, as in <see cref="RunStreamDeclaration.StreamType"/>.</param>
+/// <param name="EventType">The event's type as the event store records it: its name and its assembly.</param>
+/// <param name="Reopens">Whether the event opens the run again rather than ending it.</param>
+/// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+public sealed record RunEndingEvent(string StreamType, string EventType, bool Reopens = false);
 
 /// <summary>One run of a run stream type (#2765), as the framework that owns the run registers it: a stream type shared by
 /// several runs (#2772) has one declaration per run.</summary>

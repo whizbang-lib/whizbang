@@ -44,7 +44,8 @@ namespace Whizbang.Core.Lifecycle;
 /// picked whole (idle, age, tenant byte cap) goes the way a due sealed stream does, with the trigger's reason; a purge or
 /// a compaction first seals it, only if nothing was appended since it was picked. A stream over its version cap first gets
 /// the snapshots the cut needs (#3357: of each perspective whose newest lies in the prefix), then has its prefix cut by the
-/// <see cref="IStreamPrefixTruncator"/>, and the cut is recorded. A stream whose type closes its books
+/// <see cref="IStreamPrefixTruncator"/>, and the cut is recorded. A run whose closed claim is missing is picked too once its
+/// own stream shows it ended (#3355, <see cref="IStreamDispositionLedger.GetUnclosedRunsAsync"/>). A stream whose type closes its books
 /// is read in the same readiness query; while it waits for the replay of appends it was restored for
 /// (<see cref="StreamDispositionReadiness.AwaitingReplay"/>) the book-closing handler is not asked and the stream is
 /// offered again after the backoff (#2808).
@@ -182,7 +183,8 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
 
   // The end-of-life policies: the streams a trigger picks, whole or by their prefix.
   private async Task _applyPoliciesAsync(Run run, IReadOnlyList<StreamEndOfLifePolicy> policies, CancellationToken ct) {
-    var candidates = await run.Ledger.GetPolicyCandidatesAsync(policies, run.Now, run.Lifecycle.SweepBatchSize, ct).ConfigureAwait(false);
+    var picked = await run.Ledger.GetPolicyCandidatesAsync(policies, run.Now, run.Lifecycle.SweepBatchSize, ct).ConfigureAwait(false);
+    IReadOnlyList<StreamPolicyCandidate> candidates = [.. picked, .. await _endedRunsAsync(run, policies, run.Lifecycle.SweepBatchSize - picked.Count, ct).ConfigureAwait(false)];
     // Readiness gates a destruction, so a stream ended whole is asked. Closing the books destroys nothing, but its seal waits
     // for a restored stream's replay (#2808), so a stream whose type closes them is asked too, in the same one read, and
     // the handler is not asked for books the closer would refuse.
@@ -194,6 +196,26 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     foreach (var candidate in candidates) {
       await _guardedAsync(run, candidate.StreamId, () => _endOfLifeAsync(run, candidate, readiness, ct), ct).ConfigureAwait(false);
     }
+  }
+
+  // #3355: the runs with no closed claim whose own stream shows they ended, up to what is left of the batch. A run that
+  // finished before closed claims were taken has none, and is ended as one that has. One still open, or with a message still
+  // waiting, is put off for a day: it stays, and the oldest-first pick moves on to the next.
+  private async Task<List<StreamPolicyCandidate>> _endedRunsAsync(Run run, IReadOnlyList<StreamEndOfLifePolicy> policies, int limit, CancellationToken ct) {
+    var ended = new List<StreamPolicyCandidate>();
+    if (limit <= 0) {
+      return ended;
+    }
+    foreach (var unclosed in await run.Ledger.GetUnclosedRunsAsync(policies, run.Now, run.Lifecycle.EndedRunGrace, limit, ct).ConfigureAwait(false)) {
+      if (unclosed.State == UnclosedRunState.Ended) {
+        ended.Add(unclosed.Stream);
+        continue;
+      }
+      var askedAgainAt = run.Now + MaxHeldBackoff;
+      LogRunNotEnded(_logger, unclosed.Stream.StreamId, unclosed.State, askedAgainAt);
+      await run.Ledger.SetDueAsync(unclosed.Stream.StreamId, askedAgainAt, ct).ConfigureAwait(false);
+    }
+    return ended;
   }
 
   // One picked stream: its books closed when its type says so (#1741), else its prefix cut or the whole stream ended.
@@ -484,6 +506,10 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   [LoggerMessage(Level = LogLevel.Debug,
     Message = "Closing the books of stream {StreamId} deferred until {RetryAt}: AwaitingReplay, it waits for the replay of appends it was restored for; the book-closing handler was not asked (#2808)")]
   static partial void LogBooksAwaitReplay(ILogger logger, Guid streamId, DateTimeOffset retryAt);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Run stream {StreamId} is past its type's end-of-life trigger but holds no closed claim, and its events say {State}; it stays and is asked again after {AskedAgainAt}")]
+  static partial void LogRunNotEnded(ILogger logger, Guid streamId, UnclosedRunState state, DateTimeOffset askedAgainAt);
 
   [LoggerMessage(Level = LogLevel.Debug, Message = "Disposition of stream {StreamId} deferred until {RetryAt}: {Readiness}")]
   static partial void LogNotReady(ILogger logger, Guid streamId, StreamDispositionReadiness readiness, DateTimeOffset retryAt);

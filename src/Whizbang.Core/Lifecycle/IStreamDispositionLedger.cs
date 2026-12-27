@@ -57,6 +57,24 @@ public interface IStreamDispositionLedger {
   Task<IReadOnlyList<StreamPolicyCandidate>> GetPolicyCandidatesAsync(
     IReadOnlyList<Archival.StreamEndOfLifePolicy> policies, DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
 
+  /// <summary>
+  /// The run streams a whole-stream trigger would pick but for their missing closed claim (#3355), least recently appended
+  /// first, each with what its own events say of its run: a run that finished before the framework took closed claims has
+  /// none, and nothing takes one afterwards. Only a stream quiet for <paramref name="grace"/> is asked. By default none.
+  /// </summary>
+  /// <param name="policies">The configured policies; only those with a closed claim prefix and
+  /// <see cref="Archival.StreamEndOfLifePolicy.RunEndings"/> are asked.</param>
+  /// <param name="now">The host's clock.</param>
+  /// <param name="grace">How long a stream must have been quiet (<see cref="Archival.StreamLifecycleOptions.EndedRunGrace"/>).</param>
+  /// <param name="limit">The most streams returned.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams.</returns>
+  /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EndedRunWithoutClaimSqlTests.cs</tests>
+  Task<IReadOnlyList<UnclosedRun>> GetUnclosedRunsAsync(
+    IReadOnlyList<Archival.StreamEndOfLifePolicy> policies, DateTimeOffset now, TimeSpan grace, int limit, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<UnclosedRun>>([]);
+
   /// <summary>Whether each stream can go now: the consumption gate and the destruction holds, as for a due stream (#1740).</summary>
   /// <param name="streamIds">The streams.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -145,6 +163,25 @@ public enum StreamEndOfLifeTrigger {
 /// <param name="ThroughVersion">For <see cref="StreamEndOfLifeTrigger.VersionCap"/>, the last version of the prefix that goes; otherwise null.</param>
 /// <docs>fundamentals/events/stream-end-of-life#policies</docs>
 public sealed record StreamPolicyCandidate(Guid StreamId, string StreamType, StreamEndOfLifeTrigger Trigger, long LastVersion, long? ThroughVersion);
+
+/// <summary>What the events of a run stream with no closed claim say of its run (#3355). The SQL answers with these numbers.</summary>
+/// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+public enum UnclosedRunState {
+  /// <summary>The run ended, and nothing waits to be done on it: its policy may end its stream.</summary>
+  Ended = 1,
+
+  /// <summary>Nothing on the stream ends the run, or something opened it again since: it stays open, however old.</summary>
+  Open = 2,
+
+  /// <summary>The run ended, and a message of its stream is still waiting in the outbox or the inbox.</summary>
+  WorkPending = 3,
+}
+
+/// <summary>A run stream a whole-stream trigger would pick but for its missing closed claim (#3355).</summary>
+/// <param name="Stream">The stream and the trigger, as <see cref="IStreamDispositionLedger.GetPolicyCandidatesAsync"/> names one.</param>
+/// <param name="State">What its events say of its run.</param>
+/// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+public sealed record UnclosedRun(StreamPolicyCandidate Stream, UnclosedRunState State);
 
 /// <summary>Whether a due stream's disposition can run now.</summary>
 /// <docs>fundamentals/events/stream-end-of-life#scheduled-disposition</docs>
