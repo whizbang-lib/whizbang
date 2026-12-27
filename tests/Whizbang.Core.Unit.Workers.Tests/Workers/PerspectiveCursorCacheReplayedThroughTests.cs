@@ -153,4 +153,59 @@ public class PerspectiveCursorCacheReplayedThroughTests {
     await Assert.That(cache.WasReplayedThrough(c, PERSPECTIVE, 5)).IsFalse();
     await Assert.That(cache.TryGetRewindRequest(c, PERSPECTIVE, out _)).IsFalse();
   }
+
+  [Test]
+  public async Task WasStoredDuringAReplay_OnlyPastTheCursorTheReplayStartedFrom_UntilTheEventIsMarkedAsync() {
+    var cache = new PerspectiveCursorCache();
+    var (stream, stored) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    cache.RecordReplayedPastCursor(stream, PERSPECTIVE, cursorBefore: 100, through: 150, typeof(string));
+    cache.RecordReplayedPastCursor(stream, PERSPECTIVE, cursorBefore: 160, through: 200, typeof(string));
+
+    await Assert.That(cache.WasStoredDuringAReplay(stream, PERSPECTIVE, stored, 150, out var type)).IsTrue();
+    await Assert.That(type).IsEqualTo(typeof(string)).Because("a receptor is told which perspective applied the event");
+    await Assert.That(cache.WasStoredDuringAReplay(stream, PERSPECTIVE, stored, 161, out _)).IsTrue();
+    await Assert.That(cache.WasStoredDuringAReplay(stream, PERSPECTIVE, stored, 100, out _)).IsFalse()
+      .Because("the cursor had passed it, so a drain handled it before the replay");
+    await Assert.That(cache.WasStoredDuringAReplay(stream, PERSPECTIVE, stored, 160, out _)).IsFalse()
+      .Because("it was applied live between the two replays");
+    await Assert.That(cache.WasStoredDuringAReplay(stream, PERSPECTIVE, stored, 201, out _)).IsFalse();
+    await Assert.That(cache.WasStoredDuringAReplay(stream, PERSPECTIVE, stored, null, out _)).IsFalse();
+    await Assert.That(cache.WasStoredDuringAReplay(stream, "Other.Perspective", stored, 150, out _)).IsFalse();
+
+    cache.MarkReplayed(stream, PERSPECTIVE, [stored]);
+    await Assert.That(cache.WasStoredDuringAReplay(stream, PERSPECTIVE, stored, 150, out _)).IsFalse();
+  }
+
+  [Test]
+  public async Task RecordReplayedPastCursor_NoReach_RecordsNothing_NoCursor_CoversFromTheStart_AndTheOldestIsForgottenAsync() {
+    var cache = new PerspectiveCursorCache();
+    var (none, start, many, e) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+
+    cache.RecordReplayedPastCursor(none, PERSPECTIVE, cursorBefore: 100, through: 100, null);
+    await Assert.That(cache.WasStoredDuringAReplay(none, PERSPECTIVE, e, 100, out _)).IsFalse();
+
+    cache.RecordReplayedPastCursor(start, PERSPECTIVE, cursorBefore: null, through: 10, null);
+    await Assert.That(cache.WasStoredDuringAReplay(start, PERSPECTIVE, e, 1, out _)).IsTrue();
+
+    for (var i = 0; i <= PerspectiveCursorCache.MAX_REPLAYED_RANGES_PER_PAIR; i++) {
+      cache.RecordReplayedPastCursor(many, PERSPECTIVE, cursorBefore: i * 10, through: (i * 10) + 5, null);
+    }
+    await Assert.That(cache.WasStoredDuringAReplay(many, PERSPECTIVE, e, 5, out _)).IsFalse();
+    await Assert.That(cache.WasStoredDuringAReplay(many, PERSPECTIVE, e, 15, out _)).IsTrue();
+  }
+
+  [Test]
+  public async Task ReplayedPastCursor_SurvivesAnInvalidatedCursor_AndIsForgottenWithTheStreamAsync() {
+    var cache = new PerspectiveCursorCache();
+    var (a, b, e) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    cache.RecordReplayedPastCursor(a, PERSPECTIVE, 1, 5, null);
+    cache.RecordReplayedPastCursor(b, PERSPECTIVE, 1, 5, null);
+
+    cache.Invalidate(a, PERSPECTIVE);
+    await Assert.That(cache.WasStoredDuringAReplay(a, PERSPECTIVE, e, 5, out _)).IsTrue();
+    cache.InvalidateStream(a);
+    await Assert.That(cache.WasStoredDuringAReplay(a, PERSPECTIVE, e, 5, out _)).IsFalse();
+    cache.Clear();
+    await Assert.That(cache.WasStoredDuringAReplay(b, PERSPECTIVE, e, 5, out _)).IsFalse();
+  }
 }
