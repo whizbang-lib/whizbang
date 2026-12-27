@@ -226,7 +226,7 @@ internal sealed class EntryLogger<T> : ILogger<T> {
 
 /// <summary>
 /// One service's run-request plumbing, wired the way <c>AddWhizbang</c> and a Postgres driver wire it, over the in-memory
-/// store: the intake, the executor and tick step, and a maintenance worker on a fake clock.
+/// store: the intake, the executor, and a maintenance worker on a fake clock.
 /// </summary>
 internal sealed class RunRequestHost : IAsyncDisposable {
   public static readonly DateTimeOffset Start = new(2026, 12, 23, 9, 0, 0, TimeSpan.Zero);
@@ -284,7 +284,7 @@ internal sealed class RunRequestHost : IAsyncDisposable {
   public async Task<RunRequest> SubmitAsync(RunRequestSubmission submission) =>
     (await Intake.SubmitAsync(submission, CancellationToken.None))!.Request;
 
-  /// <summary>Runs the requests that run at once, as the tick step does on the duty holder.</summary>
+  /// <summary>Runs the requests that run at once, as the maintenance worker does on the duty holder.</summary>
   public async Task<int> RunPendingAsync() {
     await using var scope = Provider.CreateAsyncScope();
     return await Executor.RunPendingAsync(scope.ServiceProvider, CancellationToken.None);

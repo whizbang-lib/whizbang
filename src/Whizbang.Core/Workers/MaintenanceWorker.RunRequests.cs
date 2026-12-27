@@ -18,6 +18,9 @@ public sealed partial class MaintenanceWorker {
   /// <summary>The cycle's task that runs the registered steps; not a name a request names (it names the steps).</summary>
   internal const string MAINTENANCE_STEPS_TASK = "maintenance_steps";
 
+  /// <summary>The name a failure to claim and run the requests on the interval's tick is logged and counted under (#3344).</summary>
+  internal const string RUN_REQUESTS_TASK = "run-requests";
+
   /// <summary>What a step a request named reports when its own heavy-work admission put it off.</summary>
   internal const string HEAVY_STEP_PUT_OFF = "a heavy step put off by its own admission (the server is busy, or the pass is too soon after a start)";
 
@@ -99,12 +102,35 @@ public sealed partial class MaintenanceWorker {
   }
 
   /// <summary>
+  /// The requests that run at once, on the interval's own tick (#3290, #3344): claimed and run by the duty holder from a
+  /// plain scope, before the tick borrows its maintenance lane slot, so what a request runs can borrow the slot it needs.
+  /// </summary>
+  /// <docs>operations/infrastructure/run-on-demand#how-a-request-runs</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestLaneTests.cs:ARequestIsClaimed_WithNoSlotHeldAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestLaneTests.cs:TheIntervalsTick_RunsARequest_AheadOfTheGateThatDefersItsPassAsync</tests>
+  private async Task _runPendingRequestsAsync(CancellationToken ct) {
+    await using var scope = _scopeFactory.CreateAsyncScope();
+    if (scope.ServiceProvider.GetService<RunRequestExecutor>() is { } executor) {
+      await executor.RunPendingAsync(scope.ServiceProvider, ct).ConfigureAwait(false);
+    }
+  }
+
+  /// <summary>
   /// One request tick (#3290): on the duty holder, the requests that run at once, then the maintenance requests that wait
   /// for the idle gate when the gate admits a pass. Nothing else of the cycle runs.
   /// </summary>
+  /// <remarks>
+  /// #3344: the requests that run at once are claimed and run with no maintenance lane slot held. An integrity check or
+  /// worker pass borrows the slot its worker takes; run inside a heavy slot of the tick's own, it waited for the slot its
+  /// request was holding. Only a request that waits for the gate has the tick borrow one, for the pass that serves it.
+  /// </remarks>
+  /// <docs>operations/infrastructure/run-on-demand#how-a-request-runs</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestLaneTests.cs:ARequestForAnActionThatBorrowsASlot_RunsToItsEndAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestLaneTests.cs:ARequestTick_WithNoRequestWaitingForTheGate_BorrowsNoSlotAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RunRequests/RunRequestLaneIntegrationTests.cs:ADeepAuditRequest_RunsToItsEnd_OnTheRealLaneAtItsDefaultSizeAsync</tests>
   internal async Task RunRequestedTickAsync(CancellationToken ct) {
     try {
-      await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
+      await using var scope = _scopeFactory.CreateAsyncScope();
       var sp = scope.ServiceProvider;
       if (!Startup.MaintainerDuty.IsThisInstancesTurn(sp)) {
         LogSkippedNotMaintainer(_logger);
@@ -114,36 +140,46 @@ public sealed partial class MaintenanceWorker {
         return;
       }
       await executor.RunPendingAsync(sp, ct).ConfigureAwait(false);
-      if (!await executor.AnyWaitingForIdleGateAsync(sp, ct).ConfigureAwait(false)) {
-        return;
-      }
-      var coordinator = sp.GetRequiredService<IWorkCoordinator>();
-      if (_housekeeping is null) {
-        await _runWaitingRequestsAloneAsync(coordinator, sp, executor, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
-        return;
-      }
-      ServiceBacklog? backlog;
-      try {
-        backlog = await coordinator.CountServiceBacklogAsync(ct).ConfigureAwait(false);
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
-        LogSettlednessProbeFailed(_logger, ex);
-        backlog = null;
-      }
-      var decision = _housekeeping.TryBegin(HousekeepingCoordinator.Activity.Maintenance, backlog);
-      await HousekeepingDeferralStore.RecordAsync(coordinator, decision, _logger, ct).ConfigureAwait(false);
-      if (!decision.Granted) {
-        // The gate exists for contention with live work: the request waits for a pass it admits.
-        LogRunRequestWaitsForIdleGate(_logger, decision.Reason);
-        return;
-      }
-      try {
-        await _runWaitingRequestsAloneAsync(coordinator, sp, executor, _admissionOf(decision.Reason), ct).ConfigureAwait(false);
-      } finally {
-        _housekeeping.End(HousekeepingCoordinator.Activity.Maintenance);
-        await HousekeepingDeferralStore.ClearAsync(coordinator, decision, _logger).ConfigureAwait(false);
+      if (await executor.AnyWaitingForIdleGateAsync(sp, ct).ConfigureAwait(false)) {
+        await _runWaitingRequestsIfAdmittedAsync(executor, ct).ConfigureAwait(false);
       }
     } finally {
       RequestTickCompleted?.Invoke();
+    }
+  }
+
+  /// <summary>
+  /// The maintenance requests that wait for the idle gate, on a request tick: borrows the heavy slot, asks the gate, and
+  /// when it admits a pass runs what they name on that slot.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestLaneTests.cs:ARequestThatWaitsForTheGate_RunsOnTheAdmittedPassesOwnSlotAsync</tests>
+  private async Task _runWaitingRequestsIfAdmittedAsync(RunRequestExecutor executor, CancellationToken ct) {
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
+    var sp = scope.ServiceProvider;
+    var coordinator = sp.GetRequiredService<IWorkCoordinator>();
+    if (_housekeeping is null) {
+      await _runWaitingRequestsAloneAsync(coordinator, sp, executor, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
+      return;
+    }
+    ServiceBacklog? backlog;
+    try {
+      backlog = await coordinator.CountServiceBacklogAsync(ct).ConfigureAwait(false);
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogSettlednessProbeFailed(_logger, ex);
+      backlog = null;
+    }
+    var decision = _housekeeping.TryBegin(HousekeepingCoordinator.Activity.Maintenance, backlog);
+    await HousekeepingDeferralStore.RecordAsync(coordinator, decision, _logger, ct).ConfigureAwait(false);
+    if (!decision.Granted) {
+      // The gate exists for contention with live work: the request waits for a pass it admits.
+      LogRunRequestWaitsForIdleGate(_logger, decision.Reason);
+      return;
+    }
+    try {
+      await _runWaitingRequestsAloneAsync(coordinator, sp, executor, _admissionOf(decision.Reason), ct).ConfigureAwait(false);
+    } finally {
+      _housekeeping.End(HousekeepingCoordinator.Activity.Maintenance);
+      await HousekeepingDeferralStore.ClearAsync(coordinator, decision, _logger).ConfigureAwait(false);
     }
   }
 
@@ -183,12 +219,19 @@ public sealed partial class MaintenanceWorker {
   /// Runs the named tasks and steps now, passing over the idle gate (#3290): what a maintenance request that skips the
   /// gate runs on the tick it is claimed. A step's own preconditions (a heavy step's admission) still hold.
   /// </summary>
-  /// <param name="sp">The tick's services.</param>
+  /// <remarks>
+  /// #3344: the request is claimed with no maintenance lane slot held, so its tasks borrow a heavy one here, as a pass
+  /// does. The slot goes back, and its connection is recycled, before the request's outcome is recorded.
+  /// </remarks>
   /// <param name="targets">The task and step names; empty for all.</param>
   /// <param name="ct">Shutdown.</param>
   /// <returns>Each task's and step's outcome, in the order they ran.</returns>
-  internal async Task<IReadOnlyList<RunTaskResult>> RunRequestedTasksAsync(
-      IServiceProvider sp, IReadOnlyList<string> targets, CancellationToken ct) {
+  /// <docs>operations/infrastructure/run-on-demand#how-a-request-runs</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestLaneTests.cs:AMaintenanceRequestThatPassesOverTheGate_RunsItsTasksOnAHeavySlotOfItsOwnAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestLaneTests.cs:AMaintenanceRequestThatGetsNoSlot_FailsByItsKind_AndTheTickGoesOnAsync</tests>
+  internal async Task<IReadOnlyList<RunTaskResult>> RunRequestedTasksAsync(IReadOnlyList<string> targets, CancellationToken ct) {
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
+    var sp = scope.ServiceProvider;
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var recorder = new MaintenancePassRecorder(targets.Count == 0 ? null : targets, onDemand: true, _clockOf(sp));
     await _runMaintenanceCycleAsync(coordinator, sp, MaintenanceRunAdmission.PassedOver, ct, recorder).ConfigureAwait(false);

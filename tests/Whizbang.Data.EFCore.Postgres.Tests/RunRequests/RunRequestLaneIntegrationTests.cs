@@ -74,8 +74,8 @@ public sealed class RunRequestLaneIntegrationTests : EFCoreTestBase {
     await Assert.That(row.Results.Single().Name).IsEqualTo(DEEP_AUDIT);
     await Assert.That(row.Results.Single().Outcome).IsEqualTo(RunTaskOutcome.Ran);
     await Assert.That(lane.Borrows.Count(b => b == "Heavy IntegrityAuditWorker.Audit")).IsEqualTo(1);
-    await Assert.That(audit.Messages.Exists(m => m.Contains("asked no origin", StringComparison.Ordinal))).IsTrue()
-      .Because($"the audit went through its local half to its end; it logged: {string.Join(" | ", audit.Messages)}");
+    await Assert.That(audit.Messages.Exists(m => m.Contains("completed a lap of the coverage walk", StringComparison.Ordinal))).IsTrue()
+      .Because($"the audit walked the store on its slot; it logged: {string.Join(" | ", audit.Messages)}");
   }
 
   private static async Task _submitAsync(ServiceProvider provider, CancellationToken cancellationToken) {

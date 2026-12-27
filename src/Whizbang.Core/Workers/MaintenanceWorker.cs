@@ -395,11 +395,14 @@ public sealed partial class MaintenanceWorker(
   static partial void LogSealedEpochRefoldDrainFailed(ILogger logger, Exception ex);
 
   internal async Task RunMaintenanceOnceAsync(CancellationToken ct) {
+    // #3290: the run requests that do not wait for the idle gate, on every tick and ahead of the gate below. #3344: before
+    // the tick borrows its slot, because what a request runs may borrow a heavy one itself.
+    await _isolatedAsync(RUN_REQUESTS_TASK, () => _runPendingRequestsAsync(ct)).ConfigureAwait(false);
     // #2910: on the maintainer, the pass and every step run on a heavy maintenance-lane slot, whose connection is closed
     // after the pass, so the backend that compiled the maintenance functions exits. Elsewhere, a plain scope.
     await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
     var sp = scope.ServiceProvider;
-    // #2024: the integrity gauges first, on every instance and every tick, ahead of the duty check and the idle gate.
+    // #2024: the integrity gauges first of the tick's own work, on every instance and every tick, ahead of the duty check and the idle gate.
     await _refreshLedgerGaugesAsync(sp, ct).ConfigureAwait(false);
     // #2261: this instance's opened and closed buckets into the service's tally, whoever reports it.
     await _flushLedgerTallyAsync(sp, ct).ConfigureAwait(false);

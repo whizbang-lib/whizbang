@@ -18,9 +18,13 @@ namespace Whizbang.Core.RunRequests;
 /// <remarks>
 /// <para>
 /// The requests that run at once (an integrity check, a worker pass, a maintenance request that passes over the idle
-/// gate) are claimed on every maintenance tick, ahead of the idle gate, by <see cref="RunRequestTickStep"/>, and on a
-/// request tick. The maintenance requests that wait for the gate are claimed by the maintenance worker in a pass the gate
-/// admits, and take their tasks' outcomes from that pass.
+/// gate) are claimed by the maintenance worker on every tick, ahead of the idle gate, and on a request tick. The
+/// maintenance requests that wait for the gate are claimed in a pass the gate admits, and take their tasks' outcomes from
+/// that pass.
+/// </para>
+/// <para>
+/// The requests that run at once are run with no maintenance lane slot held (#3344): each action borrows the slot its
+/// worker takes, and a maintenance request borrows one for its tasks.
 /// </para>
 /// <para>
 /// Each task is isolated: one that throws is recorded failed, by name, and the next one runs. The lease is renewed after
@@ -34,7 +38,10 @@ internal sealed partial class RunRequestExecutor(IOptions<RunRequestOptions> opt
   private readonly RunRequestOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
   private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-  /// <summary>Claims and runs the requests that run at once. Returns how many it ran.</summary>
+  /// <summary>
+  /// Claims and runs the requests that run at once. Returns how many it ran. Call it with no maintenance lane slot held
+  /// (#3344): what a request runs may borrow one, and would wait for the slot its caller holds.
+  /// </summary>
   public async Task<int> RunPendingAsync(IServiceProvider services, CancellationToken ct) {
     ArgumentNullException.ThrowIfNull(services);
     var claimed = await _claimAsync(services, waitingForIdleGate: false, ct).ConfigureAwait(false);
@@ -124,9 +131,10 @@ internal sealed partial class RunRequestExecutor(IOptions<RunRequestOptions> opt
         return [new RunTaskResult(RunRequestKinds.MAINTENANCE, RunTaskOutcome.Refused, 0, "no maintenance worker is registered in this host")];
       }
       try {
-        return await worker.RunRequestedTasksAsync(services, request.Targets, ct).ConfigureAwait(false);
+        return await worker.RunRequestedTasksAsync(request.Targets, ct).ConfigureAwait(false);
       } catch (Exception ex) when (ex is not OperationCanceledException) {
-        // The pass could not start (its coordinator could not be built): the request fails as a whole, by its kind's name.
+        // The pass could not start (it got no lane slot, or its coordinator could not be built): the request fails as a
+        // whole, by its kind's name.
         LogTaskFailed(_logger, request.RequestId, RunRequestKinds.MAINTENANCE, ex);
         return [new RunTaskResult(RunRequestKinds.MAINTENANCE, RunTaskOutcome.Failed, 0, ex.Message)];
       }
@@ -236,24 +244,4 @@ internal sealed partial class RunRequestExecutor(IOptions<RunRequestOptions> opt
   [LoggerMessage(EventId = 6, Level = LogLevel.Warning,
     Message = "Run request {RequestId}: the completion event could not be published; the outcome is on the request's row (#3290)")]
   static partial void LogReportNotPublished(ILogger logger, Guid requestId, Exception? exception);
-}
-
-/// <summary>
-/// The tick step that runs recorded run requests on the duty holder (#3290), on every maintenance tick and ahead of the
-/// idle gate. Inert where no run request store is registered.
-/// </summary>
-/// <docs>operations/infrastructure/run-on-demand#how-a-request-runs</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestExecutorTests.cs</tests>
-internal sealed class RunRequestTickStep(RunRequestExecutor executor) : IMaintenanceTickStep {
-  /// <summary>The step's name, under which a failure is counted.</summary>
-  public const string NAME = "run-requests";
-
-  /// <inheritdoc />
-  public string Name => NAME;
-
-  /// <inheritdoc />
-  public Task RunTickAsync(MaintenanceTickContext context) {
-    ArgumentNullException.ThrowIfNull(context);
-    return executor.RunPendingAsync(context.Services, context.CancellationToken);
-  }
 }
