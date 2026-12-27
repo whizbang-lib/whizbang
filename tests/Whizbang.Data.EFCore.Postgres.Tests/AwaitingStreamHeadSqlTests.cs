@@ -13,13 +13,16 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// operators can see, instead of reading as a fresh row or as a row whose dispatch was cut off.
 /// </summary>
 /// <remarks>
+/// <para>
 /// A row waits in one of two places. Since 1711 (#3325) a claim leases nothing behind a head it cannot take, so the row
 /// stays unleased and nothing writes to it: <c>wh_report_inbox_rows_awaiting_head</c> (1715) derives the wait when it is
 /// read, and names the head and what holds it. A row an instance already leases when its head is taken elsewhere is held
 /// back by the store pass, which records <see cref="MessageFailureReason.AwaitingStreamHead"/> on it (551).
-///
+/// </para>
+/// <para>
 /// Every lapse is set on the database clock (<c>NOW() - interval</c>), the clock the claim compares against, and every
 /// claim is the real <c>claim_work</c>.
+/// </para>
 /// </remarks>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1715_AnInboxRowBehindItsStreamsHeadIsReported.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/551_HeldBackRowsShowTheyAwaitTheStreamHead.sql</code-under-test>
