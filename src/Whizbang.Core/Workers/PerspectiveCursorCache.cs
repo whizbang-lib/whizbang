@@ -47,6 +47,18 @@ public sealed class PerspectiveCursorCache {
   /// </summary>
   private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), long> _replayedThrough = new();
 
+  /// <summary>
+  /// #3350: what each completed replay of a (stream, perspective) read past the cursor it started from. An event in one of
+  /// these ranges that no rewind was run for was stored while the replay ran: applied, but not handled by any drain yet.
+  /// </summary>
+  private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), ReplayedRange[]> _replayedPastCursor = new();
+
+  /// <summary>One replay's reach past its cursor: commit sequences above <paramref name="After"/>, up to <paramref name="Through"/>.</summary>
+  private readonly record struct ReplayedRange(long After, long Through, Type? PerspectiveType);
+
+  /// <summary>The most replays whose reach is remembered per (stream, perspective); past it the oldest is forgotten.</summary>
+  internal const int MAX_REPLAYED_RANGES_PER_PAIR = 16;
+
   /// <summary>#2366: the rewind the stored cursor asks for (its RewindRequired trigger), as the cursor was last read.</summary>
   private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), Guid> _rewindRequests = new();
 
@@ -193,6 +205,59 @@ public sealed class PerspectiveCursorCache {
     commitSequence is long seq
       && _replayedThrough.TryGetValue((streamId, perspectiveName), out var through)
       && seq <= through;
+
+  /// <summary>
+  /// #3350: records that a completed replay which started from a cursor at <paramref name="cursorBefore"/> read through
+  /// <paramref name="through"/>. A replay that reached nothing past its cursor records nothing.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <param name="cursorBefore">The cursor's commit sequence before the replay; null when it had none.</param>
+  /// <param name="through">The replay's frontier.</param>
+  /// <param name="perspectiveType">The perspective's type, for the stage that is still owed.</param>
+  /// <docs>fundamentals/perspectives/rewind#a-rewind-covers-what-it-replayed</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheReplayedThroughTests.cs</tests>
+  internal void RecordReplayedPastCursor(Guid streamId, string perspectiveName, long? cursorBefore, long through, Type? perspectiveType) {
+    var range = new ReplayedRange(cursorBefore ?? long.MinValue, through, perspectiveType);
+    if (range.After >= range.Through) {
+      return;
+    }
+    _touch(streamId);
+    _replayedPastCursor.AddOrUpdate(
+      (streamId, perspectiveName),
+      static (_, added) => [added],
+      static (_, held, added) => [.. held.TakeLast(MAX_REPLAYED_RANGES_PER_PAIR - 1), added],
+      range);
+  }
+
+  /// <summary>
+  /// #3350: whether a replay applied the event while no drain has handled it: it lies in what a replay read past its cursor,
+  /// and no rewind was run for it. Its stage has not fired; <see cref="MarkReplayed"/> it once it has.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <param name="eventId">The event.</param>
+  /// <param name="commitSequence">The event's commit sequence, or null when it is not stamped yet.</param>
+  /// <param name="perspectiveType">The perspective's type, as the replay reported it.</param>
+  /// <returns>True when the event's stage is still owed.</returns>
+  /// <docs>fundamentals/perspectives/rewind#a-rewind-covers-what-it-replayed</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheReplayedThroughTests.cs</tests>
+  internal bool WasStoredDuringAReplay(
+      Guid streamId, string perspectiveName, Guid eventId, long? commitSequence, out Type? perspectiveType) {
+    perspectiveType = null;
+    if (commitSequence is not long seq
+        || !_replayedPastCursor.TryGetValue((streamId, perspectiveName), out var ranges)
+        || WasReplayed(streamId, perspectiveName, eventId)) {
+      return false;
+    }
+    foreach (var range in ranges) {
+      if (seq > range.After && seq <= range.Through) {
+        perspectiveType = range.PerspectiveType;
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// <summary>
   /// #2366: records the rewind the stored cursor asks for: its RewindRequired trigger, or none.
@@ -356,6 +421,9 @@ public sealed class PerspectiveCursorCache {
     foreach (var key in _replayedThrough.Keys.Where(k => k.StreamId == streamId).ToList()) {
       _replayedThrough.TryRemove(key, out _);
     }
+    foreach (var key in _replayedPastCursor.Keys.Where(k => k.StreamId == streamId).ToList()) {
+      _replayedPastCursor.TryRemove(key, out _);
+    }
     foreach (var key in _rewindRequests.Keys.Where(k => k.StreamId == streamId).ToList()) {
       _rewindRequests.TryRemove(key, out _);
     }
@@ -383,6 +451,7 @@ public sealed class PerspectiveCursorCache {
     _commitSeqCache.Clear();
     _replayed.Clear();
     _replayedThrough.Clear();
+    _replayedPastCursor.Clear();
     _rewindRequests.Clear();
     _generations.Clear();
     _heldByRebuild.Clear();

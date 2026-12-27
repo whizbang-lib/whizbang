@@ -297,6 +297,8 @@ public partial class PerspectiveWorker {
       // under a new work row. Neither is a new inversion. Their rows are completed, with nothing applied; rewinding again
       // would replay the whole stream once per lap of the drain loop.
       var coveredEvents = _takeReplayedEvents(freshEvents, batchContext.RawByEventId, streamId, perspectiveName);
+      // #3350: covered or not, an event no drain has handled yet still has its stage to fire.
+      coveredEvents = await _firePostPerspectiveForStoredDuringReplayAsync(pair, coveredEvents, ct).ConfigureAwait(false);
       if (coveredEvents.Count > 0) {
         _signalCooldownSkippedEvents(
           coveredEvents, perspectiveName, streamId,
@@ -493,8 +495,51 @@ public partial class PerspectiveWorker {
     // covered, not a new inversion.
     if (result.Status == PerspectiveProcessingStatus.Completed) {
       _cursorCache.MarkReplayed(streamId, perspectiveName, pair.FilteredEvents.Select(e => e.MessageId.Value));
+      _recordReplayedPastCursor(result, streamId, perspectiveName, pair.LastProcessedCommitSequence);
     }
     return result;
+  }
+
+  /// <summary>#3350: remembers what a completed rewind read past the cursor it started from, when it reports how far it read.</summary>
+  private void _recordReplayedPastCursor(PerspectiveCursorCompletion result, Guid streamId, string perspectiveName, long? cursorBefore) {
+    if (result.ReplayedThroughCommitSequence is long through) {
+      _cursorCache.RecordReplayedPastCursor(streamId, perspectiveName, cursorBefore, through, result.PerspectiveType);
+    }
+  }
+
+  /// <summary>
+  /// #3350: fires PostPerspectiveInline for the covered events that were stored while a rewind ran. The rewind read the
+  /// stream to its end, so it applied them, but they were not in its batch: covering them without the stage lost it for
+  /// good. Returns the events whose rows may be completed: when a receptor throws, the events whose stage is owed are left
+  /// out and their rows are failed for the bounded retry, as a live drain fails them.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-rewind-covers-what-it-replayed</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.StoredDuringRewind.cs</tests>
+  private async Task<List<MessageEnvelope<IEvent>>> _firePostPerspectiveForStoredDuringReplayAsync(
+      DrainPair pair, List<MessageEnvelope<IEvent>> coveredEvents, CancellationToken ct) {
+    var (streamId, perspectiveName, rawByEventId) = (pair.StreamId, pair.PerspectiveName, pair.BatchContext.RawByEventId);
+    Type? perspectiveType = null;
+    var owed = coveredEvents.FindAll(e => {
+      var isOwed = _cursorCache.WasStoredDuringAReplay(
+        streamId, perspectiveName, e.MessageId.Value, _commitSequenceOf(rawByEventId, e.MessageId.Value, perspectiveName), out var type);
+      perspectiveType ??= type;
+      return isOwed;
+    });
+    if (owed.Count == 0) {
+      return coveredEvents;
+    }
+    try {
+      await _invokeLifecycleReceptorsForEventsAsync(
+        owed, new PerspectiveStreamContext(streamId, perspectiveName, pair.LastProcessedEventId, pair.Scope.ServiceProvider),
+        perspectiveType, owed[^1].MessageId.Value, LifecycleStage.PostPerspectiveInline, new LifecycleReplayOptions(null), ct).ConfigureAwait(false);
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      // Logged where it was thrown.
+      await _parkLeasedRowsAsync(
+        DrainCompletionWorkIds(perspectiveName, owed, rawByEventId), ex.Message, MessageFailureReason.Unknown, ct).ConfigureAwait(false);
+      return coveredEvents.FindAll(e => !owed.Contains(e));
+    }
+    _cursorCache.MarkReplayed(streamId, perspectiveName, owed.Select(e => e.MessageId.Value));
+    return coveredEvents;
   }
 
   /// <summary>What follows a drain pair's apply: stragglers, completion, report, sync, completions and metrics.</summary>
