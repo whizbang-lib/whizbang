@@ -17,7 +17,7 @@ using Whizbang.Data.EFCore.Postgres.Perspectives;
 
 // The query shapes under test are written the way a consumer writes them, culture-default comparisons and Count()
 // included: each is a LINQ shape the translation has to keep, not code that runs in memory.
-#pragma warning disable CA1309, CA1310, RCS1077, S2971
+#pragma warning disable CA1304, CA1307, CA1309, CA1310, CA1311, CA1862, RCS1077, RCS1155, S2971
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 
@@ -159,6 +159,39 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
     await _assertSameRowsAsync("ORDER BY", q => q.OrderBy(r => r.Scope.TenantId).Take(2));
   }
 
+  /// <summary>
+  /// A string member or method of a scalar member reads the member as the complex mapping did, <c>scope -&gt;&gt; 't'</c>,
+  /// and applies to that text: the length is <c>length(...)</c>, never a path one level deeper (<c>#&gt;&gt; '{t,Length}'</c>,
+  /// which reads a key no scope has and matches nothing).
+  /// </summary>
+  [Test]
+  public async Task StringOperationsOnScalarMembers_SelectTheSameRowsAsync() {
+    await _seedAsync();
+    var length = 8;
+
+    await _assertSameTextRowsAsync("length(", q => q.Where(r => r.Scope.TenantId!.Length == length));
+    await _assertSameTextRowsAsync("length(", q => q.Where(r => r.Scope.UserId!.Length > 3));
+    await _assertSameTextRowsAsync("length(", q => q.Where(r => r.Scope.OrganizationId!.Length == 5));
+    await _assertSameTextRowsAsync("length(", q => q.Where(r => r.Scope.CustomerId!.Length == 10));
+    await _assertSameTextRowsAsync("upper(", q => q.Where(r => r.Scope.TenantId!.ToUpper() == "TENANT-A"));
+    await _assertSameTextRowsAsync("lower(", q => q.Where(r => r.Scope.UserId!.ToLower() == "bob"));
+    await _assertSameTextRowsAsync("->> 't'", q => q.Where(r => r.Scope.TenantId!.StartsWith("tenant")));
+    await _assertSameTextRowsAsync("->> 't'", q => q.Where(r => r.Scope.TenantId!.EndsWith("-b")));
+    await _assertSameTextRowsAsync("->> 'u'", q => q.Where(r => r.Scope.UserId!.Contains("ar")));
+    await _assertSameTextRowsAsync("->> 't'", q => q.Where(r => r.Scope.TenantId!.Substring(0, 6) == "tenant"));
+    await _assertSameTextRowsAsync("->> 'u'", q => q.Where(r => r.Scope.UserId!.Trim() == "alice"));
+  }
+
+  private async Task _assertSameTextRowsAsync(
+      string expectedOperator,
+      Func<IQueryable<PerspectiveRow<ScopeParityModel>>, IQueryable<PerspectiveRow<ScopeParityModel>>> shape) {
+    var (_, _, sql) = await _bothAsync(shape);
+
+    await _assertSameRowsAsync(expectedOperator, shape);
+    await Assert.That(sql).DoesNotContain("#>>", StringComparison.Ordinal)
+      .Because("a string member of the text is not a path into the scope: " + sql);
+  }
+
   /// <summary>The library's principal filters, and the function that takes the principals member.</summary>
   [Test]
   public async Task PrincipalFilters_SelectTheSameRowsAsync() {
@@ -171,6 +204,8 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
     await _assertSameRowsAsync("?|", q => q.Where(r => EF.Functions.AllowedPrincipalsContainsAny(r.Scope.AllowedPrincipals, _aliceOrSales)));
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => values.Contains(p))));
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => Enumerable.Contains(_aliceOrSales, p))));
+    // An array's Contains as the compiler binds it under C# 14, over a span: the same marker as the explicit call.
+    await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => _aliceOrSales.Contains(p))));
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => _aliceOrSalesSet.Contains(p))));
     await _assertSameRowsAsync("@>", q => q.Where(r => r.Scope.AllowedPrincipals.Contains("user:bob")));
     await _assertSameRowsAsync("@>", q => q.Where(r => Enumerable.Contains(r.Scope.AllowedPrincipals, "user:bob")));

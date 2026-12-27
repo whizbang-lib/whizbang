@@ -35,7 +35,9 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// (<see cref="PerspectiveScopeTables"/>, migration 1660), in the array's order, so every query the complex mapping
 /// translated over the collections still translates, with the same rows (<c>ConvertedScopeQueryParityTests</c>). A
 /// scalar member (<c>scope.TenantId</c>) needs nothing here: the provider reads it out of the converted value as
-/// <c>scope -&gt;&gt; 't'</c>, the SQL the complex mapping produced.
+/// <c>scope -&gt;&gt; 't'</c>, the SQL the complex mapping produced. A member of that text (<c>scope.TenantId.Length</c>)
+/// is read off the text through <see cref="StoredScopeMember"/>, since the provider would read it as one more key into
+/// the scope (<c>scope #&gt;&gt; '{t,Length}'</c>, which no scope has).
 /// </para>
 /// <para>
 /// Runs as a query expression interceptor, so it also runs when a query is precompiled for a native AOT build
@@ -69,6 +71,12 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
         && node.Expression is MemberExpression collection
         && _convertedScopeCollection(collection) is (var scope, var key)) {
       return Expression.Call(ConvertedScopeMembers.CountMethod, Visit(scope), Expression.Constant(key));
+    }
+
+    // A member of one of the scope's text members (string.Length): the member of the text, which the provider would
+    // otherwise read as a path one level deeper into the scope (#>> '{t,Length}', a key no scope has).
+    if (node.Expression is MemberExpression text && _convertedScopeText(text) is (var textScope, var textKey)) {
+      return node.Update(Expression.Call(StoredScopeMember.TextMethod, Visit(textScope), Expression.Constant(textKey)));
     }
 
     return base.VisitMember(node);
@@ -105,7 +113,9 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
 
     // Anything else reads the collection's rows through its table function, as the complex mapping read them through
     // jsonb_to_recordset: the call keeps its operator and its lambdas, over a source Entity Framework can query.
-    var rows = _rows(visitedScope, key);
+    // The collection was recognized as a converted scope's, which only a model can say (_isConverted), so the model is
+    // there to look the table functions up in.
+    var rows = _rows(model!, visitedScope, key);
     if (rows is null || !method.GetParameters()[0].ParameterType.IsAssignableFrom(rows.Type)) {
       return null;
     }
@@ -120,37 +130,35 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
   }
 
   /// <summary>The shapes a GIN index on the scope answers, with their own operators: null for any other.</summary>
-  private Expression? _indexable(MethodCallExpression node, MethodInfo method, Expression visitedScope, string key) {
-    switch (method.Name) {
-      case nameof(Enumerable.Count) when node.Arguments.Count == 1:
-        return Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key));
+  private Expression? _indexable(MethodCallExpression node, MethodInfo method, Expression visitedScope, string key) =>
+    method.Name switch {
+      nameof(Enumerable.Count) when node.Arguments.Count == 1 =>
+        Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key)),
 
-      case nameof(Enumerable.Any) when node.Arguments.Count == 1:
-        return Expression.GreaterThan(
-          Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key)), Expression.Constant(0));
+      nameof(Enumerable.Any) when node.Arguments.Count == 1 =>
+        Expression.GreaterThan(
+          Expression.Call(ConvertedScopeMembers.CountMethod, visitedScope, Expression.Constant(key)), Expression.Constant(0)),
 
-      case nameof(Enumerable.Contains) when node.Arguments.Count == 2 && key == ConvertedScopeMembers.ALLOWED_PRINCIPALS:
-        return Expression.Call(ConvertedScopeMembers.HasAllowedPrincipalMethod, visitedScope, Visit(node.Arguments[1]));
+      nameof(Enumerable.Contains) when node.Arguments.Count == 2 && key == ConvertedScopeMembers.ALLOWED_PRINCIPALS =>
+        Expression.Call(ConvertedScopeMembers.HasAllowedPrincipalMethod, visitedScope, Visit(node.Arguments[1])),
 
-      case nameof(Enumerable.Any) when node.Arguments.Count == 2 && node.Arguments[1] is LambdaExpression predicate:
-        return key == ConvertedScopeMembers.ALLOWED_PRINCIPALS
+      nameof(Enumerable.Any) when node.Arguments.Count == 2 && node.Arguments[1] is LambdaExpression predicate =>
+        key == ConvertedScopeMembers.ALLOWED_PRINCIPALS
           ? _anyPrincipal(visitedScope, predicate)
-          : _anyExtension(visitedScope, predicate);
+          : _anyExtension(visitedScope, predicate),
 
-      default:
-        return null;
-    }
-  }
+      _ => null,
+    };
 
   /// <summary>
   /// The collection's rows from its table function, in the array's order, as the elements the scope holds; null when
   /// the model does not map the function (a context built without the Whizbang infrastructure).
   /// </summary>
-  private MethodCallExpression? _rows(Expression scope, string key) {
+  private static MethodCallExpression? _rows(IModel model, Expression scope, string key) {
     var column = Expression.Call(ConvertedScopeMembers.ColumnMethod, scope);
 
     if (key == ConvertedScopeMembers.EXTENSIONS) {
-      if (model?.FindDbFunction(PerspectiveScopeTables.ExtensionsMethod) is null) {
+      if (model.FindDbFunction(PerspectiveScopeTables.ExtensionsMethod) is null) {
         return null;
       }
 
@@ -159,7 +167,7 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
       return Expression.Call(PerspectiveScopeTables.SelectExtensionsMethod, ordered, Expression.Quote(PerspectiveScopeTables.AsExtension));
     }
 
-    if (model?.FindDbFunction(PerspectiveScopeTables.AllowedPrincipalsMethod) is null) {
+    if (model.FindDbFunction(PerspectiveScopeTables.AllowedPrincipalsMethod) is null) {
       return null;
     }
 
@@ -181,7 +189,8 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
       values = contains.Object;
       item = contains.Arguments[0];
     } else if (contains.Object is null && contains.Arguments.Count == 2) {
-      values = contains.Arguments[0];
+      // An array's Contains under C# 14 is over a span of the array: the array is the values.
+      values = SpanContains.Candidates(contains.Arguments[0]);
       item = contains.Arguments[1];
     }
 
@@ -271,8 +280,29 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
       _ => null,
     };
 
-    if (key is null || collection.Member.DeclaringType != typeof(PerspectiveScope)
-        || collection.Expression is not MemberExpression { Member.Name: nameof(PerspectiveRow<>.Scope) } scope
+    return _onConvertedScope(collection, key);
+  }
+
+  /// <summary>
+  /// The scope and the stored key of <c>row.Scope.TenantId</c>, <c>UserId</c>, <c>OrganizationId</c> or
+  /// <c>CustomerId</c>, when the row maps its scope as a converted value; null otherwise.
+  /// </summary>
+  private (Expression Scope, string Key)? _convertedScopeText(MemberExpression member) {
+    var key = member.Member.Name switch {
+      nameof(PerspectiveScope.TenantId) => StoredScopeMember.TENANT,
+      nameof(PerspectiveScope.UserId) => StoredScopeMember.USER,
+      nameof(PerspectiveScope.OrganizationId) => StoredScopeMember.ORGANIZATION,
+      nameof(PerspectiveScope.CustomerId) => StoredScopeMember.CUSTOMER,
+      _ => null,
+    };
+
+    return _onConvertedScope(member, key);
+  }
+
+  /// <summary>The scope and <paramref name="key"/>, when the member is the scope's and the row's scope is converted.</summary>
+  private (Expression Scope, string Key)? _onConvertedScope(MemberExpression member, string? key) {
+    if (key is null || member.Member.DeclaringType != typeof(PerspectiveScope)
+        || member.Expression is not MemberExpression { Member.Name: nameof(PerspectiveRow<>.Scope) } scope
         || scope.Expression is null || !_isConverted(scope.Expression.Type)) {
       return null;
     }

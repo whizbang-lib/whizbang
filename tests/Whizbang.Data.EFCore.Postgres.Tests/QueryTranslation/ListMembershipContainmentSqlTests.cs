@@ -99,11 +99,15 @@ public class ListMembershipContainmentSqlTests {
     protected override bool OptedIn => false;
   }
 
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   /// <summary>The shipped registration: the generated one calls both.</summary>
   private static readonly DbContextOptions _options = new DbContextOptionsBuilder<ListDbContext>()
     .UseNpgsql(UNUSED_CONNECTION, npgsql => npgsql.UseWhizbangFunctions())
     .UseWhizbangPhysicalFields()
     .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+    .AddInterceptors(_compilations)
     .Options;
 
   /// <summary>The mode is process static: put back after every test, for the classes that run after this one.</summary>
@@ -287,4 +291,13 @@ public class ListMembershipContainmentSqlTests {
     await Assert.That(sql).Contains(PROVIDER_FORM).Because(sql);
     await Assert.That(sql).DoesNotContain("jsonb_build_array").Because(sql);
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(
+      _compilations, mode => _sql(mode, rows => rows.Where(r => r.Version == 4141).Take(41)), [ContainmentMode.Off, ContainmentMode.ExpressionTree, ContainmentMode.TranslatedTree]);
 }
