@@ -61,16 +61,20 @@ public class ReaperFreeContainersTests {
       StartInfo = new ProcessStartInfo {
         FileName = DockerExecutable.PathOrThrow,
         Arguments = string.Create(CultureInfo.InvariantCulture,
-          $"events --since {since.ToUnixTimeSeconds()} --filter container={containerId} --filter event=destroy --format {{{{.ID}}}}"),
+          $"events --since {since.ToUnixTimeSeconds()} --filter container={containerId} --filter event=destroy --format {{{{.Actor.ID}}}}"),
         RedirectStandardOutput = true,
+        RedirectStandardError = true,
         UseShellExecute = false,
         CreateNoWindow = true
       }
     };
     events.Start();
+    var error = events.StandardError.ReadToEndAsync(CancellationToken.None);
     try {
       var line = await events.StandardOutput.ReadLineAsync(cancellationToken);
-      await Assert.That(line).IsNotNull().Because("docker events streams until it is stopped, so its output ends only if it failed");
+      var failure = line is null ? await error : string.Empty;
+      await Assert.That(line).IsEqualTo(containerId)
+        .Because($"docker events streams until it is stopped, so its output ends only if it failed: {failure}");
     } finally {
       events.Kill(entireProcessTree: true);
     }
