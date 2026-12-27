@@ -66,7 +66,7 @@ public class PrefixCutSnapshotSqlTests : EFCoreTestBase {
   [Test]
   public async Task AnEventAfterTheCursorInOneOrderOnly_IsNotBehindAsync() {
     await _associateAsync(P, READ);
-    var late = Guid.CreateVersion7();
+    var late = _idAt(-1);
     var (stream, ids) = await _streamAsync(READ);
     await _appendAsync(stream, late, READ);
     await _executeAsync("DELETE FROM wh_perspective_events WHERE stream_id = @s", ("s", stream));
@@ -102,11 +102,14 @@ public class PrefixCutSnapshotSqlTests : EFCoreTestBase {
 
   // =================================================================================================
 
+  // An id whose place in id order is given, not drawn: two ids minted in one millisecond sort at random.
+  private static Guid _idAt(int second) => Guid.CreateVersion7(new DateTimeOffset(2026, 12, 27, 9, 0, 0, TimeSpan.Zero).AddSeconds(second));
+
   private async Task<(Guid Stream, Guid[] Ids)> _streamAsync(params string[] types) {
     var stream = Guid.CreateVersion7();
     var ids = new Guid[types.Length];
     for (var i = 0; i < types.Length; i++) {
-      ids[i] = Guid.CreateVersion7();
+      ids[i] = _idAt(i);
       await _appendAsync(stream, ids[i], types[i]);
     }
     return (stream, ids);
