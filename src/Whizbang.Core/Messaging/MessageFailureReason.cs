@@ -281,10 +281,12 @@ public enum MessageFailureReason {
   /// an error naming the stream and when the wait began, charges no attempt for the wait, and clears both when the row
   /// is stored. A lease that runs out while the row waits is recorded as this wait, never as a dispatch that ended
   /// without an outcome. A row that waits a long time points at the head: a peer that holds it, or a head that is
-  /// failing.
+  /// failing. Only a row an instance already leases is marked so: a claim leases nothing behind a head it cannot take
+  /// (#3325), and writes nothing to the rows it leaves there. <c>wh_report_inbox_rows_awaiting_head</c> reports those,
+  /// with the head and what holds it.
   /// </summary>
   /// <docs>fundamentals/work-coordinator/claim-loop#a-row-waiting-for-its-stream-head</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AwaitingStreamHeadSqlTests.cs:Claim_ARowHeldBackBehindAnUnstoredHead_ShowsItAwaitsTheStreamHeadAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AwaitingStreamHeadSqlTests.cs:StorePass_ARowTheInstanceHoldsBehindAPeersHead_RecordsTheWait_AndClearsItOnceStoredAsync</tests>
   AwaitingStreamHead = 30,
 
   /// <summary>

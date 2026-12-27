@@ -127,6 +127,11 @@ public class RedefinedFunctionsCarryEveryBranchTests {
       "#3281: copied from 1571, its re-ask of every twinned composite's children inside the answer's transaction replaced by "
       + "a cursor the same write records as due; wh_origin_position_twin_reask asks them again in bounded batches, by the same "
       + "twin rule, and wakes the walk"),
+    ("wh_acknowledge_handover", "1713_BulkWritersLockTheirRowsInOrder", ["1141_AnInboxRowNamesItsIntakeOwner"],
+      "#3004: copied from 1141, both of its steps kept. The unbounded intake-owner rewrite is the same function's bounded one, "
+      + "which says whether it finished, and the flip's record also stores that, so wh_finish_intake_rewrites does the rest"),
+    ("wh_complete_expired_handovers", "1713_BulkWritersLockTheirRowsInOrder", ["1141_AnInboxRowNamesItsIntakeOwner"],
+      "#3004: as wh_acknowledge_handover: 1141's rewrite and flip record, bounded, with what is left recorded"),
   ];
 
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>

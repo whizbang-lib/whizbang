@@ -42,6 +42,30 @@ one parked for good (Failed, `infinity`) do not.
 - **A held row is not replaced within the call**, unlike the outbox's (1340's tokens). In map mode only a partition's owner
   claims it, so there is no peer to lose a row to; the next poll takes what was skipped.
 
+## Seeing what waits (1715)
+
+The owner decided in #1630 that a row waiting behind its stream's head shows a state of its own. The store pass wrote it
+(`failure_reason` 30) on a row the claim had leased; 1711 leases no such row, so nothing marked it, and a row an earlier
+holder let lapse kept "process terminated mid-dispatch". Marking it from the claim would be a write on the claim path.
+`wh_report_inbox_rows_awaiting_head` derives the wait when it is read, by the claim's own rule, for commands and events, and
+says what holds the head: `leased` (by whom, until when), `retry` (when, with its last error), or `unleased`.
+
+- When a wait began is not recorded: neither the time the head was leased nor of its first failure is stored. The report gives
+  the time the row was received, which is when the wait can have begun, and is named `behind_head_since`.
+- A lock another session holds on the head cannot be told from no lock without taking one, so both read `unleased`. That state
+  lasts only while the lock does.
+- State 30 still arises: an event an instance leases, whose head is then taken elsewhere, is held back and marked by the
+  store pass of its drain, or of the claim that renews its lease.
+
+Shared buffers of one report (the default scan is 1,000 rows a priority), two priorities in the queue:
+
+| Backlog | Scan 100 | Scan 1,000 |
+|---|---|---|
+| 100,000 rows, 50,000 streams, nothing blocked | 904 | 8,187 |
+| 1,000,000 rows, 50,000 streams, nothing blocked | 883 | 8,166 |
+| 100,000 rows, 2,000 streams, every head in retry | 271 | 532 |
+| 100,000 rows, 20 streams, every head in retry | 300 | 586 |
+
 ## The perspective claim
 
 Its ordering probes already held back an event behind a leased or scheduled one. Only a row another session held locked

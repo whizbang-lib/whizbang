@@ -40,8 +40,10 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     """;
 
   [Test]
-  public async Task TheClaim_TakesAStreamsWorkInItsVersionOrder_WhateverTheIdsAsync() {
-    await using var s = await _scenarioAsync();
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task TheClaim_TakesAStreamsWorkInItsVersionOrder_WhateverTheIdsAsync(bool indexesBuilt) {
+    await using var s = await _scenarioAsync(indexesBuilt);
     var rows = await s.QueueAsync(s.Stream, 1, 2, 3);
 
     var claimed = await s.ClaimAsync(maxRows: 1);
@@ -99,8 +101,10 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task TheRowBound_TakesAPrefixOfEachStream_NeverALaterEventWithoutAnEarlierOneAsync() {
-    await using var s = await _scenarioAsync();
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task TheRowBound_TakesAPrefixOfEachStream_NeverALaterEventWithoutAnEarlierOneAsync(bool indexesBuilt) {
+    await using var s = await _scenarioAsync(indexesBuilt);
     var other = (Guid)TrackedGuid.New();
     var first = await s.QueueAsync(s.Stream, 1, 2, 3);
     var second = await s.QueueAsync(other, 1, 2, 3);
