@@ -302,7 +302,8 @@ public sealed class JsonbContainmentRewriter(IModel? model) : ExpressionVisitor 
       collection = node.Object;
       member = node.Arguments[0];
     } else if (node.Object is null && node.Arguments.Count == 2) {
-      collection = node.Arguments[0];
+      // An array's Contains under C# 14 is over a span of the array: the array is the candidates.
+      collection = SpanContains.Candidates(node.Arguments[0]);
       member = node.Arguments[1];
     } else {
       return false;

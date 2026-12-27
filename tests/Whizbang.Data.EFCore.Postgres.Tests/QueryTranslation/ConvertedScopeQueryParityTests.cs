@@ -204,6 +204,8 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
     await _assertSameRowsAsync("?|", q => q.Where(r => EF.Functions.AllowedPrincipalsContainsAny(r.Scope.AllowedPrincipals, _aliceOrSales)));
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => values.Contains(p))));
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => Enumerable.Contains(_aliceOrSales, p))));
+    // An array's Contains as the compiler binds it under C# 14, over a span: the same marker as the explicit call.
+    await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => _aliceOrSales.Contains(p))));
     await _assertSameRowsAsync("?|", q => q.Where(r => r.Scope.AllowedPrincipals.Any(p => _aliceOrSalesSet.Contains(p))));
     await _assertSameRowsAsync("@>", q => q.Where(r => r.Scope.AllowedPrincipals.Contains("user:bob")));
     await _assertSameRowsAsync("@>", q => q.Where(r => Enumerable.Contains(r.Scope.AllowedPrincipals, "user:bob")));

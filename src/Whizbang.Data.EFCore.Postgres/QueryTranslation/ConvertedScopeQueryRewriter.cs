@@ -189,7 +189,8 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
       values = contains.Object;
       item = contains.Arguments[0];
     } else if (contains.Object is null && contains.Arguments.Count == 2) {
-      values = contains.Arguments[0];
+      // An array's Contains under C# 14 is over a span of the array: the array is the values.
+      values = SpanContains.Candidates(contains.Arguments[0]);
       item = contains.Arguments[1];
     }
 

@@ -204,17 +204,37 @@ public class ConvertedScopeQueryRewriterTests {
     await _readsThePrincipalRowsAsync(r => r.Scope.AllowedPrincipals.Any(p => "abc".Contains(p, StringComparison.Ordinal)));
 
   /// <summary>
-  /// An array's Contains, which C# 14 binds to <c>MemoryExtensions.Contains</c> over a span: not a collection of
-  /// strings the marker can bind, so it reads the rows.
+  /// An array's Contains, which C# 14 binds to <c>MemoryExtensions.Contains</c> over an implicit span: the array is what
+  /// Npgsql binds, so it is the indexed marker as the explicit <c>Enumerable.Contains</c> is.
   /// </summary>
   [Test]
-  public async Task AnyPrincipal_ArrayContainsAsASpan_ReadsThePrincipalRowsAsync() {
+  public async Task AnyPrincipal_ArrayContainsAsASpan_IsTheIndexedMarkerAsync() {
     Expression<Func<PerspectiveRow<ScopeRewriterModel>, bool>> query = r => r.Scope.AllowedPrincipals.Any(p => _array.Contains(p));
     var contains = (MethodCallExpression)((LambdaExpression)((MethodCallExpression)query.Body).Arguments[1]).Body;
 
+    var rewritten = _rewrite(Shape.Full, query);
+    var calls = _calls(rewritten);
+
     await Assert.That(contains.Method.DeclaringType).IsEqualTo(typeof(MemoryExtensions))
       .Because("precondition: the compiler bound the array's Contains to the span overload");
-    await _readsThePrincipalRowsAsync(query);
+    await Assert.That(calls).Contains(ConvertedScopeMembers.AnyAllowedPrincipalMethod);
+    await Assert.That(calls).DoesNotContain(PerspectiveScopeTables.AllowedPrincipalsMethod);
+    var marker = new MarkerArgumentFinder();
+    marker.Visit(rewritten);
+    await Assert.That(marker.Values!.Type).IsEqualTo(typeof(string[]))
+      .Because("the marker is given the array itself, not the span over it");
+  }
+
+  private sealed class MarkerArgumentFinder : ExpressionVisitor {
+    public Expression? Values { get; private set; }
+
+    protected override Expression VisitMethodCall(MethodCallExpression node) {
+      if (node.Method == ConvertedScopeMembers.AnyAllowedPrincipalMethod) {
+        Values = node.Arguments[1];
+      }
+
+      return base.VisitMethodCall(node);
+    }
   }
 
   /// <summary>The values contain something other than the element.</summary>

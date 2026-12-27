@@ -45,6 +45,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 public class JsonbContainmentRewriterGuardTests {
   private const string UNUSED_CONNECTION = "Host=localhost;Database=guards;Username=u;Password=p";
 
+  /// <summary>Candidates in an array, whose Contains C# 14 binds over an implicit span.</summary>
+  private static readonly string[] _codes = ["a", "b"];
+
   /// <summary>A static member, whose expression chain ends at nothing rather than at a row.</summary>
   private static string Elsewhere => "x";
 
@@ -487,4 +490,18 @@ public class JsonbContainmentRewriterGuardTests {
   public async Task AScopeMemberOfARowWithoutAScopeIsDeclinedAsync() =>
     await Assert.That(_plantsAMarkerFor<ScopelessModel>(r => r.Scope.TenantId == "t")).IsFalse()
       .Because("the row has neither a complex scope nor a scope property");
+
+  /// <summary>
+  /// An array's Contains, which C# 14 binds to <c>MemoryExtensions.Contains</c> over an implicit span, is set membership
+  /// as the explicit <c>Enumerable.Contains</c> is: the array is what Npgsql binds.
+  /// </summary>
+  [Test]
+  public async Task AnArrayContainsBoundOverASpanIsRewrittenAsync() {
+    Expression<Func<PerspectiveRow<GuardModel>, bool>> predicate = r => _codes.Contains(r.Data.Code);
+
+    await Assert.That(((MethodCallExpression)predicate.Body).Method.DeclaringType).IsEqualTo(typeof(MemoryExtensions))
+      .Because("precondition: the compiler bound the array's Contains to the span overload");
+    await Assert.That(_plantsAMarkerFor(predicate)).IsTrue()
+      .Because("the candidates are an array, which the set-membership marker takes as it stands");
+  }
 }
