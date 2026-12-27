@@ -54,8 +54,11 @@ public class InboxRowsAwaitingHeadReportSqlTests : EFCoreTestBase {
 
     var waiting = await _reportAsync(conn);
 
-    await Assert.That(waiting.Select(w => (w.Message, w.Head, w.HeadState, w.HeadInstance)))
-      .IsEquivalentTo([(free[1], free[0], "unleased", (Guid?)null), (lapsed[1], (Guid?)lapsed[0], "unleased", null)]);
+    List<Waiting> expected = [
+      new Waiting(free[1], false, free[0], "unleased", null, 0, 99, null),
+      new Waiting(lapsed[1], false, lapsed[0], "unleased", null, 0, 99, null),
+    ];
+    await Assert.That(waiting).IsEquivalentTo(expected);
   }
 
   [Test]
