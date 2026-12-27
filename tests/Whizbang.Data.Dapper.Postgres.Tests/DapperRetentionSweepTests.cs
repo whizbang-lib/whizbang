@@ -115,6 +115,31 @@ public class DapperRetentionSweepTests : PostgresTestBase {
       .Because("the older reaped pointer goes and the newest stays as the stream's tombstone, as on EF Core");
   }
 
+  // #3354: the stream of a framework event leaves whole, through the same function EF Core calls.
+  [Test]
+  public async Task PruneAncientEphemeralPointers_AFrameworkStream_LeavesWholeAsync() {
+    var coordinator = _coordinator();
+    var stream = Guid.NewGuid();
+    var started = Guid.NewGuid();
+    var completed = Guid.NewGuid();
+    await _commitAsync(started, stream, "Whizbang.Core.Events.System.PerspectiveRewindStarted, Whizbang.Core", flags: 8);
+    await _commitAsync(completed, stream, "Whizbang.Core.Events.System.PerspectiveRewindCompleted, Whizbang.Core", flags: 8);
+    var later = Guid.NewGuid();
+    await _commitAsync(later, Guid.NewGuid(), "Whizbang.Tests.DapperDurable", flags: 0);
+    await _executeAsync("SELECT stamp_pending_commit_sequences(1000)");
+    await _executeAsync("DELETE FROM wh_event_body WHERE event_id = ANY(@ids)", new { ids = new[] { started, completed } });
+    await _executeAsync("DELETE FROM wh_outbox WHERE message_id = ANY(@ids)", new { ids = new[] { started, completed } });
+    await _executeAsync("UPDATE wh_event_store SET created_at = NOW() - INTERVAL '200 days' WHERE stream_id = @stream", new { stream });
+    await _executeAsync("UPDATE wh_event_store SET created_at = NOW() - INTERVAL '1 day' WHERE event_id = @later", new { later });
+    await _executeAsync("UPDATE wh_settings SET setting_value = 'true' WHERE setting_key = 'ephemeral_deep_maintenance_enabled'");
+
+    var pruned = await coordinator.PruneAncientEphemeralPointersAsync();
+
+    await Assert.That(pruned.Status).IsEqualTo("ok");
+    await Assert.That(pruned.RowsPruned).IsEqualTo(2L);
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_event_store WHERE stream_id = @stream", new { stream })).IsEqualTo(0L);
+  }
+
   [Test]
   public async Task ReclassifyEventsEphemeral_ReclassifiesTheHistoryAsync() {
     var coordinator = _coordinator();
