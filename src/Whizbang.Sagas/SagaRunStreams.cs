@@ -47,13 +47,14 @@ public static class SagaRunStreams {
     RunStreamDeclarations.RegisterEvents([.. runEvents.Select(e => new RunStreamEvent(runType, TypeNameFormatter.FormatClrTypeName(e)))]);
   }
 
-  // How the name of every [Saga]'s initiated event ends: a run of a saga since removed from the code still holds one.
-  private const string GENERATED_INITIATED_EVENT = "+InitiatedEvent";
+  // How the names of initiated events end, a [Saga]'s and, by convention, a hand-written one's: a run of a saga since
+  // removed from the code still holds one.
+  private static readonly string[] _initiatedEventEndings = ["+InitiatedEvent", "SagaInitiatedEvent"];
 
   /// <summary>
   /// Registers what marks a stream as a run of some saga without saying which (#3359): the framework's own saga events,
-  /// each stored on the stream of the run it belongs to, and the initiated event of any <c>[Saga]</c>, one no longer in the
-  /// application's code included.
+  /// each stored on the stream of the run it belongs to, and any event named as an initiated event is, one no longer in
+  /// the application's code included.
   /// </summary>
 #pragma warning disable CA2255 // a library module initializer, as SagaFrameworkEventStreamIds registers itself
   [ModuleInitializer]
@@ -61,7 +62,7 @@ public static class SagaRunStreams {
   internal static void RegisterFrameworkEvents() =>
     RunStreamDeclarations.RegisterEvents([
       .. FrameworkEvents.Select(e => new RunStreamEvent(null, TypeNameFormatter.FormatClrTypeName(e))),
-      new RunStreamEvent(null, GENERATED_INITIATED_EVENT, IsSuffix: true),
+      .. _initiatedEventEndings.Select(ending => new RunStreamEvent(null, ending, IsSuffix: true)),
     ]);
 
   /// <summary>The framework's own events of a run: each one <see cref="SagaFrameworkEventStreamIds"/> stores on the saga's stream.</summary>

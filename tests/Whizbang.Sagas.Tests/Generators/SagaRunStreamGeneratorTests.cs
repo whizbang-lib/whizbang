@@ -77,6 +77,7 @@ public class SagaRunStreamGeneratorTests {
     foreach (var type in onTheSagasStream) {
       await Assert.That(untyped).Contains(new RunStreamEvent(null, TypeNameFormatter.FormatClrTypeName(type)));
     }
+    await Assert.That(untyped).Contains(new RunStreamEvent(null, "SagaInitiatedEvent", IsSuffix: true));
     await Assert.That(untyped).Contains(new RunStreamEvent(null, "+InitiatedEvent", IsSuffix: true))
       .Because("a run of a [Saga] since removed from the code still holds its initiated event");
   }

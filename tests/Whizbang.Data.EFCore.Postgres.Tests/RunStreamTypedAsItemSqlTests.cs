@@ -140,6 +140,24 @@ public class RunStreamTypedAsItemSqlTests : EFCoreTestBase {
     await Assert.That(pickedByOlder).IsEmpty().Because("it is no longer a stream of the item type, so the older instance does not pick it again");
   }
 
+  [Test]
+  public async Task TheHoldOfACorrectedRun_IsSetOnce_AndNeverRenewedAsync() {
+    await using var conn = await _openAsync();
+    var run = await _streamAsync(conn, ITEM, RUN);
+    const string due = "SELECT COALESCE(EXTRACT(EPOCH FROM disposition_due_at)::bigint, 0) FROM wh_stream_lifecycle WHERE stream_id = @s";
+    var corrected = _t0.AddDays(60);
+
+    var held = new List<long>();
+    foreach (var hours in (int[])[0, 1, 23, 24, 48]) {
+      await _runStepAsync(corrected.AddHours(hours));
+      held.Add(await _scalarAsync<long>(conn, due, ("s", run)));
+    }
+
+    var end = corrected.AddDays(1).ToUnixTimeSeconds();
+    await Assert.That(held).IsEquivalentTo([end, end, end, 0L, 0L], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the hold ends a day after the correction, however many cycles look at the stream meanwhile");
+  }
+
   // ===== What tells that a stream is a run =====
 
   [Test]

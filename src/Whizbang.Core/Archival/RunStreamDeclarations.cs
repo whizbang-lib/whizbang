@@ -51,11 +51,15 @@ public static class RunStreamDeclarations {
     [.. _declarations.Keys.OrderBy(d => d.StreamType, StringComparer.Ordinal).ThenBy(d => d.ClosedClaimKeyPrefix, StringComparer.Ordinal)];
 
   /// <summary>
-  /// Registers event types that are stored only on a run's stream (#3359), besides the event that opens it: a stream that
-  /// holds one is a run, whatever event was stored on it first. Called by the saga generator's code and by a hand-written
-  /// saga's registration. Registering the same event again does nothing.
+  /// Registers event types that are stored only on a run's stream (#3359): a stream that holds one is a run, whatever event
+  /// was stored on it first. Called by the generated message catalog of every assembly that declares a saga's events, so a
+  /// service that only receives another service's runs knows them from the contracts it references; and by the saga
+  /// generator's code and a hand-written saga's registration, which also say which run each event belongs to. Registering
+  /// the same event again does nothing.
   /// </summary>
   /// <remarks>
+  /// It changes no setting of a stream type and asks for no closed claim: only <see cref="Register"/>, called where the saga
+  /// runs, does.
   /// An application that removed a saga from its code can keep that saga's stored runs recognized by registering the run
   /// stream type (<see cref="Register"/>) and its events by name.
   /// </remarks>
@@ -78,7 +82,7 @@ public static class RunStreamDeclarations {
   }
 
   /// <summary>Every registered event of a run (#3359), ordered by stream type, then by event type.</summary>
-  /// <returns>The events, without the ones that open a run (<see cref="All"/> names those).</returns>
+  /// <returns>The events, those a catalog knows to open a run included (their stream type is their own name).</returns>
   /// <docs>fundamentals/events/stream-end-of-life#runs-typed-as-something-else</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:RegisterEvents_KeepsEachEventOnce_InADeterministicOrder_AndRefusesNullOrBlankAsync</tests>
   public static IReadOnlyList<RunStreamEvent> Events() =>
@@ -95,7 +99,7 @@ public static class RunStreamDeclarations {
 public sealed record RunStreamDeclaration(string StreamType, string ClosedClaimKeyPrefix);
 
 /// <summary>An event type stored only on the stream of a run (#3359), so a stream that holds one is a run.</summary>
-/// <param name="StreamType">The run stream type it belongs to (<see cref="RunStreamDeclaration.StreamType"/>), or null when runs
+/// <param name="StreamType">The run stream type it belongs to (<see cref="RunStreamDeclaration.StreamType"/>), its own name when it opens the run, or null when runs
 /// of any type store it: a stream known to be a run only by such an event is kept, because no policy can be chosen for it.</param>
 /// <param name="EventType">The event's CLR name without its assembly, as the event store records it, or the ending of one.</param>
 /// <param name="IsSuffix">Whether <paramref name="EventType"/> is the ending of a type name, so that events of a type no longer in

@@ -33,7 +33,11 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RunStreamTypedAsItemSqlTests.cs</tests>
 public sealed partial class PostgresStreamDispositionLedger(
-    PostgresArchiveConnection database, ILogger<PostgresStreamDispositionLedger>? logger = null) : IStreamDispositionLedger {
+    PostgresArchiveConnection database, ILogger<PostgresStreamDispositionLedger>? logger) : IStreamDispositionLedger {
+  /// <summary>A ledger that logs nothing.</summary>
+  /// <param name="database">The service's database.</param>
+  public PostgresStreamDispositionLedger(PostgresArchiveConnection database) : this(database, null) { }
+
   // How migration 1790's warnings begin.
   private const string RUN_STREAMS_NOTICE = "whizbang run streams: ";
 
