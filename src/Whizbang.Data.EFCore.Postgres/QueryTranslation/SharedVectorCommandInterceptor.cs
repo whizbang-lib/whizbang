@@ -79,6 +79,7 @@ public sealed partial class SharedVectorCommandInterceptor : DbCommandIntercepto
         var table = _unquote(match.Groups["table"].Value);
         return SharedVectorFields.ViewOf(SharedVectorFields.Store(database, schema), table) is { } view
           ? match.Groups["keyword"].Value + match.Groups["space"].Value + match.Groups["prefix"].Value + "\"" + view + "\""
+            + match.Groups["after"].Value
           : match.Value;
       });
     }
@@ -107,12 +108,13 @@ public sealed partial class SharedVectorCommandInterceptor : DbCommandIntercepto
   private static string _unquote(string identifier) =>
     identifier.Length >= 2 && identifier[0] == '"' ? identifier[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal) : identifier;
 
-  // No match timeout (#1942): a timeout measures the wall clock rather than the work, so a query thread a loaded machine
-  // descheduled for a second would throw RegexMatchTimeoutException out of a valid query. The work is linear in the
-  // statement without one: each alternative starts on a different character (a quote or an identifier character), so
-  // nothing is tried twice.
+  // The non-backtracking engine, with no match timeout. A timeout measures the wall clock rather than the work, so a
+  // query thread a loaded machine descheduled for a second threw RegexMatchTimeoutException out of a valid query
+  // (#1942 found the same in the generators). Without one, the backtracking engine is quadratic on a statement full of
+  // quotes; the non-backtracking engine is linear in the statement whatever it holds. That engine has no lookaround, so
+  // the character that ends a reference is captured as "after" and written back by the replacement.
   [GeneratedRegex(
-    """(?<keyword>\b(?:FROM|JOIN))(?<space>\s+)(?<prefix>(?<schema>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)(?=[\s),;]|$)""",
-    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    """(?<keyword>\b(?:FROM|JOIN))(?<space>\s+)(?<prefix>(?<schema>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)(?<after>[\s),;]|$)""",
+    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
   internal static partial Regex TableReference();
 }
