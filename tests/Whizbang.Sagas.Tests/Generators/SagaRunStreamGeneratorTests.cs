@@ -42,6 +42,46 @@ public class SagaRunStreamGeneratorTests {
       .Because("GenerateService = false does not exempt a saga: its runs are stored the same way");
   }
 
+  /// <summary>Each event a saga stores on its run's stream says that the stream is that run (#3359); an item event does not.</summary>
+  [Test]
+  public async Task GeneratedSagas_RegisterEveryEventOfTheRun_AndNoItemEventAsync() {
+    var events = RunStreamDeclarations.Events().Where(e => e.StreamType == _runType<GeneratorTestDefaultSaga.InitiatedEvent>()).Select(e => e.EventType);
+
+    await Assert.That(events).IsEquivalentTo([
+      TypeNameFormatter.FormatClrTypeName(typeof(GeneratorTestDefaultSaga.ItemsDispatchedEvent)),
+      TypeNameFormatter.FormatClrTypeName(typeof(GeneratorTestDefaultSaga.CompletedEvent)),
+      TypeNameFormatter.FormatClrTypeName(typeof(GeneratorTestDefaultSaga.ResetEvent)),
+      TypeNameFormatter.FormatClrTypeName(typeof(GeneratorTestDefaultSaga.HookStartedEvent)),
+      TypeNameFormatter.FormatClrTypeName(typeof(GeneratorTestDefaultSaga.HookCompletedEvent)),
+    ]).Because("an item event may be stored on the item's own stream, which is not a run");
+    await Assert.That(() => SagaRunStreams.RegisterEvents<GeneratorTestDefaultSaga.InitiatedEvent>((IReadOnlyList<Type>)null!)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>
+  /// The framework's own saga events, exactly those <see cref="SagaFrameworkEventStreamIds"/> stores on a saga's stream,
+  /// and the initiated event of any generated saga mark a stream as a run whose type they do not tell (#3359).
+  /// </summary>
+  [Test]
+  public async Task TheFrameworksOwnSagaEvents_AreRegisteredAsARunsEvents_OfNoOneTypeAsync() {
+    var untyped = RunStreamDeclarations.Events().Where(e => e.StreamType is null).ToList();
+    var streamIds = new SagaFrameworkEventStreamIds();
+    var stream = Guid.CreateVersion7();
+    var onTheSagasStream = typeof(SagaRunStreams).Assembly.GetTypes()
+      .Where(t => t is { IsClass: true, IsAbstract: false } && t.IsAssignableTo(typeof(ISagaEvent)) && t.GetConstructor(Type.EmptyTypes) is not null
+        && streamIds.SetStreamId(Activator.CreateInstance(t)!, stream))
+      .ToList();
+
+    await Assert.That(onTheSagasStream).IsNotEmpty();
+    await Assert.That(SagaRunStreams.FrameworkEvents).IsEquivalentTo(onTheSagasStream)
+      .Because("a new framework event stored on a saga's stream is evidence of a run too");
+    foreach (var type in onTheSagasStream) {
+      await Assert.That(untyped).Contains(new RunStreamEvent(null, TypeNameFormatter.FormatClrTypeName(type)));
+    }
+    await Assert.That(untyped).Contains(new RunStreamEvent(null, "SagaInitiatedEvent", IsSuffix: true));
+    await Assert.That(untyped).Contains(new RunStreamEvent(null, "+InitiatedEvent", IsSuffix: true))
+      .Because("a run of a [Saga] since removed from the code still holds its initiated event");
+  }
+
   /// <summary>The closed claim prefix followed by a run's stream id is exactly the run's closed claim.</summary>
   [Test]
   public async Task TheRegisteredPrefix_FollowedByTheRunsStreamId_IsTheRunsClosedClaimAsync() {

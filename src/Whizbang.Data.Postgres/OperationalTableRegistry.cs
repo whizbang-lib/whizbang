@@ -293,6 +293,8 @@ public static class OperationalTableRegistry {
     _rolling("wh_run_requests", OperationalCategory.Queues,
       "Done, Failed and Refused requests are removed after the Queues retention; Pending and Running ones are work and stay (#3290)",
       sweptHere: true),
+    _state("wh_run_stream_declarations",
+      "configuration: the application's run stream types, their events and closed claim prefixes; only added to, so a retired type stays known (#3359)"),
     _rolling("wh_schedule_runs", OperationalCategory.MaintenanceRuns, "own retention: schedule_run_retention_days (30), newest run per schedule kept"),
     _state("wh_schedules", "configuration: schedules"),
     _state("wh_schema_migrations", "migrations"),
