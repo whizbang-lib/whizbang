@@ -55,6 +55,23 @@ public class ReaperFreeContainersTests {
     return listed.StandardOutput.Trim();
   }
 
+  /// <summary>
+  /// The id of the test case's container once Docker says it is gone. Docker removes a stopped container after it has
+  /// answered the stop, so a list read right after a disposal can still show it. The events asked for begin before the
+  /// container, so its removal is seen whether it comes before or after the subscription.
+  /// </summary>
+  private static async Task<string?> _removedByDockerAsync(string testCase, CancellationToken cancellationToken) {
+    using var events = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(DockerExecutable.PathOrThrow,
+      $"events --since 10m --filter type=container --filter event=destroy --filter label={LABEL}={testCase} --format {{{{.Actor.ID}}}}") {
+      RedirectStandardOutput = true,
+    })!;
+    try {
+      return await events.StandardOutput.ReadLineAsync(cancellationToken);
+    } finally {
+      events.Kill();
+    }
+  }
+
   [Test]
   [ContainerStartTimeout(300_000)]
   public async Task AContainer_Starts_WhenThisProcessesResourceReaperCannotAsync(CancellationToken cancellationToken) {
@@ -87,7 +104,10 @@ public class ReaperFreeContainersTests {
     await Assert.That(readinessRan).IsTrue().Because("readiness is checked on the started container, before it is handed back");
     await Assert.That(await _containersLabeledAsync(testCase)).IsNotEmpty();
 
+    var id = container.Id;
+    var removed = _removedByDockerAsync(testCase, cancellationToken);
     await container.DisposeAsync();
+    await Assert.That(await removed).IsEqualTo(id);
 
     await Assert.That(await _containersLabeledAsync(testCase)).IsEmpty()
       .Because("Docker removes a container started this way when its disposal stops it");
