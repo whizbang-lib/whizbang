@@ -211,21 +211,22 @@ public sealed partial class IntegrityAuditWorker(
   /// <summary>
   /// One page of the coverage walk (#2913): it reads every stream of the store, in queries of
   /// <see cref="StreamIntegrityOptions.MaxCoverageWalkStreamsPerQuery"/> streams each (#3087), so it is heavy work under the
-  /// server-wide admission. Null when a busy server defers it to the next audit, which resumes where the last page ended.
+  /// server-wide admission, and it takes its turn among the service's walks (#3349). Null when a busy server defers it to
+  /// the next audit before it read anything; a walk deferred later keeps its gaps, and the next audit goes on from where it
+  /// stopped.
   /// </summary>
-  private async Task<IReadOnlyList<PerspectiveCoverageGap>?> _walkCoverageAsync(
+  private async Task<CoverageWalkResult?> _walkCoverageAsync(
       IServiceProvider services, IWorkCoordinator coordinator, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
-    var admission = services.GetService<IHeavyWorkAdmission>();
-    var lease = admission is null ? null : await admission.TryAdmitAsync(COVERAGE_AUDIT, cancellationToken).ConfigureAwait(false);
-    if (admission is not null && lease is null) {
-      LogCoverageAuditDeferred(_logger);
-      return null;
+    await using var walk = new PerspectiveCoverageWalk(coordinator, CoverageWalkLimits.From(_options), COVERAGE_AUDIT,
+      services.GetService<IHeavyWorkAdmission>(), services.GetService<TimeProvider>());
+    var from = _gapLedger.ResumeFrom;
+    var found = await walk.RunAsync(settle, maxGapReports, _gapLedger.ResumeAfter, from, cancellationToken).ConfigureAwait(false);
+    if (!found.Deferred) {
+      return found;
     }
-    await using (lease) {
-      return await coordinator.GetPerspectiveCoverageGapsAsync(settle, maxGapReports, _gapLedger.ResumeAfter,
-          Math.Max(1, _options.MaxCoverageWalkStreamsPerQuery), cancellationToken)
-        .ConfigureAwait(false);
-    }
+    LogCoverageAuditDeferred(_logger);
+    // A walk deferred before it read anything found nothing to report and has nowhere new to go on from.
+    return ReferenceEquals(found.StoppedAt, from) ? null : found;
   }
 
   /// <summary>
@@ -251,9 +252,10 @@ public sealed partial class IntegrityAuditWorker(
     // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
     // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
     // next cycle resumes after this page, so the gaps past the cap are reached too.
-    if (await _walkCoverageAsync(services, coordinator, settle, maxGapReports, cancellationToken).ConfigureAwait(false) is not { } gaps) {
+    if (await _walkCoverageAsync(services, coordinator, settle, maxGapReports, cancellationToken).ConfigureAwait(false) is not { } walked) {
       return;
     }
+    var gaps = walked.Gaps;
     if (gaps.Count >= maxGapReports) {
       LogCoverageGapsCapped(_logger, maxGapReports);
     }
@@ -271,7 +273,7 @@ public sealed partial class IntegrityAuditWorker(
     await _settleCatchUpsAsync(services, cancellationToken).ConfigureAwait(false);
     var refused = repairing ? await _stateBasedGapsAsync(services, gaps, cancellationToken).ConfigureAwait(false) : _noRefusals;
     var plan = _gapLedger.Plan(gaps, maxGapReports, repairing ? _options.MaxAutoRebuildsPerAudit : 0,
-      gap => refused.Contains((gap.PerspectiveName, gap.StreamId)), repairing ? _options.CoverageCatchUpThreshold : 0);
+      gap => refused.Contains((gap.PerspectiveName, gap.StreamId)), repairing ? _options.CoverageCatchUpThreshold : 0, walked.StoppedAt);
     foreach (var due in plan.CatchUpsDue) {
       await _queueCatchUpAsync(rebuilds!, metrics, due, cancellationToken).ConfigureAwait(false);
     }

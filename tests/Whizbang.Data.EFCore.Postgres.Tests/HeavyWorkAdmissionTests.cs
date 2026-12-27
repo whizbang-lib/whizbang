@@ -68,6 +68,21 @@ public class HeavyWorkAdmissionTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task ALease_LendsTheConnectionItOpened_AndNeverALaneSlotsAsync() {
+    // #3349: work that runs on the lease's connection takes one connection of the pool; a lane slot's belongs to the slot.
+    await using var slot = await _dataSource.OpenConnectionAsync();
+    var onALane = new PostgresHeavyWorkAdmission(_dataSource.OpenConnectionAsync, Options.Create(new HeavyWorkOptions()),
+      laneConnection: () => slot) { Prefix = _prefix };
+
+    await using var owned = await _admission(new HeavyWorkOptions()).TryAdmitAsync("coverage-audit");
+    var lent = ((IHeavyWorkLease)owned!).Connection;
+    await using var borrowed = await onALane.TryAdmitAsync("coverage-audit");
+
+    await Assert.That(lent!.State).IsEqualTo(System.Data.ConnectionState.Open);
+    await Assert.That(((IHeavyWorkLease)borrowed!).Connection).IsNull();
+  }
+
+  [Test]
   public async Task AtTheCap_TheNextIsDeferred_AndAdmittedOnceASlotFreesAsync() {
     var admission = _admission(new HeavyWorkOptions { MaxConcurrent = 1, MaxWait = TimeSpan.Zero });
 
