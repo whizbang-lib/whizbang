@@ -58,7 +58,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_report_inbox_rows_awaiting_head(
   is_event BOOLEAN,
   -- When the row was received. The head was received no later, so the row has stood behind it since then. When the head was
   -- leased, or first failed, is not recorded, so this is when the wait can have begun, not when it did.
-  behind_head_since TIMESTAMPTZ,
+  row_received_at TIMESTAMPTZ,
   -- The first pending row of the same kind on the stream: what the row waits for. NULL when head_state is beyond_scan.
   head_message_id UUID,
   -- leased: under an instance's live lease. retry: failed, and waiting for its next attempt. unleased: nobody leases it and
@@ -187,7 +187,7 @@ END;
 $$;
 COMMENT ON FUNCTION __SCHEMA__.wh_report_inbox_rows_awaiting_head(UUID[], INTEGER) IS
   '1715 (#3325, #1630): the pending, due, unleased inbox rows that stand behind the first pending row of their kind on their '
-  'stream, oldest first, with that head and what holds it (head_state: leased, retry, unleased, beyond_scan), since when the '
-  'row has stood behind it (when it was received), and the head''s attempts and last error. Read only, and bounded: at most '
+  'stream, oldest first, with that head and what holds it (head_state: leased, retry, unleased, beyond_scan), when the '
+  'row was received (the earliest its wait can have begun), and the head''s attempts and last error. Read only, and bounded: at most '
   'p_scan_rows rows of each priority and of the lapsed leases, or of each stream in p_stream_ids, and as many in search of '
   'each head. A row an instance leases and its store pass holds back records the wait itself (failure_reason 30).';

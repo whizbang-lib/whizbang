@@ -57,7 +57,7 @@ public class AwaitingStreamHeadSqlTests : EFCoreTestBase {
     await Assert.That(wait.HeadState).IsEqualTo("leased");
     await Assert.That(wait.HeadInstance).IsEqualTo(peer).Because("and who holds it");
     await Assert.That(await _scalarAsync<bool>(conn, """
-      SELECT r.behind_head_since = s.received_at AND r.head_until = h.lease_expiry
+      SELECT r.row_received_at = s.received_at AND r.head_until = h.lease_expiry
       FROM wh_report_inbox_rows_awaiting_head() r
       JOIN wh_inbox_state s ON s.message_id = r.message_id JOIN wh_inbox_state h ON h.message_id = r.head_message_id
       """)).IsTrue().Because("both times are the rows' own: when the row was received behind the head, and when the head's lease ends");

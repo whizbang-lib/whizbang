@@ -51,7 +51,7 @@ holder let lapse kept "process terminated mid-dispatch". Marking it from the cla
 says what holds the head: `leased` (by whom, until when), `retry` (when, with its last error), or `unleased`.
 
 - When a wait began is not recorded: neither the time the head was leased nor of its first failure is stored. The report gives
-  the time the row was received, which is when the wait can have begun, and is named `behind_head_since`.
+  the time the row was received, which is when the wait can have begun, and is named `row_received_at`.
 - A lock another session holds on the head cannot be told from no lock without taking one, so both read `unleased`. That state
   lasts only while the lock does.
 - State 30 still arises: an event an instance leases, whose head is then taken elsewhere, is held back and marked by the
