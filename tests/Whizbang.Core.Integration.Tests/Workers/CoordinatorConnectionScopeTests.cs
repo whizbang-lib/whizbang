@@ -3,6 +3,8 @@
 
 #pragma warning disable CA1707
 
+using System.Net;
+using System.Net.Sockets;
 using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -12,101 +14,68 @@ using Whizbang.Data.Postgres;
 namespace Whizbang.Core.Tests.Workers;
 
 /// <summary>
-/// Path-discrimination tests for <see cref="CoordinatorConnectionScope"/>.
-/// The lifecycle and end-to-end correctness assertions (pinned conn not
-/// disposed, DbContext-owned conn left intact) need a real PostgreSQL
-/// server and are covered by the integration tests in Slice 6.
+/// Which connection <see cref="CoordinatorConnectionScope"/> opens. What a scope does with its connection afterwards (a
+/// pinned one is not disposed, a DbContext's is left as found) needs a real server and is tested in
+/// <c>CoordinatorConnectionScopeLifetimeTests</c>.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <c>NpgsqlConnection</c> is sealed and a real network round-trip is
-/// required to take the State = Open path. These unit tests therefore
-/// verify the BRANCH taken by the helper, by deliberately pointing
-/// the pinned conn and the fresh-conn-string at distinct unreachable
-/// hosts. The exception that surfaces names the host that was attempted
-/// — that uniquely identifies which branch ran.
-/// </para>
+/// Each candidate connection points at a listener of its own on the loopback address, which counts who connects and hangs
+/// up. So the branch taken is read from which listener was reached, and the open fails at once. The connections have no
+/// connect timeout: these tests used to read an unreachable address from the error, and a machine too busy to try it
+/// within Npgsql's one second got a timeout that names no address.
 /// </remarks>
 /// <docs>fundamentals/workers/pinned-connection-pool</docs>
+/// <code-under-test>src/Whizbang.Data.Postgres/CoordinatorConnectionScope.cs</code-under-test>
 public class CoordinatorConnectionScopeTests {
 
   [Test]
   public async Task AcquireAsync_NoPinnedContext_AttemptsToOpenFreshConnAsync() {
-    // No pin in context. The Dapper path should construct a fresh conn from
-    // the fresh-string and try to open it — both succeeding (which we can't
-    // verify in unit) or failing against the unreachable host (which we CAN).
-    const string freshUnreachable = "Host=127.0.0.99;Port=1;Database=fresh-sentinel;Username=x;Password=x;Timeout=1;ApplicationName=FRESH_PATH_SENTINEL";
+    await using var fresh = new HangUpServer();
 
-    NpgsqlException? thrown = null;
-    try {
-      await using var scope = await CoordinatorConnectionScope.AcquireAsync(freshUnreachable, CancellationToken.None);
-    } catch (NpgsqlException ex) {
-      thrown = ex;
-    }
+    await Assert.That(async () => await CoordinatorConnectionScope.AcquireAsync(fresh.ConnectionString, CancellationToken.None))
+      .Throws<NpgsqlException>();
 
-    await Assert.That(thrown).IsNotNull()
-      .Because("With no pinned context AND an unreachable connection string, AcquireAsync MUST attempt to open and surface the Npgsql failure — confirming it took the fresh-conn path, not the no-op path.");
+    await Assert.That(fresh.Connections).IsEqualTo(1);
   }
 
   [Test]
   public async Task AcquireAsync_PinnedContextSet_PrefersPinnedOverFreshStringAsync() {
-    // Pinned conn points at one unreachable host; the fresh-conn string points at a different
-    // unreachable host. Whichever host appears in the resulting exception identifies the
-    // branch the helper took. We assert the pinned host won.
-    var pinnedString = "Host=192.0.2.10;Port=1;Database=pinned-sentinel;Username=x;Password=x;Timeout=1;ApplicationName=PINNED_SENTINEL";
-    var freshString = "Host=192.0.2.20;Port=2;Database=fresh-sentinel;Username=x;Password=x;Timeout=1;ApplicationName=FRESH_SENTINEL";
-    var pinned = new NpgsqlConnection(pinnedString);
-    using var _ = PinnedConnectionContext.Push(pinned);
+    await using var pinnedServer = new HangUpServer();
+    await using var fresh = new HangUpServer();
+    await using var pinned = new NpgsqlConnection(pinnedServer.ConnectionString);
+    using var pin = PinnedConnectionContext.Push(pinned);
 
-    NpgsqlException? thrown = null;
-    try {
-      await using var scope = await CoordinatorConnectionScope.AcquireAsync(freshString, CancellationToken.None);
-    } catch (NpgsqlException ex) {
-      thrown = ex;
-    }
+    await Assert.That(async () => await CoordinatorConnectionScope.AcquireAsync(fresh.ConnectionString, CancellationToken.None))
+      .Throws<NpgsqlException>();
 
-    await Assert.That(thrown).IsNotNull()
-      .Because("The pinned conn (also unreachable) was selected for opening; the open attempt MUST fail.");
-    // Discriminate by which host name shows up in the failure. Npgsql exception messages
-    // include the host being connected to.
-    await Assert.That(thrown!.ToString()).Contains("192.0.2.10")
-      .Because("Exception MUST mention the PINNED host (192.0.2.10), proving the helper took the pinned branch — not the 192.0.2.20 fresh-string branch.");
+    await Assert.That(pinnedServer.Connections).IsEqualTo(1);
+    await Assert.That(fresh.Connections).IsEqualTo(0);
   }
 
   [Test]
   public async Task AcquireForEfCoreAsync_NoPinnedContext_TriesToOpenSuppliedDbContextConnAsync() {
-    // EF Core path with no pin → use the supplied DbContext conn directly. Use an unreachable
-    // conn so the open attempt surfaces as an exception (path identified).
-    var dbContextConn = new NpgsqlConnection("Host=192.0.2.30;Port=1;Database=dbctx-sentinel;Username=x;Password=x;Timeout=1;ApplicationName=DBCTX_SENTINEL");
+    await using var dbContextServer = new HangUpServer();
+    await using var dbContextConn = new NpgsqlConnection(dbContextServer.ConnectionString);
 
-    NpgsqlException? thrown = null;
-    try {
-      await using var scope = await CoordinatorConnectionScope.AcquireForEfCoreAsync(dbContextConn, CancellationToken.None);
-    } catch (NpgsqlException ex) {
-      thrown = ex;
-    }
+    await Assert.That(async () => await CoordinatorConnectionScope.AcquireForEfCoreAsync(dbContextConn, CancellationToken.None))
+      .Throws<NpgsqlException>();
 
-    await Assert.That(thrown).IsNotNull();
-    await Assert.That(thrown!.ToString()).Contains("192.0.2.30")
-      .Because("With no pin, AcquireForEfCoreAsync MUST attempt to open the supplied DbContext conn — confirmed by the dbctx host appearing in the exception.");
+    await Assert.That(dbContextServer.Connections).IsEqualTo(1);
   }
 
   [Test]
   public async Task AcquireForEfCoreAsync_PinnedContextSet_PrefersPinnedOverDbContextConnAsync() {
-    var pinned = new NpgsqlConnection("Host=192.0.2.40;Port=1;Database=pinned-sentinel;Username=x;Password=x;Timeout=1;ApplicationName=PINNED_SENTINEL");
-    var dbContextConn = new NpgsqlConnection("Host=192.0.2.50;Port=2;Database=dbctx-sentinel;Username=x;Password=x;Timeout=1;ApplicationName=DBCTX_SENTINEL");
-    using var _ = PinnedConnectionContext.Push(pinned);
+    await using var pinnedServer = new HangUpServer();
+    await using var dbContextServer = new HangUpServer();
+    await using var pinned = new NpgsqlConnection(pinnedServer.ConnectionString);
+    await using var dbContextConn = new NpgsqlConnection(dbContextServer.ConnectionString);
+    using var pin = PinnedConnectionContext.Push(pinned);
 
-    NpgsqlException? thrown = null;
-    try {
-      await using var scope = await CoordinatorConnectionScope.AcquireForEfCoreAsync(dbContextConn, CancellationToken.None);
-    } catch (NpgsqlException ex) {
-      thrown = ex;
-    }
+    await Assert.That(async () => await CoordinatorConnectionScope.AcquireForEfCoreAsync(dbContextConn, CancellationToken.None))
+      .Throws<NpgsqlException>();
 
-    await Assert.That(thrown).IsNotNull();
-    await Assert.That(thrown!.ToString()).Contains("192.0.2.40")
-      .Because("Pinned conn (192.0.2.40) MUST win over the supplied DbContext conn (192.0.2.50) on the EF Core path — otherwise the pin is lost.");
+    await Assert.That(pinnedServer.Connections).IsEqualTo(1);
+    await Assert.That(dbContextServer.Connections).IsEqualTo(0);
   }
 
   [Test]
@@ -123,15 +92,60 @@ public class CoordinatorConnectionScopeTests {
       .Throws<ArgumentNullException>();
   }
 
+  /// <summary>
+  /// A canceled call says it was canceled, whichever connection it would have opened. Npgsql reads its connect clock before
+  /// the token, so left to it a canceled open on a busy machine was reported as a timeout. A connection with no connection
+  /// string shows who looks first: Npgsql refuses to open it whatever the token says.
+  /// </summary>
   [Test]
-  public async Task AcquireAsync_CanceledToken_PropagatesOperationCanceledAsync() {
-    var connString = "Host=192.0.2.60;Port=1;Database=x;Username=x;Password=x;Timeout=1";
-    using var cts = new CancellationTokenSource();
-    await cts.CancelAsync();
+  [Arguments(false, false)]
+  [Arguments(false, true)]
+  [Arguments(true, false)]
+  [Arguments(true, true)]
+  public async Task Acquire_CanceledToken_IsCanceledBeforeTheConnectionIsOpenedAsync(bool efCore, bool isPinned) {
+    using var canceled = new CancellationTokenSource();
+    await canceled.CancelAsync();
+    await using var unopenable = new NpgsqlConnection();
+    using var pin = PinnedConnectionContext.Push(isPinned ? unopenable : null);
 
-    await Assert.That(async () =>
-        await CoordinatorConnectionScope.AcquireAsync(connString, cts.Token))
-      .Throws<OperationCanceledException>()
-      .Because("Already-canceled CT MUST short-circuit before any network round-trip — workers rely on CT for graceful shutdown.");
+    await Assert.That(async () => {
+      _ = efCore
+        ? await CoordinatorConnectionScope.AcquireForEfCoreAsync(unopenable, canceled.Token)
+        : await CoordinatorConnectionScope.AcquireAsync("", canceled.Token);
+    }).Throws<OperationCanceledException>();
+  }
+
+  /// <summary>A server that counts each connection it is given and closes it, so opening one fails at once.</summary>
+  private sealed class HangUpServer : IAsyncDisposable {
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly Task _serving;
+    private int _connections;
+
+    public HangUpServer() {
+      _listener.Start();
+      _serving = _serveAsync();
+    }
+
+    public int Connections => Volatile.Read(ref _connections);
+
+    /// <summary>One plain connection for each open: no pool, no encryption to negotiate first, and no connect timeout.</summary>
+    public string ConnectionString =>
+      $"Host=127.0.0.1;Port={((IPEndPoint)_listener.LocalEndpoint).Port};Database=x;Username=x;Pooling=false;Timeout=0;SslMode=Disable;GssEncryptionMode=Disable";
+
+    public async ValueTask DisposeAsync() {
+      _listener.Stop();
+      await _serving;
+    }
+
+    private async Task _serveAsync() {
+      try {
+        while (true) {
+          using var client = await _listener.AcceptSocketAsync();
+          _ = Interlocked.Increment(ref _connections);
+        }
+      } catch (Exception stopped) when (stopped is SocketException or ObjectDisposedException) {
+        // DisposeAsync stopped the listener.
+      }
+    }
   }
 }
