@@ -62,6 +62,11 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
   private readonly Action<string> _onStep;
   private readonly DockerCommand _docker;
   private readonly TimeProvider _time;
+  /// <summary>
+  /// The SQL Server's administrator password, for the emulator this run creates; a reused one keeps the one it was created
+  /// with, which nothing else needs. The first three characters are the kinds SQL Server requires, whatever the rest are.
+  /// </summary>
+  private readonly string _sqlServerPassword = $"Sb1{RandomNumberGenerator.GetHexString(32)}";
   private HostSlot? _slot;
   private string _composeFile = "";
   private bool _imagesPulled;
@@ -297,7 +302,7 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
           {CONFIG_LABEL}: "{_configFingerprint()}"
         environment:
           - ACCEPT_EULA=Y
-          - MSSQL_SA_PASSWORD=ServiceBus!Pass
+          - MSSQL_SA_PASSWORD={_sqlServerPassword}
           - SQL_SERVER=mssql
           - CONFIG_PATH=/ServiceBus_Emulator/ConfigFiles/Config.json
         volumes:
@@ -311,7 +316,7 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
         image: {ServiceBusEmulatorImages.SQL_SERVER}
         environment:
           - ACCEPT_EULA=Y
-          - MSSQL_SA_PASSWORD=ServiceBus!Pass
+          - MSSQL_SA_PASSWORD={_sqlServerPassword}
         mem_limit: 4g
 
     """;
