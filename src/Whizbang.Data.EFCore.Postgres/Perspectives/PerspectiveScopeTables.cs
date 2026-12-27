@@ -44,7 +44,7 @@ public sealed class PerspectiveScopePrincipalRow {
 /// upstream-workaround: dotnet/efcore#40026 (https://github.com/dotnet/efcore/issues/40026). The scope is one converted
 /// value (<see cref="PerspectiveScopeMapping"/>), which Entity Framework cannot navigate, so a query over its extensions
 /// or allowed principals is rewritten to read <c>wh_scope_extensions(scope)</c> and
-/// <c>wh_scope_allowed_principals(scope)</c> (migration 1660) as table functions, ordered by position. Any predicate,
+/// <c>wh_scope_allowed_principals(scope)</c> (migration 1716) as table functions, ordered by position. Any predicate,
 /// projection or element operator the complex mapping translated over the collections translates over these, with the
 /// same rows. The rewrite is <c>ConvertedScopeQueryRewriter</c>; shapes a GIN index can answer keep their own operators.
 /// </para>

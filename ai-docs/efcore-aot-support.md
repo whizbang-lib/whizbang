@@ -136,7 +136,7 @@ always stored it, so a native read never meets a complex collection.
   - Everything else over either collection (any other operator, inequality, alternatives, predicates reading the row,
     `All`, `Where`, `Select`, element operators, collection projections such as `ToList` and `string.Join`) reads the
     collection's rows through a table function, `wh_scope_extensions(scope)` or `wh_scope_allowed_principals(scope)`
-    (migration 1660, SQL functions of one SELECT that the planner inlines; `PerspectiveScopeTables`, mapped by
+    (migration 1716, SQL functions of one SELECT that the planner inlines; `PerspectiveScopeTables`, mapped by
     `ConfigureWhizbangInfrastructure`), in the array's order, as the complex mapping read them through
     `jsonb_to_recordset`. The row types are keyed by position and mapped to tables excluded from migrations, so no
     schema operation creates them.

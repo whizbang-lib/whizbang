@@ -13,7 +13,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 /// one row per element, in the array's order, and none for a key that is absent or not an array.
 /// </summary>
 /// <docs>operations/deployment/native-aot</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1660_AConvertedPerspectiveScopeIsQueriedThroughItsTableFunctions.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1716_AConvertedPerspectiveScopeIsQueriedThroughItsTableFunctions.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard1")]
 public class ScopeTableFunctionsSqlTests : EFCoreTestBase {
