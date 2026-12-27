@@ -34,7 +34,8 @@ namespace Whizbang.Data.Postgres;
 /// On the maintenance lane (#2910) the lease is the heavy slot's own connection, the one the work runs on: it is named
 /// for the kind while the work holds the slot, then <c>RESET</c> gives it back its slot name
 /// (<c>whizbang-&lt;instance&gt;-maintenance-&lt;n&gt;</c>) and it stays open, because the slot owns it. Off the lane the
-/// lease opens a connection of its own and closes it on release.
+/// lease opens a connection of its own and closes it on release; it lends that connection to work that asks for it
+/// (<see cref="IHeavyWorkLease"/>, #3349).
 /// </para>
 /// </remarks>
 /// <docs>operations/infrastructure/storage-maintenance#server-wide-admission-of-heavy-work</docs>
@@ -176,8 +177,10 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
   }
 
   /// <summary>An admitted piece of heavy work: its named connection, held until the work is done.</summary>
-  private sealed class Lease(NpgsqlConnection connection, bool ownsConnection, string kind, ILogger logger) : IAsyncDisposable {
+  private sealed class Lease(NpgsqlConnection connection, bool ownsConnection, string kind, ILogger logger) : IHeavyWorkLease {
     private int _released;
+
+    public System.Data.Common.DbConnection? Connection => ownsConnection ? connection : null;
 
     public async ValueTask DisposeAsync() {
       if (Interlocked.Exchange(ref _released, 1) == 0) {

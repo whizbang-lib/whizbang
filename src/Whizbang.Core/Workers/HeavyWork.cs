@@ -35,6 +35,17 @@ public interface IHeavyWorkAdmission {
 }
 
 /// <summary>
+/// A lease of <see cref="IHeavyWorkAdmission"/> that opened a connection of its own to hold its slot, and lends it to the
+/// work it admitted (#3349): work that runs on it takes one connection of the service's pool instead of two.
+/// </summary>
+/// <docs>operations/infrastructure/storage-maintenance#server-wide-admission-of-heavy-work</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeavyWorkAdmissionTests.cs:ALease_LendsTheConnectionItOpened_AndNeverALaneSlotsAsync</tests>
+public interface IHeavyWorkLease : IAsyncDisposable {
+  /// <summary>The open connection the lease owns, valid until the lease is disposed; null when it opened none.</summary>
+  System.Data.Common.DbConnection? Connection { get; }
+}
+
+/// <summary>
 /// A maintenance step whose work is heavy: the maintenance pipeline admits it through <see cref="IHeavyWorkAdmission"/>
 /// before it runs, and skips it for the pass when the server is too busy (#2913).
 /// </summary>
