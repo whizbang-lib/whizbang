@@ -32,6 +32,8 @@ public class OriginPositionFillOptionsTests {
       .Because("an unknown answer is asked once more a day later, so an origin that learns the position later still fills it (#2701)");
     await Assert.That(fill.UnknownAnswersBeforeResolution).IsEqualTo(3)
       .Because("an event answered unknown three times is resolved, so its window can decide (#2818)");
+    await Assert.That(fill.UnknownAnswersBeforePlacement).IsEqualTo(1)
+      .Because("a digest proves where a held event belongs, so one answer that the origin cannot place it is enough (#3343)");
     await Assert.That(fill.UnknownRecheckBackoffFactor).IsEqualTo(2.0)
       .Because("past the bound the wait between asks doubles with each unknown answer, never a daily re-ask (#3015)");
     await Assert.That(fill.CatchUpBacklog).IsEqualTo(10_000L)
@@ -73,6 +75,7 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:LapPause"] = "00:05:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter"] = "02:00:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution"] = "5",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforePlacement"] = "4",
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor"] = "3.5",
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog"] = "250",
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle"] = "7",
@@ -103,6 +106,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.LapPause).IsEqualTo(TimeSpan.FromMinutes(5));
     await Assert.That(fill.UnknownRecheckAfter).IsEqualTo(TimeSpan.FromHours(2));
     await Assert.That(fill.UnknownAnswersBeforeResolution).IsEqualTo(5);
+    await Assert.That(fill.UnknownAnswersBeforePlacement).IsEqualTo(4);
     await Assert.That(fill.UnknownRecheckBackoffFactor).IsEqualTo(3.5);
     await Assert.That(fill.CatchUpBacklog).IsEqualTo(250L);
     await Assert.That(fill.CatchUpMaxBatchesPerCycle).IsEqualTo(7);
@@ -125,7 +129,7 @@ public class OriginPositionFillOptionsTests {
     var options = new StreamIntegrityOptions {
       OriginPositionFill = {
         BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero,
-        UnknownAnswersBeforeResolution = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
+        UnknownAnswersBeforeResolution = 0, UnknownAnswersBeforePlacement = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
         CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0, CatchUpMaxPendingRewinds = 0,
         PlacedChildReaskMaxRowsRead = 0, UnannouncedOriginWarnAfter = TimeSpan.Zero, HeldSubsetMaxCandidates = 0,
         HeldSubsetMaxCombinations = 0, HeldSubsetMaxPairs = 0, SurplusAskMaxEventsPerBucket = 0,
@@ -140,6 +144,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:LapPause");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforePlacement");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget");

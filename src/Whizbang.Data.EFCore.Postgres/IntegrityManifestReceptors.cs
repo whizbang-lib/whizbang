@@ -2703,7 +2703,7 @@ public sealed partial class IntegrityManifestReceptor(
     var through = message.ComputedThrough.GetValueOrDefault();
     var since = message.SinceSequence.GetValueOrDefault();
     var placed = await coordinator.IntegrityPlaceHeldInWindowAsync(message.OriginServiceId, since, through, buckets,
-      options.OriginPositionFill.UnknownAnswersBeforeResolution, settle, cancellationToken).ConfigureAwait(false);
+      options.OriginPositionFill.UnknownAnswersBeforePlacement, settle, cancellationToken).ConfigureAwait(false);
     if (placed > 0) {
       LogHeldPlacedInWindow(logger, message.OriginServiceName, placed, since, through);
       return true;
@@ -2781,7 +2781,7 @@ public sealed partial class IntegrityManifestReceptor(
     var through = message.ComputedThrough.GetValueOrDefault();
     var fill = options.OriginPositionFill;
     var outcomes = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(message.OriginServiceId, since, through,
-      [.. search.Buckets.Select(b => b.Origin)], fill.UnknownAnswersBeforeResolution, search.Settle, fill.HeldSubsetMaxCandidates,
+      [.. search.Buckets.Select(b => b.Origin)], fill.UnknownAnswersBeforePlacement, search.Settle, fill.HeldSubsetMaxCandidates,
       fill.HeldSubsetMaxCombinations, fill.HeldSubsetMaxPairs, cancellationToken).ConfigureAwait(false);
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var placed = new HashSet<(string Tenant, string Type)>();

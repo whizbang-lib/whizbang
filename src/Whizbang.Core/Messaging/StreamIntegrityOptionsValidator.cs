@@ -119,6 +119,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how long an unknown answer stands before the event is asked again, and an empty wait re-asks it every lap (#2701)");
     _atLeastOne(failures, "OriginPositionFill:UnknownAnswersBeforeResolution", options.OriginPositionFill.UnknownAnswersBeforeResolution,
       "it is how many unknown answers resolve an event, and a bound below one would resolve an event no origin was asked about (#2818)");
+    _atLeastOne(failures, "OriginPositionFill:UnknownAnswersBeforePlacement", options.OriginPositionFill.UnknownAnswersBeforePlacement,
+      "it is how many unknown answers let a digest place an event, and a bound below one would place an event its origin may be about to position (#3343)");
     if (!(options.OriginPositionFill.UnknownRecheckBackoffFactor > 1.0) || double.IsInfinity(options.OriginPositionFill.UnknownRecheckBackoffFactor)) {
       failures.Add(
         "Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor must be a finite number greater than 1 " +

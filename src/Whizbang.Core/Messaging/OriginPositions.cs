@@ -205,6 +205,20 @@ public sealed class OriginPositionFillOptions {
   public int UnknownAnswersBeforeResolution { get; set; } = 3;
 
   /// <summary>
+  /// How many times an origin answers an event unknown before an audit may place it by digest
+  /// (<c>...:OriginPositionFill:UnknownAnswersBeforePlacement</c>, default 1, #3343). When a sealed epoch lacks exactly the
+  /// events held without a position, by count and 128-bit digest, that proves they belong there, and later answers, which
+  /// come <see cref="UnknownRecheckAfter"/> apart, add nothing to the proof. One answer still matters: until the origin has
+  /// said it cannot place an event, it may be about to position it. Excluding an event is not proven by a digest and keeps
+  /// <see cref="UnknownAnswersBeforeResolution"/>. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-digest-places-a-held-event-after-one-unknown-answer</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceHeldSealTests.OneAnswer.cs:ASealHeldByEventsTheirDigestPlaces_AnsweredUnknownOnce_ReachesTheHeadWithoutASecondAnswerAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_IsOnByDefault_WithTheDocumentedBoundsAsync</tests>
+  public int UnknownAnswersBeforePlacement { get; set; } = 1;
+
+  /// <summary>
   /// How fast the wait before asking again grows once an event has been answered unknown
   /// <see cref="UnknownAnswersBeforeResolution"/> times (<c>...:OriginPositionFill:UnknownRecheckBackoffFactor</c>,
   /// default 2, #3015). An event answered unknown n times, n at or past the bound, is asked again

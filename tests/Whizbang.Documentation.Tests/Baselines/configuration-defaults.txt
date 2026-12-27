@@ -375,6 +375,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified=true
 Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle=10
 Whizbang:StreamIntegrity:OriginPositionFill:SurplusAskMaxEventsPerBucket=5000
 Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter=7.00:00:00
+Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforePlacement=1
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution=3
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers=1000
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio=0.9
