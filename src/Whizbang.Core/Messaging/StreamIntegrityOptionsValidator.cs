@@ -10,7 +10,7 @@ namespace Whizbang.Core.Messaging;
 /// <see cref="StreamIntegrityOptions.MaxRepairDrainAdmissionsPerComparison"/> (#2931) below one, and a
 /// <see cref="StreamIntegrityOptions.RepairAnswerTimeoutMinutes"/> below one, and a re-attribution interval, batch size
 /// or batches-per-pass bound below one (#2008), a paced backfill setting below one (#2092), an audit window cap below one
-/// sequence or an audit window budget below one (#2107), an idle ledger re-check bound below one (#2115), a given-up re-arm wait below one minute or a cap below that wait (#2742), a negative outstanding repair-answer cap (#2184), and an unowned-type origin silence below one day (#2185), and a sealing or seal re-check limit below its floor (#2353), a coverage walk page below one stream (#3087), where the options are read,
+/// sequence or an audit window budget below one (#2107), an idle ledger re-check bound below one (#2115), a given-up re-arm wait below one minute or a cap below that wait (#2742), a negative outstanding repair-answer cap (#2184), and an unowned-type origin silence below one day (#2185), and a sealing or seal re-check limit below its floor (#2353), a coverage walk page below one stream (#3087), a coverage walk limit below its floor (#3349), where the options are read,
 /// naming the configuration key.
 /// </summary>
 /// <remarks>
@@ -40,6 +40,14 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the new deficit buckets one comparison adds to the paced repair drain, and a bound below one admits nothing to repair (#2931)");
     _atLeastOne(failures, "MaxCoverageWalkStreamsPerQuery", options.MaxCoverageWalkStreamsPerQuery,
       "it is the streams one query of the coverage walk visits, and a page below one stream walks nothing (#3087)");
+    _atLeastOne(failures, "MaxCoverageWalkEventsPerQuery", options.MaxCoverageWalkEventsPerQuery,
+      "it is the events one query of the coverage walk reads, and a page below one event reads nothing (#3349)");
+    _atLeastOne(failures, "MaxConcurrentCoverageWalks", options.MaxConcurrentCoverageWalks,
+      "it is the coverage walks the service runs at once, and a bound below one never lets one run (#3349)");
+    _atLeastOne(failures, "CoverageWalkQueriesPerTurn", options.CoverageWalkQueriesPerTurn,
+      "it is the queries a coverage walk runs before it rests, and a turn below one query reads nothing (#3349)");
+    _positive(failures, "CoverageWalkTurnWait", options.CoverageWalkTurnWait,
+      "it is how long a coverage walk that waits for its turn waits before it asks again, and an empty wait spins (#3349)");
     _atLeastOne(failures, "CoverageCatchUpBatchStreams", options.CoverageCatchUpBatchStreams,
       "it is the gaps one batch of a bulk coverage catch-up reads, and a batch below one repairs nothing (#3294)");
     _atLeastOne(failures, "ControlMessageTimeToLiveMinutes", options.ControlMessageTimeToLiveMinutes,

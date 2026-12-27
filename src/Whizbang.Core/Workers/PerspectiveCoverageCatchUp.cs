@@ -23,10 +23,14 @@ namespace Whizbang.Core.Workers;
 /// <remarks>
 /// <para>
 /// It does not starve live work: each batch is admitted as heavy work (<see cref="HEAVY_WORK_KIND"/>), and a busy server
-/// ends the catch-up early, recorded with what it rebuilt; the audit queues another on a later lap if the perspective is
-/// still past the threshold. Cancellation, a stopping host, ends it between or inside batches like any rebuild, and the
+/// ends the catch-up early, recorded with what it rebuilt, the gaps found before the server refused it included; the audit
+/// queues another on a later lap if the perspective is still past the threshold. Cancellation, a stopping host, ends it between or inside batches like any rebuild, and the
 /// rebuild queue hands the operation back, so the next start runs it again from the start of the store, where the streams
 /// already repaired are no longer gaps.
+/// </para>
+/// <para>
+/// The walk is one of the service's coverage walks (<see cref="PerspectiveCoverageWalk"/>, #3349): its statements are bounded by
+/// events, one walk of the service runs at a time unless configured otherwise, and it holds no connection while it waits.
 /// </para>
 /// <para>
 /// The walk resumes after each batch's last gap, so a gap no rebuild repairs is visited once per catch-up, never in a loop.
@@ -62,27 +66,27 @@ internal static partial class PerspectiveCoverageCatchUp {
         "this host has no work coordinator or no rebuild handling, so no coverage gap can be found or rebuilt");
     }
     var options = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
-    var walk = new Walk(TimeSpan.FromMinutes(options.AuditSettleWindowMinutes), Math.Max(1, options.CoverageCatchUpBatchStreams),
-      Math.Max(1, options.MaxCoverageWalkStreamsPerQuery));
+    var settle = TimeSpan.FromMinutes(options.AuditSettleWindowMinutes);
+    var batchStreams = Math.Max(1, options.CoverageCatchUpBatchStreams);
+    var limits = CoverageWalkLimits.From(options);
     var admission = services.GetService<IHeavyWorkAdmission>();
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var progress = new Progress();
     PerspectiveCoverageGap? after = null;
     while (true) {
       cancellationToken.ThrowIfCancellationRequested();
-      var lease = admission is null ? null : await admission.TryAdmitAsync(HEAVY_WORK_KIND, cancellationToken).ConfigureAwait(false);
-      if (admission is not null && lease is null) {
+      // #3349: the walk takes its turn among the service's walks and holds no connection while it waits; the lease it ends
+      // with is held through the batch's rebuild.
+      await using var walk = new PerspectiveCoverageWalk(coordinator, limits, HEAVY_WORK_KIND, admission, clock);
+      var found = await walk.RunAsync(settle, batchStreams, after, from: null, cancellationToken).ConfigureAwait(false);
+      var page = found.Gaps;
+      await _rebuildBatchAsync(new Batch(handler, metrics, logger, perspectiveName, origin), page, progress, cancellationToken)
+        .ConfigureAwait(false);
+      if (found.Deferred) {
         LogDeferred(logger, perspectiveName, progress.Batches, progress.Streams, origin.RequestId);
         break;
       }
-      IReadOnlyList<PerspectiveCoverageGap> page;
-      await using (lease) {
-        page = await coordinator.GetPerspectiveCoverageGapsAsync(walk.Settle, walk.Batch, after, walk.StreamsPerQuery,
-          cancellationToken).ConfigureAwait(false);
-        await _rebuildBatchAsync(new Batch(handler, metrics, logger, perspectiveName, origin), page, progress, cancellationToken)
-          .ConfigureAwait(false);
-      }
-      if (page.Count < walk.Batch) {
+      if (page.Count < batchStreams) {
         LogFinished(logger, perspectiveName, progress.Batches, progress.Streams, origin.RequestId);
         break;
       }
@@ -118,8 +122,6 @@ internal static partial class PerspectiveCoverageCatchUp {
   private sealed record Batch(
     IPerspectiveRebuildRequestHandler Handler, StreamIntegrityMetrics? Metrics, ILogger Logger, string PerspectiveName,
     RebuildOrigin Origin);
-
-  private readonly record struct Walk(TimeSpan Settle, int Batch, int StreamsPerQuery);
 
   private sealed class Progress {
     public int Batches { get; set; }

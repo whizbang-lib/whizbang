@@ -86,6 +86,26 @@ public class StreamIntegrityOptionsValidatorTests {
   }
 
   [Test]
+  [Arguments("MaxCoverageWalkEventsPerQuery")]
+  [Arguments("MaxConcurrentCoverageWalks")]
+  [Arguments("CoverageWalkQueriesPerTurn")]
+  [Arguments("CoverageWalkTurnWait")]
+  public async Task Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync(string key) {
+    var options = new StreamIntegrityOptions {
+      MaxCoverageWalkEventsPerQuery = key == "MaxCoverageWalkEventsPerQuery" ? 0 : 1,
+      MaxConcurrentCoverageWalks = key == "MaxConcurrentCoverageWalks" ? 0 : 1,
+      CoverageWalkQueriesPerTurn = key == "CoverageWalkQueriesPerTurn" ? 0 : 1,
+      CoverageWalkTurnWait = key == "CoverageWalkTurnWait" ? TimeSpan.Zero : TimeSpan.FromTicks(1),
+    };
+
+    var result = new StreamIntegrityOptionsValidator().Validate(null, options);
+
+    await Assert.That(result.Failures).Count().IsEqualTo(1)
+      .Because("each other limit is at its floor, which still walks the store (#3349)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:" + key);
+  }
+
+  [Test]
   public async Task Validate_ACoverageWalkPageOfOneStream_SucceedsAsync() {
     var result = new StreamIntegrityOptionsValidator().Validate(null, new StreamIntegrityOptions { MaxCoverageWalkStreamsPerQuery = 1 });
 

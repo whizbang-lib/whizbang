@@ -130,7 +130,7 @@ public class PerspectiveCoverageGapWalkPageTests : EFCoreTestBase {
   [Test]
   public async Task TheWalksDefaultPage_IsTheOptionsDefaultAsync() {
     await Assert.That(new StreamIntegrityOptions().MaxCoverageWalkStreamsPerQuery)
-      .IsEqualTo(PerspectiveCoverageGapSql.DEFAULT_STREAMS_PER_STATEMENT)
+      .IsEqualTo(new CoverageWalkLimits().StreamsPerQuery)
       .Because("a caller that names no page size walks the pages the audit's default asks for");
   }
 
