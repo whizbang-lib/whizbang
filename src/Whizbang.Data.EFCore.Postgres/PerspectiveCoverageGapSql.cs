@@ -30,6 +30,9 @@ internal static class PerspectiveCoverageGapSql {
   /// <returns>The key base.</returns>
   internal static long SlotKeyBase(string schema) => FnvHash64.Compute("whizbang-coverage-walk|" + schema);
 
+  // Lower than every version, as text for the query: a stream is read from its first event.
+  private const string ANY_VERSION = "'-2147483648'::int";
+
   /// <summary>What a row of the result says.</summary>
   internal enum RowKind {
     /// <summary>A gap: its stream, perspective and event count.</summary>
@@ -64,9 +67,9 @@ internal static class PerspectiveCoverageGapSql {
   /// </para>
   /// <para>
   /// The caps bound what the query reads, not only what it returns. The page's streams are found one at a time through
-  /// <c>idx_event_store_stream</c> (a recursive step finds the next stream id above the last one), and their rows are read
-  /// once, in that index's order, and grouped by type before they meet the perspective associations. A grouped join of the
-  /// whole store followed by a limit reads and groups every event before it can return the first gap.
+  /// <c>idx_event_store_stream</c> (a recursive step finds the next stream id above the last one), and their rows are
+  /// grouped by type before they meet the perspective associations. A grouped join of the whole store followed by a limit
+  /// reads and groups every event before it can return the first gap.
   /// </para>
   /// <para>
   /// The collective sink (<see cref="CollectiveRouting.SINK_PERSPECTIVE_NAME"/>) is left out. A fan-out routes its event
@@ -103,8 +106,10 @@ internal static class PerspectiveCoverageGapSql {
   /// <para>
   /// One statement reads at most <c>@p_max_events</c> events (#3349). Bounded by streams alone, a page holding one stream
   /// of 114,016 ephemeral events read all of them, since the flags, the stamp and the settle window are tests on the row
-  /// and no index knows them. The page is one range of <c>idx_event_store_stream</c>, limited, so the tests come after the
-  /// bound. A page that ends inside a stream judges the streams before it and returns, for that one, the version it
+  /// and no index knows them. Each step of the walk counts how many events of its stream still fit in the page, from the
+  /// index, and the page reads that many: the bound holds by construction, one stream at a time, and does not rest on the
+  /// planner choosing an ordered index scan over a range of streams (on a small store it chose to read the whole table).
+  /// The tests on the rows come after the bound. A page that ends inside a stream judges the streams before it and returns, for that one, the version it
   /// reached and what it found there per event type; the next page adds its own events of the stream to that. The stream
   /// is judged once, by the page that finds no more of it, so its event count and the highest commit sequence the eviction
   /// test needs are those of all its events. A stream whose events are gone by the next page is not judged.
@@ -123,17 +128,39 @@ internal static class PerspectiveCoverageGapSql {
   /// <param name="schema">The schema-qualified prefix the coordinator resolved for its tables.</param>
   /// <returns>The SQL text.</returns>
   internal static string Build(string schema) => $"""
-    WITH RECURSIVE walk(stream_id, depth) AS (
-      (SELECT es.stream_id, 1 FROM {schema}.wh_event_store es
-       WHERE es.stream_id >= @p_from_stream AND EXISTS (SELECT 1 FROM slot)
-       ORDER BY es.stream_id LIMIT 1)
+    WITH RECURSIVE walk(stream_id, depth, after_version, events, events_through) AS (
+      -- each step: the next stream, and how many of its events fit in what is left of the page (#3349)
+      SELECT n.stream_id, 1, n.after_version, c.events, c.events
+      FROM (
+        SELECT es.stream_id,
+               CASE WHEN es.stream_id = @p_from_stream THEN @p_after_version ELSE {ANY_VERSION} END AS after_version
+        FROM {schema}.wh_event_store es
+        WHERE es.stream_id >= @p_from_stream AND EXISTS (SELECT 1 FROM slot)
+        ORDER BY es.stream_id LIMIT 1
+      ) n
+      CROSS JOIN LATERAL (
+        SELECT COUNT(*)::int AS events FROM (
+          SELECT 1 FROM {schema}.wh_event_store es
+          WHERE es.stream_id = n.stream_id AND es.version > n.after_version
+          -- ordered, so it stops after the entries it counts; unordered, it was planned as a read of the whole stream
+          ORDER BY es.version LIMIT @p_max_events) fits
+      ) c
       UNION ALL
-      SELECT (SELECT es.stream_id FROM {schema}.wh_event_store es
-              WHERE es.stream_id > w.stream_id
-              ORDER BY es.stream_id LIMIT 1), w.depth + 1
+      SELECT n.stream_id, w.depth + 1, {ANY_VERSION}, c.events, w.events_through + c.events
       FROM walk w
-      -- one step past the page: the stream the next page starts at (#3087)
-      WHERE w.stream_id IS NOT NULL AND w.depth <= @p_max_streams
+      CROSS JOIN LATERAL (
+        SELECT es.stream_id FROM {schema}.wh_event_store es
+        WHERE es.stream_id > w.stream_id
+        ORDER BY es.stream_id LIMIT 1
+      ) n
+      CROSS JOIN LATERAL (
+        SELECT COUNT(*)::int AS events FROM (
+          SELECT 1 FROM {schema}.wh_event_store es
+          WHERE es.stream_id = n.stream_id
+          -- one step past the page: the stream the next page starts at, of which it reads nothing (#3087)
+          ORDER BY es.version LIMIT CASE WHEN w.depth < @p_max_streams THEN @p_max_events - w.events_through ELSE 0 END) fits
+      ) c
+      WHERE w.depth <= @p_max_streams AND w.events_through < @p_max_events
     ),
     -- the service's walks take turns: the first free slot, held for this statement's transaction (#3349)
     slot AS MATERIALIZED (
@@ -143,20 +170,21 @@ internal static class PerspectiveCoverageGapSql {
     ),
     -- every event the statement reads, before any test on it: the bound is on the rows read (#3349)
     page AS MATERIALIZED (
-      SELECT es.stream_id, es.version, es.event_id, es.event_type, es.commit_sequence, es.created_at, es.flags
-      FROM {schema}.wh_event_store es
-      WHERE (es.stream_id, es.version) > (@p_from_stream, @p_after_version)
-        AND es.stream_id <= (SELECT w.stream_id FROM walk w
-                             WHERE w.stream_id IS NOT NULL AND w.depth <= @p_max_streams
-                             ORDER BY w.depth DESC LIMIT 1)
-      ORDER BY es.stream_id, es.version
-      LIMIT @p_max_events
+      SELECT w.stream_id, e.version, e.event_id, e.event_type, e.commit_sequence, e.created_at, e.flags
+      FROM walk w
+      CROSS JOIN LATERAL (
+        SELECT es.version, es.event_id, es.event_type, es.commit_sequence, es.created_at, es.flags
+        FROM {schema}.wh_event_store es
+        WHERE es.stream_id = w.stream_id AND es.version > w.after_version
+        ORDER BY es.version LIMIT w.events
+      ) e
+      WHERE w.events > 0
     ),
     -- the last event of a full page: its stream may hold more, so the next page judges it (#3349)
     cut AS MATERIALIZED (
-      SELECT p.stream_id, p.version FROM page p
-      WHERE (SELECT COUNT(*) FROM page) >= @p_max_events
-      ORDER BY p.stream_id DESC, p.version DESC LIMIT 1
+      SELECT w.stream_id, (SELECT MAX(p.version) FROM page p WHERE p.stream_id = w.stream_id) AS version
+      FROM walk w
+      WHERE w.events_through >= @p_max_events
     ),
     durable AS MATERIALIZED (
       SELECT p.stream_id, p.event_id, p.event_type, p.commit_sequence FROM page p
@@ -223,7 +251,7 @@ internal static class PerspectiveCoverageGapSql {
     -- the page ended on its stream cap: the stream the next page starts at (#3087)
     SELECT 1, w.stream_id, NULL, NULL, NULL
     FROM walk w
-    WHERE w.depth = @p_max_streams + 1 AND w.stream_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cut)
+    WHERE w.depth = @p_max_streams + 1
     UNION ALL
     SELECT 2, h.stream_id, h.event_type, h.event_count, h.folds_through FROM held h JOIN cut ON cut.stream_id = h.stream_id
     UNION ALL
