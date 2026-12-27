@@ -74,7 +74,7 @@ public sealed partial class SharedVectorCommandInterceptor : DbCommandIntercepto
     var text = command.CommandText;
     if (SharedVectorFields.AnyView && command.Connection is { } connection && _isQuery(text)) {
       var database = connection.Database;
-      text = _tableReference().Replace(text, match => {
+      text = TableReference().Replace(text, match => {
         var schema = match.Groups["schema"].Success ? _unquote(match.Groups["schema"].Value) : null;
         var table = _unquote(match.Groups["table"].Value);
         return SharedVectorFields.ViewOf(SharedVectorFields.Store(database, schema), table) is { } view
@@ -107,8 +107,12 @@ public sealed partial class SharedVectorCommandInterceptor : DbCommandIntercepto
   private static string _unquote(string identifier) =>
     identifier.Length >= 2 && identifier[0] == '"' ? identifier[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal) : identifier;
 
+  // No match timeout (#1942): a timeout measures the wall clock rather than the work, so a query thread a loaded machine
+  // descheduled for a second would throw RegexMatchTimeoutException out of a valid query. The work is linear in the
+  // statement without one: each alternative starts on a different character (a quote or an identifier character), so
+  // nothing is tried twice.
   [GeneratedRegex(
     """(?<keyword>\b(?:FROM|JOIN))(?<space>\s+)(?<prefix>(?<schema>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)(?=[\s),;]|$)""",
-    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
-  private static partial Regex _tableReference();
+    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+  internal static partial Regex TableReference();
 }

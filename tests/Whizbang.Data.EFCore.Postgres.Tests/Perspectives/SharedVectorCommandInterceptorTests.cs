@@ -56,6 +56,20 @@ public class SharedVectorCommandInterceptorTests {
       + "JOIN wh_per_other o ON o.id = w.id WHERE EXTRACT(EPOCH FROM w.created_at) > 0 AND w.id IN (SELECT id FROM \"wh_per_t__read\")");
   }
 
+  /// <summary>
+  /// The scan of a statement's table references runs on every query the interceptor sees, so it has no wall-clock
+  /// deadline: a match timeout measures the clock rather than the work, and a query thread a loaded machine descheduled
+  /// for a second would throw <see cref="System.Text.RegularExpressions.RegexMatchTimeoutException"/> out of a valid
+  /// query (it failed this class's rewrite test on a loaded build server). The expression's alternatives each start on
+  /// a different character, so its work is linear in the statement and needs no deadline; #1942 removed the same
+  /// timeout from the generators.
+  /// </summary>
+  [Test]
+  public async Task TheTableReferenceScan_HasNoWallClockDeadlineAsync() {
+    await Assert.That(SharedVectorCommandInterceptor.TableReference().MatchTimeout).IsEqualTo(System.Text.RegularExpressions.Regex.InfiniteMatchTimeout)
+      .Because("a deadline on the clock fails a valid query whenever the machine is loaded, whatever the statement");
+  }
+
   [Test]
   public async Task AWrite_ACommentAlone_AndACommandWithoutAConnection_AreLeftAsTheyAreAsync() {
     _off(null, "wh_per_t");
