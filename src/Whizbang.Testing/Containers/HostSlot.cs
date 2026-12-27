@@ -57,6 +57,9 @@ public sealed class HostSlot : IDisposable {
       + $"{count} test runs are using one each, or another program holds those ports.");
   }
 
-  /// <summary>Lets the slot go; the next run may take it at once.</summary>
+  /// <summary>
+  /// Lets the slot go for the next run. A child process this one is starting at that instant holds a copy of the port until
+  /// it runs its own program, so a <see cref="Take"/> in the same moment can find the slot still held and use the next one.
+  /// </summary>
   public void Dispose() => _hold.Dispose();
 }

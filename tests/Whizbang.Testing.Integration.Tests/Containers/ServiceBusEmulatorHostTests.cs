@@ -12,7 +12,7 @@ namespace Whizbang.Testing.Tests.Containers;
 /// <c>docker compose down</c> on it mid-run. The runs here share one stand-in daemon and hold real slots.
 /// </summary>
 /// <code-under-test>src/Whizbang.Testing/Containers/ServiceBusEmulatorHost.cs</code-under-test>
-[NotInParallel("HostSlotPorts")]
+[NotInParallel] // With no test at all: see SlotPortBlock.
 public sealed class ServiceBusEmulatorHostTests : IDisposable {
   private const int ONE_MEGABYTE = 1024 * 1024;
 

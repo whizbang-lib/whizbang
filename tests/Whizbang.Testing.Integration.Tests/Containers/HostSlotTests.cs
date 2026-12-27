@@ -13,7 +13,7 @@ namespace Whizbang.Testing.Tests.Containers;
 /// stand for two test runs on one machine.
 /// </summary>
 /// <code-under-test>src/Whizbang.Testing/Containers/HostSlot.cs</code-under-test>
-[NotInParallel("HostSlotPorts")]
+[NotInParallel] // With no test at all: see SlotPortBlock.
 public sealed class HostSlotTests : IDisposable {
   private readonly SlotPortBlock _ports = new();
 
