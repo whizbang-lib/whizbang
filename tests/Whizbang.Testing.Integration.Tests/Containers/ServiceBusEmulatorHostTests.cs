@@ -109,6 +109,39 @@ public sealed class ServiceBusEmulatorHostTests : IDisposable {
     await Assert.That(second.Id).IsNotEqualTo(first.Id);
   }
 
+  /// <summary>
+  /// The SQL Server's administrator password is made for each emulator, so none is written in this library's code, and it
+  /// meets the server's rule: at least three of upper case, lower case, digits and symbols.
+  /// </summary>
+  [Test]
+  public async Task EachEmulator_HasASqlServerPasswordOfItsOwn_WhichBothContainersAreGivenAsync() {
+    await using var first = _run("a");
+    _ = await first.StartOnDaemonAsync(CancellationToken.None);
+    await using var second = _run("b");
+    _ = await second.StartOnDaemonAsync(CancellationToken.None);
+
+    var firstPasswords = await _sqlServerPasswordsAsync("a");
+    var secondPasswords = await _sqlServerPasswordsAsync("b");
+
+    await Assert.That(firstPasswords).Count().IsEqualTo(2);
+    await Assert.That(firstPasswords[1]).IsEqualTo(firstPasswords[0]).Because("the emulator signs in to the server with it");
+    await Assert.That(secondPasswords).Count().IsEqualTo(2);
+    await Assert.That(secondPasswords[1]).IsEqualTo(secondPasswords[0]);
+    await Assert.That(secondPasswords[0]).IsNotEqualTo(firstPasswords[0]);
+    await Assert.That(firstPasswords[0]).Matches("^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])[A-Za-z0-9]{32,128}$")
+      .Because("letters and digits alone need no quoting in the compose file");
+  }
+
+  /// <summary>The passwords in the compose file of the run from <paramref name="checkout"/>, in the order of its services.</summary>
+  private async Task<string[]> _sqlServerPasswordsAsync(string checkout) {
+    const string VARIABLE = "- MSSQL_SA_PASSWORD=";
+    var composeFile = Directory.GetFiles(Path.Combine(_folder, checkout), "docker-compose-*").Single();
+    var lines = await File.ReadAllLinesAsync(composeFile);
+    return [.. lines.Select(line => line.Trim())
+      .Where(line => line.StartsWith(VARIABLE, StringComparison.Ordinal))
+      .Select(line => line[VARIABLE.Length..])];
+  }
+
   [Test]
   public async Task AnEmulatorItsRunNeverSaidWorks_IsRemovedAsync() {
     await using (var run = _run()) {
