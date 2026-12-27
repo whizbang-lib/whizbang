@@ -4,6 +4,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Query;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -14,6 +15,7 @@ using Whizbang.Core.Serialization;
 using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
+using Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 
@@ -78,6 +80,9 @@ public class ConvertedScopeIndexUseTests : EFCoreTestBase {
       (context.GetType(), ((IndexContext)context).Converted, designTime);
   }
 
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private IndexContext _context(bool converted) {
     var dataSourceBuilder = new NpgsqlDataSourceBuilder(ConnectionString);
     dataSourceBuilder.ConfigureJsonOptions(JsonContextRegistry.CreateCombinedOptions());
@@ -86,6 +91,8 @@ public class ConvertedScopeIndexUseTests : EFCoreTestBase {
       .UseWhizbangPhysicalFields()
       .ReplaceService<IModelCacheKeyFactory, ModelPerMapping>()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options;
     return new IndexContext(options, converted);
   }
@@ -170,4 +177,15 @@ public class ConvertedScopeIndexUseTests : EFCoreTestBase {
     await Assert.That(contains).Contains(INDEX, StringComparison.Ordinal);
     await Assert.That(extension).Contains(INDEX, StringComparison.Ordinal);
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(_compilations, _ => {
+      using var db = _context(converted: true);
+      return db.Set<PerspectiveRow<ScopeIndexModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString();
+    }, [ContainmentMode.ExpressionTree, ContainmentMode.Off]);
 }

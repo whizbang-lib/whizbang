@@ -7,6 +7,7 @@ using HotChocolate.Data;
 using HotChocolate.Execution;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
@@ -62,6 +63,9 @@ public class GraphQLWhizbangIdFilterIndexTests {
   private readonly TestOrderId _old = TestOrderId.New();
 
   private string _databaseName = null!;
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private DbContextOptions<IdFilterIndexDbContext> _options = null!;
 
   /// <summary>A perspective model with a strong id in its document.</summary>
@@ -173,6 +177,8 @@ public class GraphQLWhizbangIdFilterIndexTests {
       .UseNpgsql(connectionString, npgsql => npgsql.UseWhizbangFunctions())
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options;
 
     // The rows the filters look for go through the real mapping, so the document's shape is the shipped one; the
@@ -309,4 +315,15 @@ public class GraphQLWhizbangIdFilterIndexTests {
       JsonbContainmentSwitch.Reset();
     }
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(_compilations, _ => {
+      using var db = new IdFilterIndexDbContext(_options);
+      return db.Set<PerspectiveRow<IdFilterDocument>>().Where(r => r.Version == 4141).Take(41).ToQueryString();
+    }, [ContainmentMode.ExpressionTree, ContainmentMode.TranslatedTree]);
 }
