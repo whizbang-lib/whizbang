@@ -132,8 +132,9 @@ public abstract class RequestResponseStoreContractTests {
     var requestId = MessageId.New();
     await store.SaveRequestAsync(correlationId, requestId, TimeSpan.FromSeconds(30));
 
-    // Wait for response
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+    // Wait for response. It is stored before the wait begins, so the first read returns it; the deadline is a hang
+    // guard only, never what decides the outcome (a 1 s one failed under a loaded server before the first read ran).
+    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));   // hang guard only
     var response = await store.WaitForResponseAsync<TestResponse>(correlationId, cts.Token);
 
     // Assert - Should get the response

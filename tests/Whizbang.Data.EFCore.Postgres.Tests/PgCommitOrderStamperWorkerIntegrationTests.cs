@@ -332,7 +332,9 @@ public class PgCommitOrderStamperWorkerIntegrationTests : EFCoreTestBase {
     // inserted after this point. Kept open only for the bounded assert window below, then
     // rolled back, so concurrently-running tests see at most a few seconds of horizon hold
     // (none at all once the fence is datname-scoped).
-    var blockerCsb = new NpgsqlConnectionStringBuilder(ConnectionString) { Database = "postgres" };
+    // The connect timeout is a hang guard only: opening this session is setup, and the 15 s default failed it on a
+    // loaded server while the session was still reading the server's types.
+    var blockerCsb = new NpgsqlConnectionStringBuilder(ConnectionString) { Database = "postgres", Timeout = 120 };
     await using var blockerConn = new NpgsqlConnection(blockerCsb.ConnectionString);
     await blockerConn.OpenAsync();
     await using var blockerTx = await blockerConn.BeginTransactionAsync();
