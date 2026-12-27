@@ -72,6 +72,9 @@ public class ConvertedScopeContainmentTests {
       (context.GetType(), ((ContainmentContext)context).Converted, JsonbContainmentSwitch.Mode, designTime);
   }
 
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private static DbContextOptions<ContainmentContext> _options(bool reshape) {
     var builder = new DbContextOptionsBuilder<ContainmentContext>()
       .UseNpgsql(UNUSED_CONNECTION, npgsql => npgsql.UseWhizbangFunctions())
@@ -81,7 +84,7 @@ public class ConvertedScopeContainmentTests {
     if (reshape) {
       builder.UseWhizbangContainmentReshape();
     }
-    return builder.Options;
+    return builder.AddInterceptors(_compilations).Options;
   }
 
   // Built once per mechanism: a fresh options instance per case would ask for a new internal service provider each time.
@@ -162,7 +165,8 @@ public class ConvertedScopeContainmentTests {
 
   /// <summary>
   /// A member read off a text member (<c>scope.TenantId.Length</c>) is not one of the scope's text members, so neither
-  /// mechanism builds containment for it: containment has no key for a computed value.
+  /// mechanism builds containment for it: containment has no key for a computed value. It is the text's length, as on the
+  /// complex mapping.
   /// </summary>
   [Test]
   [Arguments(ContainmentMode.ExpressionTree)]
@@ -172,7 +176,18 @@ public class ConvertedScopeContainmentTests {
     var converted = _sqlOf(converted: true, mode, r => r.Scope.TenantId!.Length == length).ReplaceLineEndings(" ");
 
     await Assert.That(converted).DoesNotContain("@>", StringComparison.Ordinal).Because(converted);
-    await Assert.That(converted).Contains("@length", StringComparison.Ordinal)
-      .Because("precondition: the comparison is still in the filter: " + converted);
+    await Assert.That(converted).Contains("length(", StringComparison.Ordinal)
+      .Because("the length of the text, as the complex mapping compiled it: " + converted);
+    await Assert.That(converted).DoesNotContain("#>>", StringComparison.Ordinal)
+      .Because("a string member of the text is not a path into the scope: " + converted);
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(
+      _compilations, mode => _sqlOf(converted: true, mode, r => r.Version == 4141 && r.Data.Name == "isolation-proof"), [ContainmentMode.ExpressionTree, ContainmentMode.TranslatedTree]);
 }

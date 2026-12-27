@@ -35,7 +35,9 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// (<see cref="PerspectiveScopeTables"/>, migration 1660), in the array's order, so every query the complex mapping
 /// translated over the collections still translates, with the same rows (<c>ConvertedScopeQueryParityTests</c>). A
 /// scalar member (<c>scope.TenantId</c>) needs nothing here: the provider reads it out of the converted value as
-/// <c>scope -&gt;&gt; 't'</c>, the SQL the complex mapping produced.
+/// <c>scope -&gt;&gt; 't'</c>, the SQL the complex mapping produced. A member of that text (<c>scope.TenantId.Length</c>)
+/// is read off the text through <see cref="StoredScopeMember"/>, since the provider would read it as one more key into
+/// the scope (<c>scope #&gt;&gt; '{t,Length}'</c>, which no scope has).
 /// </para>
 /// <para>
 /// Runs as a query expression interceptor, so it also runs when a query is precompiled for a native AOT build
@@ -69,6 +71,12 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
         && node.Expression is MemberExpression collection
         && _convertedScopeCollection(collection) is (var scope, var key)) {
       return Expression.Call(ConvertedScopeMembers.CountMethod, Visit(scope), Expression.Constant(key));
+    }
+
+    // A member of one of the scope's text members (string.Length): the member of the text, which the provider would
+    // otherwise read as a path one level deeper into the scope (#>> '{t,Length}', a key no scope has).
+    if (node.Expression is MemberExpression text && _convertedScopeText(text) is (var textScope, var textKey)) {
+      return node.Update(Expression.Call(StoredScopeMember.TextMethod, Visit(textScope), Expression.Constant(textKey)));
     }
 
     return base.VisitMember(node);
@@ -271,8 +279,29 @@ internal sealed class ConvertedScopeQueryRewriter(IModel? model) : ExpressionVis
       _ => null,
     };
 
-    if (key is null || collection.Member.DeclaringType != typeof(PerspectiveScope)
-        || collection.Expression is not MemberExpression { Member.Name: nameof(PerspectiveRow<>.Scope) } scope
+    return _onConvertedScope(collection, key);
+  }
+
+  /// <summary>
+  /// The scope and the stored key of <c>row.Scope.TenantId</c>, <c>UserId</c>, <c>OrganizationId</c> or
+  /// <c>CustomerId</c>, when the row maps its scope as a converted value; null otherwise.
+  /// </summary>
+  private (Expression Scope, string Key)? _convertedScopeText(MemberExpression member) {
+    var key = member.Member.Name switch {
+      nameof(PerspectiveScope.TenantId) => StoredScopeMember.TENANT,
+      nameof(PerspectiveScope.UserId) => StoredScopeMember.USER,
+      nameof(PerspectiveScope.OrganizationId) => StoredScopeMember.ORGANIZATION,
+      nameof(PerspectiveScope.CustomerId) => StoredScopeMember.CUSTOMER,
+      _ => null,
+    };
+
+    return _onConvertedScope(member, key);
+  }
+
+  /// <summary>The scope and <paramref name="key"/>, when the member is the scope's and the row's scope is converted.</summary>
+  private (Expression Scope, string Key)? _onConvertedScope(MemberExpression member, string? key) {
+    if (key is null || member.Member.DeclaringType != typeof(PerspectiveScope)
+        || member.Expression is not MemberExpression { Member.Name: nameof(PerspectiveRow<>.Scope) } scope
         || scope.Expression is null || !_isConverted(scope.Expression.Type)) {
       return null;
     }
