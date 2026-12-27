@@ -119,6 +119,28 @@ public class RetentionSettingsValidationTests {
     await Assert.That(new EphemeralOptionsValidator().Validate(null, ephemeral).Succeeded).IsTrue();
   }
 
+  // #3354: a budget of zero or less would start no drain past its first call, and one past a day would outlive its cycle.
+  [Test]
+  [Arguments("00:00:00")]
+  [Arguments("-00:00:01")]
+  [Arguments("1.00:00:01")]
+  public async Task APointerPruneBudgetOutOfRange_IsRejectedByNameAsync(string budget) {
+    var prune = new EphemeralPointerPruneOptions { CycleBudget = TimeSpan.Parse(budget, System.Globalization.CultureInfo.InvariantCulture) };
+
+    var result = new EphemeralOptionsValidator().Validate(null, new EphemeralOptions { PointerPrune = prune });
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:Ephemeral:PointerPrune:CycleBudget must be greater than zero and at most one day");
+  }
+
+  [Test]
+  public async Task APointerPruneBudgetOfADay_IsAccepted_AndTheDefaultIsAMinuteAsync() {
+    var prune = new EphemeralPointerPruneOptions { CycleBudget = TimeSpan.FromDays(1) };
+
+    await Assert.That(new EphemeralOptionsValidator().Validate(null, new EphemeralOptions { PointerPrune = prune }).Succeeded).IsTrue();
+    await Assert.That(new EphemeralPointerPruneOptions().CycleBudget).IsEqualTo(TimeSpan.FromMinutes(1));
+  }
+
   [Test]
   public async Task SeveralNegativeValues_AreAllReportedAtOnceAsync() {
     var options = new MaintenanceWorkerOptions {

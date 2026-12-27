@@ -309,4 +309,5 @@ COMMENT ON FUNCTION __SCHEMA__.wh_pending_reclamation(INTEGER) IS
   'the pending-reclamation sampler, never by the maintenance cycle.';
 
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_ephemeral_stream_leaves_whole(UUID, UUID);
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_fold_apply_paths_within(UUID[], INTEGER);
 DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'ephemeral_pointer_prune_resume_after';

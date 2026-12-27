@@ -21,16 +21,21 @@
 --              The whole rule is judged by the two ends of the stream and by keyed probes, never by reading the stream
 --              (#3349). The stream's fold watermark goes with it.
 --
---              A call reads at most four batches of pointers and the next goes on from there. It put its LIMIT on the
---              pointers that pass its rule, so a store whose pointers mostly stay had every one of them read and probed on
---              every call.
+--              One call is one short transaction. It reads one batch of pointers (default 1000, was 50000), judges each, removes
+--              those that may go and leaves its place, so its work depends on the batch and never on how many pointers wait
+--              or stay. The LIMIT was on the pointers that pass the rule, so a store whose pointers mostly stay had every
+--              one of them read on every call; and a statement that long holds one of the few server connections a service
+--              has behind its pooler (#3349). A cycle repeats calls until its budget is spent (the maintenance worker).
+--
+--              Every call moves its place past the pointers it read, whether they went or stayed, so a drain ends whatever
+--              the batch size and however many pointers are kept.
 --
 --              wh_pending_reclamation counts by the same rule.
 --
 -- Reversal: reversible (the prune goes back to its 596 definition, the pending count to its 1006 one)
 -- Dependencies: 596 (prune_ancient_ephemeral_pointers), 1006 (wh_pending_reclamation), 113 (wh_apply_fold_watermarks),
 --               260 (wh_stream_lifecycle), 180 (wh_stream_purge_markers)
--- Objects: _wh_ephemeral_stream_leaves_whole, prune_ancient_ephemeral_pointers, wh_pending_reclamation
+-- Objects: _wh_ephemeral_stream_leaves_whole, _wh_fold_apply_paths_within, prune_ancient_ephemeral_pointers, wh_pending_reclamation
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 -- ---------------------------------------------------------------------------------------------
@@ -74,6 +79,80 @@ COMMENT ON FUNCTION __SCHEMA__._wh_ephemeral_stream_leaves_whole(UUID, UUID) IS
   'message, lifecycle row or purge marker beside it, so an ephemeral stream may leave the store whole. Keyed probes only.';
 
 -- ---------------------------------------------------------------------------------------------
+-- fold_stream_apply_paths (113) for a caller that may read no stream in full: the same fold of the same streams, over each
+-- stream's first p_max_events events. A longer stream's path ends in '...', so the census never states a part as the whole.
+-- ---------------------------------------------------------------------------------------------
+-- <docs>fundamentals/events/ephemeral-events#pruning-ancient-pointers</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:FoldWithin_AStreamInsideTheBound_FoldsAsTheWholeFoldDoes_AndALongerOneSaysItIsCutAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:OneCall_ReadsNoMoreThanItsBatchAllows_WhateverWaits_OrStays_OrHowLongAStreamIsAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_fold_apply_paths_within(p_stream_ids UUID[], p_max_events INTEGER)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  WITH read AS MATERIALIZED (
+    SELECT t.stream_id, e.version, e.event_type, e.created_at,
+           ROW_NUMBER() OVER (PARTITION BY t.stream_id ORDER BY e.version) AS position
+    FROM (SELECT DISTINCT u.stream_id FROM unnest(p_stream_ids) AS u(stream_id)) t
+    CROSS JOIN LATERAL (
+      SELECT es.version, es.event_type, es.created_at
+      FROM __SCHEMA__.wh_event_store es
+      WHERE es.stream_id = t.stream_id
+      ORDER BY es.version
+      LIMIT p_max_events + 1) e
+    WHERE (SELECT w.stream_id FROM __SCHEMA__.wh_apply_fold_watermarks w WHERE w.stream_id = t.stream_id) IS NULL
+  ),
+  runs AS (
+    SELECT r.stream_id, r.version, r.event_type, r.created_at,
+           CASE WHEN lag(r.event_type) OVER (PARTITION BY r.stream_id ORDER BY r.version)
+                     IS DISTINCT FROM r.event_type THEN 1 ELSE 0 END AS run_break
+    FROM read r
+    WHERE r.position <= p_max_events
+  ),
+  grouped AS (
+    SELECT x.stream_id, x.event_type, x.created_at,
+           SUM(x.run_break) OVER (PARTITION BY x.stream_id ORDER BY x.version) AS run_no
+    FROM runs x
+  ),
+  collapsed AS (
+    SELECT g.stream_id, g.run_no,
+           CASE WHEN COUNT(*) > 1 THEN MIN(g.event_type) || '+' ELSE MIN(g.event_type) END AS element,
+           MAX(g.created_at) AS last_at
+    FROM grouped g
+    GROUP BY g.stream_id, g.run_no
+  ),
+  paths AS (
+    SELECT c.stream_id,
+           array_agg(c.element::TEXT ORDER BY c.run_no)
+             || CASE WHEN c.stream_id IN (SELECT r.stream_id FROM read r WHERE r.position > p_max_events)
+                     THEN ARRAY['...'] ELSE '{}'::TEXT[] END AS path,
+           MAX(c.last_at) AS head_at
+    FROM collapsed c
+    GROUP BY c.stream_id
+  ),
+  marked AS (
+    INSERT INTO __SCHEMA__.wh_apply_fold_watermarks (stream_id)
+    SELECT p.stream_id FROM paths p
+    ON CONFLICT (stream_id) DO NOTHING
+    RETURNING stream_id
+  )
+  INSERT INTO __SCHEMA__.wh_apply_paths AS ap (path, stream_count, first_seen, last_seen)
+  SELECT p.path, COUNT(*), MIN(p.head_at), MAX(p.head_at)
+  FROM paths p
+  JOIN marked m ON m.stream_id = p.stream_id
+  GROUP BY p.path
+  ON CONFLICT (path) DO UPDATE SET
+    stream_count = ap.stream_count + EXCLUDED.stream_count,
+    first_seen = LEAST(ap.first_seen, EXCLUDED.first_seen),
+    last_seen = GREATEST(ap.last_seen, EXCLUDED.last_seen);
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_fold_apply_paths_within(UUID[], INTEGER) IS
+  '1740 (#3354): folds the streams not yet folded into wh_apply_paths and watermarks them, as fold_stream_apply_paths does, '
+  'reading at most p_max_events + 1 events of each; a longer stream''s path ends in ''...''.';
+
+-- ---------------------------------------------------------------------------------------------
 -- prune_ancient_ephemeral_pointers, last word 596_APrunedPointerIsNeverOneACursorRestsOn.sql, copied whole, with the last
 -- pointer of a framework stream.
 -- It plans every statement afresh: each runs a few times a call, over tables that grow and shrink between calls, and a plan
@@ -92,17 +171,18 @@ COMMENT ON FUNCTION __SCHEMA__._wh_ephemeral_stream_leaves_whole(UUID, UUID) IS
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:Prune_ThePointerHoldingTheLocalHead_StaysUntilALaterEventSettlesAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:Prune_ThePointerHoldingAnOriginsHead_StaysUntilALaterEventOfThatOriginAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:Prune_AWholeStream_LeavesNoRowBehindInAnyTableKeyedByStreamAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:Prune_TheLastPointersACallHasNoRoomFor_AreTakenByTheNextAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:Prune_PointersThatStay_AreReadInBoundedWindows_AndTheDrainGoesOnAfterThemAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:Prune_AnyBatchSize_WithAHeldHeadFirst_AndPointersThatStay_EndsItsDrainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:OneCall_ReadsNoMoreThanItsBatchAllows_WhateverWaits_OrStays_OrHowLongAStreamIsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:Prune_WhileAnotherCallHoldsTheClaim_LeavesAtOnce_AndTheDrainGoesOnFromItsPlaceAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceEphemeralStreamPruneTests.cs:TheTwoSidesPruneWholeStreamsAtDifferentTimes_AndThePairStaysConvergedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.prune_ancient_ephemeral_pointers()
 RETURNS TABLE(rows_pruned BIGINT, status TEXT) AS $$
 DECLARE
   -- 1740: an event this old has settled whatever the integrity settle window (minutes) is.
   c_settled CONSTANT INTERVAL := INTERVAL '1 hour';
-  -- 1740: the windows of a batch one call reads at most.
-  c_windows CONSTANT INTEGER := 4;
-  c_fold_slice CONSTANT INTEGER := 1000;
+  -- 1740: the positions above a lane's candidate one call looks at for a settled event, and the events of a stream it folds.
+  c_head_probe CONSTANT INTEGER := 1000;
+  c_fold_events CONSTANT INTEGER := 1000;
   v_enabled BOOLEAN;
   v_debug BOOLEAN;
   v_retention_days INTEGER;
@@ -110,23 +190,16 @@ DECLARE
   v_interval_days INTEGER;
   v_horizon_days INTEGER;
   v_batch_size INTEGER;   -- 442
-  v_previous TEXT;        -- 442: the watermark before this call claimed it
-  v_claimed BIGINT;
+  v_previous TEXT;        -- 442: when the last drain ended
   v_ids UUID[];           -- 442: this call's batch
   v_fold_targets UUID[];
-  v_chosen UUID[];        -- 1740: what one window of the walk adds to the batch, with the two below
-  v_chosen_streams UUID[];
-  v_chosen_last UUID[];
   v_last UUID[];          -- 1740: the pointers of the batch that are the last of their stream
   v_gone UUID[];          -- 1740: the streams that left whole
   v_held UUID[];          -- 1740: last pointers kept because they hold a lane's highest position
-  v_taken INTEGER := 0;   -- 1740: the pointers the call chose
   v_total BIGINT := 0;    -- 1740: the pointers the call removed
-  v_resume TEXT;          -- 1740: where the drain's last call stopped reading
+  v_resume TEXT;          -- 1740: the place the drain's last call left
   v_after_at TIMESTAMPTZ; -- 1740: the last pointer read, as idx_event_store_ephemeral_reap orders them
   v_after_id UUID;
-  v_window INTEGER;       -- 1740: the pointers one window read
-  v_done BOOLEAN := FALSE; -- 1740: the walk read the last pointer past the horizon
 BEGIN
   -- Opt-in gate. Pruning append-only pointers is a deliberate storage-economy choice; off by default.
   SELECT COALESCE(
@@ -149,22 +222,27 @@ BEGIN
   SELECT COALESCE(
     (SELECT setting_value::INTEGER FROM __SCHEMA__.wh_settings WHERE setting_key = 'ephemeral_pointer_prune_interval_days'),
     30) INTO v_interval_days;
-  -- 442 (#2327): the pointers one call prunes at most.
+  -- 442 (#2327): the pointers one call reads. 1740 (#3354): 1000 when nothing sets it, so a call is short everywhere,
+  -- an instance that still calls once a cycle included.
   SELECT GREATEST(COALESCE(
     (SELECT CASE WHEN btrim(setting_value) ~ '^[0-9]{1,9}$' THEN btrim(setting_value)::INTEGER END
-     FROM __SCHEMA__.wh_settings WHERE setting_key = 'ephemeral_pointer_prune_batch_size'), 50000), 1)
+     FROM __SCHEMA__.wh_settings WHERE setting_key = 'ephemeral_pointer_prune_batch_size'), 1000), 1)
     INTO v_batch_size;
 
-  -- Self-gate (multi-pod safe): atomically claim this tick by advancing the watermark ONLY if the interval has elapsed.
-  -- If no row is updated, another pod already claimed it this interval (or it is not yet due); return without pruning.
-  -- The conditional UPDATE is the atomic CAS; the row lock it takes serializes a second pod until this call commits.
-  SELECT s.setting_value INTO v_previous FROM __SCHEMA__.wh_settings s WHERE s.setting_key = 'ephemeral_pointer_prune_last_run';
-  UPDATE __SCHEMA__.wh_settings
-    SET setting_value = NOW()::TEXT
-    WHERE setting_key = 'ephemeral_pointer_prune_last_run'
-      AND setting_value::TIMESTAMPTZ < NOW() - (v_interval_days * INTERVAL '1 day');
-  GET DIAGNOSTICS v_claimed = ROW_COUNT;
-  IF v_claimed = 0 THEN
+  -- Self-gate (multi-pod safe). 1740 (#3354): the row lock on the watermark is the claim, held for this one short call. An
+  -- instance that finds it taken leaves at once, holding nothing, rather than wait for it on a connection. The watermark
+  -- moves only when a drain ends, so while one is under way every call of any instance is due, and goes on from the place
+  -- the last one left; a call that fails rolls back its removals and its place together.
+  SELECT s.setting_value INTO v_previous
+  FROM __SCHEMA__.wh_settings s
+  WHERE s.setting_key = 'ephemeral_pointer_prune_last_run'
+  FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND AND EXISTS (
+      SELECT 1 FROM __SCHEMA__.wh_settings s WHERE s.setting_key = 'ephemeral_pointer_prune_last_run') THEN
+    RETURN QUERY SELECT 0::BIGINT, 'running on another instance'::TEXT;
+    RETURN;
+  END IF;
+  IF v_previous IS NULL OR v_previous::TIMESTAMPTZ >= NOW() - (v_interval_days * INTERVAL '1 day') THEN
     RETURN QUERY SELECT 0::BIGINT, 'not due'::TEXT;
     RETURN;
   END IF;
@@ -179,80 +257,66 @@ BEGIN
   -- its pointer already gone.
   v_horizon_days := GREATEST(v_retention_days, v_dedup_days);
 
-  -- 1740 (#3354): the walk reads the pointers oldest first, in windows of a batch, and tests only what it read. The tests are
-  -- not index conditions, so a LIMIT on the pointers that pass them read every pointer past the horizon when few did (3.9
-  -- million, each with a MAX(version) probe, to remove none). A call reads at most c_windows windows and the next goes on
-  -- from where it stopped, so pointers that stay are read once a drain, not once a call.
+  -- 1740 (#3354): the call reads one batch of pointers, oldest first, from the place the last call left, and tests only what
+  -- it read. The tests are not index conditions, so a LIMIT on the pointers that pass them read every pointer past the
+  -- horizon when few did (3.9 million, each with a MAX(version) probe, to remove none).
   SELECT s.setting_value INTO v_resume FROM __SCHEMA__.wh_settings s WHERE s.setting_key = 'ephemeral_pointer_prune_resume_after';
   v_after_at := COALESCE(NULLIF(split_part(v_resume, '|', 1), '')::TIMESTAMPTZ, '-infinity'::TIMESTAMPTZ);
   v_after_id := COALESCE(NULLIF(split_part(v_resume, '|', 2), '')::UUID, __EMPTY_UUID__::UUID);
-  v_ids := '{}'; v_last := '{}'; v_fold_targets := '{}';
 
-  FOR v_n IN 1..c_windows LOOP
-    -- 442 (#2327): this call's batch, oldest first through idx_event_store_ephemeral_reap (created_at leads it), under
-    -- the prune's own rule: ephemeral, past the horizon, body already reaped, no pending perspective work, and not the
-    -- newest pointer of its stream, which the stream's next version is numbered from. 1740 (#3354): or the only pointer
-    -- of a stream nothing will append to again and nothing rests on. Each test is a scalar subquery, so it is a probe by
-    -- key per pointer read, never a join the planner may answer by reading a whole table.
-    WITH walked AS MATERIALIZED (
-      SELECT es.event_id, es.stream_id, es.event_type, es.version, es.created_at
-      FROM __SCHEMA__.wh_event_store es
-      WHERE (es.flags & 8) = 8
-        AND es.created_at < NOW() - (v_horizon_days * INTERVAL '1 day')
-        AND (es.created_at, es.event_id) > (v_after_at, v_after_id)
-      ORDER BY es.created_at, es.event_id
-      LIMIT v_batch_size
-    ),
-    picked AS (
-      SELECT w.event_id, w.stream_id, n.is_last
-      FROM walked w
-      CROSS JOIN LATERAL (
-        SELECT w.version = (SELECT MAX(es2.version) FROM __SCHEMA__.wh_event_store es2 WHERE es2.stream_id = w.stream_id) AS is_last
-        OFFSET 0) n
-      WHERE (NOT n.is_last
-             OR (split_part(w.event_type, ',', 1) = ANY(__EPHEMERAL_OWN_STREAM_TYPES__)
-                 AND __SCHEMA__._wh_ephemeral_stream_leaves_whole(w.event_id, w.stream_id)))
-        AND (SELECT eb.event_id FROM __SCHEMA__.wh_event_body eb WHERE eb.event_id = w.event_id) IS NULL
-        AND (SELECT pe.event_id FROM __SCHEMA__.wh_perspective_events pe
-             WHERE pe.event_id = w.event_id AND pe.processed_at IS NULL LIMIT 1) IS NULL
-        -- 596 (#2574): no cursor rests on it. A cursor names the last event ITS perspective applied, which is often not the
-        -- stream's newest pointer, and fk_perspective_cursors_event is RESTRICT on the EF Core schema: one such pointer in
-        -- the batch failed the whole call, rolled back the watermark claim with it, and the prune failed on every cycle.
-        AND (SELECT c.last_event_id FROM __SCHEMA__.wh_perspective_cursors c
-             WHERE c.stream_id = w.stream_id AND c.last_event_id = w.event_id LIMIT 1) IS NULL
-        -- 596 (#2574): no snapshot rests on it either: a rewind restores a snapshot and moves the cursor onto its event.
-        AND (SELECT s.snapshot_event_id FROM __SCHEMA__.wh_perspective_snapshots s
-             WHERE s.stream_id = w.stream_id AND s.snapshot_event_id = w.event_id LIMIT 1) IS NULL
-      ORDER BY w.created_at, w.event_id
-      LIMIT v_batch_size - v_taken
-    )
-    SELECT (SELECT count(*) FROM walked),
-           COALESCE((SELECT w.created_at FROM walked w ORDER BY w.created_at DESC, w.event_id DESC LIMIT 1), v_after_at),
-           COALESCE((SELECT w.event_id FROM walked w ORDER BY w.created_at DESC, w.event_id DESC LIMIT 1), v_after_id),
-           COALESCE(array_agg(p.event_id) FILTER (WHERE NOT p.is_last), '{}'),
-           COALESCE(array_agg(p.stream_id) FILTER (WHERE NOT p.is_last), '{}'),
-           COALESCE(array_agg(p.event_id) FILTER (WHERE p.is_last), '{}')
-      INTO v_window, v_after_at, v_after_id, v_chosen, v_chosen_streams, v_chosen_last
-    FROM picked p;
-    v_ids := v_ids || v_chosen;
-    v_fold_targets := v_fold_targets || v_chosen_streams;
-    v_last := v_last || v_chosen_last;
-    v_taken := cardinality(v_ids) + cardinality(v_last);
-    v_done := v_window < v_batch_size;
-    EXIT WHEN v_done OR v_taken >= v_batch_size;
-  END LOOP;
-  SELECT COALESCE(array_agg(DISTINCT t.stream_id), '{}') INTO v_fold_targets FROM unnest(v_fold_targets) AS t(stream_id);
+  -- 442 (#2327): this call's batch, oldest first through idx_event_store_ephemeral_reap (created_at leads it), under
+  -- the prune's own rule: ephemeral, past the horizon, body already reaped, no pending perspective work, and not the
+  -- newest pointer of its stream, which the stream's next version is numbered from. 1740 (#3354): or the only pointer
+  -- of a stream nothing will append to again and nothing rests on. Each test is a scalar subquery, so it is a probe by
+  -- key per pointer read, never a join the planner may answer by reading a whole table.
+  WITH walked AS MATERIALIZED (
+    SELECT es.event_id, es.stream_id, es.event_type, es.version, es.created_at
+    FROM __SCHEMA__.wh_event_store es
+    WHERE (es.flags & 8) = 8
+      AND es.created_at < NOW() - (v_horizon_days * INTERVAL '1 day')
+      AND (es.created_at, es.event_id) > (v_after_at, v_after_id)
+    ORDER BY es.created_at, es.event_id
+    LIMIT v_batch_size
+  ),
+  picked AS (
+    SELECT w.event_id, w.stream_id, n.is_last
+    FROM walked w
+    CROSS JOIN LATERAL (
+      SELECT w.version = (SELECT MAX(es2.version) FROM __SCHEMA__.wh_event_store es2 WHERE es2.stream_id = w.stream_id) AS is_last
+      OFFSET 0) n
+    WHERE (NOT n.is_last
+           OR (split_part(w.event_type, ',', 1) = ANY(__EPHEMERAL_OWN_STREAM_TYPES__)
+               AND __SCHEMA__._wh_ephemeral_stream_leaves_whole(w.event_id, w.stream_id)))
+      AND (SELECT eb.event_id FROM __SCHEMA__.wh_event_body eb WHERE eb.event_id = w.event_id) IS NULL
+      AND (SELECT pe.event_id FROM __SCHEMA__.wh_perspective_events pe
+           WHERE pe.event_id = w.event_id AND pe.processed_at IS NULL LIMIT 1) IS NULL
+      -- 596 (#2574): no cursor rests on it. A cursor names the last event ITS perspective applied, which is often not the
+      -- stream's newest pointer, and fk_perspective_cursors_event is RESTRICT on the EF Core schema: one such pointer in
+      -- the batch failed the whole call, rolled back the watermark claim with it, and the prune failed on every cycle.
+      AND (SELECT c.last_event_id FROM __SCHEMA__.wh_perspective_cursors c
+           WHERE c.stream_id = w.stream_id AND c.last_event_id = w.event_id LIMIT 1) IS NULL
+      -- 596 (#2574): no snapshot rests on it either: a rewind restores a snapshot and moves the cursor onto its event.
+      AND (SELECT s.snapshot_event_id FROM __SCHEMA__.wh_perspective_snapshots s
+           WHERE s.stream_id = w.stream_id AND s.snapshot_event_id = w.event_id LIMIT 1) IS NULL
+  )
+  SELECT COALESCE((SELECT w.created_at FROM walked w ORDER BY w.created_at DESC, w.event_id DESC LIMIT 1), v_after_at),
+         COALESCE((SELECT w.event_id FROM walked w ORDER BY w.created_at DESC, w.event_id DESC LIMIT 1), v_after_id),
+         COALESCE(array_agg(p.event_id) FILTER (WHERE NOT p.is_last), '{}'),
+         COALESCE(array_agg(DISTINCT p.stream_id) FILTER (WHERE NOT p.is_last), '{}'),
+         COALESCE(array_agg(p.event_id) FILTER (WHERE p.is_last), '{}')
+    INTO v_after_at, v_after_id, v_ids, v_fold_targets, v_last
+  FROM picked p;
 
-  -- Fold-before-discard: the streams about to lose pointers fold their CURRENT full path first. Watermark-aware, so a
-  -- stream folded earlier (a close, a settled fold) costs one anti-join probe. 1740: in slices, since the fold of a whole
-  -- batch of streams is planned as a scan of the whole store.
-  FOR v_n IN 1..cardinality(v_fold_targets) BY c_fold_slice LOOP
-    PERFORM __SCHEMA__.fold_stream_apply_paths(v_fold_targets[v_n:v_n + c_fold_slice - 1]);
-  END LOOP;
+  -- Fold-before-discard: the streams about to lose pointers fold their path first. Watermark-aware, so a stream folded
+  -- earlier (a close, a settled fold) costs one probe. 1740: each stream's first c_fold_events events at most, since a stream
+  -- of a hundred thousand events would otherwise be read whole here.
+  PERFORM __SCHEMA__._wh_fold_apply_paths_within(v_fold_targets, c_fold_events);
 
   DELETE FROM __SCHEMA__.wh_event_store es
   WHERE es.event_id = ANY(v_ids)
-    AND (es.flags & 8) = 8
+    -- 1740: written apart from idx_event_store_ephemeral_reap's own predicate, which let the planner find the batch by walking
+    -- that whole index: the key finds it.
+    AND (es.flags & 8) <> 0
     AND (SELECT eb.event_id FROM __SCHEMA__.wh_event_body eb WHERE eb.event_id = es.event_id) IS NULL
     AND (SELECT pe.event_id FROM __SCHEMA__.wh_perspective_events pe
          WHERE pe.event_id = es.event_id AND pe.processed_at IS NULL LIMIT 1) IS NULL
@@ -281,14 +345,13 @@ BEGIN
       AND (SELECT eb.event_id FROM __SCHEMA__.wh_event_body eb WHERE eb.event_id = es.event_id) IS NULL
       AND split_part(es.event_type, ',', 1) = ANY(__EPHEMERAL_OWN_STREAM_TYPES__)
       AND __SCHEMA__._wh_ephemeral_stream_leaves_whole(es.event_id, es.stream_id)
-    LIMIT v_batch_size - v_taken
   ) c;
-  v_taken := cardinality(v_ids) + cardinality(v_last);
 
   -- 1740 (#3354): the highest position of a lane outlives its pointer. An ephemeral event is in no digest, but its row can
   -- be the one that holds the store's highest commit sequence, the local lane's, or an origin's: what an origin answers as
   -- its settled maximum, what a checkpoint starts from, and what a lane's next epoch closes by. Each is judged once per
-  -- call, at the batch's highest: when no settled event above it stays, the last pointer holding it stays.
+  -- call, at the batch's highest: when none of the next c_head_probe events above it has settled, the last pointer holding
+  -- it stays. The bound keeps the probe short in a lane whose next event is far above; that pointer is then kept as well.
   WITH chosen AS (
     SELECT es.event_id, es.commit_sequence, es.origin_service_id, es.origin_commit_sequence
     FROM __SCHEMA__.wh_event_store es
@@ -303,23 +366,34 @@ BEGIN
     -- The store's head, whatever the lane.
     SELECT l.store_pos AS store_pos, NULL::UUID AS origin, NULL::BIGINT AS origin_pos
     FROM (SELECT MAX(x.store_pos) AS store_pos FROM lanes x) l
-    WHERE (SELECT MIN(h.commit_sequence) FROM __SCHEMA__.wh_event_store h
-           WHERE h.commit_sequence > l.store_pos AND h.created_at < NOW() - c_settled) IS NULL
+    WHERE NOT EXISTS (
+      SELECT 1 FROM (
+        SELECT h.created_at FROM __SCHEMA__.wh_event_store h
+        WHERE h.commit_sequence > l.store_pos
+        ORDER BY h.commit_sequence LIMIT c_head_probe) n
+      WHERE n.created_at < NOW() - c_settled)
     UNION ALL
     -- The local lane's.
     SELECT l.store_pos, NULL, NULL
     FROM lanes l
     WHERE l.origin IS NULL
-      AND (SELECT MIN(h.commit_sequence) FROM __SCHEMA__.wh_event_store h
-           WHERE h.commit_sequence > l.store_pos AND h.origin_service_id IS NULL AND h.created_at < NOW() - c_settled) IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM (
+          SELECT h.created_at, h.origin_service_id FROM __SCHEMA__.wh_event_store h
+          WHERE h.commit_sequence > l.store_pos
+          ORDER BY h.commit_sequence LIMIT c_head_probe) n
+        WHERE n.origin_service_id IS NULL AND n.created_at < NOW() - c_settled)
     UNION ALL
     -- Each origin's.
     SELECT NULL, l.origin, l.origin_pos
     FROM lanes l
     WHERE l.origin IS NOT NULL AND l.origin_pos IS NOT NULL
-      AND (SELECT MIN(h.origin_commit_sequence) FROM __SCHEMA__.wh_event_store h
-           WHERE h.origin_service_id = l.origin AND h.origin_commit_sequence > l.origin_pos
-             AND h.created_at < NOW() - c_settled) IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM (
+          SELECT h.created_at FROM __SCHEMA__.wh_event_store h
+          WHERE h.origin_service_id = l.origin AND h.origin_commit_sequence > l.origin_pos
+          ORDER BY h.origin_commit_sequence LIMIT c_head_probe) n
+        WHERE n.created_at < NOW() - c_settled)
   )
   SELECT COALESCE(array_agg(DISTINCT c.event_id), '{}') INTO v_held
   FROM chosen c
@@ -332,7 +406,7 @@ BEGIN
     DELETE FROM __SCHEMA__.wh_event_store es
     WHERE es.event_id = ANY(v_last)
       AND es.event_id <> ALL(v_held)
-      AND (es.flags & 8) = 8
+      AND (es.flags & 8) <> 0   -- by the key, as above
       AND (SELECT eb.event_id FROM __SCHEMA__.wh_event_body eb WHERE eb.event_id = es.event_id) IS NULL
       AND __SCHEMA__._wh_ephemeral_stream_leaves_whole(es.event_id, es.stream_id)
     RETURNING es.stream_id, es.event_type, es.created_at
@@ -355,38 +429,37 @@ BEGIN
   -- 1740 (#3354): the fold watermark is the one companion row such a stream has, and goes with it.
   DELETE FROM __SCHEMA__.wh_apply_fold_watermarks w WHERE w.stream_id = ANY(v_gone);
 
-  -- 1740 (#3354): a call that filled its batch goes on from where it began, since it may have left a last pointer behind
-  -- it for want of room; one that read its windows without filling a batch goes on after them; the call that reaches the
-  -- horizon ends the drain, and the next one starts from the oldest pointer again.
-  IF v_done AND v_taken < v_batch_size THEN
-    DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'ephemeral_pointer_prune_resume_after';
-  ELSIF v_taken < v_batch_size THEN
+  -- 1740 (#3354): the call's place is the last pointer it read, whether that one went or stayed, so every call moves on and a
+  -- drain ends whatever stays: a pointer held for its position, or one that comes to qualify behind the place, is the next
+  -- drain's. While a pointer past the horizon lies beyond the place the watermark stays where it was, and the next call is
+  -- due at once; the call that reaches the horizon ends the drain, and the interval runs from there.
+  IF EXISTS (
+      SELECT 1 FROM __SCHEMA__.wh_event_store es
+      WHERE (es.flags & 8) = 8
+        AND es.created_at < NOW() - (v_horizon_days * INTERVAL '1 day')
+        AND (es.created_at, es.event_id) > (v_after_at, v_after_id)) THEN
     INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type, description)
     VALUES ('ephemeral_pointer_prune_resume_after', v_after_at::TEXT || '|' || v_after_id::TEXT, 'string',
             'The last pointer the ephemeral pointer prune read; its drain goes on after it (1740, #3354). Do not edit manually.')
     ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW();
-  END IF;
-
-  -- 442 (#2327): a full batch may have left more behind. The watermark goes back to what it was, so the next cycle is due
-  -- again and the backlog drains a batch a cycle; only a call that took less than a batch leaves the interval running.
-  IF v_taken >= v_batch_size OR NOT v_done THEN
-    UPDATE __SCHEMA__.wh_settings SET setting_value = v_previous WHERE setting_key = 'ephemeral_pointer_prune_last_run';
     RETURN QUERY SELECT v_total, 'ok (more due, next cycle)'::TEXT;
     RETURN;
   END IF;
 
+  DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'ephemeral_pointer_prune_resume_after';
+  UPDATE __SCHEMA__.wh_settings SET setting_value = NOW()::TEXT WHERE setting_key = 'ephemeral_pointer_prune_last_run';
   RETURN QUERY SELECT v_total, 'ok'::TEXT;
 END;
 $$ LANGUAGE plpgsql SET plan_cache_mode = force_custom_plan;
 
 COMMENT ON FUNCTION __SCHEMA__.prune_ancient_ephemeral_pointers() IS
   'Opt-in (ephemeral_deep_maintenance_enabled) prune of ancient ephemeral pointers: body reaped, past the horizon, no '
-  'pending perspective work, never the newest pointer of a stream an application may append to; folds each stream first. Self-gated to '
-  'ephemeral_pointer_prune_interval_days. Issue #2327: at most ephemeral_pointer_prune_batch_size (default 50000) per '
-  'call, oldest first; a full batch leaves the watermark where it was, so the backlog drains a batch a cycle. 596 (#2574): '
-  'never a pointer a cursor or a snapshot rests on, so the RESTRICT cursor key cannot fail the call. 1740 (#3354): a '
-  'stream of the framework''s own that nothing rests on leaves whole, except a pointer that holds a lane''s highest position. A '
-  'call reads at most four batches of pointers and leaves where it stopped in ephemeral_pointer_prune_resume_after.';
+  'pending perspective work, never the newest pointer of a stream an application may append to, never one a cursor or a '
+  'snapshot rests on (596, #2574); folds each stream first. 1740 (#3354): a stream of the framework''s own that nothing rests '
+  'on leaves whole, except a pointer that holds a lane''s highest position. One call is one short transaction: it reads at most '
+  'ephemeral_pointer_prune_batch_size pointers (default 1000), oldest first, leaves its place in '
+  'ephemeral_pointer_prune_resume_after and answers ''ok (more due, next cycle)'' until it reaches the horizon; then '
+  'ephemeral_pointer_prune_interval_days run. A call that finds another at work answers at once.';
 
 -- ---------------------------------------------------------------------------------------------
 -- wh_pending_reclamation, last word 1006_APendingCountReadsAtMostItsCap.sql, copied whole, with the pointer prune's count

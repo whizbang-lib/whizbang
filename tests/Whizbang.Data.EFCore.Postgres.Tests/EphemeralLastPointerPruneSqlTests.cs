@@ -373,30 +373,121 @@ public class EphemeralLastPointerPruneSqlTests : EFCoreTestBase {
     await Assert.That(calls).IsEquivalentTo(expected);
   }
 
+  // A batch whose every pointer is kept for its position went back to where it began and chose the same ones for ever.
   [Test]
-  public async Task Prune_TheLastPointersACallHasNoRoomFor_AreTakenByTheNextAsync() {
+  [Arguments(1)]
+  [Arguments(2)]
+  [Arguments(3)]
+  public async Task Prune_AnyBatchSize_WithAHeldHeadFirst_AndPointersThatStay_EndsItsDrainAsync(int batch) {
     var connection = await _enabledStoreAsync();
-    Guid[] streams = [Guid.NewGuid(), Guid.NewGuid()];
-    foreach (var stream in streams) {
+    var origin = Guid.NewGuid();
+    Guid[] removable = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+    foreach (var stream in removable) {
       await _ancientAsync(connection, stream, REWIND_STARTED);
       await _ancientAsync(connection, stream, REWIND_COMPLETED);
     }
-    await _laterEventAsync(connection);
-    await _settingAsync(connection, "ephemeral_pointer_prune_batch_size", "3");
+    // The oldest pointers of the range, which every walk meets first: two that stay for good, and three heads.
+    var originHead = Guid.NewGuid();
+    await _receivedAsync(connection, await _ancientAsync(connection, originHead, REBUILD_COMPLETED, days: ANCIENT + 3), origin, 7);
+    for (var i = 0; i < 2; i++) {
+      await _ancientAsync(connection, Guid.NewGuid(), APPLICATION_TYPE, days: ANCIENT + 4);
+    }
+    var localHead = Guid.NewGuid();
+    await _ancientAsync(connection, localHead, REBUILD_COMPLETED, days: ANCIENT + 5);
+    await _settingAsync(connection, "ephemeral_pointer_prune_batch_size", batch.ToString(CultureInfo.InvariantCulture));
 
-    var first = await _pruneAsync(connection);
-    var second = await _pruneAsync(connection);
+    var statuses = new List<string>();
+    var removed = 0L;
+    do {
+      var (rows, status) = await _pruneAsync(connection);
+      removed += rows;
+      statuses.Add(status);
+    } while (statuses[^1] == EphemeralPointerPruneResult.MORE_DUE && statuses.Count < 30);
 
-    await Assert.That(first).IsEqualTo((3L, "ok (more due, next cycle)")).Because("both older pointers and one of the two last ones: never more than the batch");
-    await Assert.That(second).IsEqualTo((1L, "ok"));
+    await Assert.That(statuses[^1]).IsEqualTo("ok").Because("each call moves past what it read, so ten pointers end the drain within ten calls of one");
+    await Assert.That(statuses.Count).IsLessThanOrEqualTo(10);
+    await Assert.That(removed).IsEqualTo(6L);
+    foreach (var stream in removable) {
+      await Assert.That(await _versionsAsync(connection, stream)).IsEmpty();
+    }
+    await Assert.That(await _versionsAsync(connection, originHead)).IsEquivalentTo([1]);
+    await Assert.That(await _versionsAsync(connection, localHead)).IsEquivalentTo([1]);
   }
 
-  // The pointers that stay (an application stream's newest) are read by every walk past them. The limit was on the pointers
-  // that pass the rule, so a store whose pointers mostly stay had every one of them read, on every call.
+  // A lane whose next event lies far above its pointer: the probe for it is bounded, so the pointer is kept, not searched for.
   [Test]
-  public async Task Prune_PointersThatStay_AreReadInBoundedWindows_AndTheDrainGoesOnAfterThemAsync() {
+  public async Task Prune_ALocalPointerWithNoLocalEventNearAbove_IsKept_ReadingABoundedStretchAsync() {
     var connection = await _enabledStoreAsync();
-    for (var i = 0; i < 9; i++) {
+    var stream = Guid.NewGuid();
+    await _ancientAsync(connection, stream, REBUILD_COMPLETED);
+    await _bulkAsync(connection, 1, 5_000, DURABLE_TYPE, flags: 0, days: 2, origin: Guid.NewGuid());
+    await _laterEventAsync(connection);
+    await _execAsync(connection, "ANALYZE wh_event_store");
+
+    var (rows, read) = await _measuredPruneAsync(connection);
+
+    await Assert.That(rows).IsEqualTo(0L).Because("the next local event is past the thousand positions a call looks at");
+    await Assert.That(read).IsLessThan(3_000L);
+  }
+
+  // One call is one statement on one of the few server connections a service has behind its pooler (#3349), so what it reads
+  // depends on its batch and on nothing the store holds.
+  [Test]
+  [Arguments(10_000, 0, 0)]
+  [Arguments(0, 10_000, 0)]
+  [Arguments(0, 0, 10_000)]
+  public async Task OneCall_ReadsNoMoreThanItsBatchAllows_WhateverWaits_OrStays_OrHowLongAStreamIsAsync(int waiting, int staying, int longStream) {
+    const int batch = 50;
+    var connection = await _enabledStoreAsync();
+    await _settingAsync(connection, "ephemeral_pointer_prune_batch_size", batch.ToString(CultureInfo.InvariantCulture));
+    await _bulkAsync(connection, waiting, 1, REBUILD_COMPLETED, EPHEMERAL, ANCIENT);
+    await _bulkAsync(connection, staying, 1, APPLICATION_TYPE, EPHEMERAL, ANCIENT);
+    await _bulkAsync(connection, longStream > 0 ? 1 : 0, longStream, APPLICATION_TYPE, EPHEMERAL, ANCIENT);
+    await _laterEventAsync(connection);
+    await _execAsync(connection, "ANALYZE wh_event_store");
+
+    var (rows, read) = await _measuredPruneAsync(connection);
+
+    Console.WriteLine($"one call of {batch} pointers read {read} rows and index entries ({waiting} waiting, {staying} staying, a stream of {longStream})");
+    await Assert.That(rows).IsEqualTo(staying > 0 ? 0L : batch);
+    await Assert.That(read).IsLessThan(4_500L)
+      .Because("forty entries a pointer at most, and the first thousand events of a stream it folds, are all a call may read");
+  }
+
+  // Rows returned do not show an index walked from end to end for a few entries; the pages do.
+  [Test]
+  public async Task OneCall_TouchesNoMorePages_WhenFortyTimesAsManyPointersWaitAsync() {
+    var connection = await _enabledStoreAsync();
+    await _settingAsync(connection, "ephemeral_pointer_prune_batch_size", "50");
+    await _laterEventAsync(connection);
+    await _bulkAsync(connection, 1_000, 1, REBUILD_COMPLETED, EPHEMERAL, ANCIENT);
+    await _laterEventAsync(connection);
+    await _execAsync(connection, "VACUUM ANALYZE wh_event_store");
+    var few = await _pagesOfOneCallAsync(connection);
+    await _bulkAsync(connection, 39_000, 1, REBUILD_COMPLETED, EPHEMERAL, ANCIENT - 1);
+    await _laterEventAsync(connection);
+    await _execAsync(connection, "VACUUM ANALYZE wh_event_store");
+    var many = await _pagesOfOneCallAsync(connection);
+
+    Console.WriteLine($"one call of 50 pointers touched {few} pages of a thousand waiting pointers and {many} of forty thousand");
+    await Assert.That(many - few).IsLessThan(400L).Because("the index of forty thousand pointers alone is some eight hundred pages");
+  }
+
+  [Test]
+  public async Task Prune_WithNoBatchSizeSet_ReadsAThousandPointersACallAsync() {
+    var connection = await _enabledStoreAsync();
+    await _bulkAsync(connection, 1_001, 1, REBUILD_COMPLETED, EPHEMERAL, ANCIENT);
+    await _laterEventAsync(connection);
+
+    await Assert.That(await _pruneAsync(connection)).IsEqualTo((1_000L, EphemeralPointerPruneResult.MORE_DUE))
+      .Because("an instance that sets nothing, or calls once a cycle, makes short calls too");
+    await Assert.That(await _pruneAsync(connection)).IsEqualTo((1L, "ok"));
+  }
+
+  [Test]
+  public async Task Prune_PointersThatStay_AreReadOnceADrainAsync() {
+    var connection = await _enabledStoreAsync();
+    for (var i = 0; i < 3; i++) {
       await _ancientAsync(connection, Guid.NewGuid(), APPLICATION_TYPE, days: ANCIENT + 1);
     }
     var stream = Guid.NewGuid();
@@ -409,12 +500,73 @@ public class EphemeralLastPointerPruneSqlTests : EFCoreTestBase {
       "SELECT pending FROM wh_pending_reclamation(1) WHERE task_name = 'prune_ancient_ephemeral_pointers'");
     var second = await _pruneAsync(connection);
 
-    await Assert.That(first).IsEqualTo((0L, "ok (more due, next cycle)")).Because("four windows of two read eight of the nine that stay");
+    await Assert.That(first).IsEqualTo((0L, EphemeralPointerPruneResult.MORE_DUE)).Because("the call read two of the three that stay");
     await Assert.That(pending).IsEqualTo(1L).Because("the count reads from where the drain goes on: two pointers, one of which would go");
     await Assert.That(second).IsEqualTo((1L, "ok"));
     await Assert.That(await _versionsAsync(connection, stream)).IsEmpty();
     await Assert.That(await _countAsync(connection, "SELECT count(*) FROM wh_settings WHERE setting_key = 'ephemeral_pointer_prune_resume_after'"))
       .IsEqualTo(0L).Because("the drain reached the horizon, so the next one starts from the oldest pointer");
+  }
+
+  // Two instances run maintenance at once. The second must not wait for the first on one of the service's connections.
+  [Test]
+  public async Task Prune_WhileAnotherCallHoldsTheClaim_LeavesAtOnce_AndTheDrainGoesOnFromItsPlaceAsync() {
+    const string lastRun = "SELECT count(*) FROM wh_settings WHERE setting_key = 'ephemeral_pointer_prune_last_run' AND setting_value::timestamptz < '2000-01-01'";
+    var here = await _enabledStoreAsync();
+    var elsewhere = await _enabledStoreAsync();
+    for (var i = 0; i < 3; i++) {
+      await _ancientAsync(here, Guid.NewGuid(), REBUILD_COMPLETED, days: ANCIENT - i);
+    }
+    await _laterEventAsync(here);
+    await _settingAsync(here, "ephemeral_pointer_prune_batch_size", "1");
+    await _execAsync(elsewhere, "SET lock_timeout = '1s'");   // only a call that waits for the claim spends it
+
+    await _execAsync(here, "BEGIN");
+    var running = await _pruneAsync(here);
+    var meanwhile = await _pruneAsync(elsewhere);
+    await _execAsync(here, "ROLLBACK");
+    var afterAFailure = await _pruneAsync(elsewhere);
+    var dueStill = await _countAsync(here, lastRun);
+    var second = await _pruneAsync(here);
+    var last = await _pruneAsync(elsewhere);
+    var next = await _pruneAsync(here);
+
+    await Assert.That(running).IsEqualTo((1L, EphemeralPointerPruneResult.MORE_DUE));
+    await Assert.That(meanwhile).IsEqualTo((0L, "running on another instance"));
+    await Assert.That(afterAFailure).IsEqualTo((1L, EphemeralPointerPruneResult.MORE_DUE)).Because("a call rolled back took nothing and moved nothing");
+    await Assert.That(dueStill).IsEqualTo(1L).Because("the interval starts when the drain ends, not while it runs");
+    await Assert.That(second).IsEqualTo((1L, EphemeralPointerPruneResult.MORE_DUE));
+    await Assert.That(last).IsEqualTo((1L, "ok")).Because("either instance's call goes on from the place the last one left");
+    await Assert.That(next).IsEqualTo((0L, "not due"));
+  }
+
+  [Test]
+  public async Task Prune_WithNoWatermarkStored_IsNotDueAsync() {
+    var connection = await _enabledStoreAsync();
+    await _execAsync(connection, "DELETE FROM wh_settings WHERE setting_key = 'ephemeral_pointer_prune_last_run'");
+
+    await Assert.That(await _pruneAsync(connection)).IsEqualTo((0L, "not due"));
+  }
+
+  [Test]
+  public async Task FoldWithin_AStreamInsideTheBound_FoldsAsTheWholeFoldDoes_AndALongerOneSaysItIsCutAsync() {
+    var connection = await _enabledStoreAsync();
+    Guid[] streams = [Guid.NewGuid(), Guid.NewGuid()];
+    foreach (var stream in streams) {
+      foreach (var type in new[] { REWIND_STARTED, REWIND_COMPLETED, REWIND_COMPLETED, REBUILD_COMPLETED }) {
+        await _ancientAsync(connection, stream, type);
+      }
+    }
+    const string paths = "SELECT COALESCE(string_agg(array_to_string(path, '|') || '=' || stream_count, ' ' ORDER BY path), '') FROM wh_apply_paths";
+    var whole = $"{REWIND_STARTED}|{REWIND_COMPLETED}+|{REBUILD_COMPLETED}";
+
+    await _execAsync(connection, "SELECT fold_stream_apply_paths(ARRAY[@s])", ("s", streams[0]));
+    await _execAsync(connection, "SELECT _wh_fold_apply_paths_within(ARRAY[@s, @s, @e], 4)", ("s", streams[1]), ("e", streams[0]));
+    await Assert.That(await _textAsync(connection, paths)).IsEqualTo($"{whole}=2").Because("the same fold, each stream once, the folded one passed over");
+
+    await _execAsync(connection, "DELETE FROM wh_apply_fold_watermarks; DELETE FROM wh_apply_paths");
+    await _execAsync(connection, "SELECT _wh_fold_apply_paths_within(ARRAY[@s], 3)", ("s", streams[1]));
+    await Assert.That(await _textAsync(connection, paths)).IsEqualTo($"{REWIND_STARTED}|{REWIND_COMPLETED}+|...=1");
   }
 
   [Test]
@@ -587,6 +739,51 @@ public class EphemeralLastPointerPruneSqlTests : EFCoreTestBase {
         (SELECT max(commit_sequence) FROM wh_event_store))
       """;
     return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  /// <summary><paramref name="streams"/> streams of <paramref name="events"/> reaped events each, stamped and already sent.</summary>
+  private static Task _bulkAsync(NpgsqlConnection connection, int streams, int events, string type, int flags, int days, Guid? origin = null) =>
+    _execAsync(connection, """
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at, commit_sequence, flags,
+                                  origin_service_id, origin_commit_sequence)
+      SELECT gen_random_uuid(), s.id, s.id, 'Bulk', @type, v, NOW() - make_interval(days => @days), nextval('wh_commit_seq'), @flags,
+             @origin::uuid, CASE WHEN @origin::uuid IS NOT NULL THEN v END
+      FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, @streams)) s CROSS JOIN generate_series(1, @events) v
+      """, ("type", type), ("days", days), ("flags", flags), ("origin", (object?)origin ?? DBNull.Value), ("streams", streams), ("events", events));
+
+  /// <summary>One call, undone, and the event store rows and index entries its scans returned, which no machine changes.</summary>
+  private static async Task<(long Rows, long Read)> _measuredPruneAsync(NpgsqlConnection connection) {
+    const string returned = """
+      SELECT COALESCE(SUM(pg_stat_get_xact_tuples_returned(r.oid)), 0)::bigint FROM pg_class r
+      WHERE r.oid = 'wh_event_store'::regclass OR r.oid IN (SELECT i.indexrelid FROM pg_index i WHERE i.indrelid = 'wh_event_store'::regclass)
+      """;
+    await _execAsync(connection, "BEGIN");
+    var before = await _countAsync(connection, returned);
+    var (rows, _) = await _pruneAsync(connection);
+    var read = await _countAsync(connection, returned) - before;
+    await _execAsync(connection, "ROLLBACK");
+    return (rows, read);
+  }
+
+  /// <summary>The shared buffers one call touches, undone. The first of two warms the catalog the second is measured with.</summary>
+  private static async Task<long> _pagesOfOneCallAsync(NpgsqlConnection connection) {
+    var pages = 0L;
+    for (var i = 0; i < 2; i++) {
+      await _execAsync(connection, "BEGIN");
+      using (var plan = System.Text.Json.JsonDocument.Parse(
+          await _textAsync(connection, "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) SELECT * FROM prune_ancient_ephemeral_pointers()"))) {
+        var root = plan.RootElement[0].GetProperty("Plan");
+        pages = root.GetProperty("Shared Hit Blocks").GetInt64() + root.GetProperty("Shared Read Blocks").GetInt64();
+      }
+      await _execAsync(connection, "ROLLBACK");
+    }
+    return pages;
+  }
+
+  private static async Task<string> _textAsync(NpgsqlConnection connection, string sql) {
+    await using var cmd = connection.CreateCommand();
+    cmd.CommandText = sql;
+    return (await cmd.ExecuteScalarAsync())!.ToString()!;
   }
 
   /// <summary>Event store rows this transaction has fetched, by index or by scan.</summary>

@@ -84,7 +84,7 @@ public static class RetentionSettingsBridge {
     new("ephemeral_rewind_grace_seconds", EPHEMERAL + nameof(EphemeralOptions.RewindGraceSeconds), o => o.RewindGraceSeconds),
     new("ephemeral_pointer_retention_days", POINTER_PRUNE + nameof(EphemeralPointerPruneOptions.RetentionDays), o => o.PointerPrune.RetentionDays),
     new("ephemeral_pointer_prune_interval_days", POINTER_PRUNE + nameof(EphemeralPointerPruneOptions.IntervalDays), o => o.PointerPrune.IntervalDays),
-    // #3354: the pointers one call of the prune removes at most, and so the rate its backlog drains at.
+    // #3354: the pointers one call of the prune reads at most, and so how long it holds its connection.
     new("ephemeral_pointer_prune_batch_size", POINTER_PRUNE + nameof(EphemeralPointerPruneOptions.BatchSize), o => o.PointerPrune.BatchSize,
       Minimum: 1, BelowMinimum: "a batch below one never prunes ephemeral pointers (Enabled is the switch)"),
     // #2916: the pointers each reap scan reads in one call.
