@@ -368,7 +368,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     return await Whizbang.Data.Postgres.LapsedLeaseSweep.RunAsync(
         scope.Connection, BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.LapsedLeaseSweep.FUNCTION_NAME),
-        BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), grace, _logger, cancellationToken).ConfigureAwait(false);
+        BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME),
+        BuildSchemaQualifiedName(schema, IntakeRewrite.FUNCTION_NAME), grace, _logger, cancellationToken).ConfigureAwait(false);
   }
 
   public async ValueTask<ServiceBacklog?> CountServiceBacklogAsync(CancellationToken cancellationToken = default) {
@@ -607,6 +608,11 @@ public class EFCoreWorkCoordinator<TDbContext>(
       while (await reader.ReadAsync(cancellationToken)) {
         flipped.Add(reader.GetInt32(0));
       }
+    }
+    if (flipped.Count > 0) {
+      // #3004: the rest of a large flip's rewrite, before the new owners are rung.
+      _ = await IntakeRewrite.FinishAsync(
+        __scope.Connection, BuildSchemaQualifiedName(schema, IntakeRewrite.FUNCTION_NAME), _logger, cancellationToken).ConfigureAwait(false);
     }
     await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken).ConfigureAwait(false);
     return flipped;
@@ -7881,39 +7887,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
     int partitionCount,
     CancellationToken cancellationToken = default) {
     var schema = _resolveSchema(typeof(OutboxRecord));
-    var functionName = BuildSchemaQualifiedName(schema, "recompute_partition_numbers");
-
-    long inbox = 0;
-    long outbox = 0;
-    long active = 0;
-
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
-    var connection = __scope.Connection;
-    await using var cmd = connection.CreateCoordinatorCommand();
-#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-    cmd.CommandText = $"SELECT table_name, rows_recomputed FROM {functionName}(@p_partition_count)";
-#pragma warning restore S2077
-    var p = cmd.CreateParameter();
-    p.ParameterName = "p_partition_count";
-    p.Value = partitionCount;
-    cmd.Parameters.Add(p);
-    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-    while (await reader.ReadAsync(cancellationToken)) {
-      var name = reader.GetString(0);
-      var count = reader.GetInt64(1);
-      switch (name) {
-        case "wh_inbox": inbox = count; break;
-        case OUTBOX_TABLE: outbox = count; break;
-        case "wh_active_streams": active = count; break;
-      }
-    }
-
-    return new PartitionRecomputeResult {
-      InboxRowsRecomputed = inbox,
-      OutboxRowsRecomputed = outbox,
-      ActiveStreamsRowsRecomputed = active
-    };
+    return await PartitionRecompute.RunAsync(
+      __scope.Connection, BuildSchemaQualifiedName(schema, PartitionRecompute.FUNCTION_NAME), partitionCount, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

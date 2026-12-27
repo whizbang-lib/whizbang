@@ -3,6 +3,7 @@
 
 using System.Data;
 using System.Diagnostics.Metrics;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -29,10 +30,8 @@ public class PinnedConnectionPoolBranchTests : PostgresTestBase {
   // so a short one made the first borrow fail whenever the server was slow to accept a connection;
   // here only the transitions decide the outcome, and the test's own timeout bounds the whole.
   [Test]
-  [Timeout(30_000)]
   public async Task NonPositiveSize_BehavesAsASingleConnectionPoolAsync(CancellationToken cancellationToken) {
     var options = _options(size: 0);
-    options.BorrowTimeoutMilliseconds = 0;
     await using var pool = new PinnedConnectionPool(options, _registry());
 
     var first = await pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken);
@@ -56,7 +55,6 @@ public class PinnedConnectionPoolBranchTests : PostgresTestBase {
   }
 
   [Test]
-  [Timeout(30_000)]
   public async Task Borrow_WithMetrics_RecordsTheBorrowDurationAsync(CancellationToken cancellationToken) {
     var metrics = new PinnedPoolMetrics();
     var recorded = 0;
@@ -79,22 +77,22 @@ public class PinnedConnectionPoolBranchTests : PostgresTestBase {
   }
 
   [Test]
-  [Timeout(30_000)]
   public async Task Borrow_TimingOutWithMetrics_CountsTheTimeoutAsync(CancellationToken cancellationToken) {
     var metrics = new PinnedPoolMetrics();
     // The first borrow opens the pool's one connection with no deadline: a deadline also bounds the
     // physical open, so a short one failed this borrow whenever the server was slow to accept.
     var options = _options(size: 1);
-    options.BorrowTimeoutMilliseconds = 0;
-    await using var pool = new PinnedConnectionPool(options, _registry(), metrics);
+    var clock = new FakeTimeProvider();
+    await using var pool = new PinnedConnectionPool(options, _registry(), metrics) { Clock = clock };
 
     var held = await pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken);
     try {
-      // The one connection is held, so the next borrow can end only at its deadline, whatever its
-      // length. The pool reads the deadline at each borrow.
-      options.BorrowTimeoutMilliseconds = 100;
-      await Assert.That(async () => await pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken))
-        .Throws<OperationCanceledException>();
+      // The one connection is held, so the next borrow can end only at its deadline, on the test's clock.
+      // The pool reads the deadline at each borrow, and the borrow starts it before it returns its task.
+      options.BorrowTimeoutMilliseconds = 3_600_000;
+      var starved = pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken).AsTask();
+      clock.Advance(TimeSpan.FromHours(1));
+      await Assert.That(async () => await starved).Throws<OperationCanceledException>();
     } finally {
       await held.DisposeAsync();
     }
@@ -116,10 +114,13 @@ public class PinnedConnectionPoolBranchTests : PostgresTestBase {
 
   private WhizbangPinnedPoolOptions _options(int size) => new() {
     Enabled = true,
-    ConnectionString = ConnectionString,
+    // No bound of Npgsql's own either: its connect timeout (15 s by default) also ends a wait for a pooled connection.
+    ConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { Timeout = 0 }.ConnectionString,
     Size = size,
     IncludeFlushWorkers = false,
-    BorrowTimeoutMilliseconds = 5_000,
+    // No deadline unless a test sets one: a deadline also bounds opening the physical connection, so on a loaded
+    // server a borrow that is not about the deadline failed at it (#3197).
+    BorrowTimeoutMilliseconds = 0,
     ConnectionLifetimeSeconds = 1_800,
   };
 

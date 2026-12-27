@@ -64,6 +64,7 @@ public static class ReaperFreeContainers {
   /// <param name="startDeadline">How long the start may take in all; <see cref="DefaultStartDeadline"/> by default.</param>
   /// <param name="timeProvider">The clock the deadline runs on; the system clock by default.</param>
   /// <returns>The started, ready container.</returns>
+  [WaitsOnContainerStart]
   public static async Task<TContainer> StartAsync<TBuilder, TContainer, TConfiguration>(
       ContainerBuilder<TBuilder, TContainer, TConfiguration> builder,
       string name,
@@ -137,6 +138,7 @@ public static class ReaperFreeContainers {
   /// failure names the network: a <see cref="TimeoutException"/> when the deadline passed, otherwise an
   /// <see cref="InvalidOperationException"/>. A caller's own cancellation is rethrown as it is.
   /// </remarks>
+  [WaitsOnContainerStart]
   public static Task<ReaperFreeNetwork> CreateNetworkAsync(NetworkBuilder builder, CancellationToken cancellationToken) =>
     CreateNetworkOnAsync(TestcontainersSettings.OS.DockerEndpointAuthConfig, builder, cancellationToken);
 

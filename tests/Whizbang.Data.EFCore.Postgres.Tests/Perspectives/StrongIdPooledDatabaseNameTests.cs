@@ -80,7 +80,7 @@ public class StrongIdPooledDatabaseNameTests : EFCoreTestBase {
 
   /// <summary>A pooler that misses its deadline fails at once, saying what it was waiting for, rather than hanging.</summary>
   [Test]
-  [Timeout(60_000)]
+  [ContainerStartTimeout(60_000)]
   public async Task APoolerThatMissesItsDeadline_FailsNamingWhatItWaitedForAsync(CancellationToken cancellationToken) {
     var missed = await Assert.ThrowsAsync<TimeoutException>(
       async () => await _startPoolerAsync("orders_alias", cancellationToken, startDeadline: TimeSpan.FromMilliseconds(1)));

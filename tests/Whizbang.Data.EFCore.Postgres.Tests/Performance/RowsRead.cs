@@ -22,9 +22,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Performance;
 /// The counters are this backend's pending statistics, which span transactions until the backend reports them, so
 /// only the difference across the statement means anything; both reads are taken inside the statement's transaction.
 /// What the count cannot exclude is the state of the tables themselves: an index scan returns the entries of rows an
-/// earlier rolled-back statement left dead, so a caller comparing two measurements vacuums before each.
+/// earlier rolled-back statement left dead. A measurement that is rolled back is meant to be repeated on the same state,
+/// so it removes them first, indexes included (<see cref="MeasureAsync"/>). A caller that commits changes the state on
+/// purpose and prepares each reading itself.
 /// </para>
 /// </remarks>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Performance/RowsReadTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Performance/PartitionAssignmentClaimCostScenarioTests.cs:TheClaimCost_IsNotMovedByAnotherSessionsWork_Async</tests>
 internal static class RowsRead {
   private const string SNAPSHOT = """
@@ -38,8 +41,19 @@ internal static class RowsRead {
   /// Runs <paramref name="statement"/> in a transaction of its own on <paramref name="connection"/> and returns the rows
   /// it read; the transaction is committed when <paramref name="commit"/> is set and rolled back otherwise.
   /// </summary>
+  /// <remarks>
+  /// Before a measurement it rolls back, the database is vacuumed with <c>INDEX_CLEANUP ON</c> (#3240): a plain vacuum
+  /// skips the indexes when few pages hold dead rows, as after one rolled-back statement, and leaves the entries the
+  /// next reading would count. It takes no statistics, so a caller that needs them analyzes first.
+  /// </remarks>
   public static async Task<RowsReadResult> MeasureAsync(
       NpgsqlConnection connection, Func<Task> statement, bool commit, CancellationToken cancellationToken) {
+    if (!commit) {
+      await using var vacuum = connection.CreateCommand();
+      vacuum.CommandText = "VACUUM (INDEX_CLEANUP ON)";
+      vacuum.CommandTimeout = 300;
+      _ = await vacuum.ExecuteNonQueryAsync(cancellationToken);
+    }
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
     var before = await _snapshotAsync(connection, cancellationToken);
     await statement();

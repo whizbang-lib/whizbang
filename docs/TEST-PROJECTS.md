@@ -290,6 +290,26 @@ that does not compile the file in, fails a default that is not shorter than ever
 `shapes/TimeoutRunner` under `dotnet test`: a test that never completes, with a test queued behind it on the same
 `[NotInParallel]` key, must fail on the timeout by name while the queued test passes.
 
+## The output of a failed run
+
+`Run-Tests.ps1` shows a cut-down view of a failure, built from the shapes of output it knows, so a failure of another
+shape (an error outside every test, a module that wrote no TRX) may be cut away. The full output is always kept (#3235),
+and the summary names the file:
+
+- With `-Coverage`, which runs each project on its own: `<project>_<time>_<pid>_failed-output.log` in the project's own
+  `bin/<config>/<framework>/TestResults`.
+- Otherwise every module runs under one `dotnet test`, whose output mixes them:
+  `run-tests_<time>_<pid>_failed-output.log` in `TestResults` under the repository root. It is written line by line, so
+  a run you interrupt keeps it too. A run that passes removes it.
+
+## The string heap of the EF Core Postgres tests
+
+An assembly's string literals share one heap of 16,777,215 bytes, and past it the project does not compile (CS8103).
+`Whizbang.Data.EFCore.Postgres.Tests` is the largest test assembly, so its project file keeps two kinds of string out of
+the heap (#3239): literals longer than 200 characters, and the paths of TUnit's generated files.
+`UserStringHeapGuardTests` fails when the heap passes 85% of the limit and lists what fills it. When it does, lower the
+literal length in the project file and in the guard, or split the project by area.
+
 ## Crash dumps
 
 A test host process the runtime kills (an internal CLR error, an access violation, an `Environment.FailFast`)

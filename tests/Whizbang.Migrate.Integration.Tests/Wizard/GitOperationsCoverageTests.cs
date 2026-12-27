@@ -1,9 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using Whizbang.Migrate.Git;
 using Whizbang.Migrate.Wizard;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Migrate.Tests.Wizard;
 
@@ -15,23 +15,8 @@ namespace Whizbang.Migrate.Tests.Wizard;
 /// <tests>Whizbang.Migrate/Wizard/GitOperations.cs:*</tests>
 public class GitOperationsCoverageTests {
 
-  private static async Task _runGitAsync(string workingDirectory, string arguments) {
-    using var process = new Process {
-      StartInfo = new ProcessStartInfo {
-        FileName = GitExecutable.PathOrThrow,
-        Arguments = arguments,
-        WorkingDirectory = workingDirectory,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-        CreateNoWindow = true
-      }
-    };
-    process.Start();
-    await process.StandardOutput.ReadToEndAsync();
-    await process.StandardError.ReadToEndAsync();
-    await process.WaitForExitAsync();
-  }
+  private static Task<ProcessRunner.Result> _runGitAsync(string workingDirectory, string arguments) =>
+    ProcessRunner.RunAsync(GitExecutable.PathOrThrow, $"-C \"{workingDirectory}\" {arguments}");
 
   // A configured remote whose URL ends at a bare separator (no name after it) carries no repo
   // name to extract. If the empty extraction result were used as-is instead of falling back,

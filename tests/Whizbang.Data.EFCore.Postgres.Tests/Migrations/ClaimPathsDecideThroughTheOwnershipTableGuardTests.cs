@@ -31,9 +31,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 [Category("Migrations")]
 [Category("Shard3")]
 public partial class ClaimPathsDecideThroughTheOwnershipTableGuardTests {
-  /// <summary>Every function that leases work to an instance, or admits it to a stream's events.</summary>
+  /// <summary>
+  /// Every function that leases work to an instance, or admits it to a stream's events. Not <c>claim_work</c>: since
+  /// 1711 it tests no ownership itself (its renewal of the caller's lapsed inbox leases moved into
+  /// <c>claim_orphaned_inbox</c>); it leases only through the acquisitions listed here.
+  /// </summary>
   private static readonly string[] _claimFunctions = [
-    "claim_work",
     "claim_orphaned_outbox",
     "claim_orphaned_inbox",
     "claim_orphaned_perspective_events",
@@ -87,7 +90,7 @@ public partial class ClaimPathsDecideThroughTheOwnershipTableGuardTests {
   public async Task TheGuard_FlagsABypassAndAnUnguardedRank_AndPassesTheSanctionedFormsAsync() {
     var probe = _latest([
       ("001_a.sql", """
-        CREATE OR REPLACE FUNCTION __SCHEMA__.claim_work(p UUID) RETURNS void AS $$
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_claim_due_schedules(p UUID) RETURNS void AS $$
         DECLARE v_map BOOLEAN := TRUE;
         BEGIN
           -- the rank: ROW_NUMBER() OVER (ORDER BY live.instance_id) and x % v_count, in a comment only
@@ -119,7 +122,7 @@ public partial class ClaimPathsDecideThroughTheOwnershipTableGuardTests {
 
     var offenders = _offenders(probe);
 
-    await Assert.That(offenders.Any(o => o.StartsWith("claim_work", StringComparison.Ordinal))).IsFalse()
+    await Assert.That(offenders.Any(o => o.StartsWith("wh_claim_due_schedules", StringComparison.Ordinal))).IsFalse()
       .Because("the sanctioned forms and a comment are not offenses");
     await Assert.That(offenders).Contains("claim_orphaned_outbox: calls neither wh_i_own nor wh_partitions_i_own");
     await Assert.That(offenders).Contains("claim_orphaned_outbox: ranks by partition modulo outside the sanctioned form");

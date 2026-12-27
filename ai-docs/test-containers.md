@@ -46,9 +46,8 @@ fewer container (the reaper) to create.
 A cold image pull is the other slow start. Verifying this change, the Lowkey Vault image was missing on one build server
 and its pull under load ran past five minutes (the same pull took 83 seconds later on a quiet host). The default start
 deadline is therefore 15 minutes, and a shared resource's start keeps running when a test that waited on it times out.
-Tests whose own `[Timeout]` passes during a cold pull still fail; pre-pulling the fixture images before the tests run
-(in `scripts/Run-Tests.ps1`, outside every test timeout) is the remaining step and is not done here, since it adds a pull
-to every leg.
+`scripts/Run-Tests.ps1` pulls the images the selected projects' fixtures start before any test runs, and every test that
+can wait on a shared start has a timeout that outlasts it (#3309, below).
 
 ## Why the patient endpoint did not work at first (#3300)
 
@@ -112,9 +111,9 @@ The rule now: **a start has one bound, its deadline, and nothing that waits on i
 | What waits | Its bound | Where |
 |---|---|---|
 | Any TUnit hook of any test project | At least `DefaultHookTimeout.Floor`: two start deadlines in a row (a pull and a start, or a server and a pooler in front of it) plus five minutes of the hook's own work | `tests/DefaultHookTimeout.cs`, compiled into every test project like `DefaultTestTimeout.cs`. An assembly attribute raises each hook's timeout as TUnit registers it. TUnit bounds a hook by the closest `[Timeout]` on the hook, its class or its assembly (a class's *test* timeout included), else by its five-minute default; every one of those is raised to the floor. |
-| A test that starts a container in its own body | `[ContainerStartTimeout(work)]`: the start deadline plus the test's own work | `Whizbang.Testing.Containers.ContainerStartTimeoutAttribute`, a TUnit `TimeoutAttribute` |
+| A test whose own body can wait on a container start, a shared one included | `[ContainerStartTimeout(work)]`: the start deadline plus the test's own work | `Whizbang.Testing.Containers.ContainerStartTimeoutAttribute`, a TUnit `TimeoutAttribute`; WHIZ616 fails the build without it (#3309) |
 | The pooler | `ReaperFreeContainers.DefaultStartDeadline`; its port wait gets the same deadline | `PgBouncerPooler` |
-| The Service Bus emulators | The image pull and then the startup each get `DefaultStartDeadline`; a missed startup is a `TimeoutException` naming the step it stopped in; the readiness poll has no bound of its own | `SharedFixtureSource`, `DirectServiceBusEmulatorFixture` (sample), `ServiceBusEmulatorFixtureSource` (transport) |
+| The Service Bus emulators | The image pull and then the startup each get `DefaultStartDeadline`; a missed startup is a `TimeoutException` naming the step it stopped in; the readiness poll has no bound of its own | `SharedFixtureSource` (sample), `ServiceBusEmulatorFixtureSource` (transport), both through `ServiceBusEmulatorHost` |
 
 Held by `DefaultHookTimeoutTests` (reads the timeout TUnit registered for real hooks: none of its own, a class timeout of
 one second, a hook timeout longer than the floor), `ContainerStartTimeoutAttributeTests`, the pooler and emulator
@@ -132,9 +131,60 @@ so a late hang still dumps and uploads before the job is canceled. `.github/scri
 reads the deadline from `tests/DefaultHookTimeout.cs`, finds the container suites from the projects they select, and
 fails if either bound is broken.
 
-One thing is still outside the rule and is a follow-up: a test that waits on a *shared* resource's first start
-(Azurite, Lowkey Vault) under the default five-minute test timeout still times out during a cold pull while the start
-carries on for later tests (see "Why" above).
+## Shared starts, and the images before them (#3309)
+
+A test that waited on a *shared* resource's first start (Azurite, Lowkey Vault, through `SharedTestResource`) ran under
+the default five-minute test timeout, so a cold pull failed it as "timed out" while the start carried on for later tests.
+Any test that can reach the start may be the one that waits, so the list is not kept by hand:
+
+- **WHIZ616** (`src/Whizbang.TestAnalyzers`, in every test and sample project) follows each method marked
+  `[WaitsOnContainerStart]` back through the project's own calls to every test whose body can reach it, and is an error
+  on one whose closest timeout is not `[ContainerStartTimeout]`. `ReaperFreeContainers.StartAsync` and
+  `ServiceBusEmulatorHost.StartAsync` are marked; a fixture built on them needs nothing, a `SharedTestResource<T>` whose
+  start function calls one included. A class that inherits contract tests from Whizbang.Testing (`[InheritsTests]`) and
+  waits in an override takes the attribute itself.
+  A wait written another way (a dedicated server started with `docker run`), or a helper in an assembly of its own,
+  carries the attribute itself.
+- **Only the test body counts.** TUnit runs hooks, test class constructors and data source initializers outside the test's
+  timeout, so a start waited on there needs no attribute (hooks have the floor above).
+- **The images are pulled first.** `scripts/lib/TestFixtureImages.psm1` reads from the source which images the selected
+  projects' fixtures start, and `Run-Tests.ps1` pulls those Docker does not have before `dotnet test` starts. An image is
+  therefore a constant of an `*Images` class in `src/Whizbang.Testing/Containers` (or a digest-pinned constant of the
+  project); `.github/scripts/tests/TestFixtureImages.Tests.ps1` refuses one written into a builder. A project run on its
+  own (`dotnet run`) still pulls inside the start, within the start's deadline.
+
+The shared PostgreSQL and RabbitMQ containers are not marked: their setups give up by themselves after two minutes, inside
+every test timeout, and name what they waited for.
+
+## One run, one Service Bus emulator (#3308)
+
+Both Service Bus fixtures used names fixed per machine (containers, compose project, compose file, host ports). On a
+machine that runs several suites at once, a second run with the same configuration joined the first one's emulator and
+read its messages, and one with another configuration ran `docker compose down -v` on it mid-run. The transport fixture
+also ran `docker network prune`, which removes a network another run has created and not yet used.
+
+`ServiceBusEmulatorHost` starts both now. Each run holds a **slot** (`HostSlot`) for as long as it uses the emulator, and
+everything docker knows the emulator by is named after the suite and the slot: `whizbang-test-servicebus-<suite>-<slot>`.
+
+- **The hold is a listening loopback port** (21700 to 21715 for the sample, 21720 to 21735 for the transport tests). The
+  operating system gives a port to one process and takes it back when the process ends, however it ends, so there is no
+  lock file to go stale after a killed run and no age or heartbeat to tune. A port also has the right reach: the fixtures
+  connect to `localhost`, so the runs that could meet are the ones that share its ports, in whatever checkout, runner or
+  temporary directory.
+- **Runs that follow each other reuse the emulator.** A run takes the lowest free slot, so on an idle machine that is slot
+  0, whose emulator the last run left running. It is reused when it runs the same configuration beside the current SQL
+  Server image, and replaced otherwise; nobody else can be using it.
+- **Only slot 0's emulator outlives its run**, and only after it has carried a message (`KeepForReuse`). The others exist
+  because runs overlapped and are removed when their run ends, so an idle machine keeps one emulator per suite, as before.
+- **Docker picks the host port**, and the compose file lives beside the test assembly.
+
+Per-run names with no reuse would have been simpler still, but every run would then pay for a start (SQL Server, the
+emulator's entities and a settling wait). A lock file or a container label as the lease would need a rule for a run that
+died holding it.
+
+A run killed before it could dispose leaves its emulator running; the next run in its slot reuses or replaces it.
+Containers named with a port (`whizbang-test-servicebus-5682`) are from before this change. Nothing here touches them;
+remove them by hand (or with `Run-Tests.ps1 -CleanupOnly` on a machine no run is using) once no older checkout is in use.
 
 ## A dedicated server's start names its step (#3313)
 
@@ -191,5 +241,5 @@ A container per test is `await using var container = await ReaperFreeContainers.
 never starts anything in its constructor: implement `IAsyncInitializer` (not `IAsyncDiscoveryInitializer`).
 
 Fixtures that start containers with a plain `docker run` or `docker compose` (`SharedPostgresContainer`,
-`SharedRabbitMqContainer`, the Service Bus emulator) are outside Testcontainers and keep their own lifecycle; see
+`SharedRabbitMqContainer`, `ServiceBusEmulatorHost`) are outside Testcontainers and keep their own lifecycle; see
 `ci-image-mirror.md` for how they name their images.

@@ -17,4 +17,14 @@ public class ContainerStartTimeoutAttributeTests {
   public async Task ATestThatStartsAContainer_RunsUnderTheStartDeadline_PlusItsOwnWorkAsync(CancellationToken cancellationToken) =>
     await Assert.That(TestContext.Current!.Metadata.TestDetails.Timeout)
       .IsEqualTo(ReaperFreeContainers.DefaultStartDeadline + TimeSpan.FromSeconds(1));
+
+  /// <summary>
+  /// WHIZ616 (#3309) finds these two by name in the project it analyzes; renamed here alone, it would find nothing and
+  /// report nothing.
+  /// </summary>
+  [Test]
+  public async Task TheAttributes_HaveTheNamesTheBuildLooksForAsync() {
+    await Assert.That(typeof(WaitsOnContainerStartAttribute).FullName).IsEqualTo("Whizbang.Testing.Containers.WaitsOnContainerStartAttribute");
+    await Assert.That(typeof(ContainerStartTimeoutAttribute).FullName).IsEqualTo("Whizbang.Testing.Containers.ContainerStartTimeoutAttribute");
+  }
 }
