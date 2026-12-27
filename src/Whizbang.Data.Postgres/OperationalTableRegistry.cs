@@ -229,6 +229,8 @@ public static class OperationalTableRegistry {
     _state("wh_origin_position_unknown",
       "received events held without a position that their origin cannot place: a row leaves with its event (#2544)"),
     _state("wh_origin_position_walk", "origins: one position-fill cursor each (#2544)"),
+    _state("wh_origin_purge_exclusions",
+      "received events excluded by rule because their origin purged their stream: one row each, kept so the rule never excludes an event an operator put back (#3345)"),
     _state("wh_origin_surplus_buckets",
       "(origin, tenant, type, sealed epoch) whose surplus was asked about: one row each, let go once the seal passes the epoch (#3266)"),
     _state("wh_origin_surplus_checks",

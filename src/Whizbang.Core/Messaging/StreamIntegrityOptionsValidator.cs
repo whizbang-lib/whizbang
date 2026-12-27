@@ -152,6 +152,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the pairs of held events a held-subset search by digest reads, and a bound below one reads none, so no epoch short by three or four is placed (#3243)");
     _atLeastOne(failures, "OriginPositionFill:SurplusAskMaxEventsPerBucket", options.OriginPositionFill.SurplusAskMaxEventsPerBucket,
       "it bounds the events of a sealed epoch's surplus bucket the origin is asked about, and a bound below one asks about none (#3266)");
+    _positive(failures, "OriginPositionFill:PurgeEvidenceMargin", options.OriginPositionFill.PurgeEvidenceMargin,
+      "it is how long before a purge a later event must have been stored to prove what the purge covered, and an empty margin proves it across an open transaction or two clocks (#3345)");
     if (!(options.OriginPositionFill.UnknownHeavyRatio > 0 && options.OriginPositionFill.UnknownHeavyRatio <= 1)) {
       failures.Add($"Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio must be greater than 0 and at most 1 (was {options.OriginPositionFill.UnknownHeavyRatio}); it is the share of unknown answers from which an origin is judged to answer unknown for nearly everything (#3086).");
     }

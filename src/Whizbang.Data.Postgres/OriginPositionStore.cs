@@ -46,6 +46,13 @@ public sealed record OriginPositionAsk(Guid OriginServiceId, IReadOnlyList<Guid>
   /// </summary>
   /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
   public bool PlacementReask { get; init; }
+
+  /// <summary>
+  /// #3345: for a surplus ask, where this service holds each asked event (<see cref="RequestOriginPositions.HeldPositions"/>),
+  /// so the origin can say which of them it purged with their stream. Null for the other asks.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  public IReadOnlyList<HeldPosition>? HeldPositions { get; init; }
 }
 
 /// <summary>#2962: what a position ask carries of the composite prefixes of its events the origin answered unknown before.</summary>
@@ -357,11 +364,82 @@ public sealed class OriginPositionStore {
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(recheckAfter);
     command.Parameters.AddWithValue(now);
-    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-    if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      return null;
+    OriginPositionAsk ask;
+    await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+      if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        return null;
+      }
+      ask = new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false);
     }
-    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false);
+    return ask with { HeldPositions = await _heldPositionsAsync(connection, ask.EventIds, cancellationToken).ConfigureAwait(false) };
+  }
+
+  // #3345: where this service holds each surplus event it asks about, read by primary key.
+  private async Task<List<HeldPosition>> _heldPositionsAsync(NpgsqlConnection connection, IReadOnlyList<Guid> eventIds,
+      CancellationToken cancellationToken) {
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT event_id, stream_id, origin_commit_sequence FROM {_prefix}wh_event_store WHERE event_id = ANY($1) AND origin_commit_sequence IS NOT NULL",
+      connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
+    var held = new List<HeldPosition>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      held.Add(new HeldPosition(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2)));
+    }
+    return held;
+  }
+
+  /// <summary>
+  /// #3345: the origin's side. Of the events an asker holds and this service answered unknown, those it proves a purge of
+  /// their whole stream covered and it no longer counts (<c>wh_origin_purged_events</c>).
+  /// </summary>
+  /// <param name="held">The events, each with its stream and its position here as the asker holds them.</param>
+  /// <param name="margin">How long before the purge the next event still held must have been stored.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The events proven purged; empty when none is.</returns>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PurgedSurplus.cs:PurgedOf_ProvesOnlyAnEventThePurgeCovered_ThatTheOriginNoLongerCountsAsync</tests>
+  public async Task<IReadOnlyList<Guid>> PurgedOfAsync(IReadOnlyList<HeldPosition> held, TimeSpan margin, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(held);
+    if (held.Count == 0) {
+      return [];
+    }
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT event_id FROM {_prefix}wh_origin_purged_events($1, $2, $3, $4)", connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = held.Select(h => h.EventId).ToArray() });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = held.Select(h => h.StreamId).ToArray() });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = held.Select(h => h.CommitSequence).ToArray() });
+    command.Parameters.AddWithValue(margin);
+    var purged = new List<Guid>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      purged.Add(reader.GetGuid(0));
+    }
+    return purged;
+  }
+
+  /// <summary>
+  /// #3345: the asker's side. Excludes by rule the events of a sealed epoch's surplus the origin answered it does not hold and
+  /// proved purged (<c>wh_origin_surplus_exclude_purged</c>), through the reversible exclusion, each at most once ever.
+  /// </summary>
+  /// <param name="originServiceId">The answering origin.</param>
+  /// <param name="purged">The events it proved purged.</param>
+  /// <param name="serviceName">This service's name; an event written here is never excluded.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>How many events this call excluded.</returns>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PurgedSurplus.cs:ExcludePurged_ExcludesTheNamedLostOnes_ByRule_OnceAndNeverAgainAfterAnUnexcludeAsync</tests>
+  public async Task<int> ExcludePurgedSurplusAsync(Guid originServiceId, IReadOnlyList<Guid> purged, string? serviceName, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(purged);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_origin_surplus_exclude_purged($1, $2, $3, $4)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = purged.ToArray() });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)serviceName ?? DBNull.Value });
+    command.Parameters.AddWithValue(now);
+    return ((Guid[])(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!).Length;
   }
 
   /// <summary>
