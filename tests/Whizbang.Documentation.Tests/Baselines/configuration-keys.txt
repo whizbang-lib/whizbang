@@ -940,6 +940,8 @@ Whizbang:Workers:Maintenance:ExhaustedInboxConcludeLimit
 Whizbang:Workers:Maintenance:FailedCyclesBeforeError
 Whizbang:Workers:Maintenance:FirstPassJitter
 Whizbang:Workers:Maintenance:IntervalMinutes
+Whizbang:Workers:Maintenance:KeptPerspectiveTableDropLockTimeout
+Whizbang:Workers:Maintenance:KeptPerspectiveTableRetention
 Whizbang:Workers:Maintenance:LifecycleCompletionRetentionDays
 Whizbang:Workers:Maintenance:MaintainOnReassignment
 Whizbang:Workers:Maintenance:MaxDestructionRetries

@@ -227,7 +227,7 @@
         "wh_type_definitions", "wh_definition_lineage", "wh_index_equivalents", "wh_index_statistics_pending", "wh_fillfactor_rewrite_requests",
         "wh_table_rewrite_history", "wh_table_rewrite_measurements", "wh_work_table_vacuums", "wh_queue_statistics_backoff",
         "wh_metadata_history_conversion", "wh_event_metadata_staging", "wh_event_metadata_staging_default", "wh_read_contracts",
-        "wh_read_contract_window", "wh_type_history_walks"
+        "wh_read_contract_window", "wh_type_history_walks", "wh_kept_perspective_tables"
       ]
     },
     {

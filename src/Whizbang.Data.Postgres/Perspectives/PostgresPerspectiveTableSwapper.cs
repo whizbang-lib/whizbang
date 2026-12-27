@@ -43,7 +43,7 @@ namespace Whizbang.Data.Postgres.Perspectives;
   Justification = "Only quoted identifiers are interpolated: table and index names from the perspective registry and pg_catalog. Values are parameters.")]
 [SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
   Justification = "Only quoted identifiers are interpolated: table and index names from the perspective registry and pg_catalog. Values are parameters.")]
-public sealed class PostgresPerspectiveTableSwapper(
+public sealed partial class PostgresPerspectiveTableSwapper(
     Func<CancellationToken, Task<NpgsqlConnection>> openConnection, string? schema) : IPerspectiveTableSwapper {
 
   private const string SHADOW_SUFFIX = "_bg";
@@ -218,6 +218,11 @@ public sealed class PostgresPerspectiveTableSwapper(
         await _executeAsync(conn, tx, $"ALTER INDEX {_table(live)} RENAME TO {PgIdentifier.Quote(PreviousName(live))}", cancellationToken).ConfigureAwait(false);
       }
       await _executeAsync(conn, tx, $"ALTER TABLE {_table(swap.LiveTable)} RENAME TO {PgIdentifier.Quote(previous)}", cancellationToken).ConfigureAwait(false);
+      // #3358: recorded in the swap's own transaction, by the table's identity, so maintenance can tell it from any other
+      // table of that name and knows since when it is kept.
+      await _executeAsync(conn, tx, _recordKept, cancellationToken,
+        ("name", previous), ("table", _table(previous)), ("live", swap.LiveTable), ("by", RECORDED_BY_SWAP), ("proven", true), ("note", DBNull.Value))
+        .ConfigureAwait(false);
     } else {
       await _executeAsync(conn, tx, $"DROP TABLE {_table(swap.LiveTable)}", cancellationToken).ConfigureAwait(false);
     }
