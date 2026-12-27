@@ -50,6 +50,9 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
   private readonly NpgsqlDataSource _dataSource;
   private bool _disposed;
 
+  /// <summary>The clock a borrow's deadline runs on; a test drives it instead of waiting the deadline out.</summary>
+  internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
   // Test-only accessor used by PinnedPoolRegistrationTests to verify which connection-string
   // source won (ConnectionStringName-via-IConfiguration vs inline ConnectionString). Internal
   // because tests need visibility but the value would leak passwords if surfaced publicly.
@@ -96,10 +99,12 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
     }
 
     // A non-positive borrow timeout means "no deadline": the borrow waits as long as the caller does.
-    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    if (_options.BorrowTimeoutMilliseconds > 0) {
-      linked.CancelAfter(_options.BorrowTimeoutMilliseconds);
-    }
+    using var deadline = new CancellationTokenSource(
+      _options.BorrowTimeoutMilliseconds > 0
+        ? TimeSpan.FromMilliseconds(_options.BorrowTimeoutMilliseconds)
+        : Timeout.InfiniteTimeSpan,
+      Clock);
+    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
 
     var sw = Stopwatch.StartNew();
     NpgsqlConnection conn;

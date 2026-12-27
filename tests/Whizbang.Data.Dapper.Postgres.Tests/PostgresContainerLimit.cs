@@ -32,6 +32,14 @@ public sealed class PostgresContainerLimit : IParallelLimit {
   /// <summary>The most tests of this project that run at the same time in one process.</summary>
   public const int MAX_CONCURRENT_TESTS = 8;
 
+  /// <summary>
+  /// The connections one test may hold at its peak: its own connections, the hosts and workers it starts, and the
+  /// admin connection that creates and drops its database. The EF Core project's budget, which was measured.
+  /// <see cref="PostgresTestBase"/> caps each test's pool at it, so a test with more concurrent calls than that waits
+  /// for a connection of its own instead of taking the other tests' share of the container (#3175).
+  /// </summary>
+  public const int CONNECTIONS_PER_TEST = 20;
+
   /// <inheritdoc />
   public int Limit => MAX_CONCURRENT_TESTS;
 }

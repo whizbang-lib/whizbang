@@ -1,8 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using Whizbang.Migrate.Git;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Migrate.Tests.Git;
 
@@ -15,23 +15,8 @@ namespace Whizbang.Migrate.Tests.Git;
 /// <tests>Whizbang.Migrate/Git/GitWorktreeService.cs:50,182,183,206</tests>
 public class GitWorktreeServiceCoverageTests {
 
-  private static async Task _runGitAsync(string workingDirectory, string arguments) {
-    using var process = new Process {
-      StartInfo = new ProcessStartInfo {
-        FileName = GitExecutable.PathOrThrow,
-        Arguments = arguments,
-        WorkingDirectory = workingDirectory,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-        CreateNoWindow = true
-      }
-    };
-    process.Start();
-    await process.StandardOutput.ReadToEndAsync();
-    await process.StandardError.ReadToEndAsync();
-    await process.WaitForExitAsync();
-  }
+  private static Task<ProcessRunner.Result> _runGitAsync(string workingDirectory, string arguments) =>
+    ProcessRunner.RunAsync(GitExecutable.PathOrThrow, $"-C \"{workingDirectory}\" {arguments}");
 
   // deleteBranch's branch-name lookup is best-effort: it is not the reason the caller wanted a
   // removal, so a failure there must be swallowed rather than pre-empt the rest of the method. If

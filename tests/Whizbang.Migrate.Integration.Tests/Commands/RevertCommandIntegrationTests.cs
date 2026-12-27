@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 using Whizbang.Migrate.Commands;
+using Whizbang.Migrate.Git;
 using Whizbang.Migrate.Wizard;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Migrate.Integration.Tests.Commands;
 
@@ -132,23 +134,10 @@ public class RevertCommandIntegrationTests {
   private Task<string> _runGitCapturingAsync(string arguments) => _execAsync(arguments, capture: true);
 
   private async Task<string> _execAsync(string arguments, bool capture) {
-    using var process = new System.Diagnostics.Process();
-    process.StartInfo = new System.Diagnostics.ProcessStartInfo {
-      FileName = "git",
-      Arguments = arguments,
-      WorkingDirectory = _repoPath,
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true,
-    };
-    process.Start();
-    var stdout = await process.StandardOutput.ReadToEndAsync();
-    await process.WaitForExitAsync();
-    if (process.ExitCode != 0 && !capture) {
-      var error = await process.StandardError.ReadToEndAsync();
-      throw new InvalidOperationException($"git {arguments} failed: {error}");
+    var result = await ProcessRunner.RunAsync(GitExecutable.PathOrThrow, $"-C \"{_repoPath}\" {arguments}");
+    if (result.ExitCode != 0 && !capture) {
+      throw new InvalidOperationException($"git {arguments} failed: {result.StandardError}");
     }
-    return stdout;
+    return result.StandardOutput;
   }
 }

@@ -13,6 +13,7 @@ using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Security;
 using Whizbang.Core.Transports;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Data.Postgres;
 using Whizbang.Testing.Containers;
 
@@ -67,6 +68,8 @@ public sealed class StartupStopBeforeReadyTests {
       var starting = host.StartAsync(cancellationToken);
       await contended.Signal.WaitAsync(_deadline, cancellationToken);
       var beforeStop = log.Lines.Count;
+      // #3149: another test's abandoned task, reported while this host stops, is not something the stop logged.
+      UnobservedTaskReports.Raise("abandoned by another test");
 
       await host.StopAsync(cancellationToken);
       await starting.WaitAsync(_deadline, cancellationToken);
@@ -113,7 +116,10 @@ public sealed class StartupStopBeforeReadyTests {
     }
   }
 
-  /// <summary>Every line the host logs at Information or above, prefixed with its level.</summary>
+  /// <summary>
+  /// Every line the host logs at Information or above, prefixed with its level, without the reports of unobserved tasks,
+  /// which name any test's task (<see cref="UnobservedTaskReports"/>).
+  /// </summary>
   private sealed class LevelLog : ILoggerProvider {
     private readonly Lock _lock = new();
     private readonly List<string> _lines = [];
@@ -135,6 +141,9 @@ public sealed class StartupStopBeforeReadyTests {
       public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Information;
       public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
           Func<TState, Exception?, string> formatter) {
+        if (UnobservedTaskReports.Is(category, eventId)) {
+          return;
+        }
         lock (log._lock) {
           log._lines.Add($"{logLevel} {category}: {formatter(state, exception)}");
         }

@@ -34,8 +34,8 @@ internal static class LowkeyVault {
   }
 
   /// <summary>Starts the emulator once, creates an RSA key of the test's own, and returns its identifier (without a version).</summary>
-  internal static async Task<Uri> CreateKeyAsync() {
-    var vault = await _startAsync();
+  internal static async Task<Uri> CreateKeyAsync(CancellationToken cancellationToken) {
+    var vault = await _startAsync(cancellationToken);
     var keys = new KeyClient(vault, Credential, Options(new KeyClientOptions { DisableChallengeResourceVerification = true }));
     var name = "central-" + Guid.NewGuid().ToString("N");
     // Wrap and unwrap are what the central service uses; the emulator also checks encrypt and decrypt for them.
@@ -44,7 +44,7 @@ internal static class LowkeyVault {
     options.KeyOperations.Add(KeyOperation.UnwrapKey);
     options.KeyOperations.Add(KeyOperation.Encrypt);
     options.KeyOperations.Add(KeyOperation.Decrypt);
-    await keys.CreateRsaKeyAsync(options);
+    await keys.CreateRsaKeyAsync(options, cancellationToken);
     return new Uri(vault, "keys/" + name);
   }
 
@@ -91,7 +91,8 @@ internal static class LowkeyVault {
       },
       cancellationToken));
 
-  private static async Task<Uri> _startAsync() => _vaultOf(await _emulator.GetAsync());
+  private static async Task<Uri> _startAsync(CancellationToken cancellationToken = default) =>
+    _vaultOf(await _emulator.GetAsync(cancellationToken));
 
   /// <summary>The emulator's vault. The default vault answers to localhost, so a loopback address is named that way.</summary>
   private static Uri _vaultOf(IContainer container) {

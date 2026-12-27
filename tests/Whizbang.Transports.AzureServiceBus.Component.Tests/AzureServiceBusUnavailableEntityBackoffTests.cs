@@ -16,10 +16,11 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 
 /// <summary>
 /// A topic or subscription that does not exist, or is disabled, is retried with backoff and reported once (#3118). The
-/// SDK's processor retries a failed receive with no delay of its own and calls the error handler on every attempt, so an
-/// entity that is missing (provisioning off, as on the emulator) produced thousands of Error lines a second for as long
-/// as the processor ran. The transport now stops that processor, restarts it after a delay that doubles from 2s up to
-/// 60s, writes one Error naming the entity, and an Information line when it delivers again.
+/// SDK's processor retries a failed receive for as long as it runs and calls the error handler on every attempt of every
+/// receive slot, so an entity that is missing (provisioning off, as on the emulator) produced an Error line for each,
+/// thousands a second before the SDK put a delay between attempts (7.20.2). The transport now stops that processor, restarts it after a delay that doubles from 2s up to
+/// 60s, writes one Error naming the entity, and an Information line when it delivers again. A receive whose identity lost
+/// its rights is held back the same way (#3147).
 /// </summary>
 /// <remarks>
 /// Every wait is on an <see cref="ArmingClock"/>: a test waits for the retry delay to be armed, then advances past it,
@@ -245,6 +246,75 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
     await Assert.That(harness.StopCount).IsEqualTo(0);
   }
 
+  [Test]
+  [Arguments(SubscribePath.Message, ServiceBusErrorSource.Receive)]
+  [Arguments(SubscribePath.MessageSession, ServiceBusErrorSource.AcceptSession)]
+  [Arguments(SubscribePath.MessageSession, ServiceBusErrorSource.Receive)]
+  [Arguments(SubscribePath.Batch, ServiceBusErrorSource.Receive)]
+  [Arguments(SubscribePath.BatchSession, ServiceBusErrorSource.AcceptSession)]
+  [Arguments(SubscribePath.BatchSession, ServiceBusErrorSource.Receive)]
+  public async Task Unauthorized_ManyFailedReceives_IsReportedOnceNamingTheReasonAsync(
+      SubscribePath path, ServiceBusErrorSource source, CancellationToken cancellationToken) {
+    // Nobody listens for the disconnect here, as a direct subscriber does not: the transport alone must hold it back.
+    await using var harness = await Harness.SubscribeAsync(path, cancellationToken);
+
+    for (var i = 0; i < 200; i++) {
+      await harness.RaiseAsync(_unauthorized(), source);
+    }
+
+    await Assert.That(harness.Logger.Count(LogLevel.Error, PER_ATTEMPT)).IsEqualTo(0)
+      .Because("a receive that lost its rights is not logged once per attempt (#3147)");
+    await Assert.That(harness.Logger.Count(LogLevel.Error, $"{REPORTED} (Unauthorized)")).IsEqualTo(1)
+      .Because("it is reported once, naming the topic, the subscription and the reason");
+    await harness.Clock.WaitForArmedAsync(TimeSpan.FromSeconds(2), cancellationToken);
+    await Assert.That(harness.StopCount).IsEqualTo(1);
+    await Assert.That(harness.Logger.Count(LogLevel.Information, "provisioned again")).IsEqualTo(0)
+      .Because("the entity still exists, so what the transport provisioned stands");
+  }
+
+  [Test]
+  [Arguments(SubscribePath.Message)]
+  [Arguments(SubscribePath.MessageSession)]
+  [Arguments(SubscribePath.Batch)]
+  [Arguments(SubscribePath.BatchSession)]
+  public async Task Unauthorized_RightsReturn_TheProcessorIsRestartedAndDeliversAgainAsync(
+      SubscribePath path, CancellationToken cancellationToken) {
+    await using var harness = await Harness.SubscribeAsync(path, cancellationToken);
+    foreach (var delay in new[] { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4) }) {
+      var startsBefore = harness.StartCount;
+      await harness.RaiseAsync(_unauthorized());
+      await harness.Clock.WaitForArmedAsync(delay, cancellationToken);
+      harness.Clock.Advance(delay);
+      await harness.Transport.EntityRetries.WaitAsync(cancellationToken);
+      await Assert.That(harness.StartCount).IsEqualTo(startsBefore + 1)
+        .Because("the processor is started again after each delay, to find out whether the rights are back");
+    }
+
+    // The rights are back: the restarted processor delivers.
+    await harness.DeliverAsync();
+    await harness.Handled.WaitAsync(cancellationToken);
+
+    await Assert.That(harness.Logger.Count(LogLevel.Information, DELIVERING_AGAIN)).IsEqualTo(1);
+
+    // Lost again later: a new incident, reported again and backed off from the start.
+    await harness.RaiseAsync(_unauthorized());
+    await harness.Clock.WaitForArmedAsync(TimeSpan.FromSeconds(2), cancellationToken);
+    await Assert.That(harness.Logger.Count(LogLevel.Error, REPORTED)).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task Unauthorized_OnSettlement_IsLoggedAndLeavesTheProcessorRunningAsync(CancellationToken cancellationToken) {
+    await using var harness = await Harness.SubscribeAsync(SubscribePath.Batch, cancellationToken);
+
+    await harness.RaiseAsync(_unauthorized(), ServiceBusErrorSource.Complete);
+
+    await Assert.That(harness.Logger.Count(LogLevel.Error, PER_ATTEMPT)).IsEqualTo(1)
+      .Because("a failed settlement concerns one message; the processor keeps receiving");
+    await Assert.That(harness.StopCount).IsEqualTo(0);
+  }
+
+  private static UnauthorizedAccessException _unauthorized() => new("the identity lost its Listen right");
+
   // ========================================
   // Harness
   // ========================================
@@ -269,6 +339,10 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
     public ISubscription Subscription { get; private set; } = null!;
     public RaisableProcessor FirstProcessor { get; private set; } = null!;
     private RaisableSessionProcessor? _sessionProcessor;
+    private readonly TaskCompletionSource _handled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes once the subscriber's handler has been given a message.</summary>
+    public Task Handled => _handled.Task;
 
     private bool _sessions => _path is SubscribePath.MessageSession or SubscribePath.BatchSession;
 
@@ -295,8 +369,14 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
       var harness = new Harness(path, transport, client, clock, logger);
       var destination = new TransportDestination(TOPIC, SUBSCRIPTION);
       harness.Subscription = path is SubscribePath.Message or SubscribePath.MessageSession
-        ? await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, destination, cancellationToken)
-        : await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, destination, new TransportBatchOptions(), cancellationToken);
+        ? await transport.SubscribeAsync((_, _, _) => {
+          harness._handled.TrySetResult();
+          return Task.CompletedTask;
+        }, destination, cancellationToken)
+        : await transport.SubscribeBatchAsync((_, _) => {
+          harness._handled.TrySetResult();
+          return Task.CompletedTask;
+        }, destination, new TransportBatchOptions { BatchSize = 1 }, cancellationToken);
       if (sessions) {
         harness._sessionProcessor = client.LastSessionProcessor!;
       } else {
@@ -305,16 +385,22 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
       return harness;
     }
 
-    public Task RaiseAsync(ServiceBusFailureReason reason, RaisableProcessor? processor = null) {
-      var source = _sessions ? ServiceBusErrorSource.AcceptSession : ServiceBusErrorSource.Receive;
+    public Task RaiseAsync(ServiceBusFailureReason reason, RaisableProcessor? processor = null) =>
+      RaiseAsync(new ServiceBusException("the entity cannot receive", reason), processor: processor);
+
+    public Task RaiseAsync(Exception error, ServiceBusErrorSource? source = null, RaisableProcessor? processor = null) {
       var args = new ProcessErrorEventArgs(
-        new ServiceBusException("the entity cannot receive", reason), source, "unit-test.servicebus.windows.net",
-        $"{TOPIC}/Subscriptions/{SUBSCRIPTION}", CancellationToken.None);
+        error, source ?? (_sessions ? ServiceBusErrorSource.AcceptSession : ServiceBusErrorSource.Receive),
+        "unit-test.servicebus.windows.net", $"{TOPIC}/Subscriptions/{SUBSCRIPTION}", CancellationToken.None);
       return _sessions ? _sessionProcessor!.RaiseErrorAsync(args) : (processor ?? FirstProcessor).RaiseErrorAsync(args);
     }
 
-    public Task DeliverAsync() => FirstProcessor.RaiseMessageAsync(AsbTransportTestData.MessageArgs(
-      AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope()), new RecordingTransportReceiver()));
+    public Task DeliverAsync() {
+      var message = AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope());
+      return _sessions
+        ? _sessionProcessor!.RaiseSessionMessageAsync(AsbTransportTestData.SessionArgs(message, new RecordingTransportSessionReceiver()))
+        : FirstProcessor.RaiseMessageAsync(AsbTransportTestData.MessageArgs(message, new RecordingTransportReceiver()));
+    }
 
     public async ValueTask DisposeAsync() {
       if (_disposed) {

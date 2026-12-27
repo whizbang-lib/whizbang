@@ -73,8 +73,9 @@ public class DedicatedPostgresServerStartTests {
   }
 
   [Test]
-  public async Task ACallerThatCancels_GetsItsCancellation_NotAStartFailureAsync() {
-    using var canceled = new CancellationTokenSource();
+  [ContainerStartTimeout(300_000)]
+  public async Task ACallerThatCancels_GetsItsCancellation_NotAStartFailureAsync(CancellationToken cancellationToken) {
+    using var canceled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
     await canceled.CancelAsync();
 
     await Assert.ThrowsAsync<OperationCanceledException>(async () => {

@@ -11,6 +11,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Offloads;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Storage.AzureBlob.Integration.Tests;
 
@@ -27,8 +28,9 @@ namespace Whizbang.Storage.AzureBlob.Integration.Tests;
 public class AzureBlobStoreDownloadDeleteTests {
 
   [Test]
-  public async Task DownloadAsync_PerCallMaxBytesBelowClaimSize_RefusesDownloadAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DownloadAsync_PerCallMaxBytesBelowClaimSize_RefusesDownloadAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -39,10 +41,10 @@ public class AzureBlobStoreDownloadDeleteTests {
     await using var provider = services.BuildServiceProvider();
     var store = provider.GetRequiredKeyedService<IMessageBodyStore>("azurite");
 
-    var claim = await store.UploadAsync(new byte[2_000], "application/octet-stream");
+    var claim = await store.UploadAsync(new byte[2_000], "application/octet-stream", cancellationToken: cancellationToken);
 
     var ex = await Assert.That(async () =>
-      await store.DownloadAsync(claim, new MessageBodyDownloadOptions { MaxBytes = 1_000 }))
+      await store.DownloadAsync(claim, new MessageBodyDownloadOptions { MaxBytes = 1_000 }, cancellationToken))
       .ThrowsExactly<InvalidOperationException>();
 
     await Assert.That(ex!.Message).Contains(claim.StorageKey)
@@ -52,10 +54,11 @@ public class AzureBlobStoreDownloadDeleteTests {
   }
 
   [Test]
-  public async Task DownloadAsync_BlobLargerThanItsClaim_StopsReadingAtTheClaimedSizeAsync() {
+  [ContainerStartTimeout(300_000)]
+  public async Task DownloadAsync_BlobLargerThanItsClaim_StopsReadingAtTheClaimedSizeAsync(CancellationToken cancellationToken) {
     // The size cap is checked against the size the claim declares, and the claim comes from the sender.
     // A blob larger than its claim must not be read into memory in full before the hash rejects it.
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -66,10 +69,10 @@ public class AzureBlobStoreDownloadDeleteTests {
     await using var provider = services.BuildServiceProvider();
     var store = provider.GetRequiredKeyedService<IMessageBodyStore>("azurite");
 
-    var claim = await store.UploadAsync(new byte[4_000], "application/octet-stream");
+    var claim = await store.UploadAsync(new byte[4_000], "application/octet-stream", cancellationToken: cancellationToken);
     var understated = claim with { Size = 1_000 };
 
-    var ex = await Assert.That(async () => await store.DownloadAsync(understated))
+    var ex = await Assert.That(async () => await store.DownloadAsync(understated, cancellationToken: cancellationToken))
       .ThrowsExactly<InvalidOperationException>();
 
     await Assert.That(ex!.Message).Contains("larger than its claim")
@@ -78,8 +81,9 @@ public class AzureBlobStoreDownloadDeleteTests {
   }
 
   [Test]
-  public async Task DownloadAsync_BlobOfExactlyItsClaimedSize_ReturnsEveryByteAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DownloadAsync_BlobOfExactlyItsClaimedSize_ReturnsEveryByteAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -92,16 +96,17 @@ public class AzureBlobStoreDownloadDeleteTests {
     // Larger than one read buffer, so the bounded copy loops.
     var body = new byte[200_000];
     Random.Shared.NextBytes(body);
-    var claim = await store.UploadAsync(body, "application/octet-stream");
+    var claim = await store.UploadAsync(body, "application/octet-stream", cancellationToken: cancellationToken);
 
-    var downloaded = await store.DownloadAsync(claim);
+    var downloaded = await store.DownloadAsync(claim, cancellationToken: cancellationToken);
 
     await Assert.That(downloaded.ToArray()).IsEquivalentTo(body);
   }
 
   [Test]
-  public async Task DownloadAsync_PerCallMaxBytesOverridesProviderCap_AllowsDownloadAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DownloadAsync_PerCallMaxBytesOverridesProviderCap_AllowsDownloadAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -114,17 +119,18 @@ public class AzureBlobStoreDownloadDeleteTests {
 
     var body = new byte[2_000];
     Random.Shared.NextBytes(body);
-    var claim = await store.UploadAsync(body, "application/octet-stream");
+    var claim = await store.UploadAsync(body, "application/octet-stream", cancellationToken: cancellationToken);
 
-    var fetched = await store.DownloadAsync(claim, new MessageBodyDownloadOptions { MaxBytes = 10_000 });
+    var fetched = await store.DownloadAsync(claim, new MessageBodyDownloadOptions { MaxBytes = 10_000 }, cancellationToken);
 
     await Assert.That(fetched.ToArray()).IsEquivalentTo(body)
       .Because("A non-null per-call MaxBytes takes precedence over the provider's MaxDownloadBytes (options?.MaxBytes ?? provider cap) — and a satisfied cap must not disturb byte fidelity.");
   }
 
   [Test]
-  public async Task DownloadAsync_AfterDelete_ThrowsWithStorageKeyAndInnerNotFoundAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DownloadAsync_AfterDelete_ThrowsWithStorageKeyAndInnerNotFoundAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var containerName = $"ttlgone-{Guid.NewGuid():N}";
     var services = new ServiceCollection();
@@ -137,10 +143,10 @@ public class AzureBlobStoreDownloadDeleteTests {
 
     // Simulate the TTL race the error message documents: body uploaded,
     // removed (here by explicit delete), receiver downloads afterwards.
-    var claim = await store.UploadAsync("body"u8.ToArray(), "application/octet-stream");
-    await store.DeleteAsync(claim);
+    var claim = await store.UploadAsync("body"u8.ToArray(), "application/octet-stream", cancellationToken: cancellationToken);
+    await store.DeleteAsync(claim, cancellationToken: cancellationToken);
 
-    var ex = await Assert.That(async () => await store.DownloadAsync(claim))
+    var ex = await Assert.That(async () => await store.DownloadAsync(claim, cancellationToken: cancellationToken))
       .ThrowsExactly<InvalidOperationException>();
 
     await Assert.That(ex!.Message).Contains(claim.StorageKey)
@@ -153,8 +159,9 @@ public class AzureBlobStoreDownloadDeleteTests {
   }
 
   [Test]
-  public async Task DeleteAsync_ExplicitIgnoreMissingTrue_MissingBlobDoesNotThrowAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DeleteAsync_ExplicitIgnoreMissingTrue_MissingBlobDoesNotThrowAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -165,27 +172,28 @@ public class AzureBlobStoreDownloadDeleteTests {
     var store = provider.GetRequiredKeyedService<IMessageBodyStore>("azurite");
 
     // Upload a seed so the container exists, then target a key that was never uploaded.
-    var realClaim = await store.UploadAsync("seed"u8.ToArray(), "application/octet-stream");
+    var realClaim = await store.UploadAsync("seed"u8.ToArray(), "application/octet-stream", cancellationToken: cancellationToken);
     var bogusClaim = realClaim with {
       StorageKey = $"never-uploaded/{Guid.NewGuid():N}.bin"
     };
 
     // Explicit (non-null options) IgnoreMissing=true — the branch where the
     // caller passes options rather than relying on the null-options default.
-    await store.DeleteAsync(bogusClaim, new MessageBodyDeleteOptions { IgnoreMissing = true });
+    await store.DeleteAsync(bogusClaim, new MessageBodyDeleteOptions { IgnoreMissing = true }, cancellationToken);
 
     // Prove the blob truly is missing (so the call above exercised the
     // ignore branch, not an accidental successful delete): strict mode on
     // the same claim must raise.
     await Assert.That(async () =>
-      await store.DeleteAsync(bogusClaim, new MessageBodyDeleteOptions { IgnoreMissing = false }))
+      await store.DeleteAsync(bogusClaim, new MessageBodyDeleteOptions { IgnoreMissing = false }, cancellationToken))
       .ThrowsExactly<InvalidOperationException>()
       .Because("Strict-mode delete of the same missing key throws — confirming the explicit IgnoreMissing=true call was the idempotent-tolerance branch.");
   }
 
   [Test]
-  public async Task DeleteAsync_LeasedBlob_DefaultIgnoreMissing_SwallowsFailureAndLeavesBlobAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DeleteAsync_LeasedBlob_DefaultIgnoreMissing_SwallowsFailureAndLeavesBlobAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var containerName = $"leasedlenient-{Guid.NewGuid():N}";
     var services = new ServiceCollection();
@@ -197,7 +205,7 @@ public class AzureBlobStoreDownloadDeleteTests {
     var store = provider.GetRequiredKeyedService<IMessageBodyStore>("azurite");
 
     var body = "leased body"u8.ToArray();
-    var claim = await store.UploadAsync(body, "application/octet-stream");
+    var claim = await store.UploadAsync(body, "application/octet-stream", cancellationToken: cancellationToken);
 
     // Acquire an infinite lease directly via the SDK so the provider's
     // unconditioned delete fails with 412 (lease id missing) — the only
@@ -206,23 +214,24 @@ public class AzureBlobStoreDownloadDeleteTests {
       .GetBlobContainerClient(containerName)
       .GetBlobClient(claim.StorageKey)
       .GetBlobLeaseClient();
-    await leaseClient.AcquireAsync(BlobLeaseClient.InfiniteLeaseDuration);
+    await leaseClient.AcquireAsync(BlobLeaseClient.InfiniteLeaseDuration, cancellationToken: cancellationToken);
     try {
       // Default options → IgnoreMissing=true → the catch-when(ignoreMissing)
       // branch swallows the request failure and returns normally.
-      await store.DeleteAsync(claim);
+      await store.DeleteAsync(claim, cancellationToken: cancellationToken);
 
-      var fetched = await store.DownloadAsync(claim);
+      var fetched = await store.DownloadAsync(claim, cancellationToken: cancellationToken);
       await Assert.That(fetched.ToArray()).IsEquivalentTo(body)
         .Because("The tolerated delete failure must leave the leased blob fully intact — swallow means 'someone else owns cleanup', never partial deletion.");
     } finally {
-      await leaseClient.ReleaseAsync();
+      await leaseClient.ReleaseAsync(cancellationToken: cancellationToken);
     }
   }
 
   [Test]
-  public async Task DeleteAsync_LeasedBlob_StrictMode_PropagatesRequestFailedExceptionAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DeleteAsync_LeasedBlob_StrictMode_PropagatesRequestFailedExceptionAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var containerName = $"leasedstrict-{Guid.NewGuid():N}";
     var services = new ServiceCollection();
@@ -233,22 +242,22 @@ public class AzureBlobStoreDownloadDeleteTests {
     await using var provider = services.BuildServiceProvider();
     var store = provider.GetRequiredKeyedService<IMessageBodyStore>("azurite");
 
-    var claim = await store.UploadAsync("leased body"u8.ToArray(), "application/octet-stream");
+    var claim = await store.UploadAsync("leased body"u8.ToArray(), "application/octet-stream", cancellationToken: cancellationToken);
 
     var leaseClient = new BlobServiceClient(connectionString)
       .GetBlobContainerClient(containerName)
       .GetBlobClient(claim.StorageKey)
       .GetBlobLeaseClient();
-    await leaseClient.AcquireAsync(BlobLeaseClient.InfiniteLeaseDuration);
+    await leaseClient.AcquireAsync(BlobLeaseClient.InfiniteLeaseDuration, cancellationToken: cancellationToken);
     try {
       var ex = await Assert.That(async () =>
-        await store.DeleteAsync(claim, new MessageBodyDeleteOptions { IgnoreMissing = false }))
+        await store.DeleteAsync(claim, new MessageBodyDeleteOptions { IgnoreMissing = false }, cancellationToken))
         .ThrowsExactly<RequestFailedException>();
 
       await Assert.That(ex!.Status).IsEqualTo(412)
         .Because("Strict mode (IgnoreMissing=false) must propagate the raw Azure failure — forensic tooling needs the real 412 lease conflict, not a swallowed no-op.");
     } finally {
-      await leaseClient.ReleaseAsync();
+      await leaseClient.ReleaseAsync(cancellationToken: cancellationToken);
     }
   }
 }

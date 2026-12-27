@@ -13,9 +13,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <summary>
 /// The whole loop of a held-back event (#2958, round 6 D5) when the drain stores what it fetches: claim_work with
 /// p_drain_stores = TRUE runs no store pass of its own, the drain's fetch (fetch_inbox_batch_stored) holds the event back
-/// behind its stream's head and gives back its first charge once (1144), and every later claim of the event, after its
-/// lease lapses, charges nothing (1121), so however long it waits it never runs out of attempts and is never
-/// dead-lettered for waiting. Once the head is released and claimed, the drain stores and dispatches both in stream order.
+/// behind its stream's head and gives back its first charge once (1144). Since 1711 (#3325) a claim no longer acquires an
+/// event behind a head another instance holds, so an event waits this way only when it was leased before the head was
+/// taken elsewhere. Every later claim renews its lease as it lapses and charges nothing (462), so however long it waits it
+/// never runs out of attempts and is never dead-lettered for waiting. Once the head is released and claimed, the drain stores and dispatches both in stream order.
 /// </summary>
 /// <remarks>
 /// Written after the pieces were integrated (claim side 1120 and 1121, drain side 1142 and 1144); it passed on its first
@@ -41,13 +42,14 @@ public class DrainHeldBackFullLoopSqlTests : EFCoreTestBase {
     var head = Received(stream);
     var waiting = Received(stream);
     await StoreAsync(dbContext, conn, head, waiting);
-    // Another instance holds the stream's head, unstored (its drain has not stored it yet).
+    // A's claim takes both. Before its drain runs, another instance holds the stream's head, unstored (its drain has not
+    // stored it yet): the head's lease lapsed and was taken over.
+    await _claimAsync(conn);
     await ExecAsync(conn, "UPDATE wh_inbox_state SET instance_id = @c, lease_expiry = NOW() + INTERVAL '5 minutes', attempts = 1 WHERE message_id = @h",
       ("c", C), ("h", head.MessageId));
 
-    await _claimAsync(conn);
     var first = await InboxAsync(conn, waiting.MessageId);
-    await Assert.That(first.Holder).IsEqualTo(A).Because("precondition: A's claim acquired the event behind the head");
+    await Assert.That(first.Holder).IsEqualTo(A).Because("precondition: A's claim acquired the stream");
     await Assert.That(first.Attempts).IsEqualTo(1).Because("its first claim charges it, as any acquisition does");
     await Assert.That(await StoredCountAsync(conn, waiting.MessageId)).IsEqualTo(0L)
       .Because("a claim whose drain stores what it fetches runs no store pass");
@@ -63,7 +65,7 @@ public class DrainHeldBackFullLoopSqlTests : EFCoreTestBase {
       await _claimAsync(conn);
       _ = await FetchStoredAsync(conn, A, stream);
       var row = await InboxAsync(conn, waiting.MessageId);
-      await Assert.That(row.Holder).IsEqualTo(A).Because($"claim {claim} acquired the event again");
+      await Assert.That(row.Holder).IsEqualTo(A).Because($"claim {claim} renewed the lease A let run out");
       await Assert.That(row.Attempts).IsEqualTo(0).Because($"claim {claim}: waiting is not failing, so nothing is charged");
       await Assert.That(row.FailureReason).IsEqualTo(AWAITING_STREAM_HEAD);
     }

@@ -22,9 +22,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 [Category("Migrations")]
 [Category("Shard3")]
 public class InstalledClaimDefinitionsCarryEveryBranchSqlTests : EFCoreTestBase {
-  /// <summary>The functions that decide which partitions an instance claims.</summary>
+  /// <summary>
+  /// The functions that decide which partitions an instance claims. Not <c>claim_work</c>: since 1711 it decides nothing
+  /// itself (its renewal of the caller's lapsed inbox leases, the one place it tested ownership, is the inbox
+  /// acquisition's), and every lease it makes is made by one of the acquisitions below.
+  /// </summary>
   public static IEnumerable<string> ClaimFunctions() => [
-    "claim_work",
     "claim_orphaned_outbox",
     "claim_orphaned_inbox",
     "claim_orphaned_perspective_events",

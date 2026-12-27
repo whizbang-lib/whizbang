@@ -12,12 +12,11 @@ namespace Whizbang.Core.Tests.Observability;
 
 /// <summary>
 /// Branch backfill for <see cref="UnobservedExceptionDiagnostics.Dispose"/>: a second Dispose on an
-/// already-disposed instance is a no-op and must not tear down a later owner's subscription.
+/// already-disposed instance is a no-op and must not tear down a later instance's subscription.
 /// </summary>
 /// <remarks>
 /// Shares the <c>[NotInParallel("WhizbangBackgroundServiceTests")]</c> key with the other
-/// diagnostics tests: all of them manipulate the same process-wide registration slot and the same
-/// static <see cref="AppDomain.FirstChanceException"/> event.
+/// diagnostics tests: all of them subscribe to the same static <see cref="AppDomain.FirstChanceException"/> event.
 /// </remarks>
 [NotInParallel("WhizbangBackgroundServiceTests")]
 public class UnobservedExceptionDiagnosticsBranchCoverageTests {
@@ -45,7 +44,7 @@ public class UnobservedExceptionDiagnosticsBranchCoverageTests {
   }
 
   [Test]
-  public async Task Dispose_CalledAgainAfterANewOwnerRegistered_LeavesTheNewOwnerSubscribedAsync() {
+  public async Task Dispose_CalledAgainAfterAnotherInstanceSubscribed_LeavesItSubscribedAsync() {
     var options = Options.Create(new UnobservedExceptionDiagnosticsOptions {
       EnableFirstChanceExceptionLogging = true,
       FirstChanceExceptionTypeAllowList = null,
@@ -57,8 +56,8 @@ public class UnobservedExceptionDiagnosticsBranchCoverageTests {
     first.Dispose();
     using var second = new UnobservedExceptionDiagnostics(secondLogger, options);
 
-    // The repeat Dispose on the stale instance: must return without touching the slot that the
-    // second instance now owns.
+    // The repeat Dispose on the stale instance: must return without touching the second instance's
+    // subscription.
     first.Dispose();
 
     var marker = $"WhizbangDisposeTwiceTest-{Guid.NewGuid():N}";
@@ -69,7 +68,7 @@ public class UnobservedExceptionDiagnosticsBranchCoverageTests {
     }
 
     await Assert.That(secondLogger.SawMessage(marker)).IsTrue()
-      .Because("a repeated Dispose of a stale instance must not unsubscribe the live owner's handlers");
+      .Because("a repeated Dispose of a stale instance must not unsubscribe a live instance's handlers");
     await Assert.That(firstLogger.SawMessage(marker)).IsFalse()
       .Because("the disposed instance's handler was removed by its first Dispose");
   }
