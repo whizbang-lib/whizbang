@@ -53,7 +53,23 @@ public sealed record RequestOriginPositions : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
   public IReadOnlyList<HeldEvent>? HeldUnderAskedPrefixes { get; init; }
+
+  /// <summary>
+  /// #3345: for an ask about a sealed epoch's surplus, where the asker holds each asked event: its stream and its position
+  /// at the origin. The origin keeps nothing of an event a whole-stream purge removed before purges kept positions, so it can
+  /// tell that a purge covered the event only from these. Null for every other ask and from an asker that predates the field
+  /// (the origin answers as before); an origin that predates it ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  public IReadOnlyList<HeldPosition>? HeldPositions { get; init; }
 }
+
+/// <summary>#3345: where the asker holds a positioned event it asks about (<see cref="RequestOriginPositions.HeldPositions"/>).</summary>
+/// <param name="EventId">The event.</param>
+/// <param name="StreamId">Its stream.</param>
+/// <param name="CommitSequence">Its commit sequence at the origin, as the origin sent it.</param>
+/// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+public sealed record HeldPosition(Guid EventId, Guid StreamId, long CommitSequence);
 
 /// <summary>#2962: an event the asker holds under an asked composite prefix (<see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>).</summary>
 /// <param name="EventId">The asker's id for it.</param>
@@ -136,6 +152,16 @@ public sealed record OriginPositionsAnswer : ICommand, IControlPlaneMessage {
 
   /// <summary>The asked events the origin cannot place: never written there, or gone without a sequence.</summary>
   public IReadOnlyList<Guid> Unknown { get; init; } = [];
+
+  /// <summary>
+  /// #3345: of the <see cref="Unknown"/> events, those the origin proves from its own records that it removed on purpose: a
+  /// purge of their whole stream covered them, and it no longer counts them. Each stays in <see cref="Unknown"/> too, so an
+  /// asker that predates the field reads the answer as before. Null when the origin proved none, when the ask did not say
+  /// where the events are held (<see cref="RequestOriginPositions.HeldPositions"/>), and from an origin that predates the
+  /// field: the asker then has no purge evidence, and the events wait for an operator.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  public IReadOnlyList<Guid>? Purged { get; init; }
 
   /// <summary>
   /// #2994: true from an origin whose release answers each position with the stream version it appended the event at
@@ -373,6 +399,30 @@ public sealed class OriginPositionFillOptions {
   /// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
   public int SurplusAskMaxEventsPerBucket { get; set; } = DEFAULT_SURPLUS_ASK_MAX_EVENTS_PER_BUCKET;
+
+  /// <summary>
+  /// Exclude by rule the events of a sealed epoch's surplus that the origin proves it purged with their whole stream
+  /// (<c>...:OriginPositionFill:ExcludePurgedSurplus</c>, default true, #3345). The origin removed them on purpose and no
+  /// longer counts them, so the epoch cannot match while this service counts them. The exclusion is the reversible one an
+  /// operator makes, marked <c>integrity (by rule)</c>; nothing is deleted, and an event an operator unexcludes is never
+  /// excluded by the rule again. An event the origin does not hold and does not prove purged always waits for an operator.
+  /// Off leaves the purged ones to an operator too, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public bool ExcludePurgedSurplus { get; set; } = true;
+
+  /// <summary>
+  /// How long before a purge this service, as the origin, must have stored the next event it still holds after an asked
+  /// position to answer that the purge covered the asked event
+  /// (<c>...:OriginPositionFill:PurgeEvidenceMargin</c>, default 1 hour, #3345). Positions are given in the order events are
+  /// committed, so an event at a lower position than one stored before the purge was itself stored before it. The margin
+  /// rules out a transaction open across the purge and the difference between the clocks of a service's instances. An event
+  /// written closer to the purge than this is not answered purged. Must be positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public TimeSpan PurgeEvidenceMargin { get; set; } = TimeSpan.FromHours(1);
 
   /// <summary>
   /// The share of unknown answers from which an origin is judged to answer unknown for nearly everything

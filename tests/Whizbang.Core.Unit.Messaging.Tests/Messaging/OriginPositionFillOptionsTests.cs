@@ -62,6 +62,10 @@ public class OriginPositionFillOptionsTests {
       .Because("#3243: past those, a search by digest reads at most 100,000 pairs a bucket, about 450 held events, under 0.2 s");
     await Assert.That(fill.SurplusAskMaxEventsPerBucket).IsEqualTo(5_000)
       .Because("#3266: a sealed epoch's surplus bucket is asked about up to 5,000 events, one cycle's re-ask budget");
+    await Assert.That(fill.ExcludePurgedSurplus).IsTrue()
+      .Because("#3345: events the origin proves it purged with their stream are excluded by rule (owner's decision)");
+    await Assert.That(fill.PurgeEvidenceMargin).IsEqualTo(TimeSpan.FromHours(1))
+      .Because("#3345: an event stored within an hour of the purge is not proven covered by it");
   }
 
   [Test]
@@ -88,6 +92,8 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations"] = "500",
       ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs"] = "2000",
       ["Whizbang:StreamIntegrity:OriginPositionFill:SurplusAskMaxEventsPerBucket"] = "40",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:ExcludePurgedSurplus"] = "false",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:PurgeEvidenceMargin"] = "00:20:00",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -118,6 +124,8 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.HeldSubsetMaxCombinations).IsEqualTo(500);
     await Assert.That(fill.HeldSubsetMaxPairs).IsEqualTo(2_000);
     await Assert.That(fill.SurplusAskMaxEventsPerBucket).IsEqualTo(40);
+    await Assert.That(fill.ExcludePurgedSurplus).IsFalse();
+    await Assert.That(fill.PurgeEvidenceMargin).IsEqualTo(TimeSpan.FromMinutes(20));
   }
 
   [Test]
@@ -129,6 +137,7 @@ public class OriginPositionFillOptionsTests {
         CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0, CatchUpMaxPendingRewinds = 0,
         PlacedChildReaskMaxRowsRead = 0, UnannouncedOriginWarnAfter = TimeSpan.Zero, HeldSubsetMaxCandidates = 0,
         HeldSubsetMaxCombinations = 0, HeldSubsetMaxPairs = 0, SurplusAskMaxEventsPerBucket = 0,
+        PurgeEvidenceMargin = TimeSpan.Zero,
       },
     };
 
@@ -152,6 +161,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:SurplusAskMaxEventsPerBucket");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:PurgeEvidenceMargin");
   }
 
   [Test]
