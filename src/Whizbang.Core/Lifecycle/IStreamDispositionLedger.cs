@@ -82,7 +82,44 @@ public interface IStreamDispositionLedger {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task.</returns>
   Task SetTruncatedThroughAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// The perspectives on <paramref name="streamId"/> with no snapshot above a cut through <paramref name="throughVersion"/>
+  /// (#3357). A version cap takes those snapshots before it cuts, because an archiving cut refuses a prefix that holds a
+  /// perspective's newest snapshot, and a stream nobody writes to never gets a newer one by itself. By default none.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="throughVersion">The last version the cut removes.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One entry per such perspective.</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#a-version-cap-takes-the-snapshots-it-needs</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PrefixCutSnapshotSqlTests.cs:ASnapshotAboveTheCut_IsEnough_AndOneAtOrBelowIt_IsNotAsync</tests>
+  Task<IReadOnlyList<PrefixCutSnapshot>> GetPrefixCutSnapshotsAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<PrefixCutSnapshot>>([]);
+
+  /// <summary>
+  /// Whether the snapshot just taken at the stream's newest event stands (#3357): it is removed when the stream was
+  /// appended to since, because the row it was read from may already have held the new event. By default it stands.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">The perspective.</param>
+  /// <param name="snapshotEventId">The event the snapshot was taken at.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>False when it was removed.</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#a-version-cap-takes-the-snapshots-it-needs</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PrefixCutSnapshotSqlTests.cs:Keep_ASnapshotOfAStreamAppendedToSince_IsRemoved_AndOnlyThatOneAsync</tests>
+  Task<bool> KeepPrefixCutSnapshotAsync(Guid streamId, string perspectiveName, Guid snapshotEventId, CancellationToken cancellationToken = default) =>
+    Task.FromResult(true);
 }
+
+/// <summary>A perspective with no snapshot above a version-cap cut (#3357).</summary>
+/// <param name="PerspectiveName">The perspective.</param>
+/// <param name="SnapshotEventId">The event a snapshot of its row as it is now belongs to, the stream's newest; null while the
+/// perspective is behind the stream, when its row is no snapshot of it.</param>
+/// <param name="HoldsTheCut">Whether the prefix holds its newest snapshot, so the cut waits for a newer one. False when it has
+/// no snapshot at all.</param>
+/// <docs>fundamentals/events/stream-end-of-life#a-version-cap-takes-the-snapshots-it-needs</docs>
+public sealed record PrefixCutSnapshot(string PerspectiveName, Guid? SnapshotEventId, bool HoldsTheCut);
 
 /// <summary>Which end-of-life policy trigger picked a stream (#1740). The SQL answers with these numbers.</summary>
 /// <docs>fundamentals/events/stream-end-of-life#policies</docs>

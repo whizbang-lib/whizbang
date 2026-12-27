@@ -13,7 +13,9 @@ namespace Whizbang.Data.Postgres;
 /// of migration 280 (<c>wh_schedule_stream_dispositions</c>, <c>wh_set_stream_disposition_due</c>) and 297
 /// (<c>wh_due_stream_dispositions</c>, and the end-of-life policies of #1740: <c>wh_stream_policy_candidates</c>, whose
 /// run-aware definition of migrations 895 and 896 leaves an open run stream alone (#2765, #2772),
-/// <c>wh_stream_disposition_readiness</c>, <c>wh_seal_stream_if_unchanged</c>, <c>wh_set_stream_truncated_through</c>)
+/// <c>wh_stream_disposition_readiness</c>, <c>wh_seal_stream_if_unchanged</c>, <c>wh_set_stream_truncated_through</c>),
+/// and 1770
+/// (<c>wh_prefix_cut_snapshots</c>, <c>wh_keep_prefix_cut_snapshot</c>: the snapshots a version cap takes before it cuts, #3357)
 /// and a read of the stream's perspective cursors. Both drivers register one over
 /// their <see cref="PostgresArchiveConnection"/>, so it reaches the same database and schema as the archive store.
 /// </summary>
@@ -23,6 +25,7 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamDispositionTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamEndOfLifePolicySqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PrefixCutSnapshotSqlTests.cs</tests>
 public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection database) : IStreamDispositionLedger {
   private readonly PostgresArchiveConnection _database = database ?? throw new ArgumentNullException(nameof(database));
 
@@ -139,6 +142,32 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
     command.Parameters.AddWithValue(streamId);
     command.Parameters.AddWithValue(throughVersion);
     _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  public async Task<IReadOnlyList<PrefixCutSnapshot>> GetPrefixCutSnapshotsAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT cut_perspective_name, snapshot_at_event_id, holds_the_cut FROM {_prefix}wh_prefix_cut_snapshots($1, $2)", connection);
+    command.Parameters.AddWithValue(streamId);
+    command.Parameters.AddWithValue(throughVersion);
+    var needed = new List<PrefixCutSnapshot>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      var at = await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? (Guid?)null : reader.GetGuid(1);
+      needed.Add(new PrefixCutSnapshot(reader.GetString(0), at, reader.GetBoolean(2)));
+    }
+    return needed;
+  }
+
+  /// <inheritdoc />
+  public async Task<bool> KeepPrefixCutSnapshotAsync(Guid streamId, string perspectiveName, Guid snapshotEventId, CancellationToken cancellationToken = default) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_keep_prefix_cut_snapshot($1, $2, $3)", connection);
+    command.Parameters.AddWithValue(streamId);
+    command.Parameters.AddWithValue(perspectiveName);
+    command.Parameters.AddWithValue(snapshotEventId);
+    return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   // A time span as whole microseconds, the resolution PostgreSQL keeps.

@@ -42,8 +42,9 @@ namespace Whizbang.Core.Lifecycle;
 /// When <see cref="StreamLifecycleOptions.Enabled"/> is set and a stream type declares a trigger, the run then asks the
 /// ledger which open streams a trigger picks (<see cref="IStreamDispositionLedger.GetPolicyCandidatesAsync"/>). A stream
 /// picked whole (idle, age, tenant byte cap) goes the way a due sealed stream does, with the trigger's reason; a purge or
-/// a compaction first seals it, only if nothing was appended since it was picked. A stream over its version cap has its
-/// prefix cut by the <see cref="IStreamPrefixTruncator"/>, and the cut is recorded. A stream whose type closes its books
+/// a compaction first seals it, only if nothing was appended since it was picked. A stream over its version cap first gets
+/// the snapshots the cut needs (#3357: of each perspective whose newest lies in the prefix), then has its prefix cut by the
+/// <see cref="IStreamPrefixTruncator"/>, and the cut is recorded. A stream whose type closes its books
 /// is read in the same readiness query; while it waits for the replay of appends it was restored for
 /// (<see cref="StreamDispositionReadiness.AwaitingReplay"/>) the book-closing handler is not asked and the stream is
 /// offered again after the backoff (#2808).
@@ -248,8 +249,9 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     return _destroyAsync(run, context, readiness, new OpenStreamGuard(candidate.LastVersion, candidate.Trigger), ct);
   }
 
-  // A stream over its version cap: the truncator cuts the prefix (its own gates, hook and compaction), and a cut that
-  // happened is recorded so the next cycle counts only the versions above it.
+  // A stream over its version cap: the snapshots the cut needs are taken first (#3357), then the truncator cuts the prefix
+  // (its own gates, hook and compaction), and a cut that happened is recorded so the next cycle counts only the versions
+  // above it.
   private async Task _cutPrefixAsync(Run run, StreamPolicyCandidate candidate, CancellationToken ct) {
     if (run.Services.GetService<IStreamPrefixTruncator>() is not { } truncator) {
       LogNoTruncator(_logger, candidate.StreamId, run.RetryAt);
@@ -257,6 +259,11 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       return;
     }
     var through = candidate.ThroughVersion!.Value;
+    if (!await _takeCutSnapshotsAsync(run, candidate.StreamId, through, ct).ConfigureAwait(false)) {
+      LogPrefixNotCut(_logger, candidate.StreamId, through, ArchiveStatus.SNAPSHOT_IN_RANGE, run.RetryAt);
+      await run.Ledger.SetDueAsync(candidate.StreamId, run.RetryAt, ct).ConfigureAwait(false);
+      return;
+    }
     var result = await truncator.TruncateAsync(
       candidate.StreamId, through, run.Lifecycle.ActionFor(candidate.StreamType).ToDisposition(), DestructionReason.VersionCapExceeded, ct)
       .ConfigureAwait(false);
@@ -269,6 +276,41 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       : run.RetryAt;
     LogPrefixNotCut(_logger, candidate.StreamId, through, result.Status, retryAt);
     await run.Ledger.SetDueAsync(candidate.StreamId, retryAt, ct).ConfigureAwait(false);
+  }
+
+  // #3357: the snapshots a cut through `through` needs. An archiving cut refuses a prefix that holds a perspective's newest
+  // snapshot, and a purging one removes it, while a stream nobody writes to never gets a newer one by itself; so each
+  // perspective with none above the cut has its row snapshotted at the stream's newest event, and nothing is taken of the
+  // others. False when the cut must wait: a perspective whose newest snapshot it would take is behind the stream, its
+  // collectives were moving, or the stream was appended to while its row was read. A perspective with no snapshot at all
+  // holds nothing back, nor does one that will never have a newer one (no runner here, no row, snapshots off): the
+  // truncate's own rules decide, as they did.
+  private static async Task<bool> _takeCutSnapshotsAsync(Run run, Guid streamId, long through, CancellationToken ct) {
+    if (run.Services.GetService<IPerspectiveRunnerRegistry>() is not { } registry) {
+      return true;
+    }
+    var clear = true;
+    foreach (var needed in await run.Ledger.GetPrefixCutSnapshotsAsync(streamId, through, ct).ConfigureAwait(false)) {
+      if (registry.GetRunner(needed.PerspectiveName, run.Services) is { } runner
+          && !await _snapshotAboveCutAsync(run.Ledger, runner, streamId, needed, ct).ConfigureAwait(false)) {
+        clear &= !needed.HoldsTheCut;
+      }
+    }
+    return clear;
+  }
+
+  // One perspective's snapshot at the stream's newest event: false when one is still to come.
+  private static async Task<bool> _snapshotAboveCutAsync(
+      IStreamDispositionLedger ledger, IPerspectiveRunner runner, Guid streamId, PrefixCutSnapshot needed, CancellationToken ct) {
+    if (needed.SnapshotEventId is not { } newest) {
+      return false;
+    }
+    return await runner.TryBootstrapSnapshotAsync(streamId, needed.PerspectiveName, newest, ct).ConfigureAwait(false) switch {
+      SnapshotBootstrapOutcome.Deferred => false,
+      SnapshotBootstrapOutcome.Written or SnapshotBootstrapOutcome.NotReported =>
+        await ledger.KeepPrefixCutSnapshotAsync(streamId, needed.PerspectiveName, newest, ct).ConfigureAwait(false),
+      _ => true,
+    };
   }
 
   // Destroys one stream: deferred while it cannot go; otherwise its final snapshot, the PreDestruction hook, the seal

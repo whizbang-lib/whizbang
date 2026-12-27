@@ -770,6 +770,147 @@ public class StreamDispositionStepTests {
     await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(8 * BACKOFF_SECONDS))]);
   }
 
+  // ===== #3357: a version cap takes the snapshots it needs =====
+
+  private static readonly Guid _tip = new("0192f1a0-0000-7000-8000-0000000000e9");
+
+  /// <summary>A ledger that says which snapshots a cut needs, and whether the ones taken stand.</summary>
+  private sealed class CutLedger(IStreamDispositionLedger inner, List<string> log, IReadOnlyList<PrefixCutSnapshot> needed, bool stands = true) : IStreamDispositionLedger {
+    public Task<int> ScheduleAsync(TimeSpan grace, int limit, DateTimeOffset now, CancellationToken cancellationToken = default) => inner.ScheduleAsync(grace, limit, now, cancellationToken);
+    public Task<IReadOnlyList<DueStreamDisposition>> GetDueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) => inner.GetDueAsync(now, limit, cancellationToken);
+    public Task<IReadOnlyList<StreamCursorPosition>> GetCursorsAsync(Guid streamId, CancellationToken cancellationToken = default) => inner.GetCursorsAsync(streamId, cancellationToken);
+    public Task SetDueAsync(Guid streamId, DateTimeOffset? due, CancellationToken cancellationToken = default) => inner.SetDueAsync(streamId, due, cancellationToken);
+    public Task<IReadOnlyList<StreamPolicyCandidate>> GetPolicyCandidatesAsync(IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, int limit, CancellationToken cancellationToken = default) =>
+      inner.GetPolicyCandidatesAsync(policies, now, limit, cancellationToken);
+    public Task<IReadOnlyDictionary<Guid, StreamDispositionReadiness>> GetReadinessAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) => inner.GetReadinessAsync(streamIds, cancellationToken);
+    public Task<bool> SealIfUnchangedAsync(Guid streamId, long lastVersion, string reason, DateTimeOffset now, CancellationToken cancellationToken = default) => inner.SealIfUnchangedAsync(streamId, lastVersion, reason, now, cancellationToken);
+    public Task SetTruncatedThroughAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) => inner.SetTruncatedThroughAsync(streamId, throughVersion, cancellationToken);
+
+    public Task<IReadOnlyList<PrefixCutSnapshot>> GetPrefixCutSnapshotsAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) {
+      log.Add($"needed:{throughVersion}");
+      return Task.FromResult(needed);
+    }
+
+    public Task<bool> KeepPrefixCutSnapshotAsync(Guid streamId, string perspectiveName, Guid snapshotEventId, CancellationToken cancellationToken = default) {
+      log.Add($"keep:{perspectiveName}:{snapshotEventId}");
+      return Task.FromResult(stands);
+    }
+  }
+
+  /// <summary>A runner that says what its bootstrap did.</summary>
+  private sealed class ReportingRunner(SnapshotBootstrapOutcome outcome) : IPerspectiveRunner {
+    public Type PerspectiveType => typeof(object);
+    public Task<PerspectiveCursorCompletion> RunAsync(Guid streamId, string perspectiveName, Guid? lastProcessedEventId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<PerspectiveCursorCompletion> RewindAndRunAsync(Guid streamId, string perspectiveName, Guid triggeringEventId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task BootstrapSnapshotAsync(Guid streamId, string perspectiveName, Guid lastProcessedEventId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<SnapshotBootstrapOutcome> TryBootstrapSnapshotAsync(Guid streamId, string perspectiveName, Guid lastProcessedEventId, CancellationToken cancellationToken = default) => Task.FromResult(outcome);
+  }
+
+  private static async Task<Harness> _cutAsync(IReadOnlyList<PrefixCutSnapshot> needed, bool stands = true, IPerspectiveRunner? runner = null) {
+    var h = _harness(lifecycle: _policies(), due: [], candidates: [_candidate(StreamEndOfLifeTrigger.VersionCap, through: 9)],
+      runner: runner, truncatorFor: log => new Truncator(log));
+    var services = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(new CutLedger(h.Ledger, h.Log, needed, stands))
+      .AddSingleton(h.Services.GetRequiredService<IOptions<StreamLifecycleOptions>>())
+      .AddSingleton(h.Services.GetRequiredService<IOptions<MaintenanceWorkerOptions>>())
+      .AddSingleton(h.Services.GetRequiredService<IPerspectiveRunnerRegistry>())
+      .AddSingleton(h.Services.GetRequiredService<IStreamPrefixTruncator>())
+      .BuildServiceProvider();
+    await (h with { Services = services }).RunAsync();
+    return h;
+  }
+
+  private static readonly DateTimeOffset _retried = _now.AddSeconds(BACKOFF_SECONDS);
+
+  [Test]
+  public async Task TheVersionCap_TakesTheSnapshotsItNeeds_AtTheStreamsNewestEvent_ThenCutsAsync() {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", _tip, HoldsTheCut: true)]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", $"snapshot:Orders:{_tip}", $"keep:Orders:{_tip}", "truncate", "floor"],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the snapshot is durable, and known to stand, before the prefix goes");
+  }
+
+  [Test]
+  public async Task TheVersionCap_NeedingNoSnapshot_TakesNone_AndCutsAsync() {
+    var h = await _cutAsync([]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", "truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
+  public async Task TheVersionCap_APerspectiveBehind_DefersACutItsNewestSnapshotIsInAsync() {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", null, HoldsTheCut: true)]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", "defer"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_retried)]);
+    await Assert.That(h.Logger.Entries.Exists(e => e.Message.Contains(ArchiveStatus.SNAPSHOT_IN_RANGE, StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task TheVersionCap_APerspectiveThisHostCannotRun_IsLeftToTheTruncatesOwnRulesAsync() {
+    var h = await _cutAsync([new PrefixCutSnapshot("Retired", null, HoldsTheCut: true)]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", "truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("nothing here can ever bring it up to date, so it must not hold a purging cut for good; an archiving one still refuses it");
+  }
+
+  [Test]
+  public async Task TheVersionCap_APerspectiveBehindWithNoSnapshotInThePrefix_HoldsNothingBackAsync() {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", null, HoldsTheCut: false)]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", "truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the cut takes nothing of it, as before: a service with snapshots off is still trimmed while it is busy");
+  }
+
+  [Test]
+  [Arguments(true, false)]
+  [Arguments(false, true)]
+  public async Task TheVersionCap_ASnapshotThatDoesNotStand_DefersOnlyACutThePrefixHoldsOneForAsync(bool holds, bool cut) {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", _tip, holds)], stands: false);
+
+    await Assert.That(h.Log.Contains("truncate")).IsEqualTo(cut);
+    await Assert.That(h.Log.Contains("defer")).IsEqualTo(!cut);
+  }
+
+  [Test]
+  [Arguments(SnapshotBootstrapOutcome.Deferred, true, false)]
+  [Arguments(SnapshotBootstrapOutcome.Deferred, false, true)]
+  [Arguments(SnapshotBootstrapOutcome.RowMissing, true, true)]
+  [Arguments(SnapshotBootstrapOutcome.SnapshotsOff, true, true)]
+  public async Task TheVersionCap_ASnapshotNotWritten_DefersTheCutOnlyWhenOneIsStillToComeAsync(SnapshotBootstrapOutcome outcome, bool holds, bool cut) {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", _tip, holds)], runner: new ReportingRunner(outcome));
+
+    await Assert.That(h.Log.Contains("truncate")).IsEqualTo(cut)
+      .Because("a perspective with no row, or with snapshots off, will never have a newer one; the truncate's own rules decide");
+    await Assert.That(h.Log.Exists(l => l.StartsWith("keep:", StringComparison.Ordinal))).IsFalse().Because("nothing was written to keep");
+  }
+
+  [Test]
+  public async Task TheVersionCap_WithNoRunnerRegistry_AsksForNoSnapshot_AndCutsAsync() {
+    var log = new List<string>();
+    var ledger = new Ledger(log) { Candidates = [_candidate(StreamEndOfLifeTrigger.VersionCap, through: 9)] };
+    var services = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(new CutLedger(ledger, log, [new PrefixCutSnapshot("Orders", null, HoldsTheCut: true)]))
+      .AddSingleton(Options.Create(_policies()))
+      .AddSingleton(Options.Create(new MaintenanceWorkerOptions { DestructionRetryBackoffSeconds = BACKOFF_SECONDS }))
+      .AddSingleton<IStreamPrefixTruncator>(new Truncator(log))
+      .BuildServiceProvider();
+
+    await new StreamDispositionStep(new FakeTimeProvider(_now), new ListLogger()).RunAsync(services, CancellationToken.None);
+
+    await Assert.That(log).IsEquivalentTo(["truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
+  public async Task ALedgerThatSaysNothingOfSnapshots_NeedsNone_AndLetsATakenOneStandAsync() {
+    IStreamDispositionLedger ledger = new Ledger([]);
+
+
+    await Assert.That(await ledger.GetPrefixCutSnapshotsAsync(_stream, 9)).IsEmpty();
+    await Assert.That(await ledger.KeepPrefixCutSnapshotAsync(_stream, "Orders", _tip)).IsTrue();
+  }
+
   [Test]
   public async Task APickedStreamThatFails_IsLoggedAndDeferred_AndTheNextPickStillRunsAsync() {
     var second = new Guid("0192f1a0-0000-7000-8000-0000000000c2");
