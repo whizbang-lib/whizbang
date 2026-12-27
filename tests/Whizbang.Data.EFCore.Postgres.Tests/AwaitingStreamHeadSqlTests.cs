@@ -17,7 +17,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// A row waits in one of two places. Since 1711 (#3325) a claim leases nothing behind a head it cannot take, so the row
 /// stays unleased and nothing writes to it: <c>wh_report_inbox_rows_awaiting_head</c> (1715) derives the wait when it is
 /// read, and names the head and what holds it. A row an instance already leases when its head is taken elsewhere is held
-/// back by the store pass, which records <see cref="MessageFailureReason.AwaitingStreamHead"/> on it (551).
+/// back by its drain's store pass, which records <see cref="MessageFailureReason.AwaitingStreamHead"/> on it (551).
 /// </para>
 /// <para>
 /// Every lapse is set on the database clock (<c>NOW() - interval</c>), the clock the claim compares against, and every
@@ -168,14 +168,14 @@ public class AwaitingStreamHeadSqlTests : EFCoreTestBase {
     await Assert.That(error).IsEqualTo("a recorded failure");
   }
 
-  // --- the row its instance already holds: the store pass records the wait on it (551) ----------------------------
+  // --- the row its instance already holds: the drain's store pass records the wait on it (551, 1144) ---------------
 
   [Test]
   [Arguments(false)]
   [Arguments(true)]
   public async Task StorePass_ARowTheInstanceHoldsBehindAPeersHead_RecordsTheWait_AndClearsItOnceStoredAsync(bool afterALeaseExpiry) {
-    // The instance leased the row before a peer took the head over. The store pass holds the row back and says so on it,
-    // over a lease expiry an earlier lapse left there too.
+    // The instance leased the row before a peer took the head over. Its drain fetches the stream: the store pass holds the
+    // row back and says so on it, over a lease expiry an earlier lapse left there too.
     await using var ctx = CreateDbContext();
     var conn = await _openAsync(ctx);
     var instance = Guid.CreateVersion7();
@@ -186,15 +186,18 @@ public class AwaitingStreamHeadSqlTests : EFCoreTestBase {
     await _seedAsync(conn, waiting, stream, ageMinutes: 5, heldBy: instance, attempts: 1,
       failureReason: afterALeaseExpiry ? (int)MessageFailureReason.LeaseExpired : UNKNOWN, error: afterALeaseExpiry ? LEASE_EXPIRED : null);
 
-    await _claimAsync(conn, instance);
+    var fetched = await DrainStorePassFixture.FetchStoredAsync(conn, instance, stream);
     var (reason, error) = await _stateAsync(conn, waiting);
-    await _claimAsync(conn, instance);
+    _ = await DrainStorePassFixture.FetchStoredAsync(conn, instance, stream);
     var (_, later) = await _stateAsync(conn, waiting);
+    var attempts = await _attemptsAsync(conn, waiting);
     await _execAsync(conn, "UPDATE wh_inbox_state SET instance_id = NULL, lease_expiry = NULL WHERE message_id = @m", ("m", head));
     await _claimAsync(conn, instance);
     var (afterwards, cleared) = await _stateAsync(conn, waiting);
 
+    await Assert.That(fetched).IsEmpty().Because("a held-back event is not dispatched");
     await Assert.That(reason).IsEqualTo((int)MessageFailureReason.AwaitingStreamHead);
+    await Assert.That(attempts).IsEqualTo(0).Because("the charge is given back once, as the row starts to wait");
     await Assert.That(error!).StartsWith("Waiting for the stream head since ").And.Contains(stream.ToString());
     await Assert.That(later).IsEqualTo(error).Because("the wait is the same wait: its text, and the time it began, are kept");
     await Assert.That(await _storedAsync(conn, waiting)).IsTrue().Because("precondition: the head no longer holds it back");

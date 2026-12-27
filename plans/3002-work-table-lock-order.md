@@ -54,8 +54,8 @@ says what holds the head: `leased` (by whom, until when), `retry` (when, with it
   the time the row was received, which is when the wait can have begun, and is named `behind_head_since`.
 - A lock another session holds on the head cannot be told from no lock without taking one, so both read `unleased`. That state
   lasts only while the lock does.
-- State 30 still arises: a row an instance leases whose head is then taken elsewhere is held back by the store pass, which
-  records it as before.
+- State 30 still arises: an event an instance leases, whose head is then taken elsewhere, is held back and marked by the
+  store pass of its drain, or of the claim that renews its lease.
 
 Shared buffers of one report (the default scan is 1,000 rows a priority), two priorities in the queue:
 
