@@ -32,4 +32,14 @@ public sealed class EphemeralPointerPruneOptions {
   /// the database default is 30.
   /// </summary>
   public int? IntervalDays { get; set; }
+
+  /// <summary>
+  /// The pointers one call prunes at most, 1 or greater. Publishes <c>ephemeral_pointer_prune_batch_size</c>; the
+  /// database default is 50000. A call that takes a full batch leaves the prune due again on the next maintenance
+  /// cycle, so a backlog drains a batch a cycle and this sets the rate.
+  /// </summary>
+  /// <docs>fundamentals/events/ephemeral-events#pruning-ancient-pointers</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsValidationTests.cs:APointerPruneBatchBelowOne_IsRejectedByNameAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralLastPointerPruneSqlTests.cs:Prune_ABacklogOfWholeStreams_DrainsInBoundedBatches_OldestFirstAsync</tests>
+  public int? BatchSize { get; set; }
 }

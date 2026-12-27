@@ -100,6 +100,26 @@ public class RetentionSettingsValidationTests {
   }
 
   [Test]
+  [Arguments(0)]
+  [Arguments(-1)]
+  public async Task APointerPruneBatchBelowOne_IsRejectedByNameAsync(int value) {
+    // #3354: a batch below one would prune nothing, and the switch that turns the prune off is Enabled.
+    var result = new EphemeralOptionsValidator().Validate(null,
+      new EphemeralOptions { PointerPrune = new EphemeralPointerPruneOptions { BatchSize = value } });
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:Ephemeral:PointerPrune:BatchSize must be 1 or greater");
+    await Assert.That(result.FailureMessage).Contains("never prunes ephemeral pointers");
+  }
+
+  [Test]
+  public async Task APointerPruneBatchOfOne_IsAcceptedAsync() {
+    var ephemeral = new EphemeralOptions { PointerPrune = new EphemeralPointerPruneOptions { BatchSize = 1 } };
+
+    await Assert.That(new EphemeralOptionsValidator().Validate(null, ephemeral).Succeeded).IsTrue();
+  }
+
+  [Test]
   public async Task SeveralNegativeValues_AreAllReportedAtOnceAsync() {
     var options = new MaintenanceWorkerOptions {
       Retention = new MaintenanceRetentionOptions { DeduplicationDays = -1, StuckInboxDays = -2 },

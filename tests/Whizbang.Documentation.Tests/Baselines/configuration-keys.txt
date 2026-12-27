@@ -254,6 +254,7 @@ Whizbang:EnvironmentFence:ProtectedNamespaces:*:Owner
 Whizbang:EnvironmentFence:RebindEnvironment
 Whizbang:EnvironmentId
 Whizbang:Ephemeral:BlockerReport:Enabled
+Whizbang:Ephemeral:PointerPrune:BatchSize
 Whizbang:Ephemeral:PointerPrune:Enabled
 Whizbang:Ephemeral:PointerPrune:IntervalDays
 Whizbang:Ephemeral:PointerPrune:RetentionDays
