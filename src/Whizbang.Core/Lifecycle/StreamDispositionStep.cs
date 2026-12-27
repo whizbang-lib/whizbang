@@ -18,8 +18,9 @@ namespace Whizbang.Core.Lifecycle;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Each run first schedules up to <see cref="StreamLifecycleOptions.SweepBatchSize"/> sealed streams that have no
-/// disposition yet, due <see cref="StreamLifecycleOptions.FinalizeGrace"/> after the later of the seal and now. It then
+/// Each run first tells the ledger which streams are runs (<see cref="IStreamDispositionLedger.DeclareRunStreamsAsync"/>,
+/// #3359), so that no stream is ended by the policy of a type it was only recorded as. It then schedules up to <see cref="StreamLifecycleOptions.SweepBatchSize"/> sealed streams that have no
+/// disposition yet, due <see cref="StreamLifecycleOptions.FinalizeGrace"/> after the later of the seal and now, and
 /// takes up to the same number of due streams, oldest first. A stream a perspective still owes events, or that an active
 /// destruction hold covers, is deferred for <see cref="MaintenanceWorkerOptions.DestructionRetryBackoffSeconds"/>.
 /// </para>
@@ -127,6 +128,9 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       services.GetRequiredService<IOptions<StreamLifecycleOptions>>().Value,
       _timeProvider.GetUtcNow(),
       TimeSpan.FromSeconds(services.GetRequiredService<IOptions<MaintenanceWorkerOptions>>().Value.DestructionRetryBackoffSeconds));
+    // #3359: which streams are runs comes first: nothing below decides about a stream whose recorded type may be wrong.
+    _ = await run.Ledger.DeclareRunStreamsAsync(
+      RunStreamDeclarations.All(), RunStreamDeclarations.Events(), run.Lifecycle.SweepBatchSize, run.Now, cancellationToken).ConfigureAwait(false);
     _ = await run.Ledger.ScheduleAsync(run.Lifecycle.FinalizeGrace, run.Lifecycle.SweepBatchSize, run.Now, cancellationToken).ConfigureAwait(false);
     foreach (var due in await run.Ledger.GetDueAsync(run.Now, run.Lifecycle.SweepBatchSize, cancellationToken).ConfigureAwait(false)) {
       await _guardedAsync(run, due.StreamId, () => _disposeAsync(run, due, cancellationToken), cancellationToken).ConfigureAwait(false);

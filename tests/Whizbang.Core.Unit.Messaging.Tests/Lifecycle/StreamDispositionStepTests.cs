@@ -38,6 +38,19 @@ public class StreamDispositionStepTests {
     public int? DueLimit { get; private set; }
     public IReadOnlyList<StreamCursorPosition> Cursors { get; init; } = [new("Orders", _cursorEvent)];
 
+    public List<(IReadOnlyList<RunStreamDeclaration> Runs, IReadOnlyList<RunStreamEvent> Events, int BatchSize)> Declared { get; } = [];
+    public Exception? DeclareFailure { get; init; }
+
+    public Task<int> DeclareRunStreamsAsync(
+        IReadOnlyList<RunStreamDeclaration> runs, IReadOnlyList<RunStreamEvent> events, int batchSize, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      if (DeclareFailure is not null) {
+        return Task.FromException<int>(DeclareFailure);
+      }
+      Declared.Add((runs, events, batchSize));
+      return Task.FromResult(0);
+    }
+
     public Task<int> ScheduleAsync(TimeSpan grace, int limit, DateTimeOffset now, CancellationToken cancellationToken = default) {
       Scheduled.Add((grace, limit, now));
       return Task.FromResult(1);
@@ -232,6 +245,39 @@ public class StreamDispositionStepTests {
     }
     configure?.Invoke(services);
     return new Harness(log, ledger, store, purger, new ListLogger(), services.BuildServiceProvider());
+  }
+
+  // ===== What a run is, first (#3359) =====
+
+  [Test]
+  public async Task EveryRun_DeclaresTheRunStreamsBeforeAnythingIsDecidedAsync() {
+    RunStreamDeclarations.Register(new RunStreamDeclaration("Whizbang.Tests.StepRun", "step-closed:"));
+    RunStreamDeclarations.RegisterEvents(new RunStreamEvent("Whizbang.Tests.StepRun", "Whizbang.Tests.StepRunCompleted"));
+    var h = _harness();
+
+    await h.RunAsync();
+
+    await Assert.That(h.Ledger.Declared).HasSingleItem();
+    await Assert.That(h.Ledger.Declared[0].Runs).Contains(new RunStreamDeclaration("Whizbang.Tests.StepRun", "step-closed:"));
+    await Assert.That(h.Ledger.Declared[0].Events).Contains(new RunStreamEvent("Whizbang.Tests.StepRun", "Whizbang.Tests.StepRunCompleted"));
+    await Assert.That(h.Ledger.Declared[0].BatchSize).IsEqualTo(25).Because("the walk over the existing rows is bounded by SweepBatchSize");
+  }
+
+  [Test]
+  public async Task WhenTheRunStreamsCannotBeDeclared_NothingIsScheduledOrEndedAsync() {
+    var log = new List<string>();
+    var ledger = new Ledger(log, new DueStreamDisposition(_stream, StreamDispositionReadiness.Ready)) { DeclareFailure = new InvalidOperationException("no database") };
+    var services = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(ledger)
+      .AddSingleton(Options.Create(new StreamLifecycleOptions()))
+      .AddSingleton(Options.Create(new MaintenanceWorkerOptions()))
+      .BuildServiceProvider();
+
+    await Assert.That(() => new StreamDispositionStep(new FakeTimeProvider(_now), new ListLogger()).RunAsync(services, CancellationToken.None))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(ledger.Scheduled).IsEmpty();
+    await Assert.That(log).IsEmpty().Because("which streams are runs is unknown, so this cycle ends none");
   }
 
   [Test]

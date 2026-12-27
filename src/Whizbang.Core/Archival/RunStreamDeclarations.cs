@@ -23,6 +23,7 @@ namespace Whizbang.Core.Archival;
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
 public static class RunStreamDeclarations {
   private static readonly ConcurrentDictionary<RunStreamDeclaration, byte> _declarations = new();
+  private static readonly ConcurrentDictionary<RunStreamEvent, byte> _events = new();
 
   /// <summary>
   /// Registers a run stream type with one run's closed claim prefix. Called by the saga generator's code and by a hand-written
@@ -48,6 +49,40 @@ public static class RunStreamDeclarations {
   /// <returns>The declarations: one per distinct pair, so a stream type shared by several runs appears once per prefix.</returns>
   public static IReadOnlyList<RunStreamDeclaration> All() =>
     [.. _declarations.Keys.OrderBy(d => d.StreamType, StringComparer.Ordinal).ThenBy(d => d.ClosedClaimKeyPrefix, StringComparer.Ordinal)];
+
+  /// <summary>
+  /// Registers event types that are stored only on a run's stream (#3359), besides the event that opens it: a stream that
+  /// holds one is a run, whatever event was stored on it first. Called by the saga generator's code and by a hand-written
+  /// saga's registration. Registering the same event again does nothing.
+  /// </summary>
+  /// <remarks>
+  /// An application that removed a saga from its code can keep that saga's stored runs recognized by registering the run
+  /// stream type (<see cref="Register"/>) and its events by name.
+  /// </remarks>
+  /// <param name="events">The events. Never one an item's own stream can hold.</param>
+  /// <exception cref="ArgumentNullException"><paramref name="events"/> or one of them is null.</exception>
+  /// <exception cref="ArgumentException">An event type is blank.</exception>
+  /// <docs>fundamentals/events/stream-end-of-life#runs-typed-as-something-else</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:RegisterEvents_KeepsEachEventOnce_InADeterministicOrder_AndRefusesNullOrBlankAsync</tests>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public static void RegisterEvents(params IReadOnlyList<RunStreamEvent> events) {
+    ArgumentNullException.ThrowIfNull(events);
+    foreach (var runEvent in events) {
+      ArgumentNullException.ThrowIfNull(runEvent);
+      // A blank ending would make every stream a run.
+      ArgumentException.ThrowIfNullOrWhiteSpace(runEvent.EventType);
+    }
+    foreach (var runEvent in events) {
+      _events.TryAdd(runEvent, 0);
+    }
+  }
+
+  /// <summary>Every registered event of a run (#3359), ordered by stream type, then by event type.</summary>
+  /// <returns>The events, without the ones that open a run (<see cref="All"/> names those).</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#runs-typed-as-something-else</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:RegisterEvents_KeepsEachEventOnce_InADeterministicOrder_AndRefusesNullOrBlankAsync</tests>
+  public static IReadOnlyList<RunStreamEvent> Events() =>
+    [.. _events.Keys.OrderBy(e => e.StreamType, StringComparer.Ordinal).ThenBy(e => e.EventType, StringComparer.Ordinal).ThenBy(e => e.IsSuffix)];
 }
 
 /// <summary>One run of a run stream type (#2765), as the framework that owns the run registers it: a stream type shared by
@@ -58,3 +93,13 @@ public static class RunStreamDeclarations {
 /// is <c>s</c> is closed once the claim <c>ClosedClaimKeyPrefix + s</c> exists.</param>
 /// <docs>fundamentals/events/archive-store#run-streams</docs>
 public sealed record RunStreamDeclaration(string StreamType, string ClosedClaimKeyPrefix);
+
+/// <summary>An event type stored only on the stream of a run (#3359), so a stream that holds one is a run.</summary>
+/// <param name="StreamType">The run stream type it belongs to (<see cref="RunStreamDeclaration.StreamType"/>), or null when runs
+/// of any type store it: a stream known to be a run only by such an event is kept, because no policy can be chosen for it.</param>
+/// <param name="EventType">The event's CLR name without its assembly, as the event store records it, or the ending of one.</param>
+/// <param name="IsSuffix">Whether <paramref name="EventType"/> is the ending of a type name, so that events of a type no longer in
+/// the application's code are recognized too.</param>
+/// <docs>fundamentals/events/stream-end-of-life#runs-typed-as-something-else</docs>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:RegisterEvents_KeepsEachEventOnce_InADeterministicOrder_AndRefusesNullOrBlankAsync</tests>
+public sealed record RunStreamEvent(string? StreamType, string EventType, bool IsSuffix = false);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using Whizbang.Core;
 using Whizbang.Core.Archival;
 
@@ -30,4 +31,44 @@ public static class SagaRunStreams {
   public static void Register<TInitiated>(string sagaName) where TInitiated : ISagaInitiatedEvent =>
     RunStreamDeclarations.Register(new RunStreamDeclaration(
       TypeNameFormatter.FormatClrTypeName(typeof(TInitiated)), Helpers.SagaClosedGuard.ClaimKeyPrefix(sagaName)));
+
+  /// <summary>
+  /// Registers the other events a run opened by <typeparamref name="TInitiated"/> stores on its own stream (#3359), so the
+  /// stream is a run whichever of them was stored first. An event an item's own stream can hold is never one of them.
+  /// </summary>
+  /// <typeparam name="TInitiated">The saga's initiated event.</typeparam>
+  /// <param name="runEvents">The event types.</param>
+  /// <docs>fundamentals/events/stream-end-of-life#runs-typed-as-something-else</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaRunStreamGeneratorTests.cs:GeneratedSagas_RegisterEveryEventOfTheRun_AndNoItemEventAsync</tests>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public static void RegisterEvents<TInitiated>(params IReadOnlyList<Type> runEvents) where TInitiated : ISagaInitiatedEvent {
+    ArgumentNullException.ThrowIfNull(runEvents);
+    var runType = TypeNameFormatter.FormatClrTypeName(typeof(TInitiated));
+    RunStreamDeclarations.RegisterEvents([.. runEvents.Select(e => new RunStreamEvent(runType, TypeNameFormatter.FormatClrTypeName(e)))]);
+  }
+
+  // How the name of every [Saga]'s initiated event ends: a run of a saga since removed from the code still holds one.
+  private const string GENERATED_INITIATED_EVENT = "+InitiatedEvent";
+
+  /// <summary>
+  /// Registers what marks a stream as a run of some saga without saying which (#3359): the framework's own saga events,
+  /// each stored on the stream of the run it belongs to, and the initiated event of any <c>[Saga]</c>, one no longer in the
+  /// application's code included.
+  /// </summary>
+#pragma warning disable CA2255 // a library module initializer, as SagaFrameworkEventStreamIds registers itself
+  [ModuleInitializer]
+#pragma warning restore CA2255
+  internal static void RegisterFrameworkEvents() =>
+    RunStreamDeclarations.RegisterEvents([
+      .. FrameworkEvents.Select(e => new RunStreamEvent(null, TypeNameFormatter.FormatClrTypeName(e))),
+      new RunStreamEvent(null, GENERATED_INITIATED_EVENT, IsSuffix: true),
+    ]);
+
+  /// <summary>The framework's own events of a run: each one <see cref="SagaFrameworkEventStreamIds"/> stores on the saga's stream.</summary>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaRunStreamGeneratorTests.cs:TheFrameworksOwnSagaEvents_AreRegisteredAsARunsEvents_OfNoOneTypeAsync</tests>
+  internal static IReadOnlyList<Type> FrameworkEvents { get; } = [
+    typeof(SagaCompletionWatchdogTickEvent), typeof(SagaCompletionStalledEvent), typeof(SagaContinuationRequestedEvent),
+    typeof(SagaCommittedEvent), typeof(SagaRolledBackEvent), typeof(SagaClosedEvent), typeof(SagaCanceledEvent),
+    typeof(SagaAbandonedEvent), typeof(SagaAbandonDeadlineEvent), typeof(SagaReclaimDueEvent),
+  ];
 }

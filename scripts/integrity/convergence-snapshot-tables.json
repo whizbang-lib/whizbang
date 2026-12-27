@@ -43,6 +43,7 @@
       "scrub": { "stream_type": "type", "tenant": "tenant", "state": "keep", "archive_locator": "key", "sealed_reason": "redact" }
     },
     { "name": "wh_stream_type_policies", "order": "stream_type", "scrub": { "stream_type": "type", "append_to_archived": "keep" }, "heartbeat": ["synced_at"] },
+    { "name": "wh_run_stream_declarations", "order": "stream_type, kind, name", "scrub": { "stream_type": "type", "kind": "keep", "name": "type" }, "heartbeat": ["declared_at"] },
     { "name": "wh_stream_purge_markers", "order": "stream_id, perspective_name", "scrub": { "perspective_name": "type" } },
     { "name": "wh_stream_purge_audit", "order": "purge_id, batch_index", "scrub": { "requested_by": "service", "reason": "redact", "row_counts": "keep" } },
     { "name": "wh_purged_event_positions", "order": "event_id", "scrub": { "tenant_scope": "tenant", "event_type": "type" } },
