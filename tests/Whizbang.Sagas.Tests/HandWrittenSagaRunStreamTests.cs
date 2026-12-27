@@ -32,7 +32,9 @@ namespace Whizbang.Sagas.Tests;
 [Category("Unit")]
 [Category("Saga")]
 public class HandWrittenSagaRunStreamTests {
-  private static string _runType<TInitiated>() => TypeNameFormatter.FormatClrTypeName(typeof(TInitiated));
+  private static string _runType<TInitiated>() => _name(typeof(TInitiated));
+
+  private static string _name(Type type) => TypeNameFormatter.FormatClrTypeName(type);
 
   /// <summary>AddSagaService alone registers the run stream of the service's initiated event under the saga's closed claim.</summary>
   [Test]
@@ -44,6 +46,10 @@ public class HandWrittenSagaRunStreamTests {
     var runs = RunStreamDeclarations.All().Where(d => d.StreamType == _runType<OwnInitiatedEvent>()).ToList();
     await Assert.That(runs).IsEquivalentTo([new RunStreamDeclaration(_runType<OwnInitiatedEvent>(), SagaClosedGuard.ClaimKeyPrefix(OwnRunSaga.NAME))])
       .Because("a hand-written saga's run stream is a run stream with no call beyond its registration (#2772)");
+    await Assert.That(RunStreamDeclarations.Events().Where(e => e.StreamType == _runType<OwnInitiatedEvent>()).Select(e => e.EventType)).IsEquivalentTo([
+      _name(typeof(ProbeSaga.ItemsDispatchedEvent)), _name(typeof(ProbeSaga.CompletedEvent)),
+      _name(typeof(ProbeSaga.HookStartedEvent)), _name(typeof(ProbeSaga.HookCompletedEvent)),
+    ]).Because("each of them makes a stream a run of this saga (#3359); an item's events and its reset may be on the item's own stream");
     var runId = (Guid)TrackedGuid.New();
     await Assert.That(SagaClosedGuard.ClaimKeyPrefix(OwnRunSaga.NAME) + runId).IsEqualTo(SagaClosedGuard.ClaimKey(OwnRunSaga.NAME, runId))
       .Because("the prefix followed by a run's id is the very claim the saga takes when the run closes");

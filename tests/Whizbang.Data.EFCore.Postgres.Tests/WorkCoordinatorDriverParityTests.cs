@@ -117,6 +117,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.GetOriginReattributionWindowAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetOwnAuditedEventTypesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetPerspectiveCoverageGapsAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.ReadCoverageWalkPageAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetRedeliveryHeadCommitSequenceAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetStreamDigestsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetSubscriptionBackfillsAsync)] = INTEGRITY,

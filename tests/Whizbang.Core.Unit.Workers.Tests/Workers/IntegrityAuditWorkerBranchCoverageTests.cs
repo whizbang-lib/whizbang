@@ -604,6 +604,17 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
 
     public int GapWalks { get; private set; }
 
+    /// <summary>#3349: the pages the coverage walk answers in turn, and where each was asked to start; none answers <see cref="Gaps"/> whole.</summary>
+    public Queue<CoverageWalkPage> WalkPages { get; } = [];
+    public List<CoverageWalkPosition?> WalkedFrom { get; } = [];
+
+    public async Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
+      WalkedFrom.Add(query.From);
+      return WalkPages.TryDequeue(out var page)
+        ? page
+        : new CoverageWalkPage(await GetPerspectiveCoverageGapsAsync(query.SettleWindow, query.MaxGaps, cancellationToken), null);
+    }
+
     public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
       TimeSpan settleWindow, int maxGaps, CancellationToken cancellationToken = default) {
       GapWalks++;

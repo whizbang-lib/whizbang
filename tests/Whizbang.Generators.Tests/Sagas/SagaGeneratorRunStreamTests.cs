@@ -39,8 +39,23 @@ public class SagaGeneratorRunStreamTests {
     await Assert.That(import[..registration].TrimEnd()).EndsWith("[global::System.Runtime.CompilerServices.ModuleInitializer]");
     await Assert.That(import).Contains("internal static class ImportSagaRunStreamRegistration {");
     await Assert.That(import).Contains("global::Whizbang.Sagas.SagaRunStreams.Register<ImportSaga.InitiatedEvent>(ImportSaga.SagaName);");
+    await Assert.That(import).Contains("global::Whizbang.Sagas.SagaRunStreams.RegisterEvents<ImportSaga.InitiatedEvent>(typeof(ImportSaga.ItemsDispatchedEvent), "
+      + "typeof(ImportSaga.CompletedEvent), typeof(ImportSaga.ResetEvent), typeof(ImportSaga.HookStartedEvent), typeof(ImportSaga.HookCompletedEvent));")
+      .Because("a stream that holds any of them is the run, whichever was stored first (#3359)");
     var approve = GeneratorTestHelper.GetGeneratedSource(result, "MyApp.Sagas.ApproveSaga.g.cs")!;
     await Assert.That(approve).Contains("global::Whizbang.Sagas.SagaRunStreams.Register<ApproveSaga.InitiatedEvent>(ApproveSaga.SagaName);")
       .Because("a saga with a generated service is a run stream the same way");
+  }
+
+  /// <summary>A saga without hooks has no hook events to name.</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_ASagaWithoutHooks_RegistersNoHookEventAsync() {
+    var result = SagaGeneratorAbandonAfterTests.Run("""
+      [global::Whizbang.Sagas.Saga("Import", AbandonAfter = "2.00:00:00", IncludeHooks = false)] public partial class ImportSaga { }
+      """);
+
+    await Assert.That(GeneratorTestHelper.GetGeneratedSource(result, "MyApp.Sagas.ImportSaga.g.cs")!).Contains(
+      "RegisterEvents<ImportSaga.InitiatedEvent>(typeof(ImportSaga.ItemsDispatchedEvent), typeof(ImportSaga.CompletedEvent), typeof(ImportSaga.ResetEvent));");
   }
 }

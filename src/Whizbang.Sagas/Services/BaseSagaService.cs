@@ -162,7 +162,11 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// <param name="sagaName">The saga's name.</param>
   /// <docs>fundamentals/sagas/closing-the-books#archived-runs</docs>
   /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs:AddSagaService_RegistersTheRunStreamOfTheServicesInitiatedEvent_WithTheSagasClosedClaimAsync</tests>
-  static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) => SagaRunStreams.Register<TInit>(sagaName);
+  static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) {
+    SagaRunStreams.Register<TInit>(sagaName);
+    // #3359: not TReset, which names an item, so a hand-written saga may store it on the item's own stream.
+    SagaRunStreams.RegisterEvents<TInit>(typeof(TItemsDispatched), typeof(TCompleted), typeof(THookStarted), typeof(THookCompleted));
+  }
 
   // ── Factory methods (consumer or generator fills in) ─────────────────
 
