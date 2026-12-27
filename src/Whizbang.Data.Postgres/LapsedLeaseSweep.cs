@@ -10,7 +10,8 @@ namespace Whizbang.Data.Postgres;
 
 /// <summary>
 /// Runs the safety sweep (<c>wh_release_lapsed_leases</c>, migration 1140, #2958) on an open connection and rings the
-/// doorbells it queued for the instances that may now claim what it released. Shared by both coordinators, so the two
+/// doorbells it queued for the instances that may now claim what it released. It also finishes the intake rewrite of a flip
+/// that was left unfinished (<see cref="IntakeRewrite"/>, #3004). Shared by both coordinators, so the two
 /// drivers sweep and ring alike.
 /// </summary>
 /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>
@@ -24,12 +25,13 @@ internal static class LapsedLeaseSweep {
   /// <param name="connection">An open connection to the service's database, outside any caller transaction.</param>
   /// <param name="functionName">The sweep's function, qualified with the service's schema when it has one.</param>
   /// <param name="ringFunctionName">The ring function (<see cref="DoorbellRinger.FUNCTION_NAME"/>), qualified the same way.</param>
+  /// <param name="finishFunctionName">The rewrite function (<see cref="IntakeRewrite.FUNCTION_NAME"/>), qualified the same way.</param>
   /// <param name="grace">How long a lease must have been over before it is released.</param>
   /// <param name="logger">Logs a failed ring.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>How many work rows the sweep released.</returns>
   public static async Task<int> RunAsync(
-      NpgsqlConnection connection, string functionName, string ringFunctionName, TimeSpan grace, ILogger? logger,
+      NpgsqlConnection connection, string functionName, string ringFunctionName, string finishFunctionName, TimeSpan grace, ILogger? logger,
       CancellationToken cancellationToken) {
     using var doorbells = DoorbellRinger.Watch(connection);
     int released;
@@ -37,6 +39,7 @@ internal static class LapsedLeaseSweep {
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = grace });
       released = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
     }
+    _ = await IntakeRewrite.FinishAsync(connection, finishFunctionName, logger, cancellationToken).ConfigureAwait(false);
     await doorbells.RingIfQueuedAsync(ringFunctionName, logger, cancellationToken).ConfigureAwait(false);
     return released;
   }

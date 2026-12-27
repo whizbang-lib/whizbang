@@ -84,6 +84,9 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
   /// <summary>The events the redelivery bundles it received carried, in order.</summary>
   public List<Guid> Redelivered { get; } = [];
 
+  /// <summary>#2977: the buckets and types the redelivery bundles made this node give up on, counted as each was applied.</summary>
+  public int GivenUpFromBundles { get; private set; }
+
   public IntegrityManifestRequestReceptor ManifestRequests { get; private set; } = null!;
   public RedeliveryRequestReceptor RedeliveryRequests { get; private set; } = null!;
   public RequestOriginPositionsReceptor PositionRequests { get; private set; } = null!;
@@ -123,6 +126,9 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
       options.Markers) {
       ConsumedEventTypes = options.ConsumedEventTypes,
       Rules = options.Rules,
+      Pump = options.Pump,
+      Maintenance = options.ArchiveObjects is not null,
+      ArchiveObjects = options.ArchiveObjects?.Invoke(Name),
     });
     _bindReceptors();
   }
@@ -188,8 +194,8 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
     // reconciled.
     var children = result.Children.Where(c => c.SourceServiceId == bundle.OriginServiceId).ToList();
     Restored.AddRange(await StoreReceivedAsync([.. result.Children], now, async () =>
-      _ = await RedeliveryReconciler.ReconcileAsync(bundle, children, scope.ServiceProvider,
-        NullLogger.Instance, now, RedeliveryReconciler.OriginServiceNameOf(envelope))));
+      GivenUpFromBundles += (await RedeliveryReconciler.ReconcileAsync(bundle, children, scope.ServiceProvider,
+        NullLogger.Instance, now, RedeliveryReconciler.OriginServiceNameOf(envelope))).MarkedUnhealable));
   }
 
   /// <summary>
@@ -445,4 +451,13 @@ internal sealed record IntegrityNodeOptions(StreamIntegrityOptions Integrity, Js
   public Dictionary<string, EventFlags> Markers { get; init; } = [];
   public IReadOnlyList<string>? ConsumedEventTypes { get; init; }
   public IRuleFingerprintSource? Rules { get; init; }
+
+  /// <summary>#2977: what each node's redelivery answers are bounded by; null runs the defaults.</summary>
+  public RedeliveryPumpOptions? Pump { get; init; }
+
+  /// <summary>
+  /// #2977: the object store each node archives to and reads through, made once per node by its name; null leaves the nodes
+  /// on the archive table.
+  /// </summary>
+  public Func<string, Whizbang.Core.Archival.IArchiveObjectStore>? ArchiveObjects { get; init; }
 }

@@ -99,6 +99,10 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     // 1203 (#2994): the re-sequence apply, which takes the rule its caller planned by; the wrapper is the call of an
     // earlier release, which plans by rule 1.
     ["wh_resequence_stream"] = "wh_resequence_stream_by_rule",
+    // 1671 (#3321): the held-subset search with the excluded events it settles as a seventh column, under a name of its own
+    // (1574 redefines the six-column function without dropping it, so its result cannot change); the wrapper is the call of an
+    // earlier release. Named before the entry below, whose body moved to this one first.
+    ["wh_verified_placement_place_subset_within"] = "wh_verified_placement_search_subset",
     // 1560 (#3243): the held-subset placement with the pair bound of its search by digest, under a name of its own (1442
     // redefines the thirteen-argument function without clearing overloads, so it cannot take a fourteenth argument); the
     // wrapper is the call of an earlier release, at the default bound.
@@ -123,6 +127,11 @@ public class RedefinedFunctionsCarryEveryBranchTests {
       "#3281: copied from 1571, its re-ask of every twinned composite's children inside the answer's transaction replaced by "
       + "a cursor the same write records as due; wh_origin_position_twin_reask asks them again in bounded batches, by the same "
       + "twin rule, and wakes the walk"),
+    ("wh_acknowledge_handover", "1713_BulkWritersLockTheirRowsInOrder", ["1141_AnInboxRowNamesItsIntakeOwner"],
+      "#3004: copied from 1141, both of its steps kept. The unbounded intake-owner rewrite is the same function's bounded one, "
+      + "which says whether it finished, and the flip's record also stores that, so wh_finish_intake_rewrites does the rest"),
+    ("wh_complete_expired_handovers", "1713_BulkWritersLockTheirRowsInOrder", ["1141_AnInboxRowNamesItsIntakeOwner"],
+      "#3004: as wh_acknowledge_handover: 1141's rewrite and flip record, bounded, with what is left recorded"),
   ];
 
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>

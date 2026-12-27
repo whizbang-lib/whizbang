@@ -109,7 +109,11 @@ internal sealed record KeyMigrationRequest(int? Max, KeyRefWire? After);
 internal sealed record KeyMigrationReport(string Backend, IReadOnlyList<string> Sources, string KeyEncryptionKeyId, long Total, long Remaining,
   long Migrated, KeyRefWire? Next, bool DryRun) {
   /// <summary>How many keys each key encryption key wraps (#3089): subject keys, every version, index keys and signing keys.</summary>
-  public IReadOnlyDictionary<string, long> ByKeyEncryptionKey { get; init; } = new Dictionary<string, long>(StringComparer.Ordinal);
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+  public IReadOnlyDictionary<string, long> ByKeyEncryptionKey {
+    get;
+    init => field = value ?? new Dictionary<string, long>(StringComparer.Ordinal);
+  } = new Dictionary<string, long>(StringComparer.Ordinal);
 
   /// <summary>The vault key's current version, or <see langword="null"/> with no vault (#3089).</summary>
   public string? VaultKeyVersion { get; init; }

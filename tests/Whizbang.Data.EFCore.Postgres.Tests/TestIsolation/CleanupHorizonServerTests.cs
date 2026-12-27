@@ -63,7 +63,7 @@ public class CleanupHorizonServerTests {
   /// shared server, because that transaction is on another server.
   /// </summary>
   [Test]
-  [Timeout(300000)]
+  [ContainerStartTimeout(300_000)]
   public async Task TheHorizonWait_CompletesOnTheCleanupHorizonServer_WhileTheSharedServerIsHeldAsync(
       CancellationToken cancellationToken) {
     var holding = await PerTestDatabaseFactory.CreateAsync("hzhold", cancellationToken: cancellationToken);
@@ -88,7 +88,7 @@ public class CleanupHorizonServerTests {
 
   /// <summary>A database the server made is dropped from that server, not from the shared container.</summary>
   [Test]
-  [Timeout(300000)]
+  [ContainerStartTimeout(300_000)]
   public async Task ADatabaseDroppedThroughTheServer_IsGoneFromItAsync(CancellationToken cancellationToken) {
     var database = await CleanupHorizonServer.CreateDatabaseAsync("hzdrop", cancellationToken);
     var server = await CleanupHorizonServer.ConnectionStringAsync(cancellationToken);

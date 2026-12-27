@@ -39,13 +39,11 @@ internal static class PgBouncerPooler {
   internal const int PORT = 6432;
 
   /// <summary>
-  /// How long the pooler's port may take to listen once its container runs. Testcontainers' default wait retries for an
-  /// hour, each check a Docker exec with no timeout of its own (round 9).
+  /// How long starting the pooler may take in all, the image pull included: the start deadline every container start has
+  /// (#3306). A deadline of its own (three minutes) failed two pooler tests on a loaded build server, while every other
+  /// start there had fifteen.
   /// </summary>
-  internal static readonly TimeSpan PortWait = TimeSpan.FromMinutes(2);
-
-  /// <summary>How long starting the pooler may take in all, the image pull included.</summary>
-  internal static readonly TimeSpan StartDeadline = TimeSpan.FromMinutes(3);
+  internal static readonly TimeSpan StartDeadline = ReaperFreeContainers.DefaultStartDeadline;
 
   /// <summary>The startup parameters the default pooler ignores: <c>search_path</c> as well, so a client may send it.</summary>
   internal const string LENIENT_IGNORED_PARAMETERS = "extra_float_digits,search_path";
@@ -101,6 +99,9 @@ internal static class PgBouncerPooler {
       ignore_startup_parameters = {ignoreStartupParameters}
       """;
     var users = $"\"{server.Username}\" \"{server.Password}\"\n";
+    // #3306: one bound per start. The port wait gets the start's own deadline, so it never gives up first; Testcontainers'
+    // default wait retries for an hour, each check a Docker exec with no timeout of its own (round 9).
+    var deadline = startDeadline ?? StartDeadline;
     // #3274, #3275: no resource reaper, removed when its start fails, ready once a query through the alias answers.
     return await ReaperFreeContainers.StartAsync(
       new ContainerBuilder(image)
@@ -109,11 +110,11 @@ internal static class PgBouncerPooler {
         .WithResourceMapping(Encoding.UTF8.GetBytes(users), "/etc/pgbouncer/userlist.txt")
         .WithPortBinding(PORT, assignRandomHostPort: true)
         .WithWaitStrategy(Wait.ForUnixContainer()
-          .UntilInternalTcpPortIsAvailable(PORT, wait => wait.WithTimeout(PortWait))),
+          .UntilInternalTcpPortIsAvailable(PORT, wait => wait.WithTimeout(deadline))),
       $"pgbouncer ({image}) listening on {PORT}, serving '{alias}' for {server.Host}:{server.Port}/{server.Database}",
       (pooler, ready) => _queryThroughAsync(AliasedConnectionString(serverConnectionString, pooler, alias), ready),
       cancellationToken,
-      startDeadline ?? StartDeadline);
+      deadline);
   }
 
   /// <summary>The readiness signal: one query through the alias, on a connection of its own, answered.</summary>

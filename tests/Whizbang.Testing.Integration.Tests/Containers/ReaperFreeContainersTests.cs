@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
-using System.Globalization;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Time.Testing;
@@ -51,43 +49,31 @@ public class ReaperFreeContainersTests {
     return seen!;
   }
 
-  /// <summary>
-  /// Waits for Docker's destroy event for <paramref name="containerId"/>. Docker removes an auto-remove container after
-  /// its stop returns, so a listing taken straight after disposal can still show it on a loaded host; the event is the
-  /// removal itself, and <c>--since</c> replays it when the removal finished before the wait began.
-  /// </summary>
-  private static async Task _destroyedAsync(string containerId, DateTimeOffset since, CancellationToken cancellationToken) {
-    using var events = new Process {
-      StartInfo = new ProcessStartInfo {
-        FileName = DockerExecutable.PathOrThrow,
-        Arguments = string.Create(CultureInfo.InvariantCulture,
-          $"events --since {since.ToUnixTimeSeconds()} --filter container={containerId} --filter event=destroy --format {{{{.Actor.ID}}}}"),
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-        CreateNoWindow = true
-      }
-    };
-    events.Start();
-    var error = events.StandardError.ReadToEndAsync(CancellationToken.None);
-    try {
-      var line = await events.StandardOutput.ReadLineAsync(cancellationToken);
-      var failure = line is null ? await error : string.Empty;
-      await Assert.That(line).IsEqualTo(containerId)
-        .Because($"docker events streams until it is stopped, so its output ends only if it failed: {failure}");
-    } finally {
-      events.Kill(entireProcessTree: true);
-    }
-  }
-
   private static async Task<string> _containersLabeledAsync(string testCase) {
     var listed = await ProcessRunner.RunAsync(
       DockerExecutable.PathOrThrow, $"ps -aq --filter label={LABEL}={testCase}", CancellationToken.None);
     return listed.StandardOutput.Trim();
   }
 
+  /// <summary>
+  /// The id of the test case's container once Docker says it is gone. Docker removes a stopped container after it has
+  /// answered the stop, so a list read right after a disposal can still show it. The events asked for begin before the
+  /// container, so its removal is seen whether it comes before or after the subscription.
+  /// </summary>
+  private static async Task<string?> _removedByDockerAsync(string testCase, CancellationToken cancellationToken) {
+    using var events = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(DockerExecutable.PathOrThrow,
+      $"events --since 10m --filter type=container --filter event=destroy --filter label={LABEL}={testCase} --format {{{{.Actor.ID}}}}") {
+      RedirectStandardOutput = true,
+    })!;
+    try {
+      return await events.StandardOutput.ReadLineAsync(cancellationToken);
+    } finally {
+      events.Kill();
+    }
+  }
+
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AContainer_Starts_WhenThisProcessesResourceReaperCannotAsync(CancellationToken cancellationToken) {
     var reaperName = $"testcontainers-ryuk-{ResourceReaper.DefaultSessionId:D}";
     var squatter = await ProcessRunner.RunAsync(
@@ -106,7 +92,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AStartedContainer_IsRemovedWhenItIsDisposed_WithNoReaperToRemoveItAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     var readinessRan = false;
@@ -118,17 +104,17 @@ public class ReaperFreeContainersTests {
     await Assert.That(readinessRan).IsTrue().Because("readiness is checked on the started container, before it is handed back");
     await Assert.That(await _containersLabeledAsync(testCase)).IsNotEmpty();
 
-    var disposedAt = DateTimeOffset.UtcNow.AddSeconds(-1);
     var id = container.Id;
+    var removed = _removedByDockerAsync(testCase, cancellationToken);
     await container.DisposeAsync();
-    await _destroyedAsync(id, disposedAt, cancellationToken);
+    await Assert.That(await removed).IsEqualTo(id);
 
     await Assert.That(await _containersLabeledAsync(testCase)).IsEmpty()
       .Because("Docker removes a container started this way when its disposal stops it");
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AReadinessCheckThatFails_FailsTheStart_NamingTheResourceAndTheCause_AndRemovesItAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     var refused = new IOException("connection refused");
@@ -143,7 +129,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AStartThatMissesItsDeadline_FailsWithATimeoutNamingTheDeadline_AndRemovesItAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     var deadline = TimeSpan.FromMinutes(5);
@@ -163,7 +149,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task AFailedStartsLeftovers_AreSweptAgainAtProcessExitAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     // What a create the client gave up on leaves behind: a container carrying the failed start's label, created after
@@ -181,7 +167,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task ADockerFailure_FailsTheStartWithDockersAnswer_AndLeavesOthersContainersAloneAsync(CancellationToken cancellationToken) {
     var testCase = Guid.NewGuid().ToString("N");
     var name = $"whizbang-name-taken-{testCase}";
@@ -203,8 +189,9 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  public async Task ACallerThatCancels_GetsItsCancellation_NotAStartFailureAsync() {
-    using var canceled = new CancellationTokenSource();
+  [ContainerStartTimeout(60_000)]
+  public async Task ACallerThatCancels_GetsItsCancellation_NotAStartFailureAsync(CancellationToken cancellationToken) {
+    using var canceled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
     await canceled.CancelAsync();
 
     await Assert.ThrowsAsync<OperationCanceledException>(async () =>
@@ -212,7 +199,7 @@ public class ReaperFreeContainersTests {
   }
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task ANetwork_IsCreatedWithNoReaper_AndDeletedWhenDisposedAsync(CancellationToken cancellationToken) {
     var name = $"whizbang-network-{Guid.NewGuid():N}";
 

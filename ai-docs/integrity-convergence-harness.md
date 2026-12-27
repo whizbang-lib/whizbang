@@ -112,6 +112,12 @@ remaining blocker, so the next layer is found without a deploy.
 - **A stream the consumer purged is a cut, as an archive is** (#3289). `wh_purge_streams` carries the digest of what it
   removes, and a received event's purge keeps no position of its own, so the census reads the origin's events of a stream
   with the consumer's whole-stream purge marker (`perspective_name = '*'`) as held as cut, not as never received.
+- **Archive with the cut gate on** (#2977). An open epoch's count is folded from the live rows, so an event archived out of
+  one is counted by nobody: the origin answers a window over it as quiet, and a consumer that never received it seals over
+  it. A host cannot get there, because the cut gate (`integrity_cut_waits_for_seal`) refuses such a cut while sealing runs.
+  A scenario that turns the gate off to archive sooner can, and then reads as an engine defect. Have the origin write one
+  more published event (an unpublished one has no commit sequence, so it moves no head), close the epochs, and archive
+  under the gate, as `ThreeServiceArchivedEdgeCaseTests` does.
 - **No hand-written JSON or type names.** Contracts are real records in `ConvergenceContracts.cs`; names come from
   `TypeNameFormatter`.
 - **A scenario's types must sit in the origin's owned domain** (#3236). The harness origin owns the convergence namespace

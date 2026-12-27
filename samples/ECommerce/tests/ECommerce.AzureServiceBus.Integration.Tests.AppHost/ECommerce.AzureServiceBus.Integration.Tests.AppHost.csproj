@@ -26,7 +26,7 @@
   </ItemGroup>
 
   <!-- NOTE: Azure Service Bus Emulator references removed -->
-  <!-- Service Bus is now managed directly via DirectServiceBusEmulatorFixture (docker-compose) -->
+  <!-- Service Bus is now managed directly by the tests, via ServiceBusEmulatorHost (docker compose) -->
   <!-- to avoid Aspire's OOM issues with emulator orchestration on ARM64 -->
 
 </Project>

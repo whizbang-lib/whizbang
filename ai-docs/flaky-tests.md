@@ -11,6 +11,8 @@ When a test fails intermittently, check these patterns in order:
 3. **Insufficient timeouts** → Increase waiter/delay timeouts for parallel load
 4. **Timing-sensitive operations** → Use deterministic synchronization instead of delays
 5. **A fake-clock advance that is lost** → Check the clock double reports a timer only after it registers it (Pattern 10)
+6. **The class that runs last times out, or the process is killed (exit 137)** → Find what the process keeps for each
+   finished test (Pattern 13)
 
 ---
 
@@ -596,6 +598,47 @@ foreign collection reached. Because the measuring test runs alone, no other test
 Never compare an allocation count against a tolerance, take a median, retry it, or warm a fixed number of times and
 hope: count with the meter in a test that runs alone, with every background code replacement (tiering, the container's
 dynamic engine) off, assert the exact value, and keep collections out of the counted window.
+
+---
+
+## Pattern 13: The Last Tests of a Long Run Pay for What the First Ones Left in Memory
+
+### Symptoms
+- A class passes alone, and in a full run times out on a statement that takes milliseconds (`NpgsqlException: Timeout
+  during reading attempt`), or the test process ends with exit code 137
+- It is always the same class: the one that runs last (keyed tests run after every unconstrained one)
+- More memory or fewer parallel tests makes it go away
+
+### Root Cause
+The process keeps something for every test it has finished. Nothing fails while it grows; near the machine's memory limit
+the kernel starts dropping and re-reading pages, so any statement can stall past its timeout, and then the
+out-of-memory killer ends the largest process. The class that is running at that point is the witness, not the cause.
+`CleanupIntegrityMatrixTests` failed this way after about 12,000 tests (#3253): the servers' own history (`sar -r`,
+`sar -B`) shows used memory climbing through the run, then major faults going from under 1 to 650 a second in the ten
+minutes that held the timeout. A heap dump named two holders, neither of them in that class:
+
+- **Npgsql's pools.** `new NpgsqlConnection(connectionString)` makes a data source per connection string, with the
+  database's whole type catalog, and keeps it until the process exits; `ClearPool` closes connections and keeps the rest.
+  Every test has a database, and so connection strings, of its own.
+- **A static cache keyed by an object's hash code.** `JsonContextRegistry` kept the metadata it built for each
+  `JsonSerializerOptions` by `options.GetHashCode()`, so no options were ever collected. That was a product defect.
+
+### Fix - CORRECT
+Let go of it where the test's own resource ends. `PerTestDatabaseFactory` tells `TestSupport/NpgsqlPools` which database
+it is done with, and its pools are disposed (`DroppedDatabasePoolTests`); the metadata lives in a
+`ConditionalWeakTable` and goes with its options (`JsonContextRegistryRetentionTests`). Raising the timeout, retrying or
+splitting the class only moves the failure to whatever runs last then.
+
+### Finding the holder
+1. `dotnet-gcdump collect -p <pid>` during the run, twice: `dotnet-gcdump report` starts with the live heap size. If it
+   grows with the number of finished tests, something holds them.
+2. `dotnet-dump collect --type Heap`, then `dumpheap -stat -live` for a type whose count tracks the tests that finished
+   (data sources, options, contexts, fixtures), and `gcroot <address>` on one of them. The first static on the path is the
+   holder. Do this before fixing anything: the first suspect in #3253 (a service provider per test in Entity Framework's
+   cache) held one instance.
+
+### Rule
+A cache that outlives its key's owner is keyed weakly or emptied when the owner ends. Never key one by a hash code.
 
 ---
 

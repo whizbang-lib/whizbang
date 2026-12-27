@@ -10,8 +10,9 @@
 .DESCRIPTION
     Several test runs can share one Docker: a build server runs two at once, from several sessions. No run owns
     a Whizbang test container. The shared whizbang-test-postgres and whizbang-test-rabbitmq are reused by every
-    run, and the Service Bus emulator pairs (whizbang-test-servicebus-<port>, whizbang-test-mssql-<port>) are
-    reused by any run that finds one running with the same configuration. Testcontainers' reapers
+    run, and the Service Bus emulator pairs (whizbang-test-servicebus-<suite>-<slot>, whizbang-test-mssql-<suite>-<slot>)
+    are used by one run at a time, which holds the slot and reuses what the last run left there (#3308,
+    ServiceBusEmulatorHost). Testcontainers' reapers
     (testcontainers/ryuk) belong to one test process each, under a session id generated inside that process,
     and remove themselves and their containers once it ends. Nothing marks a container as created by one
     run, so a run removes none of them: removing one the run did not create breaks the other runs using it.

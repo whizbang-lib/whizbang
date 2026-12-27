@@ -95,9 +95,13 @@ public sealed record MessageBodyCipherDescriptor(
 
   /// <summary>
   /// The descriptor format (#2793): <see cref="FORMAT_VERSION_1"/> when absent, which is how every descriptor written
-  /// before the field existed reads. A reader refuses a format it does not know.
+  /// before the field existed reads. A reader refuses a format it does not know. Zero is no format, so the accessor
+  /// takes it as absent: the .NET 10 System.Text.Json source generator assigns zero when the JSON leaves the member out,
+  /// which made every such body unreadable on net10.0 (#3277).
   /// </summary>
-  public int FormatVersion { get; init; } = FORMAT_VERSION_1;
+  /// <tests>tests/Whizbang.Core.Tests/Offloads/BodyCipherDescriptorFormatTests.cs:MixedFleet_ThisReleaseOpensADescriptorThePreviousReleaseWroteAsync</tests>
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+  public int FormatVersion { get; init => field = value == 0 ? FORMAT_VERSION_1 : value; } = FORMAT_VERSION_1;
 
   /// <summary>
   /// The algorithm that wrapped <see cref="WrappedKey"/>, which picks the key wrapper on open; null on descriptors written

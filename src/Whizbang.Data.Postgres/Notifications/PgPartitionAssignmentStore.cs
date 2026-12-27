@@ -193,6 +193,10 @@ public sealed class PgPartitionAssignmentStore : IPartitionAssignmentStore {
         return null;
       }
     }
+    if (flipped > 0) {
+      // #3004: the rest of a large flip's rewrite, before the new owners are rung.
+      _ = await IntakeRewrite.FinishAsync(connection, IntakeRewrite.FUNCTION_NAME, _logger, cancellationToken).ConfigureAwait(false);
+    }
     await doorbells.RingIfQueuedAsync(DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken).ConfigureAwait(false);
     return flipped;
   }

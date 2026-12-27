@@ -11,6 +11,9 @@
     <!-- Integration: the testing library against real infrastructure (a PostgreSQL container for
          query-plan capture). The unit tests stay in Whizbang.Testing.Tests (docs/TEST-PROJECTS.md). -->
     <WhizbangTestType>Integration</WhizbangTestType>
+    <!-- The tests of this fixture give it a stand-in for Docker, so Run-Tests.ps1 pulls no emulator images for them
+         (scripts/lib/TestFixtureImages.psm1). -->
+    <WhizbangStandInFixtures>ServiceBusEmulatorHost</WhizbangStandInFixtures>
     <RootNamespace>Whizbang.Testing.Tests</RootNamespace>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <NoWarn>$(NoWarn);CA1707;IL2026;IL3050</NoWarn>

@@ -77,7 +77,56 @@ public sealed partial class PostgresArchivedRedeliverySource(
           Version: reader.IsDBNull(4) ? null : reader.GetInt64(4)));
       }
     }
-    return new ArchivedRedeliverySelection(positions, await _awaitingAsync(connection, request, cancellationToken).ConfigureAwait(false));
+    return new ArchivedRedeliverySelection(positions, await _awaitingAsync(connection, request, cancellationToken).ConfigureAwait(false)) {
+      StreamsWithLiveEvents = await _alsoLiveAsync(connection, positions, request, cancellationToken).ConfigureAwait(false),
+      PositionsStillAwaited = path == AccessPath.Types && await _anyAwaitingAsync(connection, cancellationToken).ConfigureAwait(false),
+    };
+  }
+
+  /// <summary>
+  /// #2977: of the streams with a selected position, those with a live event this service wrote inside the request's window
+  /// and types: one probe of the stream's own index range per stream, stopping at its first such event. A request that
+  /// names events is left to their ids: the live part carries only what it names. Nothing is asked for a window, which merges
+  /// the live and archived events into one page.
+  /// </summary>
+  private async Task<IReadOnlyList<Guid>> _alsoLiveAsync(
+      NpgsqlConnection connection, List<ArchivedRedeliveryPosition> positions, RedeliveryRequest request, CancellationToken cancellationToken) {
+    if (positions.Count == 0 || request.OrderByCommitSequence) {
+      return [];
+    }
+    await using var command = new WhizbangNpgsqlCommand($"""
+      SELECT s.stream_id FROM unnest(@p_selected::uuid[]) AS s(stream_id)
+      WHERE EXISTS (SELECT 1 FROM {_prefix}wh_event_store es
+                    WHERE es.stream_id = s.stream_id
+                      AND es.origin_service_id IS NULL
+                      AND es.commit_sequence > COALESCE(@p_from::bigint, -1)
+                      AND (@p_to::bigint IS NULL OR es.commit_sequence <= @p_to::bigint)
+                      AND ((@p_types::text[]) IS NULL OR es.event_type IN (SELECT {_prefix}normalize_event_type(t) FROM unnest(@p_types::text[]) AS t))
+                      AND ((@p_ids::uuid[]) IS NULL OR es.event_id = ANY(@p_ids::uuid[])))
+      """, connection);
+    AddFilters(command, request);
+    command.Parameters.Add(new NpgsqlParameter("p_selected", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
+      Value = positions.Select(p => p.StreamId).Distinct().ToArray(),
+    });
+    var live = new List<Guid>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      live.Add(reader.GetGuid(0));
+    }
+    return live;
+  }
+
+  /// <summary>
+  /// #2977: whether any archive object still awaits the read-back of its positions, read from the partial index that holds
+  /// only those (empty once the read-back caught up). None without an object store.
+  /// </summary>
+  private async Task<bool> _anyAwaitingAsync(NpgsqlConnection connection, CancellationToken cancellationToken) {
+    if (objects is null) {
+      return false;
+    }
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest m WHERE NOT m.positions_indexed)", connection);
+    return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   /// <inheritdoc />

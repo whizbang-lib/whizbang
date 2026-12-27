@@ -173,6 +173,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the groups one maintenance cycle gives back and rebuilds removed rows for, and a bound below one takes none (#3074)");
     _atLeastOne(failures, "DoubledDigestBucketRepair:RemovedRowCheckRowsPerCycle", options.DoubledDigestBucketRepair.RemovedRowCheckRowsPerCycle,
       "it is the rows one maintenance cycle's removed-row walk checks, and a budget below one sets no pace (#3237)");
+    _positive(failures, "DoubledDigestBucketRepair:RemovedRowCheckMaxDuration", options.DoubledDigestBucketRepair.RemovedRowCheckMaxDuration,
+      "it is the time one maintenance cycle's removed-row walk runs for, and an empty bound sets no pace (#3312)");
     _atLeastOne(failures, "Exclusions:BatchSize", options.Exclusions.BatchSize,
       "it is the events one maintenance batch marks or unmarks, and a batch below one applies nothing (#2588)");
     _positive(failures, "Exclusions:LogRetention", options.Exclusions.LogRetention,

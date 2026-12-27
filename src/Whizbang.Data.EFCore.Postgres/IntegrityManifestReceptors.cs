@@ -2051,6 +2051,11 @@ public sealed partial class IntegrityManifestReceptor(
     var carriedByBucket = windowed
       ? await _carriedUnplacedByBucketAsync(coordinator, message, localByBucket, settle, cancellationToken).ConfigureAwait(false)
       : [];
+    // #3321: the short buckets holding events an operator excluded that the origin answered unknown. The origin can still
+    // count such an event, so the search tells by digest which of them the epoch lacks.
+    var excludedUnknown = windowed
+      ? await _shortWithUnknownExclusionsAsync(coordinator, message, localByBucket, cancellationToken).ConfigureAwait(false)
+      : [];
 
     var mismatched = new List<string>();
     var matched = new List<StreamDigest>();
@@ -2058,12 +2063,27 @@ public sealed partial class IntegrityManifestReceptor(
     var completedByHeld = new List<StreamDigest>();
     // #3071, #3075: the buckets whose held events cover the deficit without all of them belonging in the window.
     var heldSubsets = new List<(StreamDigest Origin, StreamDigest? Mine)>();
+    // #3321: what the search found of the excluded events, for the line that says why the seal stops.
+    var excludedCause = default(ExcludedCause);
     var undecided = false;
     var bulkCandidates = new List<(StreamDigest Origin, StreamDigest? Mine, long Deficit)>();
     // #3035: a whole-history answer compares this service's stored digests, which fold each placed child under its legacy id.
     var placements = await IntegrityPlacementExplanation.ForAsync(services, message, localByBucket, cancellationToken).ConfigureAwait(false);
     // #3052: each mismatched bucket with what this service holds of it, to ask whether the difference is a recorded loss.
     var mismatchedBuckets = new List<(StreamDigest Origin, StreamDigest? Mine)>();
+    void mismatch(StreamDigest origin, StreamDigest? mine, bool escalates) {
+      if (!mismatched.Contains(origin.EventType)) {
+        mismatched.Add(origin.EventType);
+      }
+      mismatchedBuckets.Add((origin, mine));
+      // Bulk-deficit escalation candidates (WINDOWED roll-ups only: an unwindowed count spans
+      // all history and a range-unbounded backfill is the re-ship-everything storm this whole
+      // subsystem exists to avoid). Only a DEFICIT escalates, same taxonomy as the stream level.
+      var deficit = origin.EventCount - (mine?.EventCount ?? 0);
+      if (escalates && windowed && options.BulkBackfillThresholdEvents > 0 && deficit >= options.BulkBackfillThresholdEvents) {
+        bulkCandidates.Add((origin, mine, deficit));
+      }
+    }
     foreach (var origin in message.Digests) {
       var bucket = (origin.TenantScope, origin.EventType, origin.StreamId);
       localByBucket.TryGetValue(bucket, out var placed);
@@ -2098,30 +2118,23 @@ public sealed partial class IntegrityManifestReceptor(
       if (!message.Recomputed && !windowed && IntegrityDigestMath.IsInsideSettle(origin.UpdatedAt, mine?.UpdatedAt, settle)) {
         continue;   // windowed folds already exclude unsettled rows on both sides.
       }
-      if (!mismatched.Contains(origin.EventType)) {
-        mismatched.Add(origin.EventType);
+      if (excludedUnknown.Contains((origin.TenantScope ?? "", origin.EventType))) {
+        // #3321: an excluded event may be what the epoch lacks; searched below, and a mismatch like any other if not.
+        heldSubsets.Add((origin, mine));
+        continue;
       }
-      mismatchedBuckets.Add((origin, mine));
-      // Bulk-deficit escalation candidates (WINDOWED roll-ups only — an unwindowed count spans
-      // all history and a range-unbounded backfill is the re-ship-everything storm this whole
-      // subsystem exists to avoid). Only a DEFICIT escalates, same taxonomy as the stream level.
-      var deficit = origin.EventCount - (mine?.EventCount ?? 0);
-      if (windowed && options.BulkBackfillThresholdEvents > 0 && deficit >= options.BulkBackfillThresholdEvents) {
-        bulkCandidates.Add((origin, mine, deficit));
-      }
+      mismatch(origin, mine, escalates: true);
     }
     if (heldSubsets.Count > 0) {
-      var placedSubsets = await _placeHeldSubsetsAsync(services, coordinator, options, message, heldSubsets, settle, cancellationToken)
-        .ConfigureAwait(false);
+      (var placedSubsets, excludedCause) = await _placeHeldSubsetsAsync(
+        services, coordinator, options, message, new HeldSubsetSearch(heldSubsets, excludedUnknown, settle), cancellationToken).ConfigureAwait(false);
       foreach (var (origin, mine) in heldSubsets) {
         if (placedSubsets.Contains((origin.TenantScope ?? "", origin.EventType))) {
           matched.Add(origin);
           continue;
         }
-        if (!mismatched.Contains(origin.EventType)) {
-          mismatched.Add(origin.EventType);
-        }
-        mismatchedBuckets.Add((origin, mine));
+        // #3321: a bucket searched for its excluded events escalates as it would have unsearched.
+        mismatch(origin, mine, escalates: excludedUnknown.Contains((origin.TenantScope ?? "", origin.EventType)));
       }
     }
     placements.Record(services, logger, message);
@@ -2219,7 +2232,8 @@ public sealed partial class IntegrityManifestReceptor(
       await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: false, cancellationToken)
         .ConfigureAwait(false);
       // #2668, #2865: the history below the first unproven position can still be sealed.
-      await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken).ConfigureAwait(false);
+      await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken, excludedCause)
+        .ConfigureAwait(false);
       // #3266: what this service holds more of than the origin folded in a sealed epoch is asked of the origin by id.
       await _askAboutSurplusAsync(coordinator, options, message, mismatchedBuckets, cancellationToken).ConfigureAwait(false);
       if (message.NarrowingUntil is not null) {
@@ -2760,40 +2774,74 @@ public sealed partial class IntegrityManifestReceptor(
   /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetNothingPlaces_IsAMismatch_AndItsOutcomeIsCountedAsync</tests>
-  private async Task<HashSet<(string Tenant, string Type)>> _placeHeldSubsetsAsync(
+  private async Task<(HashSet<(string Tenant, string Type)> Placed, ExcludedCause Excluded)> _placeHeldSubsetsAsync(
       IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
-      List<(StreamDigest Origin, StreamDigest? Mine)> buckets, TimeSpan settle, CancellationToken cancellationToken) {
+      HeldSubsetSearch search, CancellationToken cancellationToken) {
     var since = message.SinceSequence.GetValueOrDefault();
     var through = message.ComputedThrough.GetValueOrDefault();
     var fill = options.OriginPositionFill;
     var outcomes = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(message.OriginServiceId, since, through,
-      [.. buckets.Select(b => b.Origin)], fill.UnknownAnswersBeforeResolution, settle, fill.HeldSubsetMaxCandidates,
+      [.. search.Buckets.Select(b => b.Origin)], fill.UnknownAnswersBeforeResolution, search.Settle, fill.HeldSubsetMaxCandidates,
       fill.HeldSubsetMaxCombinations, fill.HeldSubsetMaxPairs, cancellationToken).ConfigureAwait(false);
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var placed = new HashSet<(string Tenant, string Type)>();
+    var excluded = default(ExcludedCause);
     foreach (var outcome in outcomes) {
       metrics?.HeldSubsetSearches.Add(1, new KeyValuePair<string, object?>("outcome", outcome.Outcome));
       if (outcome.Placed > 0) {
         placed.Add((outcome.TenantScope, outcome.EventType));
       }
       LogHeldSubset(logger, message.OriginServiceName, outcome.EventType, since, through, outcome.Outcome, outcome.Placed);
+      if (outcome.Excluded > 0) {
+        excluded = excluded with { Counted = excluded.Counted + outcome.Excluded };
+        LogExcludedStillCounted(logger, message.OriginServiceName, outcome.Excluded, outcome.EventType, outcome.TenantScope, since, through);
+      }
       if (outcome.Outcome == HeldSubsetOutcome.SEARCH_OVER_BOUND) {
+        if (search.WithUnknownExclusions.Contains((outcome.TenantScope, outcome.EventType))) {
+          excluded = excluded with { OverBound = excluded.OverBound + 1 };
+        }
         LogHeldSubsetSearchOverBound(logger, message.OriginServiceName, outcome.EventType, outcome.TenantScope, since, through,
           outcome.Deficit, outcome.Candidates, fill.HeldSubsetMaxPairs);
       }
     }
-    return placed;
+    return (placed, excluded);
   }
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A source-generated log message: each parameter is a structured field an operator filters on (origin, bucket, epoch, deficit, candidates, bound).")]
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Integrity vs origin '{OriginServiceName}': the held-subset search of {EventType} (tenant '{TenantScope}') in the " +
-              "epoch [{Since}, {Through}) stopped at its work bound: {Candidates} held events could hold the {Deficit} the epoch " +
+              "epoch [{Since}, {Through}) stopped at its work bound: {Candidates} held events (any an operator excluded as unknown " +
+              "to the origin included, #3321) could hold the {Deficit} the epoch " +
               "lacks, which reads more pairs than Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs ({MaxPairs}) " +
               "allows. Nothing is placed and the seal stays at the epoch until a wider bound, a position or an exclusion settles " +
               "it (#3243)")]
   private static partial void LogHeldSubsetSearchOverBound(ILogger logger, string originServiceName, string eventType, string tenantScope,
     long since, long through, int? deficit, int candidates, int maxPairs);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': {Count} excluded event(s) of {EventType} (tenant '{TenantScope}') the origin " +
+              "answered unknown are what the sealed epoch [{Since}, {Through}) lacks, by digest: the origin purged them before it " +
+              "kept their positions and still counts them. Their marks record the epoch, and the answer is compared without " +
+              "them (#3321)")]
+  private static partial void LogExcludedStillCounted(ILogger logger, string originServiceName, int count, string eventType, string tenantScope,
+    long since, long through);
+
+  /// <summary>
+  /// What one compare sends to the held-subset search: the short buckets, those of them that hold an excluded event the origin
+  /// answered unknown (#3321), and the settle horizon.
+  /// </summary>
+  private sealed record HeldSubsetSearch(
+    List<(StreamDigest Origin, StreamDigest? Mine)> Buckets, HashSet<(string Tenant, string Type)> WithUnknownExclusions, TimeSpan Settle);
+
+  /// <summary>
+  /// #3321: what the held-subset search found of the events an operator excluded as unknown to the origin, in one compare:
+  /// <paramref name="Counted"/> the origin was proven to count, and <paramref name="OverBound"/> buckets whose search stopped
+  /// at its bound.
+  /// </summary>
+  private readonly record struct ExcludedCause(int Counted, int OverBound) {
+    /// <summary>Whether excluded events are among what the window lacks.</summary>
+    public bool Any => Counted + OverBound > 0;
+  }
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Integrity vs origin '{OriginServiceName}': the held-subset search of {EventType} in the window [{Since}, {Through}) " +
@@ -2943,7 +2991,7 @@ public sealed partial class IntegrityManifestReceptor(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.SealBelowGap.cs</tests>
   private async Task _narrowTowardTheFirstUnprovenAsync(
       IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
-      long? provenThrough, CancellationToken cancellationToken) {
+      long? provenThrough, CancellationToken cancellationToken, ExcludedCause excluded = default) {
     if (await _rangeToNarrowAsync(coordinator, message, provenThrough, cancellationToken).ConfigureAwait(false)
         is not (long from, long until)) {
       return;
@@ -2952,9 +3000,9 @@ public sealed partial class IntegrityManifestReceptor(
         && new IntegrityEpochGrid(width, sealedEnd).IsWithinOneEpoch(from, until)) {
       // #2927: the origin answers no window narrower than one of its sealed epochs, so this one cannot be narrowed: the seal
       // stays at the epoch, and the next audit asks again.
-      LogNarrowingStoppedAtEpoch(logger, message.OriginServiceName, from, until, width);
+      var reason = _logStoppedAtEpoch(message.OriginServiceName, from, until, width, excluded);
       // #3164: recorded where it is logged, so the health report says why the seal stops while it does.
-      await coordinator.IntegrityRecordSealStopAsync(message.OriginServiceId, IntegritySealStops.SEALED_EPOCH, from, until,
+      await coordinator.IntegrityRecordSealStopAsync(message.OriginServiceId, reason, from, until,
         _clock(services).GetUtcNow(), cancellationToken).ConfigureAwait(false);
       return;
     }
@@ -3340,6 +3388,29 @@ public sealed partial class IntegrityManifestReceptor(
               "epoch until it matches (#2927)")]
   static partial void LogNarrowingStoppedAtEpoch(ILogger logger, string originServiceName, long from, long until, long width);
 
+  /// <summary>
+  /// Logs why the seal stays at a sealed epoch and returns the stop's reason; #3321: both name the excluded events when they
+  /// are among what the epoch lacks.
+  /// </summary>
+  private string _logStoppedAtEpoch(string originServiceName, long from, long until, long width, ExcludedCause excluded) {
+    if (excluded.Any) {
+      LogNarrowingStoppedAtEpochByExcludedEvents(logger, originServiceName, from, until, width, excluded.Counted, excluded.OverBound);
+      return IntegritySealStops.EXCLUDED_EVENTS;
+    }
+    LogNarrowingStoppedAtEpoch(logger, originServiceName, from, until, width);
+    return IntegritySealStops.SEALED_EPOCH;
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity seal vs origin '{OriginServiceName}': the first unproven position lies in [{From}, {Until}), inside " +
+              "one of the origin's sealed epochs ({Width} wide), which is short here, and events an operator excluded as unknown " +
+              "to the origin are among what it lacks: digests proved the origin still counts {Counted} of them there, now taken " +
+              "out of its answer, and in {OverBound} bucket(s) the search over them stopped at " +
+              "Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs. The seal stays at the epoch until the rest of the " +
+              "difference is settled (#3321)")]
+  static partial void LogNarrowingStoppedAtEpochByExcludedEvents(ILogger logger, string originServiceName, long from, long until, long width,
+    int counted, int overBound);
+
   [LoggerMessage(EventId = 88, Level = LogLevel.Information,
     Message = "Integrity vs origin '{OriginServiceName}': stream {StreamId} counted a superseding key of {EventType} twice, " +
               "its carried copy and a newer one; the key is now recorded carried and counted once (#2865)")]
@@ -3480,6 +3551,26 @@ public sealed partial class IntegrityManifestReceptor(
     var carried = await coordinator.ComputeCarriedUnplacedDigestsAsync(message.OriginServiceId, types, settle, cancellationToken)
       .ConfigureAwait(false);
     return carried.ToDictionary(d => (d.TenantScope, d.EventType, d.StreamId));
+  }
+
+  /// <summary>
+  /// #3321: the (tenant, type) buckets of a type-level window that this service holds fewer events of than the origin counts,
+  /// and of which it excluded an event the origin answered unknown. Nothing is read when the origin says the window is not
+  /// one epoch wide: the search decides one epoch only, and a wider window narrows to it.
+  /// </summary>
+  private static async Task<HashSet<(string Tenant, string Type)>> _shortWithUnknownExclusionsAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message,
+      Dictionary<(string? TenantScope, string EventType, Guid StreamId), StreamDigest> localByBucket, CancellationToken cancellationToken) {
+    var span = message.ComputedThrough.GetValueOrDefault() - message.SinceSequence.GetValueOrDefault();
+    if ((message.EpochWidth ?? span) != span) {
+      return [];
+    }
+    var lacking = message.Digests
+      .Where(o => (localByBucket.GetValueOrDefault((o.TenantScope, o.EventType, o.StreamId))?.EventCount ?? 0) < o.EventCount)
+      .ToList();
+    return lacking.Count == 0
+      ? []
+      : [.. await coordinator.IntegrityBucketsWithUnknownExclusionsAsync(message.OriginServiceId, lacking, cancellationToken).ConfigureAwait(false)];
   }
 
   /// <summary>#3265: a bucket's held fold with its carried, unplaced events folded in, as the held-subset search reads them.</summary>

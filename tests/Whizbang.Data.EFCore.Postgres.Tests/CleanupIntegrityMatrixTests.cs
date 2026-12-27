@@ -952,12 +952,12 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
         _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(),
         NullLogger<RepairDrainWorker>.Instance,
         clock);
-      using var guard = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(30));
       await worker.StartAsync(System.Threading.CancellationToken.None);
       try {
-        await clock.Armed.WaitAsync(guard.Token);   // the loop waits out its first second
+        // Bounded by the test's own timeout, never by a guess at how long a tick takes on a loaded machine (#3253).
+        await clock.Armed.WaitAsync();   // the loop waits out its first second
         clock.Advance(TimeSpan.FromSeconds(1));
-        await clock.Armed.WaitAsync(guard.Token);   // the tick is over and the loop waits again
+        await clock.Armed.WaitAsync();   // the tick is over and the loop waits again
       } finally {
         await worker.StopAsync(System.Threading.CancellationToken.None);
       }

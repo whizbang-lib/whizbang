@@ -49,8 +49,9 @@ public class ReceivedStreamOrderSqlTests : EFCoreTestBase {
     await using var firstClaim = await first.BeginTransactionAsync();
     await _leaseAsync(first, instanceId, producerOrder[..HEAD_COUNT]);
 
-    // The second claim leases what is left of the stream (the head is locked, so it is skipped), runs the
-    // emit chain, and commits.
+    // The second claim runs while the head is locked. Since 1711 (#3325) it leases nothing of the stream past the rows
+    // another session holds (before, it leased what was left and the store held those rows back), runs the emit chain,
+    // and commits.
     await using (var second = await _openAsync()) {
       await _claimWorkAsync(second, instanceId);
     }
@@ -58,6 +59,11 @@ public class ReceivedStreamOrderSqlTests : EFCoreTestBase {
     // The first claim reaches its emit chain and commits last.
     await _emitInboxChainAsync(first, instanceId);
     await firstClaim.CommitAsync();
+
+    // The next claim takes the rest of the stream, behind the head that is now stored.
+    await using (var third = await _openAsync()) {
+      await _claimWorkAsync(third, instanceId);
+    }
 
     await using var reader = await _openAsync();
     var stored = await _eventIdsInVersionOrderAsync(reader, streamId);

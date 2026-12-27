@@ -263,6 +263,12 @@ public static partial class ConcurrentIndexBuild {
       "(stream_id)",
       "carried_at IS NOT NULL AND carried_lo IS NULL",
       "Digest buckets whose cut's carried detail rolled off, by stream (#3223): the walk that finds the buckets a restore before 1255 counted twice visits these alone (1520), so a pass is set by how many buckets rolled off, not by the size of the store. Built concurrently after the migrations."),
+    new ConcurrentIndexDefinition(
+      "wh_stream_digests",
+      "idx_stream_digests_carried",
+      "(origin_service_id, scope_tenant, event_type, stream_id)",
+      "carried_at IS NOT NULL",
+      "Digest buckets a cut ever carried into, by lane, tenant, type and stream (#3312): the check of one group's removed rows (1662) and the group's sums behind it (1319) read these alone, not every bucket of the group. Built concurrently after the migrations."),
   ];
 
   // #3185: the rows whose metadata carries any named-lock grant (some hop names whizbang.locks). The carried check in

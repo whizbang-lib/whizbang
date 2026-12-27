@@ -841,6 +841,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
     /// <inheritdoc/>
     public override global::Whizbang.Core.Perspectives.PerspectiveWriteBehindRow? WriteBehindRow => Held;
+
+    /// <summary>The events folded, the collectives a replay merged among them; a pair decided without a fold holds its own.</summary>
+    internal override int FoldedEventCount => State?.Events.Count ?? Events.Count;
   }
 
   /// <summary>

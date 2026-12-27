@@ -182,6 +182,23 @@ public class IntegrityHealthLogTests {
     await Assert.That(line).DoesNotContain("0 events are held").Because("a count not read is never stated as 0");
   }
 
+  /// <summary>#3321: a seal stopped at an epoch short by excluded events names them, and the setting that bounds the search.</summary>
+  [Test]
+  public async Task ASealStoppedByExcludedEvents_NamesThemAsTheCauseAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") { StopReason = IntegritySealStops.EXCLUDED_EVENTS }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("The seal stops because").And.Contains("events an operator excluded as unknown to the origin")
+      .And.Contains("HeldSubsetMaxPairs").And.Contains("(excluded_events)");
+  }
+
   /// <summary>#3243: a held-subset search stopped at its work bound is named as such, with the setting that bounds it.</summary>
   [Test]
   public async Task AHeldSubsetSearchPastItsBound_IsNamedAsSuch_AndNamesTheSettingAsync() {

@@ -120,6 +120,9 @@ public class PreparedPerspectiveApply {
   /// <docs>fundamentals/perspectives/write-modes#write-behind</docs>
   public virtual PerspectiveWriteBehindRow? WriteBehindRow => null;
 
+  /// <summary>How many events the pair holds until it is completed: its own, and those of other streams folded among them.</summary>
+  internal virtual int FoldedEventCount => Events.Count;
+
   /// <summary>Whether the pair runs the per-pair path when it is completed.</summary>
   public bool RunsPerPair => PerPairReason != PerspectivePerPairReason.None;
 

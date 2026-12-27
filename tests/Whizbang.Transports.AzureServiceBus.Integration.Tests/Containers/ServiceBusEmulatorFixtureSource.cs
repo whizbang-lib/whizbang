@@ -23,7 +23,10 @@ namespace Whizbang.Transports.AzureServiceBus.Integration.Tests.Containers;
 /// </para>
 /// </remarks>
 public sealed class ServiceBusEmulatorFixtureSource : IAsyncInitializer {
-  private static readonly TimeSpan _setupDeadline = TimeSpan.FromMinutes(10);
+  /// <summary>
+  /// How long the setup may take in all: the start deadline every container start has (#3306), not ten minutes of its own.
+  /// </summary>
+  internal static readonly TimeSpan SetupDeadline = ReaperFreeContainers.DefaultStartDeadline;
   private static readonly SharedTestResource<ServiceBusEmulatorFixture> _started = new("The Service Bus emulator", _startAsync);
 
   /// <summary>Constructed during test discovery, so it starts nothing.</summary>
@@ -46,12 +49,12 @@ public sealed class ServiceBusEmulatorFixtureSource : IAsyncInitializer {
     Console.WriteLine("[EMULATOR FIXTURE SOURCE] Initializing Azure Service Bus Emulator...");
     // A setup that stalls must fail with the step it stalled on, not hang until the CI job is killed (#1366).
     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    deadline.CancelAfter(_setupDeadline);
+    deadline.CancelAfter(SetupDeadline);
     try {
       await Fixture.InitializeAsync(deadline.Token);
     } catch (OperationCanceledException) when (deadline.IsCancellationRequested) {
       throw new TimeoutException(
-        $"Service Bus emulator setup did not finish within {_setupDeadline.TotalMinutes} minutes; it stopped while {Fixture.CurrentStep}.");
+        $"Service Bus emulator setup did not finish within {SetupDeadline.TotalMinutes} minutes; it stopped while {Fixture.CurrentStep}.");
     }
     Console.WriteLine("[EMULATOR FIXTURE SOURCE] Emulator ready.");
     return Fixture;

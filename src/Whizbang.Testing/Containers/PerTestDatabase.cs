@@ -52,6 +52,12 @@ public static class PerTestDatabaseFactory {
   /// <summary>The first wait between attempts; it doubles from here.</summary>
   internal static readonly TimeSpan FirstDelay = TimeSpan.FromMilliseconds(100);
 
+  /// <summary>
+  /// #3253: told the name of every database <see cref="DropAsync"/> or <see cref="DropFromServerAsync"/> is done with, so
+  /// a test project can let go of what its process still holds for it. Null, the default, tells no one.
+  /// </summary>
+  internal static Action<string>? DatabaseReleased { get; set; }
+
   /// <summary>The template is being read by another creator: the contention this exists for.</summary>
   private const string OBJECT_IN_USE = "55006";
 
@@ -389,6 +395,8 @@ public static class PerTestDatabaseFactory {
     } catch (NpgsqlException) {
       // Left behind deliberately: see the remarks.
     }
+    // Dropped or left behind, no test connects to it again.
+    DatabaseReleased?.Invoke(name);
   }
 
   /// <summary>

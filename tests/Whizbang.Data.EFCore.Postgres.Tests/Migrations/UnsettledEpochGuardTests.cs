@@ -100,7 +100,7 @@ public partial class UnsettledEpochGuardTests {
       "wh_compute_stream_digests_window_streams",
       "wh_compute_stream_digests_window_archived",
       "wh_compute_stream_digests_window_archived_streams",
-      "wh_verified_placement_place_subset_within",
+      "wh_verified_placement_search_subset",
       "wh_verified_placement_place_window",
       "wh_unsequenced_received_type_digests",
     ];

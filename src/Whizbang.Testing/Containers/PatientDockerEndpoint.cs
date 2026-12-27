@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using Docker.DotNet;
 using DotNet.Testcontainers.Configurations;
 
@@ -25,7 +26,13 @@ internal sealed class PatientDockerEndpoint : IDockerEndpointAuthenticationConfi
   private PatientDockerEndpoint(IDockerEndpointAuthenticationConfiguration discovered, TimeSpan requestTimeout) {
     _discovered = discovered;
     _requestTimeout = requestTimeout;
+    var address = discovered.Endpoint.OriginalString;
+    Endpoint = new Uri(string.Create(CultureInfo.InvariantCulture,
+      $"{address}{(address.Contains('?', StringComparison.Ordinal) ? '&' : '?')}{REQUEST_TIMEOUT_MARK}={requestTimeout.Ticks}"));
   }
+
+  /// <summary>The query parameter that marks <see cref="Endpoint"/> with the request timeout, in ticks.</summary>
+  internal const string REQUEST_TIMEOUT_MARK = "whizbang-request-timeout";
 
   /// <summary>
   /// <paramref name="discovered"/> with requests allowed <paramref name="requestTimeout"/>, or nothing when no Docker
@@ -37,8 +44,19 @@ internal sealed class PatientDockerEndpoint : IDockerEndpointAuthenticationConfi
   /// <inheritdoc/>
   public Version Version => _discovered.Version;
 
-  /// <inheritdoc/>
-  public Uri Endpoint => _discovered.Endpoint;
+  /// <summary>
+  /// The discovered endpoint, marked with the request timeout, so that Testcontainers keeps a client of its own for it.
+  /// </summary>
+  /// <remarks>
+  /// Testcontainers keeps one Docker client per endpoint address for the whole process, created by whichever resource is
+  /// built first, and every container builder builds one first: its port-forwarding container, on the discovered
+  /// endpoint with the default 100-second timeout (#3300). Under the discovered address a start would get that client,
+  /// whatever this endpoint configures. The mark is a query, so the scheme and host Testcontainers reads the container's
+  /// host name from are the discovered ones, and the client still connects to the discovered address
+  /// (<see cref="GetDockerClientConfiguration"/>). One client per timeout, so every start's requests run exactly as
+  /// long as its own deadline.
+  /// </remarks>
+  public Uri Endpoint { get; }
 
   /// <inheritdoc/>
   public Credentials Credentials => _discovered.Credentials;

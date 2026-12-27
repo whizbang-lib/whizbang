@@ -70,7 +70,7 @@ public readonly struct CoordinatorConnectionScope : IAsyncDisposable {
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperMaintenanceLaneTests.cs:EveryMaintenanceStep_AndTheCoordinator_OpenNothingOutsideTheLaneAsync</tests>
   /// <param name="connectionString">The fall-back connection string used when no pinned connection is in scope.</param>
-  /// <param name="cancellationToken">Caller cancellation; honoured during the open round-trip.</param>
+  /// <param name="cancellationToken">Caller cancellation; honored before and during the open round-trip.</param>
   public static async ValueTask<CoordinatorConnectionScope> AcquireAsync(
       string connectionString, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(connectionString);
@@ -78,7 +78,7 @@ public readonly struct CoordinatorConnectionScope : IAsyncDisposable {
     var pinned = PinnedConnectionContext.Current as NpgsqlConnection;
     if (pinned is not null) {
       if (pinned.State != ConnectionState.Open) {
-        await pinned.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await _openAsync(pinned, cancellationToken).ConfigureAwait(false);
       }
       return new CoordinatorConnectionScope(pinned, ownsConnection: false);
     }
@@ -89,7 +89,7 @@ public readonly struct CoordinatorConnectionScope : IAsyncDisposable {
     }
 
     var fresh = new NpgsqlConnection(connectionString);
-    await fresh.OpenAsync(cancellationToken).ConfigureAwait(false);
+    await _openAsync(fresh, cancellationToken).ConfigureAwait(false);
     return new CoordinatorConnectionScope(fresh, ownsConnection: true);
   }
 
@@ -101,7 +101,7 @@ public readonly struct CoordinatorConnectionScope : IAsyncDisposable {
   /// </summary>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorConnectionScopeLifetimeTests.cs</tests>
   /// <param name="dbContextConnection">The DbContext's underlying connection (obtained via <c>DbContext.Database.GetDbConnection()</c>).</param>
-  /// <param name="cancellationToken">Caller cancellation; honoured during the open round-trip.</param>
+  /// <param name="cancellationToken">Caller cancellation; honored before and during the open round-trip.</param>
   public static async ValueTask<CoordinatorConnectionScope> AcquireForEfCoreAsync(
       NpgsqlConnection dbContextConnection, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(dbContextConnection);
@@ -109,14 +109,14 @@ public readonly struct CoordinatorConnectionScope : IAsyncDisposable {
     var pinned = PinnedConnectionContext.Current as NpgsqlConnection;
     if (pinned is not null) {
       if (pinned.State != ConnectionState.Open) {
-        await pinned.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await _openAsync(pinned, cancellationToken).ConfigureAwait(false);
       }
       return new CoordinatorConnectionScope(pinned, ownsConnection: false);
     }
 
     var openedHere = false;
     if (dbContextConnection.State != ConnectionState.Open) {
-      await dbContextConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
+      await _openAsync(dbContextConnection, cancellationToken).ConfigureAwait(false);
       openedHere = true;
     }
     // The DbContext owns the connection; the scope never disposes it. It does close what it opened:
@@ -124,6 +124,15 @@ public readonly struct CoordinatorConnectionScope : IAsyncDisposable {
     // out of the pool for the DbContext's whole life (one idle pooled connection per DI scope that made
     // a single coordinator call). One the caller already had open is left as found.
     return new CoordinatorConnectionScope(dbContextConnection, ownsConnection: false, closeOnDispose: openedHere);
+  }
+
+  /// <summary>
+  /// Opens the connection, unless the call is already canceled. Npgsql reads its connect clock before the token, so left to
+  /// it a canceled call on a busy machine could be reported as a timeout.
+  /// </summary>
+  private static Task _openAsync(NpgsqlConnection connection, CancellationToken cancellationToken) {
+    cancellationToken.ThrowIfCancellationRequested();
+    return connection.OpenAsync(cancellationToken);
   }
 
   /// <inheritdoc />

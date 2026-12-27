@@ -91,6 +91,8 @@ public class RunnerBasePrepareCompleteTests {
 
     await Assert.That(prepared.PerPairReason).IsEqualTo(PerspectivePerPairReason.PurgedStream);
     await Assert.That(batch.PurgeAsks).IsEqualTo(1);
+    await Assert.That(prepared.FoldedEventCount).IsEqualTo(1)
+      .Because("a pair decided without a fold still holds its own events");
   }
 
   [Test]

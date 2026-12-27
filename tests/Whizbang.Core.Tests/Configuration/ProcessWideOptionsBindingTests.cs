@@ -336,11 +336,13 @@ public sealed class ProcessWideOptionsBindingTests {
   public async Task PerspectiveRebuildOptions_EveryKeyBindsAsync() {
     await using var provider = _workers(new() {
       ["Whizbang:Perspectives:Rebuild:StreamReadBatchSize"] = "250",
+      ["Whizbang:Perspectives:Rebuild:MaxFoldedEventsHeld"] = "500",
     });
 
     var options = provider.GetRequiredService<IOptions<PerspectiveRebuildOptions>>().Value;
 
     await Assert.That(options.StreamReadBatchSize).IsEqualTo(250);
+    await Assert.That(options.MaxFoldedEventsHeld).IsEqualTo(500);
   }
 
   [Test]

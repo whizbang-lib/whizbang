@@ -31,12 +31,46 @@ public class PatientDockerEndpointTests {
   }
 
   [Test]
-  public async Task TheEndpoint_IsTheOneTestcontainersDiscoveredAsync() {
+  public async Task TheEndpoint_IsTheDaemonTestcontainersDiscovered_AndItsVersionAndCredentialsAsync() {
     var patient = PatientDockerEndpoint.Wrap(_unix, TimeSpan.FromMinutes(5))!;
 
-    await Assert.That(patient.Endpoint).IsEqualTo(_unix.Endpoint);
+    await Assert.That(patient.Endpoint.Scheme).IsEqualTo(_unix.Endpoint.Scheme);
+    await Assert.That(patient.Endpoint.Host).IsEqualTo(_unix.Endpoint.Host)
+      .Because("Testcontainers reads a container's host name from the endpoint's scheme and host");
+    await Assert.That(patient.Endpoint.AbsolutePath).IsEqualTo(_unix.Endpoint.AbsolutePath);
     await Assert.That(patient.Version).IsEqualTo(_unix.Version);
     await Assert.That(patient.Credentials).IsSameReferenceAs(_unix.Credentials);
+  }
+
+  /// <summary>
+  /// #3300: Testcontainers keeps one Docker client per endpoint address for the process, and its port-forwarding
+  /// container takes the discovered address, with the default 100-second timeout, before any start runs. The endpoint is
+  /// therefore an address of its own for each request timeout, while the client still connects to the discovered one.
+  /// </summary>
+  [Test]
+  public async Task TheEndpoint_IsAKeyOfItsOwnForEachRequestTimeout_WhileTheClientConnectsToTheDiscoveredAddressAsync() {
+    var threeMinutes = PatientDockerEndpoint.Wrap(_unix, TimeSpan.FromMinutes(3))!;
+    var alsoThreeMinutes = PatientDockerEndpoint.Wrap(_unix, TimeSpan.FromMinutes(3))!;
+    var fifteenMinutes = PatientDockerEndpoint.Wrap(_unix, TimeSpan.FromMinutes(15))!;
+
+    using var configuration = threeMinutes.GetDockerClientConfiguration();
+
+    await Assert.That(threeMinutes.Endpoint).IsNotEqualTo(_unix.Endpoint)
+      .Because("the discovered address already holds Testcontainers' default client");
+    await Assert.That(threeMinutes.Endpoint).IsNotEqualTo(fifteenMinutes.Endpoint);
+    await Assert.That(threeMinutes.Endpoint).IsEqualTo(alsoThreeMinutes.Endpoint)
+      .Because("starts with the same deadline share one client");
+    await Assert.That(configuration.EndpointBaseUri).IsEqualTo(_unix.Endpoint);
+  }
+
+  [Test]
+  public async Task TheEndpoint_KeepsAQueryTheDiscoveredAddressAlreadyHasAsync() {
+    var withQuery = new DockerEndpointAuthenticationConfiguration(new Uri("tcp://docker:2375/?existing=1"));
+
+    var patient = PatientDockerEndpoint.Wrap(withQuery, TimeSpan.FromMinutes(1))!;
+
+    await Assert.That(patient.Endpoint.Query).StartsWith("?existing=1&")
+      .And.Contains($"{PatientDockerEndpoint.REQUEST_TIMEOUT_MARK}={TimeSpan.FromMinutes(1).Ticks}");
   }
 
   [Test]

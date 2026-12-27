@@ -75,6 +75,23 @@ public sealed record ArchivedRedeliveryPosition(
 /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
 public sealed record ArchivedRedeliverySelection(
   IReadOnlyList<ArchivedRedeliveryPosition> Positions, IReadOnlyList<Guid> StreamsAwaitingPositions) {
+  /// <summary>
+  /// #2977: of the streams with a position selected, those this service also holds live events of that the request selects
+  /// (its prefix is archived, its tail is not). Their live events ride other bundles of the answer, so the archived part
+  /// alone is never the whole stream. Empty from a source that does not say.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRedeliverySourceTests.cs:Select_NamesTheStreamsThatAlsoHoldLiveEventsOfTheSelectionAsync</tests>
+  public IReadOnlyList<Guid> StreamsWithLiveEvents { get; init; } = [];
+
+  /// <summary>
+  /// #2977: the request named no stream, and some archive object still awaits the read-back of its positions (#2708): what
+  /// it holds of the request, if anything, could not be selected.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-that-left-something-out</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRedeliverySourceTests.Objects.cs</tests>
+  public bool PositionsStillAwaited { get; init; }
+
   /// <summary>Nothing selected.</summary>
   public static ArchivedRedeliverySelection None { get; } = new([], []);
 }

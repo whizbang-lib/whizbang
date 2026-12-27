@@ -16,6 +16,14 @@ public static class IntegritySealStops {
   public const string SEALED_EPOCH = "sealed_epoch";
 
   /// <summary>
+  /// The first unproven position lies inside one of the origin's sealed epochs, as for <see cref="SEALED_EPOCH"/>, and events
+  /// an operator excluded as unknown to the origin are among what the epoch lacks (#3321): a digest proved the origin still
+  /// counts some of them there, and something else keeps the epoch unmatched, or the search over them stopped at its bound.
+  /// </summary>
+  /// <docs>resilience/integrity-exclusions#an-excluded-event-the-origin-still-counts</docs>
+  public const string EXCLUDED_EVENTS = "excluded_events";
+
+  /// <summary>
   /// The window above the seal matches only with events held without the origin's position that could not be placed in
   /// it: the seal stops before it until they are positioned, placed or excluded (#3014).
   /// </summary>

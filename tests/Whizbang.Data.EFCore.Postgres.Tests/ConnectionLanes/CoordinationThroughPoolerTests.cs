@@ -24,6 +24,7 @@ using Whizbang.Data.EFCore.Postgres.Tests.Pooler;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Notifications;
 using Whizbang.Data.Postgres.OperatingMode;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 
@@ -44,7 +45,7 @@ public class CoordinationThroughPoolerTests : EFCoreTestBase {
   private const string ROLE = "pooler-role";
 
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task TheCoordinationStoresAndProbes_WorkThroughATransactionModePoolerAsync(CancellationToken cancellationToken) =>
     await _theStoresAndProbesWorkThroughAsync(PgBouncerPooler.IMAGE, PgBouncerPooler.LENIENT_IGNORED_PARAMETERS, schema: null,
       cancellationToken);
@@ -57,7 +58,7 @@ public class CoordinationThroughPoolerTests : EFCoreTestBase {
   /// <c>search_path=public</c> crash-looped every pod at startup.
   /// </summary>
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   [Arguments("public")]
   [Arguments(null)]
   public async Task APublicSchemaService_WorksThroughAnAzureLikePooler_ThatRefusesSearchPathAsync(string? schema, CancellationToken cancellationToken) =>
@@ -71,7 +72,7 @@ public class CoordinationThroughPoolerTests : EFCoreTestBase {
   /// failure still classifies as the database being unreachable, so the workers back off as before.
   /// </summary>
   [Test]
-  [Timeout(300_000)]
+  [ContainerStartTimeout(300_000)]
   public async Task ANamedSchemaService_ThroughAPoolerThatRefusesSearchPath_FailsNamingTheRemedyAsync(CancellationToken cancellationToken) {
     await using var pooler = await PgBouncerPooler.StartAsync(ConnectionString, ALIAS, cancellationToken,
       ignoreStartupParameters: PgBouncerPooler.AZURE_IGNORED_PARAMETERS, image: PgBouncerPooler.AZURE_IMAGE);

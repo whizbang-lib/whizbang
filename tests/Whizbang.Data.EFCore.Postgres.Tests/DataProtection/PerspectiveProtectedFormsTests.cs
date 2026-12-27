@@ -1,10 +1,13 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Threading.Channels;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -33,6 +36,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.DataProtection;
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedForms.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedFormsStartupStep.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PerspectiveProtectedFormsRegistration.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/ProtectedStorageChangeOptions.cs</code-under-test>
 [Category("Shard3")]
 public class PerspectiveProtectedFormsTests : EFCoreTestBase {
   private const string TABLE = "wh_per_protected_forms_model";
@@ -220,7 +224,147 @@ public class PerspectiveProtectedFormsTests : EFCoreTestBase {
       .Because("this probe's model is registered by no perspective of the service");
   }
 
+  [Test]
+  public async Task Registration_WithNothingConfigured_ChecksEveryThirtySeconds_AndRetriesAfterFiveMinutesAsync() {
+    // #3298: the defaults a service that sets nothing keeps, read off the worker's armed timer and the reconcile's delay.
+    var time = new ArmRecordingTimeProvider();
+    await using var provider = _registered(time);
+    var (worker, passes) = await _startedWorkerAsync(provider);
+
+    var armed = await time.NextArmedAsync();
+    time.Advance(armed);
+    var reconciled = await _nextPassAsync(passes);
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(armed).IsEqualTo(TimeSpan.FromSeconds(30));
+    await Assert.That(reconciled).IsTrue();
+    await Assert.That(PerspectiveProtectedFormsRegistration.SetupOf(provider).RetryAfter).IsEqualTo(TimeSpan.FromMinutes(5));
+  }
+
+  [Test]
+  public async Task Registration_AConfiguredCheckInterval_IsTheIntervalTheWorkerWaitsBetweenPassesAsync() {
+    // #3298: the configured interval reaches the worker's clock: its wait is armed for 7 seconds, and advancing the clock
+    // by exactly that runs a pass, twice over.
+    var time = new ArmRecordingTimeProvider();
+    await using var provider = _registered(time, ("Whizbang:DataProtection:StorageChange:CheckInterval", "00:00:07"));
+    var (worker, passes) = await _startedWorkerAsync(provider);
+
+    List<TimeSpan> armed = [];
+    List<bool> reconciled = [];
+    for (var i = 0; i < 2; i++) {
+      var wait = await time.NextArmedAsync();
+      armed.Add(wait);
+      time.Advance(wait);
+      reconciled.Add(await _nextPassAsync(passes));
+    }
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(reconciled).IsEquivalentTo([true, true]);
+
+    await Assert.That(armed).IsEquivalentTo([TimeSpan.FromSeconds(7), TimeSpan.FromSeconds(7)]);
+  }
+
+  [Test]
+  public async Task Registration_AConfiguredRetryDelay_IsTheDelayTheReconcileQueuesAnotherRebuildAfterAsync() {
+    // #3298: an unsettled table whose last rebuild was queued an hour ago and is not in the ledger (ended). With the
+    // default 5 minutes the reconcile queues another; with 2 hours configured it does not. The record is backdated on the
+    // database's clock, the clock the delay is measured on, so nothing waits.
+    await _tableAsync(withRow: true);
+    var plaintext = ("Whizbang:DataProtection:DefaultProjectionStorage", "Plaintext");
+    await using var configured = _registered(new ArmRecordingTimeProvider(), plaintext,
+      ("Whizbang:DataProtection:StorageChange:RetryAfter", "02:00:00"));
+    await using var defaulted = _registered(new ArmRecordingTimeProvider(), plaintext);
+    var queuedByConfigured = new List<OperationRequest>();
+    var queuedByDefault = new List<OperationRequest>();
+    var withDelayConfigured = _probeOver(configured, queuedByConfigured);
+    var withDefaultDelay = _probeOver(defaulted, queuedByDefault);
+
+    var first = await withDelayConfigured.ReconcileAsync(CancellationToken.None);
+    await _execAsync($"UPDATE wh_perspective_protected_forms SET rebuild_requested_at = clock_timestamp() - INTERVAL '1 hour' WHERE table_name = '{TABLE}'");
+    var withinTheConfiguredDelay = await withDelayConfigured.ReconcileAsync(CancellationToken.None);
+    var pastTheDefaultDelay = await withDefaultDelay.ReconcileAsync(CancellationToken.None);
+
+    await Assert.That(first.Queued).IsEqualTo(1);
+    await Assert.That(withinTheConfiguredDelay.Queued).IsEqualTo(0).Because("an hour is within the 2 hours configured");
+    await Assert.That(queuedByConfigured).Count().IsEqualTo(1);
+    await Assert.That(pastTheDefaultDelay.Queued).IsEqualTo(1).Because("an hour is past the default 5 minutes");
+    await Assert.That(queuedByDefault).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  [Arguments("Whizbang:DataProtection:StorageChange:CheckInterval")]
+  [Arguments("Whizbang:DataProtection:StorageChange:RetryAfter")]
+  public async Task Registration_ANonPositiveSetting_FailsStart_NamingItAsync(string key) {
+    // #3298: the worker and the forms are built when the host starts; a zero setting fails that, naming the key.
+    await using var provider = _registered(new ArmRecordingTimeProvider(), (key, "00:00:00"));
+
+    await Assert.That(() => provider.GetServices<IHostedService>().ToList())
+      .Throws<InvalidOperationException>().WithMessageContaining(key);
+    await Assert.That(() => provider.GetRequiredService<PerspectiveProtectedForms>())
+      .Throws<InvalidOperationException>().WithMessageContaining(key);
+  }
+
   // --- helpers ----------------------------------------------------------------------------------
+
+  private static CancellationTokenSource _deadline() => new(TimeSpan.FromSeconds(30));
+
+  // The registration as a driver makes it, over this test's database, on the given clock and configuration.
+  private ServiceProvider _registered(TimeProvider time, params (string Key, string Value)[] settings) {
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+      .AddInMemoryCollection(settings.Select(s => new KeyValuePair<string, string?>(s.Key, s.Value))).Build());
+    services.TryAddWhizbangDefaults();
+    services.AddLogging();
+    services.AddSingleton(time);
+    services.AddSingleton(new PostgresArchiveConnection(async ct => await _openAsync(ct), null));
+    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(_a, "test", "test-host", 1));
+    PerspectiveProtectedFormsRegistration.Register(services);
+    return services.BuildServiceProvider();
+  }
+
+  // The worker the registration hosts, started, with each pass it reports.
+  private static async Task<(PerspectiveProtectedFormsWorker Worker, Channel<bool> Passes)> _startedWorkerAsync(IServiceProvider provider) {
+    var worker = provider.GetServices<IHostedService>().OfType<StartupStageGatedService<PerspectiveProtectedFormsWorker>>().Single().Inner;
+    var passes = Channel.CreateUnbounded<bool>();
+    worker.OnPassCompleted += ok => passes.Writer.TryWrite(ok);
+    await worker.StartAsync(CancellationToken.None);
+    return (worker, passes);
+  }
+
+  // The next pass the worker reports; the deadline only bounds a pass that never comes.
+  private static async Task<bool> _nextPassAsync(Channel<bool> passes) {
+    using var deadline = _deadline();
+    return await passes.Reader.ReadAsync(deadline.Token);
+  }
+
+  // The registration's forms, with this probe's perspective and a queue that records what it is handed: everything else,
+  // the retry delay among it, is what the registration set up.
+  private static PerspectiveProtectedForms _probeOver(IServiceProvider provider, List<OperationRequest> queued) =>
+    new(PerspectiveProtectedFormsRegistration.SetupOf(provider) with {
+      Perspectives = () => [(PERSPECTIVE, TABLE, typeof(FormsModel))],
+      Enqueue = (request, ct) => {
+        ct.ThrowIfCancellationRequested();
+        queued.Add(request);
+        return Task.FromResult(true);
+      },
+    });
+
+  // A fake clock that reports the due time of each timer armed on it, so a test advances it only once the worker waits,
+  // and by exactly what the worker waits for.
+  private sealed class ArmRecordingTimeProvider : FakeTimeProvider {
+    private readonly Channel<TimeSpan> _armed = Channel.CreateUnbounded<TimeSpan>();
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+      var timer = base.CreateTimer(callback, state, dueTime, period);
+      _armed.Writer.TryWrite(dueTime);
+      return timer;
+    }
+
+    public async Task<TimeSpan> NextArmedAsync() {
+      using var deadline = _deadline();
+      return await _armed.Reader.ReadAsync(deadline.Token);
+    }
+  }
 
   private sealed record Probe(PerspectiveProtectedForms Forms, ProtectedPayloadLeases Leases, List<OperationRequest> Queued,
     ListLogger<PerspectiveProtectedForms> Logger);
