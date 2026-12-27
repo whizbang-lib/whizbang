@@ -116,8 +116,8 @@ public class ConvertedScopeQueryParityTests : EFCoreTestBase {
         Data = new ScopeParityModel { Name = scope.UserId ?? "none" },
         Metadata = new PerspectiveMetadata { EventType = "event-a" },
         Scope = scope,
-        CreatedAt = DateTime.UtcNow,
-        UpdatedAt = DateTime.UtcNow,
+        CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+        UpdatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         Version = 1,
       });
     }

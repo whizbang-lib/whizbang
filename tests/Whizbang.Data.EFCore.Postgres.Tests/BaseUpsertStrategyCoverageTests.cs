@@ -138,7 +138,7 @@ public class BaseUpsertStrategyCoverageTests {
       .Options;
     var strategy = new InMemoryUpsertStrategy();
     Guid testId = TrackedGuid.New();
-    var metadata = new PerspectiveMetadata { EventType = "Test", EventId = TrackedGuid.New().ToString(), Timestamp = DateTime.UtcNow };
+    var metadata = new PerspectiveMetadata { EventType = "Test", EventId = TrackedGuid.New().ToString(), Timestamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
 
     foreach (var (status, force) in new[] { ("Created", false), ("Updated", false), ("Rescoped", true) }) {
       await using var context = new HookableDbContext(options);

@@ -218,7 +218,7 @@ public class BaseUpsertStrategyIsModifiedTests : EFCoreTestBase {
     var metadata = new PerspectiveMetadata {
       EventType = "OrderCreated",
       EventId = Whizbang.Core.ValueObjects.TrackedGuid.New().ToString(),
-      Timestamp = DateTime.UtcNow
+      Timestamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
     };
 
     await using (var context = CreateDbContext()) {

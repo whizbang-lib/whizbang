@@ -89,8 +89,8 @@ public class PerspectiveScopeStorageRoundTripTests : EFCoreTestBase {
     Data = new ScopeStorageRoundTripModel { Name = "row" },
     Metadata = new PerspectiveMetadata { EventType = "event-a" },
     Scope = scope,
-    CreatedAt = DateTime.UtcNow,
-    UpdatedAt = DateTime.UtcNow,
+    CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+    UpdatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
     Version = 1,
   };
 
