@@ -389,7 +389,7 @@ BEGIN
              -- A v7 id's text sorts as the id does; byte order ("C") is enough for it, and cheaper than the database's.
              MAX(ce.event_id::TEXT COLLATE "C") OVER (
                PARTITION BY ce.c_stream_id ORDER BY ce.walk_version, ce.event_id ROWS UNBOUNDED PRECEDING) AS reached,
-             ce.c_stream_id, ce.c_perspective_name, ce.walk_version, ce.event_id
+             ce.c_stream_id, ce.walk_version, ce.event_id, ce.c_perspective_name
       FROM candidate_events ce
     ),
     -- Oldest first across the selected streams, and stop at the row bound. 923 (#2800): the bound is applied to the
@@ -787,7 +787,7 @@ BEGIN
              -- A v7 id's text sorts as the id does; byte order ("C") is enough for it, and cheaper than the database's.
              MAX(ce.event_id::TEXT COLLATE "C") OVER (
                PARTITION BY ce.c_stream_id ORDER BY ce.walk_version, ce.event_id ROWS UNBOUNDED PRECEDING) AS reached,
-             ce.c_stream_id, ce.c_perspective_name, ce.walk_version, ce.event_id
+             ce.c_stream_id, ce.walk_version, ce.event_id, ce.c_perspective_name
       FROM candidate_events ce
     ),
     -- Oldest first across the selected streams, and stop at the row bound. 923 (#2800): the bound is applied to the
