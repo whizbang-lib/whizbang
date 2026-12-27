@@ -316,21 +316,6 @@ public sealed class RunRequestExecutorTests {
   }
 
   [Test]
-  public async Task TheTickStep_RunsThePendingRequests_UnderItsNameAsync() {
-    var ran = new List<string>();
-    await using var host = new RunRequestHost(_actions(ran));
-    await host.SubmitAsync(RunRequestHost.Integrity(_request, "first"));
-    await using var scope = host.Provider.CreateAsyncScope();
-    var step = scope.ServiceProvider.GetServices<IMaintenanceTickStep>().OfType<RunRequestTickStep>().Single();
-
-    await step.RunTickAsync(new MaintenanceTickContext { Services = scope.ServiceProvider, StartedAt = RunRequestHost.Start });
-
-    await Assert.That(step.Name).IsEqualTo("run-requests");
-    await Assert.That(ran).IsEquivalentTo(["first"]);
-    await Assert.That(() => step.RunTickAsync(null!)).Throws<ArgumentNullException>();
-  }
-
-  [Test]
   public async Task ATaskThatTimesOutOnItsOwn_IsAFailure_ButShutdownStopsTheRequestAsync() {
     using var shutdown = new CancellationTokenSource();
     await using var host = new RunRequestHost(s => {

@@ -28,13 +28,16 @@ public interface IRunNowAction {
   bool AcceptsOrigin { get; }
 
   /// <summary>Runs one pass now, on the duty holder.</summary>
-  /// <param name="context">The request and the tick's services.</param>
+  /// <param name="context">The request and a scope's services.</param>
   /// <returns>How the pass ended; a pass that throws is recorded as failed.</returns>
   Task<RunNowActionResult> RunAsync(RunNowActionContext context);
 }
 
 /// <summary>What an action is given (#3290).</summary>
-/// <param name="Services">The tick's scoped services.</param>
+/// <param name="Services">
+/// A plain scope's services, on no maintenance lane slot (#3344). Work that belongs on the lane opens its own scope with
+/// <see cref="Workers.MaintenanceLaneScope.CreateAsync(IServiceScopeFactory, Workers.MaintenanceLaneSlot, string?, System.Threading.CancellationToken)"/>.
+/// </param>
 /// <param name="Request">The request being run.</param>
 /// <param name="Now">The tick's time.</param>
 /// <param name="CancellationToken">Shutdown.</param>
