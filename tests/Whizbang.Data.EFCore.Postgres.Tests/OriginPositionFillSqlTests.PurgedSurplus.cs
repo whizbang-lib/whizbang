@@ -25,8 +25,8 @@ public partial class OriginPositionFillSqlTests {
   // ── the origin's proof ──
 
   /// <summary>
-  /// An event is proven purged only when its stream carries a whole-stream purge marker, the next event the origin holds after
-  /// its position was stored the margin before that purge, the position itself is empty, the stream is not archived, and
+  /// An event is proven purged only when its stream carries a whole-stream purge marker, the events the origin holds next
+  /// after its position and next before it were stored the margin before that purge, the position itself is empty, the stream is not archived, and
   /// nothing says the origin still counts the event.
   /// </summary>
   [Test]
@@ -37,6 +37,7 @@ public partial class OriginPositionFillSqlTests {
   [Arguments("next-event-inside-the-margin", false)]
   [Arguments("next-event-after-the-purge", false)]
   [Arguments("no-later-event", false)]
+  [Arguments("the-one-before-stored-after-the-purge", false)]
   [Arguments("position-held-under-another-id", false)]
   [Arguments("stream-archived-here", false)]
   [Arguments("stream-archived-to-an-object", false)]
@@ -46,6 +47,9 @@ public partial class OriginPositionFillSqlTests {
   public async Task PurgedOf_ProvesOnlyAnEventThePurgeCovered_ThatTheOriginNoLongerCountsAsync(string shape, bool proven) {
     await using var conn = await _openAsync();
     var stream = TrackedGuid.New().Value;
+    // An event restored from an archive that kept its time and not its position is stamped anew, after events stored later
+    // than it was: the event after the asked position is then old, while the one before was stored after the purge.
+    _ = await _seedAsync(conn, null, null, minutesAgo: shape == "the-one-before-stored-after-the-purge" ? -1 : 601);
     var gone = await _seedAsync(conn, null, null, minutesAgo: 600, stream: stream);
     var position = await _scalarLongAsync(conn, $"SELECT commit_sequence FROM wh_event_store WHERE event_id = '{gone}'");
     if (shape != "position-held-under-another-id") {

@@ -20,6 +20,9 @@
 --                    stamping batch in insertion order, so an event at a lower position was stored before that one unless
 --                    that one's transaction, or a lock on its stream, spanned the purge; the margin rules that out, and
 --                    the difference between the clocks of this service's instances;
+--                  - the last event this service holds before that position, if any, was stored as long before the purge too. An
+--                    event archived before 262 kept its time and not its position, so a restore stamps it anew: it stands,
+--                    old, after events stored later than it was, and the event after a position proves nothing there;
 --                  - the position is empty: an event held there under another id (a composite child the asker derived another
 --                    id for) is held, not purged;
 --                  - this service no longer counts the event: the stream has no digest bucket with a carried part (460), or
@@ -31,9 +34,9 @@
 --
 --              Cost: nothing on the emit, claim, inbox, drain or apply path. It runs once per answer to an ask that says where
 --              the events are held (a sealed epoch's surplus, at most a batch of 500, once a day while unsettled).
---              Measured on PostgreSQL 17 on a shared build server, 1,000,000 stored events, 100,000 purge markers, 200,000 digest
---              buckets and 100,000 kept positions: one event 30 buffers, 1.4 ms; a batch of 500 proven events 7,017 buffers
---              (14 an event), 15 ms warm and 33 ms on its first call.
+--              Measured on PostgreSQL 17 in a container, 1,000,000 stored events, 100,000 purge markers, 200,000 digest
+--              buckets and 100,000 kept positions, all in cache: one event 1.5 ms; a batch of 500 proven events 9,017 buffers
+--              (18 an event), 16 ms.
 --
 --              Rolling deploys: a new function only. An asker of an earlier release does not say where it holds the events, and
 --              nothing is read; an origin of an earlier release answers unknown and nothing more.
@@ -71,6 +74,12 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_purged_events(
   ) n
   WHERE n.commit_sequence > a.pos
     AND n.created_at <= m.purged_at - p_margin
+    -- The event before the position is as old: else the one after it is a restored event stamped anew (see the header).
+    AND COALESCE((SELECT es.created_at <= m.purged_at - p_margin
+                  FROM __SCHEMA__.wh_event_store es
+                  WHERE es.commit_sequence < a.pos
+                  ORDER BY es.commit_sequence DESC
+                  LIMIT 1), TRUE)
     AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_stream_digests d
                     WHERE d.stream_id = a.sid AND d.origin_service_id = __EMPTY_UUID__::uuid AND d.carried_count IS DISTINCT FROM 0)
     AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_purged_event_positions p WHERE p.stream_id = a.sid)
@@ -80,4 +89,4 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_purged_events(
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_origin_purged_events(UUID[], UUID[], BIGINT[], INTERVAL) IS
-'1720 (#3345): of events this service answered unknown, each with its stream and its position here as the asker holds them, those a purge of the whole stream covered (the next event held after the position was stored p_margin or more before the purge) and this service no longer counts (no carried digest, no kept position), of a stream that is not archived. An event it cannot prove is left out.';
+'1720 (#3345): of events this service answered unknown, each with its stream and its position here as the asker holds them, those a purge of the whole stream covered (the events held next after and next before the position were stored p_margin or more before the purge) and this service no longer counts (no carried digest, no kept position), of a stream that is not archived. An event it cannot prove is left out.';

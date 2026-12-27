@@ -413,8 +413,8 @@ public sealed class OriginPositionFillOptions {
   public bool ExcludePurgedSurplus { get; set; } = true;
 
   /// <summary>
-  /// How long before a purge this service, as the origin, must have stored the next event it still holds after an asked
-  /// position to answer that the purge covered the asked event
+  /// How long before a purge this service, as the origin, must have stored the events it still holds next after and next
+  /// before an asked position to answer that the purge covered the asked event
   /// (<c>...:OriginPositionFill:PurgeEvidenceMargin</c>, default 1 hour, #3345). Positions are given in the order events are
   /// committed, so an event at a lower position than one stored before the purge was itself stored before it. The margin
   /// rules out a transaction open across the purge and the difference between the clocks of a service's instances. An event
