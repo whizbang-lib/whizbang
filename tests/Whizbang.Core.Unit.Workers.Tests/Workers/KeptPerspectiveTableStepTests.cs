@@ -46,6 +46,7 @@ public class KeptPerspectiveTableStepTests {
   [Arguments(KeptPerspectiveTableOutcome.NotProven, false, LogLevel.Debug, "is kept")]
   [Arguments(KeptPerspectiveTableOutcome.Kept, true, LogLevel.Information, "Found wh_per_a_bg_old")]
   [Arguments(KeptPerspectiveTableOutcome.Kept, false, LogLevel.Debug, "is kept")]
+  [Arguments((KeptPerspectiveTableOutcome)99, true, LogLevel.Debug, "is kept")]
   public async Task EachTable_IsReportedAtTheLevelItNeeds_AndOneNotProvenOnlyTheFirstTimeAsync(
       KeptPerspectiveTableOutcome outcome, bool firstSeen, LogLevel level, string says) {
     var table = new KeptPerspectiveTable("wh_per_a_bg_old", 8192, _since, _since.AddDays(14), outcome, firstSeen, "the reason");
