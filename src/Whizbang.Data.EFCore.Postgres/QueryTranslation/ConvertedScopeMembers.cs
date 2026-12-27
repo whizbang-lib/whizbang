@@ -165,10 +165,10 @@ internal static class ConvertedScopeMembers {
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
     Justification = "PgUnknownBinaryExpression is the provider's seam for an operator its public factory cannot build, as StoredScopeMember uses it.")]
   private static PgUnknownBinaryExpression _member(SqlExpression scope, string key) =>
-    new PgUnknownBinaryExpression(scope, _text(key), "->", typeof(string), _jsonb);
+    new(scope, _text(key), "->", typeof(string), _jsonb);
 
   private static SqlFunctionExpression _falseWhenNull(SqlExpression predicate) =>
-    new SqlFunctionExpression(
+    new(
       "COALESCE", [predicate, new SqlConstantExpression(false, typeof(bool), BoolTypeMapping.Default)], nullable: false,
       argumentsPropagateNullability: _two, typeof(bool), BoolTypeMapping.Default);
 

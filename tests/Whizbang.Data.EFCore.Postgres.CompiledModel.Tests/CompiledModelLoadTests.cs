@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
@@ -12,9 +11,9 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
-using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.CompiledModel.Tests;
 
@@ -40,45 +39,18 @@ public class CompiledModelLoadTests {
 
   [Test]
   public async Task GeneratedContext_CompiledModel_LoadsInAProcessOfItsOwnAsync() {
-    var marker = Path.Combine(Path.GetTempPath(), $"compiled-model-{TrackedGuid.New().Value:N}.loaded");
-    try {
-      var (exitCode, output) = await _runProbeAsync(marker);
-
-      await Assert.That(exitCode).IsEqualTo(0)
-        .Because($"the compiled model must load; the child process reported:{Environment.NewLine}{output}");
-      await Assert.That(File.Exists(marker)).IsTrue()
-        .Because($"an exit code of 0 proves nothing unless the probe itself ran to its end:{Environment.NewLine}{output}");
-    } finally {
-      File.Delete(marker);
-    }
-  }
-
-  private static async Task<(int ExitCode, string Output)> _runProbeAsync(string marker) {
-    var start = new ProcessStartInfo(_dotnetHost()) {
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      Environment = { [CompiledModelLoadProbe.MARKER_VARIABLE] = marker },
-    };
-    start.ArgumentList.Add("exec");
-    start.ArgumentList.Add(typeof(CompiledModelLoadProbe).Assembly.Location);
-    start.ArgumentList.Add("--treenode-filter");
-    start.ArgumentList.Add($"/*/*/{nameof(CompiledModelLoadProbe)}/{nameof(CompiledModelLoadProbe.LoadCompiledModelAsync)}");
-    start.ArgumentList.Add("--progress");
-    start.ArgumentList.Add("off");
-
-    using var child = Process.Start(start)!;
-    var stdout = child.StandardOutput.ReadToEndAsync();
-    var stderr = child.StandardError.ReadToEndAsync();
     using var timeout = new CancellationTokenSource(_childTimeout);
-    try {
-      await child.WaitForExitAsync(timeout.Token);
-    } catch (OperationCanceledException) {
-      child.Kill(entireProcessTree: true);
-      throw new TimeoutException($"The compiled-model probe did not exit within {_childTimeout}.");
-    }
+    var filter = $"/*/*/{nameof(CompiledModelLoadProbe)}/{nameof(CompiledModelLoadProbe.LoadCompiledModelAsync)}";
+    var probe = await ProcessRunner.RunAsync(
+      _dotnetHost(),
+      $"exec \"{typeof(CompiledModelLoadProbe).Assembly.Location}\" --treenode-filter \"{filter}\" --progress off --output detailed",
+      timeout.Token);
+    var output = probe.StandardOutput + probe.StandardError;
 
-    return (child.ExitCode, await stdout + await stderr);
+    await Assert.That(probe.ExitCode).IsEqualTo(0)
+      .Because($"the compiled model must load; the child process reported:{Environment.NewLine}{output}");
+    await Assert.That(probe.StandardOutput).Contains(CompiledModelLoadProbe.LOADED_LINE)
+      .Because($"an exit code of 0 proves nothing unless the probe itself ran to its end:{Environment.NewLine}{output}");
   }
 
   // The host that runs this process's runtime: <root>/shared/Microsoft.NETCore.App/<version>/ is the runtime's directory.
@@ -93,8 +65,11 @@ public class CompiledModelLoadTests {
 /// Explicit, so it runs only when the parent asks for it by name; loading a model that crashes would end the host.
 /// </summary>
 public class CompiledModelLoadProbe {
-  /// <summary>The variable naming the file the probe creates once the model has loaded and been checked.</summary>
-  internal const string MARKER_VARIABLE = "WHIZBANG_COMPILED_MODEL_PROBE_MARKER";
+  /// <summary>
+  /// The line the probe writes to its standard output once the model has loaded and been checked. The test host
+  /// captures a test's output, and prints it to the process's own output only with <c>--output detailed</c>.
+  /// </summary>
+  internal const string LOADED_LINE = "compiled-model-probe: loaded";
 
   private const string MODEL_TYPE = CompiledModelHarness.MODEL_NAMESPACE + ".CompiledModelDbContextModel";
   private const string UNUSED_CONNECTION = "Host=localhost;Database=compiled-model;Username=u;Password=p";
@@ -125,6 +100,6 @@ public class CompiledModelLoadProbe {
     await Assert.That(compiled.Model.GetEntityTypes().Select(e => e.Name).Order())
       .IsEquivalentTo(context.Model.GetEntityTypes().Select(e => e.Name).Order());
 
-    await File.WriteAllTextAsync(Environment.GetEnvironmentVariable(MARKER_VARIABLE)!, model.GetType().FullName);
+    Console.WriteLine($"{LOADED_LINE} {model.GetType().FullName}");
   }
 }

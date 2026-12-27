@@ -52,12 +52,12 @@ public class ContainmentOperatorConstructionTests {
   public async Task TheInternalExpression_IsBuiltOnlyForTheOperatorsThePublicFactoryCannotBuildAsync() {
     var builders = Scan(_library).Where(m => m.BuildsInternalOperator).Select(m => m.Name).Order(StringComparer.Ordinal).ToList();
 
-    await Assert.That(builders).IsEquivalentTo(new[] {
+    await Assert.That(builders).IsEquivalentTo([
       NS + "ConvertedScopeMembers::_member",
       NS + "JsonbContainment::_containsAny",
       NS + "JsonbDocument::EmitMerge",
       NS + "StoredScopeMember::EmitText",
-    }).Because(string.Join("; ", builders));
+    ]).Because(string.Join("; ", builders));
   }
 
   /// <summary>

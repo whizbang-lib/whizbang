@@ -17,7 +17,7 @@ using Whizbang.Data.EFCore.Postgres.Perspectives;
 
 // The query shapes under test are written the way a consumer writes them, culture-default comparisons and Count()
 // included: each is a LINQ shape the translation has to keep, not code that runs in memory.
-#pragma warning disable CA1304, CA1307, CA1309, CA1310, CA1311, CA1862, RCS1077, RCS1155, S2971
+#pragma warning disable CA1304, CA1307, CA1309, CA1310, CA1311, CA1862, RCS1077, RCS1098, RCS1155, S2971
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 
