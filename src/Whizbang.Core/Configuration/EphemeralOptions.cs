@@ -54,7 +54,7 @@ public sealed class EphemeralOptions {
   public EphemeralBlockerReportOptions BlockerReport { get; set; } = new();
 
   /// <summary>
-  /// The retention of the framework's own rewind and rebuild events, under <c>Whizbang:Ephemeral:SystemEvents</c>
+  /// The retention of the framework's own rewind, rebuild and coverage gap events, under <c>Whizbang:Ephemeral:SystemEvents</c>
   /// (#2320). Default 14 days (#2585).
   /// </summary>
   /// <docs>fundamentals/events/ephemeral-events#framework-system-events</docs>

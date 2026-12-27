@@ -22,7 +22,7 @@ using Whizbang.Data.Postgres;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #2320: rewind events stored while they were Sourced are reclassified by the history walk and then reaped once the
+/// #2320, #3356: rewind events and coverage gap reports stored while they were Sourced are reclassified by the history walk and then reaped once the
 /// system-event retention has passed since each was written, and not before. The retention reaches the reaper as the
 /// type's grace, measured from the stored creation time, because a historical row carries no stamped expiry.
 /// </summary>
@@ -33,11 +33,20 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public class SystemEventRetentionSqlTests : EFCoreTestBase {
   [Test]
   [Timeout(120000)]
-  public async Task HistoricalRewindEvents_AreReclassified_AndReapedOnlyOnceTheirRetentionHasPassedAsync(CancellationToken cancellationToken) {
+  public Task HistoricalRewindEvents_AreReclassified_AndReapedOnlyOnceTheirRetentionHasPassedAsync(CancellationToken cancellationToken) =>
+    _historyAgesOutAsync(typeof(PerspectiveRewindStarted), _storeRewindAsync, cancellationToken);
+
+  /// <summary>#3356: the coverage gap reports stored while they were durable age out on the same rule.</summary>
+  [Test]
+  [Timeout(120000)]
+  public Task HistoricalCoverageGapReports_AreReclassified_AndReapedOnlyOnceTheirRetentionHasPassedAsync(CancellationToken cancellationToken) =>
+    _historyAgesOutAsync(typeof(PerspectiveCoverageGapDetected), _storeReportAsync, cancellationToken);
+
+  private async Task _historyAgesOutAsync(Type type, Func<NpgsqlConnection, Task<Guid>> storeAsync, CancellationToken cancellationToken) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync(cancellationToken);
-    var old = await _storeRewindAsync(conn);
-    var recent = await _storeRewindAsync(conn);
+    var old = await storeAsync(conn);
+    var recent = await storeAsync(conn);
     await _executeAsync(conn, "UPDATE wh_event_store SET created_at = now() - interval '31 days' WHERE event_id = @id", ("id", old));
     await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_event_body WHERE event_id = ANY(@ids)", ("ids", new[] { old, recent })))
       .IsEqualTo(2L).Because("the control: both bodies are stored");
@@ -58,7 +67,7 @@ public class SystemEventRetentionSqlTests : EFCoreTestBase {
     await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_event_store WHERE event_id = ANY(@ids) AND (flags & 8) = 8",
       ("ids", new[] { old, recent }))).IsEqualTo(2L);
     await Assert.That(await _scalarAsync(conn, "SELECT grace_seconds FROM wh_ephemeral_type_grace WHERE event_type = @t",
-      ("t", TypeNameFormatter.Format(typeof(PerspectiveRewindStarted))))).IsEqualTo((long)SystemEventRetention.DEFAULT_TTL_SECONDS);
+      ("t", TypeNameFormatter.Format(type)))).IsEqualTo((long)SystemEventRetention.DEFAULT_TTL_SECONDS);
 
     await using (var ctx = CreateDbContext()) {
       IWorkCoordinator coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
@@ -72,11 +81,17 @@ public class SystemEventRetentionSqlTests : EFCoreTestBase {
       .Because("a reclassified event carries no stamped expiry; without the grace it would go after the global five minutes");
   }
 
-  private async Task<Guid> _storeRewindAsync(NpgsqlConnection conn) {
+  private Task<Guid> _storeRewindAsync(NpgsqlConnection conn) => _storeAsync(conn,
+    stream => new PerspectiveRewindStarted(stream, Guid.Empty, "probe", Guid.Empty, null, false, DateTimeOffset.UnixEpoch));
+
+  private Task<Guid> _storeReportAsync(NpgsqlConnection conn) => _storeAsync(conn,
+    stream => new PerspectiveCoverageGapDetected { ReportStreamId = stream, PerspectiveName = "probe", GapStreamId = Guid.Empty, EventCount = 1 });
+
+  private async Task<Guid> _storeAsync<TEvent>(NpgsqlConnection conn, Func<Guid, TEvent> make) where TEvent : IEvent {
     var stream = (Guid)TrackedGuid.New();
-    var envelope = new MessageEnvelope<PerspectiveRewindStarted> {
+    var envelope = new MessageEnvelope<TEvent> {
       MessageId = MessageId.New(),
-      Payload = new PerspectiveRewindStarted(stream, Guid.Empty, "probe", Guid.Empty, null, false, DateTimeOffset.UnixEpoch),
+      Payload = make(stream),
       Hops = [new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UnixEpoch, ServiceInstance = ServiceInstanceInfo.Unknown }],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
     };

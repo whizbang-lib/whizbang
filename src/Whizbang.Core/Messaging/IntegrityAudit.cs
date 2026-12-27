@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using Whizbang.Core.Attributes;
+using Whizbang.Core.Events.System;
 
 namespace Whizbang.Core.Messaging;
 
@@ -780,12 +781,13 @@ public sealed record IntegrityDivergenceDetected : IEvent, IControlPlaneMessage 
 /// Stream-integrity Phase L: a LOCAL coverage gap — a stream holds settled events a registered
 /// perspective should fold, but that perspective has no cursor on the stream and no pending work
 /// (typically: the perspective was born after the history). Repair is LOCAL (rebuild), never
-/// cross-service.
+/// cross-service. Ephemeral (#3356): an operational report in a stream of its own, kept for
+/// <c>Whizbang:Ephemeral:SystemEvents:Ttl</c> like the rewind and rebuild events.
 /// </summary>
 /// <docs>resilience/stream-integrity</docs>
 [PinnedId("b5e8d2a7-4f91-4c36-8a05-6d3c9e1b7f48")]
 [SystemControlTag(Tag = Tags.SystemTags.CONTROL, Properties = [])]
-public sealed record PerspectiveCoverageGapDetected : IEvent, IControlPlaneMessage {
+public sealed record PerspectiveCoverageGapDetected : IEphemeralSystemEvent, IControlPlaneMessage {
   /// <summary>Report stream (one per report).</summary>
   [StreamId]
   public required Guid ReportStreamId { get; init; }

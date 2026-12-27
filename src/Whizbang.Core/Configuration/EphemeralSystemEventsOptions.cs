@@ -4,7 +4,7 @@
 namespace Whizbang.Core.Configuration;
 
 /// <summary>
-/// How long the framework's own rewind and rebuild events are kept, under <c>Whizbang:Ephemeral:SystemEvents</c>
+/// How long the framework's own rewind, rebuild and coverage gap events are kept, under <c>Whizbang:Ephemeral:SystemEvents</c>
 /// (#2320). These events (<c>PerspectiveRebuildStarted</c>, <c>PerspectiveRebuildProgress</c>,
 /// <c>PerspectiveRebuildCompleted</c>, <c>PerspectiveRebuildFailed</c>, <c>PerspectiveRewindStarted</c> and
 /// <c>PerspectiveRewindCompleted</c>) are operational bookkeeping that nothing rebuilds state from, each written to a
