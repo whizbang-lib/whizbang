@@ -485,6 +485,37 @@ public class JsonbContainmentRewriterGuardTests {
     await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Scope.TenantId == "t")).IsTrue()
       .Because("the scope is a mapped property and TenantId one of its four text members");
 
+  /// <summary>Each of the converted scope's four text members is containment, not only TenantId.</summary>
+  [Test]
+  [Arguments("UserId")]
+  [Arguments("OrganizationId")]
+  [Arguments("CustomerId")]
+  public async Task EveryTextMemberOfAScopeStoredAsOneValueIsRewrittenAsync(string member) {
+    Expression<Func<PerspectiveRow<OpaqueModel>, bool>> predicate = member switch {
+      "UserId" => r => r.Scope.UserId == "u",
+      "OrganizationId" => r => r.Scope.OrganizationId == "o",
+      _ => r => r.Scope.CustomerId == "c",
+    };
+
+    await Assert.That(_plantsAMarkerFor(predicate)).IsTrue()
+      .Because($"{member} is one of the scope's four text members, stored as a JSON string");
+  }
+
+  /// <summary>
+  /// A member of the row's metadata stored as one value is declined: only the scope's text members are known to be
+  /// stored in their natural form, and the metadata is a different document.
+  /// </summary>
+  [Test]
+  public async Task AMemberOfOtherDocumentStoredAsOneValueIsDeclinedAsync() =>
+    await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Metadata!.EventType == "e")).IsFalse()
+      .Because("the metadata is not the scope, so nothing says how its members are stored");
+
+  /// <summary>A member of a scope text member (a path two deep) is declined: it is not one of the four text members.</summary>
+  [Test]
+  public async Task AMemberOfAScopeTextMemberIsDeclinedAsync() =>
+    await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Scope.TenantId!.Length == 1)).IsFalse()
+      .Because("the path names a member of the text, not the text itself");
+
   /// <summary>A scope member of a row that maps no scope is declined: nothing says how it is stored.</summary>
   [Test]
   public async Task AScopeMemberOfARowWithoutAScopeIsDeclinedAsync() =>
