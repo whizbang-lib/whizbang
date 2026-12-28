@@ -678,7 +678,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append(INTERNAL_STATIC_CLASS).Append(info.ClassName).AppendLine("RunStreamRegistration {");
     sb.AppendLine(MODULE_INITIALIZER);
     sb.AppendLine("  internal static void RegisterRunStream() {");
-    sb.Append("    global::Whizbang.Sagas.SagaRunStreams.Register<").Append(info.ClassName).Append(".InitiatedEvent>(")
+    sb.Append("    global::Whizbang.Sagas.SagaRunStreams.Register<").Append(info.ClassName).Append(".InitiatedEvent, ")
+      .Append(info.ClassName).Append(".CompletedEvent, ").Append(info.ClassName).Append(".ResetEvent>(")
       .Append(info.ClassName).AppendLine(".SagaName);");
     // #3359: every other event the declaration stores on the run's stream. Never an item event, which a consumer may store on
     // a stream of the item's own.

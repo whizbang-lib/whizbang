@@ -669,6 +669,7 @@ Whizbang:StreamIntegrity:UnauditedOriginRetentionDays
 Whizbang:StreamIntegrity:UnownedTypeOriginSilenceDays
 Whizbang:StreamIntegrity:VerifiedPercentGaugeEnabled
 Whizbang:StreamLifecycle:Enabled
+Whizbang:StreamLifecycle:EndedRunGrace
 Whizbang:StreamLifecycle:FinalizeGrace
 Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends
 Whizbang:StreamLifecycle:SweepBatchSize
@@ -947,6 +948,8 @@ Whizbang:Workers:Maintenance:ExhaustedInboxConcludeLimit
 Whizbang:Workers:Maintenance:FailedCyclesBeforeError
 Whizbang:Workers:Maintenance:FirstPassJitter
 Whizbang:Workers:Maintenance:IntervalMinutes
+Whizbang:Workers:Maintenance:KeptPerspectiveTableDropLockTimeout
+Whizbang:Workers:Maintenance:KeptPerspectiveTableRetention
 Whizbang:Workers:Maintenance:LifecycleCompletionRetentionDays
 Whizbang:Workers:Maintenance:MaintainOnReassignment
 Whizbang:Workers:Maintenance:MaxDestructionRetries

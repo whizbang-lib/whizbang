@@ -2340,6 +2340,26 @@ public sealed class MaintenanceWorkerOptions {
   public int BlueGreenRewriteMaxPerCycle { get; set; } = 1;
 
   /// <summary>
+  /// How long the table a blue-green rebuild replaced is kept as the way back before the maintenance cycle drops it (#3358)
+  /// (<c>Whizbang:Workers:Maintenance:KeptPerspectiveTableRetention</c>). Default 14 days; above zero. Counted from the swap
+  /// that kept it; a table no swap recorded (kept before this release) is counted from the first cycle that finds it, and is
+  /// dropped only when the swap's own names show on it. To keep none, set
+  /// <see cref="Perspectives.BlueGreenRebuildOptions.KeepPreviousTable"/> to false instead.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#the-kept-table-has-a-time-limit</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/KeptPerspectiveTableStepTests.cs:TheSettings_HaveDefaults_AndAreValidatedNamingTheirKeysAsync</tests>
+  public TimeSpan KeptPerspectiveTableRetention { get; set; } = TimeSpan.FromDays(14);
+
+  /// <summary>
+  /// The longest the drop of a kept table waits for its lock before it leaves the table to a later cycle (#3358)
+  /// (<c>Whizbang:Workers:Maintenance:KeptPerspectiveTableDropLockTimeout</c>, applied as <c>lock_timeout</c>). Default 2
+  /// seconds; above zero.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#the-kept-table-has-a-time-limit</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/KeptPerspectiveTableStepTests.cs:TheSettings_HaveDefaults_AndAreValidatedNamingTheirKeysAsync</tests>
+  public TimeSpan KeptPerspectiveTableDropLockTimeout { get; set; } = TimeSpan.FromSeconds(2);
+
+  /// <summary>
   /// How many times its expected size an index on a queue table that churns to empty may grow before the maintenance
   /// cycle rebuilds it with <c>REINDEX INDEX CONCURRENTLY</c> (<c>Whizbang:Workers:Maintenance:ReindexBloatThreshold</c>).
   /// Default <c>3.0</c>, the same line a table is queued for rewrite at; <c>0</c> turns the rebuild off. Any other value

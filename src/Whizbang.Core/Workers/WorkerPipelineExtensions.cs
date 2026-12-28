@@ -279,6 +279,11 @@ public static class WorkerPipelineExtensions {
         sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>(),
         sp.GetService<Whizbang.Core.Capabilities.ICapabilityRegistry>(),
         sp.GetRequiredService<ILogger<OnlineTableRewriteStep>>())));
+    // #3358: the table a blue-green rebuild replaced is dropped once its retention has passed.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, KeptPerspectiveTableStep>(sp =>
+      new KeptPerspectiveTableStep(
+        sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>(),
+        sp.GetRequiredService<ILogger<KeptPerspectiveTableStep>>())));
     // #2314: rows purged before purge markers existed get their marker where the generator proves the purge.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, PurgeMarkerBackfillStep>(sp =>
       new PurgeMarkerBackfillStep(sp.GetRequiredService<ILogger<PurgeMarkerBackfillStep>>())));

@@ -49,6 +49,17 @@ public class PerspectiveTableSwapperDefaultsTests {
     await Assert.That(swapper.Calls).IsEmpty();
   }
 
+  /// <summary>#3358: a swapper that keeps no replaced table has none to drop.</summary>
+  [Test]
+  public async Task DropExpiredPreviousTables_OnASwapperThatKeepsNone_ReportsNoneAsync() {
+    var swapper = new SwapperWithoutDeferral();
+
+    var kept = await ((IPerspectiveTableSwapper)swapper).DropExpiredPreviousTablesAsync(TimeSpan.FromDays(14), TimeSpan.FromSeconds(2), CancellationToken.None);
+
+    await Assert.That(kept).IsEmpty();
+    await Assert.That(swapper.Calls).IsEmpty();
+  }
+
   /// <summary>A swapper that implements only the members every driver must, and records each call to them.</summary>
   private sealed class SwapperWithoutDeferral : IPerspectiveTableSwapper {
     public List<string> Calls { get; } = [];

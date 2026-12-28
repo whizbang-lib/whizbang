@@ -27,10 +27,46 @@ public static class SagaRunStreams {
   /// <typeparam name="TInitiated">The saga's initiated event: the first event of every run's stream.</typeparam>
   /// <param name="sagaName">The saga's name, as passed to its <c>[Saga("Name")]</c> or to <c>AddSagaService</c>.</param>
   /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
+  /// <remarks>
+  /// The framework's own endings are registered with it. A saga registered this way does not say which event completes it, so
+  /// a completed run with no closed claim is not found (#3355); use
+  /// <see cref="Register{TInitiated, TCompleted, TReset}"/>.
+  /// </remarks>
   [EditorBrowsable(EditorBrowsableState.Never)]
-  public static void Register<TInitiated>(string sagaName) where TInitiated : ISagaInitiatedEvent =>
-    RunStreamDeclarations.Register(new RunStreamDeclaration(
-      TypeNameFormatter.FormatClrTypeName(typeof(TInitiated)), Helpers.SagaClosedGuard.ClaimKeyPrefix(sagaName)));
+  public static void Register<TInitiated>(string sagaName) where TInitiated : ISagaInitiatedEvent {
+    RunStreamDeclarations.Register(new RunStreamDeclaration(_streamType<TInitiated>(), Helpers.SagaClosedGuard.ClaimKeyPrefix(sagaName)));
+    _ending<TInitiated, TInitiated>(reopens: true);
+    _ending<TInitiated, SagaCanceledEvent>();
+    _ending<TInitiated, SagaAbandonedEvent>();
+    _ending<TInitiated, SagaClosedEvent>();
+  }
+
+  /// <summary>
+  /// <see cref="Register{TInitiated}"/>, with the events that complete a run and put an item of it back (#3355): a run that
+  /// finished before the framework took closed claims is known to have ended by its newest such event. A stall and an outcome
+  /// signal are not endings: a run they were published for could still be driven on.
+  /// </summary>
+  /// <typeparam name="TInitiated">The saga's initiated event: the first event of every run's stream.</typeparam>
+  /// <typeparam name="TCompleted">The saga's completed event.</typeparam>
+  /// <typeparam name="TReset">The saga's reset event, which opens a run again.</typeparam>
+  /// <param name="sagaName">The saga's name.</param>
+  /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#runs-that-ended-before-closed-claims</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaRunStreamGeneratorTests.cs:GeneratedSagas_RegisterTheEventsThatEndARun_AndThoseThatOpenItAgainAsync</tests>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public static void Register<TInitiated, TCompleted, TReset>(string sagaName)
+      where TInitiated : ISagaInitiatedEvent
+      where TCompleted : ISagaCompletedEvent
+      where TReset : ISagaResetEvent {
+    Register<TInitiated>(sagaName);
+    _ending<TInitiated, TCompleted>();
+    _ending<TInitiated, TReset>(reopens: true);
+  }
+
+  private static void _ending<TInitiated, TEvent>(bool reopens = false) =>
+    RunStreamDeclarations.RegisterEnding(new RunEndingEvent(_streamType<TInitiated>(), TypeNameFormatter.Format(typeof(TEvent)), reopens));
+
+  private static string _streamType<TInitiated>() => TypeNameFormatter.FormatClrTypeName(typeof(TInitiated));
 
   /// <summary>
   /// Registers the other events a run opened by <typeparamref name="TInitiated"/> stores on its own stream (#3359), so the
@@ -43,8 +79,7 @@ public static class SagaRunStreams {
   [EditorBrowsable(EditorBrowsableState.Never)]
   public static void RegisterEvents<TInitiated>(params IReadOnlyList<Type> runEvents) where TInitiated : ISagaInitiatedEvent {
     ArgumentNullException.ThrowIfNull(runEvents);
-    var runType = TypeNameFormatter.FormatClrTypeName(typeof(TInitiated));
-    RunStreamDeclarations.RegisterEvents([.. runEvents.Select(e => new RunStreamEvent(runType, TypeNameFormatter.FormatClrTypeName(e)))]);
+    RunStreamDeclarations.RegisterEvents([.. runEvents.Select(e => new RunStreamEvent(_streamType<TInitiated>(), TypeNameFormatter.FormatClrTypeName(e)))]);
   }
 
   // How the names of initiated events end, a [Saga]'s and, by convention, a hand-written one's: a run of a saga since

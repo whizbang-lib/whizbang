@@ -46,6 +46,9 @@ public class HandWrittenSagaRunStreamTests {
     var runs = RunStreamDeclarations.All().Where(d => d.StreamType == _runType<OwnInitiatedEvent>()).ToList();
     await Assert.That(runs).IsEquivalentTo([new RunStreamDeclaration(_runType<OwnInitiatedEvent>(), SagaClosedGuard.ClaimKeyPrefix(OwnRunSaga.NAME))])
       .Because("a hand-written saga's run stream is a run stream with no call beyond its registration (#2772)");
+    await Assert.That(RunStreamDeclarations.Endings()).Contains(
+      new RunEndingEvent(_runType<OwnInitiatedEvent>(), TypeNameFormatter.Format(typeof(ProbeSaga.CompletedEvent))))
+      .Because("its completed event shows that a run which finished before closed claims were taken ended (#3355)");
     await Assert.That(RunStreamDeclarations.Events().Where(e => e.StreamType == _runType<OwnInitiatedEvent>()).Select(e => e.EventType)).IsEquivalentTo([
       _name(typeof(ProbeSaga.ItemsDispatchedEvent)), _name(typeof(ProbeSaga.CompletedEvent)),
       _name(typeof(ProbeSaga.HookStartedEvent)), _name(typeof(ProbeSaga.HookCompletedEvent)),
