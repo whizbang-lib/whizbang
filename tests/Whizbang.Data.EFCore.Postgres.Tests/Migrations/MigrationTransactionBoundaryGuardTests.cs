@@ -141,6 +141,10 @@ public partial class MigrationTransactionBoundaryGuardTests {
       + "failure_reason, error, chain_emitted_at, processed_at, lease_expiry, instance_id and partition_number are read "
       + "from wh_inbox_state (alias ist); wh_inbox (aliases i, bi, src) supplies the message, its body, metadata, scope, "
       + "priority, arrival and source columns, none of which moved",
+    ["_wh_hold_back_received_events"] =
+      "1801 (#3346): the held-back refund of _wh_emit_received_events (411, 551, 853) as a function of its own: attempts, "
+      + "failure_reason, error, processed_at, chain_emitted_at, instance_id and lease_expiry are read from wh_inbox_state "
+      + "(alias ist); wh_inbox (alias i) supplies only the source and predecessor columns and received_at, none of which moved",
     ["wh_drop_exhausted_inbox_rows"] =
       "350 (#2117): reads processed_at and attempts from wh_inbox_state (alias s), and in debug mode stamps processed_at "
       + "there; wh_inbox is only the row deleted, matched by message_id, which did not move",
