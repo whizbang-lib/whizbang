@@ -64,6 +64,10 @@ public class RunStreamTypedAsItemSqlTests : EFCoreTestBase {
 
   // ===== The issue's acceptance =====
 
+  // What is picked is judged as a running service picks it: by the framework's index (#3383).
+  [Before(Test)]
+  public Task BuildTheOpenStreamIndexAsync() => OpenStreamIndex.BuildAsync(ConnectionString);
+
   [Test]
   public async Task ARunStoredWithAnItemEventFirst_IsNotPurgedByTheItemPolicy_HoweverOldAsync() {
     await using var conn = await _openAsync();
@@ -283,7 +287,7 @@ public class RunStreamTypedAsItemSqlTests : EFCoreTestBase {
     var run = await _streamAsync(conn, ITEM, RUN);
     var item = await _streamAsync(conn, ITEM, ITEM_DONE);
     // The run is the least recently appended and holds the bytes; the item fits the cap once the run is no item.
-    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET approx_bytes = 1000, last_appended_bucket = @b WHERE stream_id = @s",
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET approx_bytes = 1000, last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s",
       ("b", _t0.AddHours(1)), ("s", run));
     await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET approx_bytes = 10 WHERE stream_id = @s", ("s", item));
     var cap = new StreamEndOfLifePolicy(ITEM, null, null, null, 100, StreamLifecycleAction.Purge);

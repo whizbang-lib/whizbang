@@ -64,6 +64,10 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
 
   // ===== End to end =====
 
+  // What is picked is judged as a running service picks it: by the framework's index (#3383).
+  [Before(Test)]
+  public Task BuildTheOpenStreamIndexAsync() => OpenStreamIndex.BuildAsync(ConnectionString);
+
   [Test]
   public async Task ARunWhoseStreamShowsItEnded_WithNoClosedClaim_IsArchivedOncePastItsIdleTime_AndNotBeforeAsync() {
     var ended = await _runAsync(INITIATED, ITEM, COMPLETED);
@@ -179,9 +183,9 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
     var closed = await _runAsync(INITIATED, COMPLETED);
     await _executeAsync("INSERT INTO wh_unique_emission_claims (claim_key, claimed_by_event_id) VALUES (@k, @e)", ("k", CLOSED_PREFIX + closed), ("e", Guid.CreateVersion7()));
     var recent = await _runAsync(INITIATED, COMPLETED);
-    await _executeAsync("UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id = @s", ("b", _pastIdle.AddDays(-6)), ("s", recent));
+    await _executeAsync("UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s", ("b", _pastIdle.AddDays(-6)), ("s", recent));
     var oldest = await _runAsync(INITIATED, COMPLETED);
-    await _executeAsync("UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id = @s", ("b", _t0.AddDays(-1)), ("s", oldest));
+    await _executeAsync("UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s", ("b", _t0.AddDays(-1)), ("s", oldest));
     var next = await _runAsync(INITIATED, COMPLETED);
 
     var byAge = await _ledger().GetUnclosedRunsAsync([_policy(age: TimeSpan.FromDays(1))], _pastIdle, _grace, 10);

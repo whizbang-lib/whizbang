@@ -28,7 +28,10 @@ public class StreamPolicyBacklogSqlTests : EFCoreTestBase {
   private static readonly DateTimeOffset _t0 = new(2026, 11, 2, 9, 0, 0, TimeSpan.Zero);
 
   [Before(Test)]
-  public Task DeclareNoRunsAsync() => _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
+  public async Task DeclareNoRunsAsync() {
+    _ = await _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
+    await OpenStreamIndex.BuildAsync(ConnectionString);
+  }
 
   private IStreamDispositionLedger _ledger() =>
     new PostgresStreamDispositionLedger(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
@@ -49,7 +52,7 @@ public class StreamPolicyBacklogSqlTests : EFCoreTestBase {
       "INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version, approx_bytes, state, sealed_at, disposition_due_at) " +
       "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", connection) {
       Parameters = {
-        new() { Value = stream }, new() { Value = type }, new() { Value = first ?? _t0 }, new() { Value = bucket ?? _t0 }, new() { Value = version },
+        new() { Value = stream }, new() { Value = type }, new() { Value = first ?? (bucket < _t0 ? bucket.Value : _t0) }, new() { Value = bucket ?? _t0 }, new() { Value = version },
         new() { Value = bytes }, new() { Value = state },
         new() { Value = (object?)sealedAt ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz },
         new() { Value = (object?)due ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz },
