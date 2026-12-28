@@ -70,7 +70,7 @@ static void _send(string dir, object message) {
   var envelope = new MessageEnvelope<JsonElement> {
     MessageId = new MessageId(TrackedGuid.New()),
     Payload = JsonSerializer.SerializeToElement(message, options.GetTypeInfo(message.GetType())),
-    Hops = [new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }],
+    Hops = [new MessageHop { Type = HopType.Current, Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), ServiceInstance = ServiceInstanceInfo.Unknown }],
     DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Outbox, Source = MessageSource.Outbox },
   };
   var name = message.GetType().Name;
