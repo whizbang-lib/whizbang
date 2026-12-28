@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -84,7 +85,7 @@ public class RunnerBaseDetachedStageTests {
     var (harness, work) = _harness(stage);
     using var host = new StoppingHost();
     harness.Services.AddSingleton(new DetachedStageShutdown(
-      Options.Create(new DetachedStageOptions { ShutdownGracePeriod = TimeSpan.Zero }), host, TimeProvider.System));
+      Options.Create(new DetachedStageOptions { ShutdownGracePeriod = TimeSpan.Zero }), host, new FakeTimeProvider()));
     harness.Rows.WriteFails = new InvalidOperationException("the apply failed");
 
     await Assert.That(async () => await _applyAsync(harness)).Throws<InvalidOperationException>();

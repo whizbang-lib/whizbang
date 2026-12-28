@@ -221,7 +221,7 @@ public class EndedApplyDetachedStageHostStopTests {
         }
         probe.Applying.TrySetResult();
         try {
-          await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+          await new TaskCompletionSource().Task.WaitAsync(cancellationToken);   // ends only when its token does
         } finally {
           probe.ApplyCanceled.TrySetResult();
         }

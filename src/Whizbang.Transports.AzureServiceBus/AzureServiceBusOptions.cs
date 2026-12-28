@@ -456,7 +456,7 @@ public class AzureServiceBusOptions {
   /// <summary>
   /// How long a subscription may go without receiving a message before the watchdog checks
   /// its backlog. Set well above normal inter-message gaps: the threshold only gates the
-  /// (cheap) admin-plane backlog query — recovery additionally requires the same message to stay
+  /// (cheap) admin-plane backlog query. Recovery additionally requires the same message to stay
   /// waiting for <see cref="ReceiveLivenessStallConfirmation"/>, so quiet-but-healthy services are never restarted.
   /// Default: 5 minutes
   /// </summary>

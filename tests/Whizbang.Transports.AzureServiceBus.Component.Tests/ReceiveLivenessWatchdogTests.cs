@@ -16,7 +16,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// </para>
 /// <para>
 /// All time flows through FakeTimeProvider, and the broker is a list of the messages waiting on
-/// each subscription, so every test is deterministic — no real clocks, no broker.
+/// each subscription, so every test is deterministic: no real clocks, no broker.
 /// </para>
 /// </summary>
 [Timeout(10_000)]
@@ -274,7 +274,7 @@ public class ReceiveLivenessWatchdogTests {
     await fixture.Watchdog.ProbeAsync();
 
     await Assert.That(fixture.BacklogProbeCalls).IsEqualTo(0)
-      .Because("a subscription inside its silence threshold is presumed live — the admin plane should not be queried");
+      .Because("a subscription inside its silence threshold is presumed live, so the admin plane should not be queried");
     await Assert.That(fixture.Recovered).IsEmpty();
   }
 
