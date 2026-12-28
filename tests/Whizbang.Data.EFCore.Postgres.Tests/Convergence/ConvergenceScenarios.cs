@@ -1149,6 +1149,45 @@ internal static class ConvergenceScenarios {
   }
 
   /// <summary>
+  /// #3354: durable entries with the framework's own ephemeral events between them, each occurrence on a stream of its own
+  /// (a rewind's two events share one), all delivered to the consumer with their positions.
+  /// </summary>
+  public static async Task<ConvergencePair> FrameworkEphemeralStreamsAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync("framework-ephemeral-streams", connectionString, options, types,
+      o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    var entries = TrackedGuid.New().Value;
+    var rewind = Guid.Empty;
+    var emitted = new List<Guid>();
+    await EraFixtures.FillToAsync(h, 52, n => {
+      switch (n % 5) {
+        case 1:
+          rewind = TrackedGuid.New().Value;
+          return new TwoServiceEmit(rewind, _frameworkType("PerspectiveRewindStarted"), EPHEMERAL, null, "{}", null);
+        case 2:
+          return new TwoServiceEmit(rewind == Guid.Empty ? TrackedGuid.New().Value : rewind,
+            _frameworkType("PerspectiveRewindCompleted"), EPHEMERAL, null, "{}", null);
+        case 3:
+          return new TwoServiceEmit(TrackedGuid.New().Value, _frameworkType("PerspectiveRebuildCompleted"), EPHEMERAL, null, "{}", null);
+        default:
+          return ConvergenceEmit.Of(entries, new EntryAppended(entries, n));
+      }
+    }, emitted);
+    _ = await h.DeliverInBatchesAsync(emitted, withStreamVersion: true);
+    // Durable events last, on each side: a pointer holding a store's highest position is kept until a later event settles,
+    // and the consumer orders what it stores in one batch by stream.
+    var last = new List<Guid>();
+    await EraFixtures.FillToAsync(h, 55, n => ConvergenceEmit.Of(entries, new EntryAppended(entries, 100 + n)), last);
+    _ = await h.DeliverInBatchesAsync(last, withStreamVersion: true);
+    return pair;
+  }
+
+  private static string _frameworkType(string name) => $"Whizbang.Core.Events.System.{name}, Whizbang.Core";
+
+  /// <summary>
   /// An origin's history of one entry type, epoch width 10: fillers, then a stream of five entries at B+1 to B+5, then
   /// fillers to B+12. Every event is delivered with its position and stream version except the stream's third entry.
   /// </summary>

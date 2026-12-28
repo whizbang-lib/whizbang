@@ -78,6 +78,54 @@ public class MaintenanceWorkerPointerPruneTests {
       .Because("The tier-2 prune is best-effort: its failure is logged, and perform_maintenance still runs.");
   }
 
+  // #3354: a drain with more to read is called again within the cycle, for as long as the configured budget.
+  [Test]
+  public async Task RunMaintenanceOnce_ADrainUnderWay_GoesOnWithinTheConfiguredBudget_AndReportsWhatItRemovedAsync() {
+    var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+    var more = new EphemeralPointerPruneResult(5, EphemeralPointerPruneResult.MORE_DUE);
+    var coord = new EphemeralPointerPruneDrainTests.PruneCoordinator([], more, more, more) { OnCall = _ => clock.Advance(TimeSpan.FromSeconds(5)) };
+    var logs = new Microsoft.Extensions.Logging.Testing.FakeLogger<MaintenanceWorker>();
+
+    await _drainWorker(coord, logs, clock, admission: null).RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(coord.Calls).IsEqualTo(2).Because("two calls of five seconds spend the configured ten");
+    await Assert.That(logs.Collector.GetSnapshot().Any(r => r.Message.Contains("pruned 10 ancient", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task RunMaintenanceOnce_AServerTooBusy_SaysTheDrainIsPutOffAsync() {
+    var more = new EphemeralPointerPruneResult(0, EphemeralPointerPruneResult.MORE_DUE);
+    var coord = new EphemeralPointerPruneDrainTests.PruneCoordinator([], more);
+    var logs = new Microsoft.Extensions.Logging.Testing.FakeLogger<MaintenanceWorker>();
+
+    await _drainWorker(coord, logs, TimeProvider.System, new BusyServer()).RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(coord.Calls).IsEqualTo(1);
+    await Assert.That(logs.Collector.GetSnapshot().Any(r => r.Message.Contains("ephemeral-pointer-prune", StringComparison.Ordinal))).IsTrue();
+  }
+
+  private sealed class BusyServer : IHeavyWorkAdmission {
+    public Task<IAsyncDisposable?> TryAdmitAsync(string kind, CancellationToken cancellationToken = default) =>
+      Task.FromResult<IAsyncDisposable?>(null);
+  }
+
+  private static MaintenanceWorker _drainWorker(
+      IWorkCoordinator coord, Microsoft.Extensions.Logging.ILogger<MaintenanceWorker> logs, TimeProvider clock, IHeavyWorkAdmission? admission) {
+    var services = new ServiceCollection();
+    services.AddSingleton(coord);
+    services.AddSingleton(clock);
+    services.AddSingleton(Options.Create(new Whizbang.Core.Configuration.EphemeralOptions {
+      PointerPrune = new Whizbang.Core.Configuration.EphemeralPointerPruneOptions { CycleBudget = TimeSpan.FromSeconds(10) },
+    }));
+    if (admission is not null) {
+      services.AddSingleton(admission);
+    }
+    return new MaintenanceWorker(
+      services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1, StuckRowSentinelEnabled = false }),
+      logs);
+  }
+
   private sealed class ThrowingPruneCoordinator : IWorkCoordinator {
     public bool MaintenanceRan { get; private set; }
 
