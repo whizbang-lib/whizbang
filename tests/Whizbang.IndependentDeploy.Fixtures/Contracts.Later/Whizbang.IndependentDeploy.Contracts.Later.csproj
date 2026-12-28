@@ -1,11 +1,16 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <!-- The Later build of the one contracts assembly (#3370): same source, same assembly name, version 2.0.0. -->
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="Version;PackageVersion;AssemblyVersion;FileVersion;InformationalVersion">
+  <!-- The Later build of the one contracts assembly (#3370): same source, same assembly name, version 2.0.0. A CI build passes one
+       version for everything on the command line, which would make both builds the same version, so these stay local. -->
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <AssemblyName>Whizbang.IndependentDeploy.Contracts</AssemblyName>
     <RootNamespace>Whizbang.IndependentDeploy.Contracts</RootNamespace>
     <PackageId>$(MSBuildProjectName)</PackageId>
     <Version>2.0.0</Version>
+    <PackageVersion>2.0.0</PackageVersion>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
+    <InformationalVersion>2.0.0</InformationalVersion>
     <DefineConstants>$(DefineConstants);LATER</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
