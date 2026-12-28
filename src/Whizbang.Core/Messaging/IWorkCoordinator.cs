@@ -2311,7 +2311,8 @@ public interface IWorkCoordinator {
   /// <summary>
   /// Clears a table's recorded rewrite request, as <see cref="ClearTableRewriteRequestAsync"/> does, and records in the
   /// rewrite history which strategy carried it out, why the table was owed it, and its ratio before and after (#2301).
-  /// Call only after verifying success.
+  /// Call only once the rewrite ran and the table was measured again: a rewrite that brought no gain ends its request too,
+  /// and the ratio recorded here is the floor that holds the table back until it regrows (#3368).
   /// </summary>
   /// <param name="outcome">The rewrite that carried out the request.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -2325,7 +2326,7 @@ public interface IWorkCoordinator {
     return ClearTableRewriteRequestAsync(outcome.TableName, cancellationToken);
   }
 
-  /// <summary>Clears a table's recorded rewrite request. Call only after verifying success.</summary>
+  /// <summary>Clears a table's recorded rewrite request. Call only once the rewrite ran.</summary>
   Task ClearTableRewriteRequestAsync(string tableName, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 

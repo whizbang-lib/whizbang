@@ -12,10 +12,10 @@ public enum TableRewriteMetricOutcome {
   /// <summary>The rewrite ran, measured better (or applied a lowered fillfactor), and its request was cleared (<c>rewritten</c>).</summary>
   Rewritten = 0,
 
-  /// <summary>The rewrite ran but the table measures no better; the request stays queued (<c>no_gain</c>).</summary>
+  /// <summary>The rewrite ran but the table measures no better; its request ended, and it is held back until it regrows (#3368) (<c>no_gain</c>).</summary>
   NoGain = 1,
 
-  /// <summary>The rewrite threw, or the coordinator rewrote nothing (a prerequisite unmet, a role that does not own the table) (<c>failed</c>).</summary>
+  /// <summary>The rewrite threw, or the coordinator rewrote nothing (a prerequisite unmet, a role that does not own the table); the request stays queued (<c>failed</c>).</summary>
   Failed = 2,
 }
 

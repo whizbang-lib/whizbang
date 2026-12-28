@@ -21,7 +21,7 @@ internal static class TableBloat {
     await conn.OpenAsync(ct);
     // Issue #671: the carve deletes the heap TAIL, and plain autovacuum can truncate that tail
     // between the request-time measure and the winner's re-measure, collapsing the before-ratio so
-    // even a perfect VACUUM FULL cannot beat it and the step reports "ineffective". The product is
+    // even a perfect VACUUM FULL cannot beat it and the step reports no gain. The product is
     // right to say so; the test must own the heap it measures, so autovacuum is switched off for
     // this table for the test's lifetime (the database is per test).
     await using (var pin = conn.CreateCommand()) {
@@ -58,11 +58,10 @@ internal static class TableBloat {
   ///
   /// <para>That is what made this test flaky on a shared container: with another suite running
   /// against its own database on the same server, the rewrite reclaimed nothing and the step
-  /// correctly reported it as ineffective. PostgreSQL says as much when asked --
+  /// correctly reported no gain. PostgreSQL says as much when asked --
   /// <c>VACUUM (FULL, VERBOSE)</c> reported "0 removable, 20022 nonremovable row versions" -- and a
   /// second rewrite did no better, because the horizon, not the rewrite, was the problem. Nothing
-  /// was wrong with the product: a rewrite that cannot reclaim SHOULD stay queued for the next
-  /// boot, which is exactly what it did.</para>
+  /// was wrong with the product: it reported the rewrite as bringing no gain, which it did.</para>
   ///
   /// <para>The snapshot's own xmax after the DELETE is a transaction id no older than it, so once
   /// the cluster's oldest running transaction reaches that mark, every transaction that could
