@@ -1,11 +1,14 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Dapper;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Archival;
 using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
@@ -24,9 +27,10 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 public class LaneSessionReuseTests : PostgresTestBase {
   private static readonly KeyValuePair<string, string>[] _noEntries = [];
 
-  private ServiceProvider _host() {
+  private ServiceProvider _host(Action<IServiceCollection>? configure = null) {
     var services = new ServiceCollection();
     services.AddLogging();
+    configure?.Invoke(services);
     services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(Guid.CreateVersion7(), "lane-svc", "lane-host", Environment.ProcessId));
     services.AddWhizbangPostgres(ConnectionString, JsonContextRegistry.CreateCombinedOptions(), false, _noEntries, configureOptions: null);
     return services.BuildServiceProvider();
@@ -88,5 +92,144 @@ public class LaneSessionReuseTests : PostgresTestBase {
     var after = await _callAsync(database, cancellationToken);
 
     await Assert.That(after.Pid).IsEqualTo(before.Pid);
+  }
+
+  /// <summary>
+  /// The first archive a process writes opens a second connection while its own is in a transaction. That one closes with its
+  /// use: only one session is ever kept, so a run never holds more idle connections than before.
+  /// </summary>
+  [Test]
+  public async Task KeptOpen_ASecondConnectionAtOnce_HasASessionOfItsOwn_WhichIsNotKeptAsync(CancellationToken cancellationToken) {
+    await using var provider = _host();
+    var database = provider.GetRequiredService<PostgresArchiveConnection>();
+    var ledger = provider.GetRequiredService<IStreamDispositionLedger>();
+    await using var heavy = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, cancellationToken);
+
+    await using var kept = ledger.KeepConnectionOpen();
+    int first;
+    (int Pid, string Name) second;
+    await using (var held = await database.Open(cancellationToken)) {
+      first = held.ProcessID;
+      second = await _callAsync(database, cancellationToken);
+    }
+    await _waitUntilGoneAsync(second.Pid, cancellationToken);
+    var after = await _callAsync(database, cancellationToken);
+
+    await Assert.That(second.Pid).IsNotEqualTo(first);
+    await Assert.That(after.Pid).IsEqualTo(first);
+  }
+
+  [Test]
+  public async Task KeptOpen_AnOpenThatFails_GivesTheSessionBackAsync(CancellationToken cancellationToken) {
+    await using var provider = _host();
+    var database = provider.GetRequiredService<PostgresArchiveConnection>();
+    var ledger = provider.GetRequiredService<IStreamDispositionLedger>();
+    await using var heavy = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, cancellationToken);
+
+    await using var kept = ledger.KeepConnectionOpen();
+    await Assert.That(async () => await database.Open(new CancellationToken(canceled: true))).Throws<OperationCanceledException>();
+    var first = await _callAsync(database, cancellationToken);
+    var second = await _callAsync(database, cancellationToken);
+
+    await Assert.That(second.Pid).IsEqualTo(first.Pid);
+  }
+
+  /// <summary>
+  /// The step itself, on the lane and against a live server: with four archives on their way to storage at once, it holds the
+  /// slot's connection and the one it keeps, both idle and in no transaction, whatever the limit is.
+  /// </summary>
+  [Test]
+  public async Task TheStep_WithFourUploadsUnderWay_HoldsTwoIdleConnectionsAsync(CancellationToken cancellationToken) {
+    var now = new DateTimeOffset(2026, 11, 1, 9, 0, 0, TimeSpan.Zero);
+    var streams = new List<Guid>();
+    for (var i = 0; i < 6; i++) {
+      streams.Add(await _sealedStreamAsync(now));
+    }
+    var objects = new GatedObjects(new InMemoryArchiveObjectStore(new FakeTimeProvider(now)), freePuts: 1);
+    await using var provider = _host(s => {
+      s.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
+      s.AddSingleton<IArchiveStore>(sp => new PostgresObjectArchiveStore(sp.GetRequiredService<PostgresArchiveConnection>(), objects));
+      s.Configure<StreamLifecycleOptions>(o => {
+        o.FinalizeGrace = TimeSpan.Zero;
+        o.MaxStreamsInFlight = 4;
+      });
+    });
+    await using var heavy = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, cancellationToken);
+    var slot = new NpgsqlConnectionStringBuilder(((NpgsqlConnection)heavy.ServiceProvider.GetRequiredService<MaintenanceLaneConnection>().Connection!).ConnectionString).ApplicationName!;
+    var step = heavy.ServiceProvider.GetServices<IMaintenanceStep>().OfType<StreamDispositionStep>().Single();
+
+    var run = step.RunAsync(heavy.ServiceProvider, cancellationToken);
+    _ = await Task.WhenAny(objects.FourWaiting, run);
+    var states = await _statesAsync(slot, cancellationToken);
+    objects.Open();
+    await run;
+
+    await Assert.That(states).IsEquivalentTo(["idle", "idle"]);
+    await using var check = new NpgsqlConnection(ConnectionString);
+    await check.OpenAsync(cancellationToken);
+    await Assert.That(await check.ExecuteScalarAsync<long>(
+      "SELECT count(*) FROM wh_stream_lifecycle WHERE stream_id = ANY(@streams) AND state = 'Archived' AND disposition_due_at IS NULL", new { streams = streams.ToArray() }))
+      .IsEqualTo(6L);
+    await Assert.That(await check.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_archive_manifest WHERE stream_id = ANY(@streams)", new { streams = streams.ToArray() }))
+      .IsEqualTo(6L);
+  }
+
+  private async Task<Guid> _sealedStreamAsync(DateTimeOffset sealedAt) {
+    var stream = Guid.CreateVersion7();
+    var id = Guid.CreateVersion7();
+    var request = $$"""
+      {
+        "instance_id": "{{Guid.CreateVersion7()}}", "service_name": "test", "host_name": "h", "process_id": 1,
+        "new_outbox_messages": [{
+          "MessageId": "{{id}}", "Destination": "out", "MessageType": "Whizbang.Tests.LaneEntry", "EnvelopeType": null,
+          "Envelope": {"Payload": {"OrderId": 42}, "MessageId": "{{id}}", "Hops": []},
+          "Metadata": null, "Scope": null, "StreamId": "{{stream}}", "IsEvent": true, "Flags": 0
+        }]
+      }
+      """;
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    _ = await connection.ExecuteAsync("SELECT commit_handler_result(@request::jsonb)", new { request });
+    _ = await connection.ExecuteAsync("SELECT wh_finalize_stream(@stream, 'ended', @sealedAt)", new { stream, sealedAt });
+    return stream;
+  }
+
+  private async Task<List<string>> _statesAsync(string applicationName, CancellationToken cancellationToken) {
+    await using var reporter = new NpgsqlConnection(ConnectionString);
+    await reporter.OpenAsync(cancellationToken);
+    return [.. await reporter.QueryAsync<string>(
+      "SELECT state FROM pg_stat_activity WHERE datname = current_database() AND application_name = @applicationName", new { applicationName })];
+  }
+
+  /// <summary>Storage whose puts of archived objects wait for the test, after the first <paramref name="freePuts"/>.</summary>
+  private sealed class GatedObjects(InMemoryArchiveObjectStore inner, int freePuts) : IArchiveObjectStore {
+    private readonly TaskCompletionSource _open = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _fourWaiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _puts;
+
+    public Task FourWaiting => _fourWaiting.Task;
+
+    public void Open() => _open.SetResult();
+
+    public ArchiveLocation Location => inner.Location;
+    public ArchiveObjectStoreSettings Settings => inner.Settings;
+
+    public async Task<bool> PutAsync(string path, ReadOnlyMemory<byte> content, CancellationToken cancellationToken = default) {
+      if (path.Contains('/', StringComparison.Ordinal)) {
+        var put = Interlocked.Increment(ref _puts);
+        if (put == freePuts + 4) {
+          _fourWaiting.SetResult();
+        }
+        if (put > freePuts) {
+          await _open.Task.WaitAsync(cancellationToken);
+        }
+      }
+      return await inner.PutAsync(path, content, cancellationToken);
+    }
+
+    public Task PrepareAsync(CancellationToken cancellationToken = default) => inner.PrepareAsync(cancellationToken);
+    public Task<byte[]> GetAsync(string path, CancellationToken cancellationToken = default) => inner.GetAsync(path, cancellationToken);
+    public Task<bool> DeleteAsync(string path, CancellationToken cancellationToken = default) => inner.DeleteAsync(path, cancellationToken);
+    public IAsyncEnumerable<ArchiveObjectInfo> ListAsync(CancellationToken cancellationToken = default) => inner.ListAsync(cancellationToken);
   }
 }

@@ -45,6 +45,8 @@ public sealed partial class PostgresObjectArchiveStore {
     public long LocationId { get; } = locationId;
     public bool MustTake { get; } = mustTake;
     public bool Failed { get; set; }
+    // #3379: what was sent before the transaction, when anything was.
+    public AheadUpload? Ahead { get; set; }
     public List<int> Taken { get; } = [];
   }
 

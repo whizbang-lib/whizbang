@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Data;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Whizbang.Core.Workers;
@@ -74,8 +75,67 @@ public sealed record PostgresArchiveConnection(Func<CancellationToken, ValueTask
   /// <param name="cancellationToken">Cancels the open.</param>
   /// <returns>The open clone, which the caller owns and disposes.</returns>
   internal static async ValueTask<NpgsqlConnection> OpenCloneAsync(NpgsqlConnection lane, CancellationToken cancellationToken) {
+    if (_kept.Value is { } kept && kept.TryTake()) {
+      return await kept.OpenAsync(lane, cancellationToken).ConfigureAwait(false);
+    }
     var clone = await lane.CloneWithAsync(lane.ConnectionString, cancellationToken).ConfigureAwait(false);
     await clone.OpenAsync(cancellationToken).ConfigureAwait(false);
     return clone;
+  }
+
+  // The innermost keeper of the calling flow. Entered and left by methods that are not async, so the caller's flow sees it.
+  private static readonly AsyncLocal<KeptLaneSession?> _kept = new();
+
+  /// <summary>
+  /// Until the result is disposed, a lane clone the calling flow opens and disposes gives its session to the next one
+  /// (#3379), instead of each opening and closing a session of its own. One session is kept, never more: a clone opened
+  /// while the kept one is in use has a session of its own, which closes with it, as before. Off the lane it changes
+  /// nothing, since those connections are pooled already.
+  /// </summary>
+  /// <returns>What closes the kept session; dispose it in the flow that asked.</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#several-streams-at-once</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/LaneSessionReuseTests.cs</tests>
+  internal static IAsyncDisposable KeepLaneSession() {
+    var kept = new KeptLaneSession(_kept.Value);
+    _kept.Value = kept;
+    return kept;
+  }
+
+  /// <summary>One keeper: its clones, one at a time, come from a pool of their own, emptied when it ends.</summary>
+  /// <param name="outer">The keeper in force around it.</param>
+  private sealed class KeptLaneSession(KeptLaneSession? outer) : IAsyncDisposable {
+    private NpgsqlConnection? _last;
+    private int _taken;
+
+    /// <summary>Takes the one session, unless a clone has it now.</summary>
+    /// <returns>True when it was taken; <see cref="OpenAsync"/> opens it, and closing that clone gives it back.</returns>
+    public bool TryTake() => Interlocked.Exchange(ref _taken, 1) == 0;
+
+    public async ValueTask<NpgsqlConnection> OpenAsync(NpgsqlConnection lane, CancellationToken cancellationToken) {
+      try {
+        var pooled = new NpgsqlConnectionStringBuilder(lane.ConnectionString) { Pooling = true, MinPoolSize = 0 }.ConnectionString;
+        var clone = await lane.CloneWithAsync(pooled, cancellationToken).ConfigureAwait(false);
+        await clone.OpenAsync(cancellationToken).ConfigureAwait(false);
+        clone.StateChange += (_, e) => {
+          if (e.CurrentState == ConnectionState.Closed) {
+            _giveBack();
+          }
+        };
+        return _last = clone;
+      } catch {
+        _giveBack();
+        throw;
+      }
+    }
+
+    private void _giveBack() => Volatile.Write(ref _taken, 0);
+
+    public ValueTask DisposeAsync() {
+      _kept.Value = outer;
+      if (_last is not null) {
+        NpgsqlConnection.ClearPool(_last);
+      }
+      return ValueTask.CompletedTask;
+    }
   }
 }

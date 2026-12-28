@@ -345,6 +345,7 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
     ArgumentNullException.ThrowIfNull(services);
     var scope = services.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
     try {
+      services.GetService<MaintenanceLaneConnection>()?.BindChild?.Invoke(scope.ServiceProvider);
       return scope;
     } catch {
       scope.Dispose();

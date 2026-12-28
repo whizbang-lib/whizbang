@@ -54,6 +54,9 @@ public sealed partial class PostgresStreamDispositionLedger(
   private string _prefix => _database.Schema is null ? string.Empty : SqlText.Identifier(_database.Schema) + ".";
 
   /// <inheritdoc />
+  public IAsyncDisposable KeepConnectionOpen() => PostgresArchiveConnection.KeepLaneSession();
+
+  /// <inheritdoc />
   public async Task<int> DeclareRunStreamsAsync(
       IReadOnlyList<RunStreamDeclaration> runs, IReadOnlyList<RunStreamEvent> events, int batchSize, DateTimeOffset now,
       CancellationToken cancellationToken = default) {

@@ -52,12 +52,23 @@ namespace Whizbang.Core.Lifecycle;
 /// offered again after the backoff (#2808).
 /// </para>
 /// <para>
+/// Up to <see cref="StreamLifecycleOptions.MaxStreamsInFlight"/> streams are in flight at once (#3379). One flow of control
+/// does every stream's work but one part of it: sending an archive's objects to storage, which an archive store that can do
+/// it ahead of the move (<see cref="IArchiveUploadAhead"/>) does without a connection. So uploads overlap, and the database is
+/// used by one call at a time, on the connection the ledger keeps open for the run
+/// (<see cref="IStreamDispositionLedger.KeepConnectionOpen"/>): the step can neither exhaust a pool nor wait for a slot it
+/// holds itself. Each stream has a scope of its own, on the cycle's lane slot. A stream offered twice in a run waits for
+/// itself, and the policies are asked only once every due stream is done with.
+/// </para>
+/// <para>
 /// It runs in the maintenance cycle, so under the maintainer duty when role assignment manages it. One stream's failure
-/// is logged and deferred, and never holds back the next stream.
+/// is logged and deferred, and never holds back the next stream. A run that is stopped waits for the uploads under way and
+/// moves none of their streams, so each stream is disposed of or as it was.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/events/stream-end-of-life#scheduled-disposition</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionConcurrencyTests.cs</tests>
 public sealed partial class StreamDispositionStep : IMaintenanceStep {
   /// <summary>The step's name in logs.</summary>
   public const string STEP_NAME = "stream-disposition";
@@ -130,13 +141,14 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       services.GetRequiredService<IOptions<StreamLifecycleOptions>>().Value,
       _timeProvider.GetUtcNow(),
       TimeSpan.FromSeconds(services.GetRequiredService<IOptions<MaintenanceWorkerOptions>>().Value.DestructionRetryBackoffSeconds));
+    // #3379: the run's ledger and archive calls share one session, opened by the first of them.
+    await using var kept = run.Ledger.KeepConnectionOpen();
     // #3359: which streams are runs comes first: nothing below decides about a stream whose recorded type may be wrong.
     _ = await run.Ledger.DeclareRunStreamsAsync(
       RunStreamDeclarations.All(), RunStreamDeclarations.Events(), run.Lifecycle.SweepBatchSize, run.Now, cancellationToken).ConfigureAwait(false);
     _ = await run.Ledger.ScheduleAsync(run.Lifecycle.FinalizeGrace, run.Lifecycle.SweepBatchSize, run.Now, cancellationToken).ConfigureAwait(false);
-    foreach (var due in await run.Ledger.GetDueAsync(run.Now, run.Lifecycle.SweepBatchSize, cancellationToken).ConfigureAwait(false)) {
-      await _guardedAsync(run, due.StreamId, () => _disposeAsync(run, due, cancellationToken), cancellationToken).ConfigureAwait(false);
-    }
+    var due = await run.Ledger.GetDueAsync(run.Now, run.Lifecycle.SweepBatchSize, cancellationToken).ConfigureAwait(false);
+    await _eachStreamAsync(run, due, d => d.StreamId, (own, d) => _disposeAsync(own, d, cancellationToken), cancellationToken).ConfigureAwait(false);
     if (run.Lifecycle.Enabled && run.Lifecycle.EndOfLifePolicies() is { Count: > 0 } policies) {
       await _applyPoliciesAsync(run, policies, cancellationToken).ConfigureAwait(false);
     }
@@ -147,6 +159,9 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       IServiceProvider Services, IStreamDispositionLedger Ledger, StreamLifecycleOptions Lifecycle, DateTimeOffset Now, TimeSpan Backoff) {
     public DateTimeOffset RetryAt => Now + Backoff;
 
+    // #3379: the scope Services are of, in the run a stream is handed.
+    public AsyncServiceScope Scope { get; init; }
+
     // #2666: a cut the seal gate held backs off by its own refusals in a row.
     public DateTimeOffset HeldUntil(int refusals) => Now + HeldBackoff(Backoff, refusals);
   }
@@ -156,6 +171,69 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
 
   // A stream an end-of-life policy picked open: it is sealed before a purge or a compaction, only at the version seen.
   private sealed record OpenStreamGuard(long LastVersion, StreamEndOfLifeTrigger Trigger);
+
+  // #3379: an archive whose objects are on their way to storage: what is left to do once they are there, in the stream's own
+  // scope.
+  private sealed record InFlight(Run Run, AsyncServiceScope Scope, DestructionContext Context, IDestructionHook? Hook, IArchiveUploadAhead Store, ArchiveUpload Upload) {
+    public required Task Sent { get; init; }
+  }
+
+  // #3379: every stream in turn, on this one flow; only the uploads run beside it, up to the limit less the stream being
+  // worked on. However it ends, no upload outlives it.
+  private async Task _eachStreamAsync<T>(Run run, IReadOnlyList<T> streams, Func<T, Guid> idOf, Func<Run, T, Task<InFlight?>> work, CancellationToken ct) {
+    // Configuration refuses a limit below 1; one set in code reads as 1.
+    var limit = Math.Max(1, run.Lifecycle.MaxStreamsInFlight);
+    var inFlight = new List<InFlight>();
+    try {
+      foreach (var stream in streams) {
+        var streamId = idOf(stream);
+        while (inFlight.Count >= limit || inFlight.Exists(f => f.Upload.StreamId == streamId)) {
+          await _finishNextAsync(inFlight, ct).ConfigureAwait(false);
+        }
+        if (await _startAsync(run, stream, streamId, work, ct).ConfigureAwait(false) is { } sending) {
+          inFlight.Add(sending);
+        }
+      }
+      while (inFlight.Count > 0) {
+        await _finishNextAsync(inFlight, ct).ConfigureAwait(false);
+      }
+    } finally {
+      foreach (var abandoned in inFlight) {
+        await abandoned.Sent.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await abandoned.Scope.DisposeAsync().ConfigureAwait(false);
+      }
+    }
+  }
+
+  // One stream's work in a scope of its own, which lives on only while its objects are being sent.
+  private async Task<InFlight?> _startAsync<T>(Run run, T stream, Guid streamId, Func<Run, T, Task<InFlight?>> work, CancellationToken ct) {
+    var scope = MaintenanceLaneScope.CreateChildOf(run.Services);
+    var own = run with { Services = scope.ServiceProvider, Scope = scope };
+    InFlight? sending = null;
+    try {
+      await _guardedAsync(own, streamId, async () => sending = await work(own, stream).ConfigureAwait(false), ct).ConfigureAwait(false);
+    } finally {
+      if (sending is null) {
+        await scope.DisposeAsync().ConfigureAwait(false);
+      }
+    }
+    return sending;
+  }
+
+  // Waits for whichever upload ends first and finishes its stream: the move with its guards, then the record and the hook.
+  private async Task _finishNextAsync(List<InFlight> inFlight, CancellationToken ct) {
+    var ended = await Task.WhenAny(inFlight.Select(f => f.Sent)).ConfigureAwait(false);
+    var next = inFlight.Find(f => f.Sent == ended)!;
+    inFlight.Remove(next);
+    await using (next.Scope.ConfigureAwait(false)) {
+      await _guardedAsync(next.Run, next.Upload.StreamId, async () => {
+        await next.Sent.ConfigureAwait(false);
+        var written = await next.Store.WriteAsync(next.Upload, ct).ConfigureAwait(false);
+        var outcome = await _archivedAsync(next.Run, next.Upload.StreamId, written, ct).ConfigureAwait(false);
+        await _settleAsync(next.Run, next.Context, next.Hook, outcome, ct).ConfigureAwait(false);
+      }, ct).ConfigureAwait(false);
+    }
+  }
 
   // One stream's work: a failure is logged and the stream deferred for the backoff; a shutdown propagates.
   private async Task _guardedAsync(Run run, Guid streamId, Func<Task> work, CancellationToken ct) {
@@ -171,10 +249,10 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
 
   // A due sealed stream: cleared when it is done already, deferred while it cannot go, otherwise destroyed by its type's
   // declared disposition.
-  private async Task _disposeAsync(Run run, DueStreamDisposition due, CancellationToken ct) {
+  private async Task<InFlight?> _disposeAsync(Run run, DueStreamDisposition due, CancellationToken ct) {
     if (due.Readiness == StreamDispositionReadiness.Done) {
       await run.Ledger.SetDueAsync(due.StreamId, null, ct).ConfigureAwait(false);
-      return;
+      return null;
     }
     var context = new DestructionContext {
       Reason = DestructionReason.FinalizeGraceElapsed,
@@ -182,7 +260,7 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       StreamId = due.StreamId,
       DeclaredDefault = run.Lifecycle.ActionFor(due.StreamType).ToDisposition(),
     };
-    await _destroyAsync(run, context, due.Readiness, guard: null, ct).ConfigureAwait(false);
+    return await _destroyAsync(run, context, due.Readiness, guard: null, ct).ConfigureAwait(false);
   }
 
   // The end-of-life policies: the streams a trigger picks, whole or by their prefix.
@@ -197,9 +275,7 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       .Select(c => c.StreamId)
       .ToList();
     var readiness = asked.Count == 0 ? _noReadiness : await run.Ledger.GetReadinessAsync(asked, ct).ConfigureAwait(false);
-    foreach (var candidate in candidates) {
-      await _guardedAsync(run, candidate.StreamId, () => _endOfLifeAsync(run, candidate, readiness, ct), ct).ConfigureAwait(false);
-    }
+    await _eachStreamAsync(run, candidates, c => c.StreamId, (own, c) => _endOfLifeAsync(own, c, readiness, ct), ct).ConfigureAwait(false);
   }
 
   // #3355: the runs with no closed claim whose own stream shows they ended, up to what is left of the batch. A run that
@@ -223,13 +299,16 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   }
 
   // One picked stream: its books closed when its type says so (#1741), else its prefix cut or the whole stream ended.
-  private Task _endOfLifeAsync(Run run, StreamPolicyCandidate candidate, IReadOnlyDictionary<Guid, StreamDispositionReadiness> readiness, CancellationToken ct) {
+  private async Task<InFlight?> _endOfLifeAsync(Run run, StreamPolicyCandidate candidate, IReadOnlyDictionary<Guid, StreamDispositionReadiness> readiness, CancellationToken ct) {
     if (run.Lifecycle.ActionFor(candidate.StreamType) == StreamLifecycleAction.CloseBooks) {
-      return _closeBooksAsync(run, candidate, readiness, ct);
+      await _closeBooksAsync(run, candidate, readiness, ct).ConfigureAwait(false);
+      return null;
     }
-    return candidate.Trigger == StreamEndOfLifeTrigger.VersionCap
-      ? _cutPrefixAsync(run, candidate, ct)
-      : _endWholeAsync(run, candidate, readiness.GetValueOrDefault(candidate.StreamId, StreamDispositionReadiness.Blocked), ct);
+    if (candidate.Trigger == StreamEndOfLifeTrigger.VersionCap) {
+      await _cutPrefixAsync(run, candidate, ct).ConfigureAwait(false);
+      return null;
+    }
+    return await _endWholeAsync(run, candidate, readiness.GetValueOrDefault(candidate.StreamId, StreamDispositionReadiness.Blocked), ct).ConfigureAwait(false);
   }
 
   // Closing the books by policy (#1741): the developer's handler supplies the closing summary and the opening balance, and
@@ -265,7 +344,7 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   }
 
   // A stream a whole-stream trigger picked: the trigger's reason, the type's action, and the seal guard.
-  private Task _endWholeAsync(Run run, StreamPolicyCandidate candidate, StreamDispositionReadiness readiness, CancellationToken ct) {
+  private Task<InFlight?> _endWholeAsync(Run run, StreamPolicyCandidate candidate, StreamDispositionReadiness readiness, CancellationToken ct) {
     var context = new DestructionContext {
       Reason = _reasonOf(candidate.Trigger),
       Granularity = DestructionGranularity.Stream,
@@ -341,14 +420,14 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   }
 
   // Destroys one stream: deferred while it cannot go; otherwise its final snapshot, the PreDestruction hook, the seal
-  // guard of a stream picked open, the disposition, and the PostDestruction hook. The schedule is cleared before the
-  // PostDestruction hook, so a slow or failing notification never leaves a disposed stream scheduled.
-  private async Task _destroyAsync(Run run, DestructionContext context, StreamDispositionReadiness readiness, OpenStreamGuard? guard, CancellationToken ct) {
+  // guard of a stream picked open, the disposition, and the PostDestruction hook. An archive whose objects can be sent ahead
+  // of its move (#3379) is returned in flight, and _finishNextAsync does the rest.
+  private async Task<InFlight?> _destroyAsync(Run run, DestructionContext context, StreamDispositionReadiness readiness, OpenStreamGuard? guard, CancellationToken ct) {
     var streamId = context.StreamId!.Value;
     if (readiness != StreamDispositionReadiness.Ready) {
       LogNotReady(_logger, streamId, readiness, run.RetryAt);
       await run.Ledger.SetDueAsync(streamId, run.RetryAt, ct).ConfigureAwait(false);
-      return;
+      return null;
     }
     await _takeFinalSnapshotsAsync(run.Services, run.Ledger, streamId, ct).ConfigureAwait(false);
 
@@ -360,7 +439,7 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       var until = decision.DeferUntil ?? run.RetryAt;
       LogVetoed(_logger, streamId, until);
       await run.Ledger.SetDueAsync(streamId, until, ct).ConfigureAwait(false);
-      return;
+      return null;
     }
     var disposition = decision.Disposition ?? context.DeclaredDefault;
     // #2980: a stream is crypto-shredded once every key its protected events are sealed under is destroyed; until then, or
@@ -368,12 +447,24 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     if (disposition == Disposition.CryptoShred && await _keysStillLiveAsync(run.Services, streamId, ct).ConfigureAwait(false)) {
       LogUnavailable(_logger, streamId, disposition, "a subject key one of its events is sealed under is not destroyed, or cannot be checked");
       await run.Ledger.SetDueAsync(streamId, run.RetryAt, ct).ConfigureAwait(false);
-      return;
+      return null;
     }
     if (guard is not null && !await _sealIfStillUnchangedAsync(run, streamId, disposition, guard, ct).ConfigureAwait(false)) {
-      return;
+      return null;
     }
-    var outcome = await _runAsync(run, disposition, context, ct).ConfigureAwait(false);
+    if (disposition == Disposition.Archive && run.Lifecycle.MaxStreamsInFlight > 1
+        && run.Services.GetRequiredService<IArchiveStore>() is IArchiveUploadAhead ahead
+        && await ahead.ReadForUploadAsync(streamId, ct).ConfigureAwait(false) is { } upload) {
+      return new InFlight(run, run.Scope, context, hook, ahead, upload) { Sent = upload.SendAsync(ct) };
+    }
+    await _settleAsync(run, context, hook, await _runAsync(run, disposition, context, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+    return null;
+  }
+
+  // Records what the disposition came to: put off when it did not run; otherwise the schedule is cleared before the
+  // PostDestruction hook, so a slow or failing notification never leaves a disposed stream scheduled.
+  private async Task _settleAsync(Run run, DestructionContext context, IDestructionHook? hook, Outcome outcome, CancellationToken ct) {
+    var streamId = context.StreamId!.Value;
     if (!outcome.Ran) {
       await run.Ledger.SetDueAsync(streamId, outcome.HeldRefusals is { } refusals ? run.HeldUntil(refusals) : run.RetryAt, ct)
         .ConfigureAwait(false);
@@ -453,7 +544,8 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     var streamId = context.StreamId!.Value;
     switch (disposition) {
       case Disposition.Archive:
-        return await _archiveAsync(run, streamId, ct).ConfigureAwait(false);
+        var written = await services.GetRequiredService<IArchiveStore>().WriteAsync(ArchiveBatch.WholeStream(streamId), ct).ConfigureAwait(false);
+        return await _archivedAsync(run, streamId, written, ct).ConfigureAwait(false);
       case Disposition.Delete:
       case Disposition.CryptoShred:
         await _purgeAsync(services, streamId, context.Reason, ct).ConfigureAwait(false);
@@ -469,13 +561,11 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     }
   }
 
-  // A whole-stream archive. #2529: one the seal gate holds is recorded as awaiting it, as the truncator records a prefix
+  // What a whole-stream archive came to. #2529: one the seal gate holds is recorded as awaiting it, as the truncator records a prefix
   // cut (#2365), so eligible_not_yet_deleted counts it; any other answer forgets the stream. #2666: the record counts the
   // refusals in a row, which the stream backs off by; a held stream is logged at Debug, because the gate's holds are
   // counted per origin and a pinned origin is warned about once (#2667), not once per stream per run.
-  private async Task<Outcome> _archiveAsync(Run run, Guid streamId, CancellationToken ct) {
-    var written = await run.Services.GetRequiredService<IArchiveStore>()
-      .WriteAsync(ArchiveBatch.WholeStream(streamId), ct).ConfigureAwait(false);
+  private async Task<Outcome> _archivedAsync(Run run, Guid streamId, ArchiveWriteResult written, CancellationToken ct) {
     var held = string.Equals(written.Status, ArchiveStatus.AWAITING_SEAL, StringComparison.Ordinal);
     var heldTask = held ? "archive" : null;
     var refusals = 0;
