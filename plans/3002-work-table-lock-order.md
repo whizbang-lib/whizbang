@@ -1,6 +1,6 @@
 # #3002, #3003, #3004, #3108, #3325: one lock order per work table, and claims that lease a stream only as a prefix
 
-Migrations 1710 to 1714. Follows the outbox's (172, 1340, 1690 to 1692; `plans/2845-outbox-claim-one-lock-pass.md`).
+Migrations 1710 to 1714, 1800 and 1801. Follows the outbox's (172, 1340, 1690 to 1692; `plans/2845-outbox-claim-one-lock-pass.md`).
 Reuses the design of an earlier, unmerged change for #3002 and #3003, rebuilt on each function's latest definition.
 
 ## The orders
@@ -111,11 +111,41 @@ ordered lock pass), and its row budget in `PerspectiveWorkQueueBacklogCostSqlTes
   a 30-second timeout. The claim finds each row's place by grouping the two sets on the id, and tests membership with `IN
   (SELECT ...)` as a value, which is hashed, never as a join.
 
+## Done since (#3346)
+
+- **The inbox drain's fetch has the outbox's gate (1691).** 1800: `fetch_inbox_batch_with_derivation_scheme`, which both
+  drivers' drain reads through `fetch_inbox_batch_stored`, returns a stream's commands, and its events, only up to the first
+  pending one of that kind the instance does not hold under a live lease. The rule is 1711's: a failed row waiting for its
+  retry ends the kind; one parked for good, or merely scheduled for later, does not. The rows behind a gate keep their
+  leases, are charged nothing, and go out when the retry is claimed or the head is completed or dead-lettered: `claim_work`
+  offers a stream whose rows the instance holds on every poll, so no lease has to lapse.
+- **The store pass (`_wh_emit_received_events`) writes in `message_id` order.** 1801, without a lock pass: `FOR UPDATE` marks
+  each row, which is a write, and this is a hot path. Each of its three writes reads its ids and hands them to a function that
+  writes by `message_id = ANY(ids)`, read through the primary key in its order; the function rules out the two scans that
+  would read in another. The same rows are written, once each.
+
+One fetch and one store pass, before and after (PostgreSQL 17, custom plan; 1,040,000 and 300,000 pending rows):
+
+| | Buffers before | after | Time before | after |
+|---|---|---|---|---|
+| Fetch, 1 stream, 20 rows | 143 | 181 | 1.6 ms | 2.4 ms |
+| Fetch, 25 streams, 500 rows | 2,415 | 3,125 | 241 ms | 252 ms |
+| Fetch, 1,000 streams, 20,000 rows | 80,748 | 108,803 | 338 ms | 384 ms |
+| Fetch, 25 streams, every head in retry | 2,215 | 2,450 | 204 ms | 10 ms |
+| Store pass, 1,000 events stored | 91,074 | 95,224 | 461 ms | 482 ms |
+| Store pass, 1,000 events held back | 62,230 | 77,601 | 246 ms | 258 ms |
+
+Neither adds a write: the fetch writes nothing, and the store pass's WAL has no record more per row it writes.
+
+**Planner trap.** Joined to the gates, a generic plan expected one row of each and compared every row with every gate. The
+rows behind a gate are found by one window over the rows and the gates together, skipped when there is no gate.
+
 ## Not changed
 
-- **The store pass (`_wh_emit_received_events`)** writes the rows its caller leases in three plan-order updates.
-- **The perspective worker's read** leases whatever is claimable on the streams it is handed, without a prefix gate. The
-  cursor's rewind repairs it (`TheWorkersRead_ALaterEventLeasedWhileTheEarlierIsHeld_IsRepairedByARewindAsync`).
-- **The inbox drain's fetch** has no gate like the outbox's (1691): rows a claim leased behind an in-flight row that then
-  fails are still dispatched ahead of its retry.
+- **A row already in the dispatch worker's memory.** The gate is on the fetch. When one fetch handed out several rows of a
+  stream and the first then fails in its handler, the ones queued behind it in this process are still dispatched.
+- **The perspective worker's read** leases whatever is claimable on the streams it is handed, without a prefix gate. This
+  stays, by design: the cursor's rewind repairs it
+  (`TheWorkersRead_ALaterEventLeasedWhileTheEarlierIsHeld_IsRepairedByARewindAsync`), so it costs work, not correctness.
+- **`fetch_inbox_batch_in_stream_order` and `fetch_inbox_batch`**, which only builds older than 740 call, have no gate.
 - Repairs, rewinds, archive, resequence, retirement and maintenance write perspective rows in plan order.
