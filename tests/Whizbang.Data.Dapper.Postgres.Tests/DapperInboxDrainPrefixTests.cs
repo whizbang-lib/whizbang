@@ -55,6 +55,44 @@ public class DapperInboxDrainPrefixTests : PostgresTestBase {
     await Assert.That(onceRetried).IsEquivalentTo(ids, CollectionOrdering.Matching);
   }
 
+  /// <summary>
+  /// A claim narrowed to one stream offers the one the drain can dispatch, not the urgent one that waits for its retry.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task AWaitingUrgentStream_DoesNotKeepOtherWorkFromTheDrainAsync(bool isEvent) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await conn.ExecuteAsync("SELECT record_heartbeat(@a, 'test', 'test-host', 1, '{}'::jsonb, NULL, NULL, NULL, 'pooled')", new { a = _a });
+    IWorkCoordinator coordinator = new DapperWorkCoordinator(ConnectionString, JsonContextRegistry.CreateCombinedOptions());
+    var waiting = (Guid)TrackedGuid.New();
+    var head = _received(waiting, isEvent);
+    var behind = _received(waiting, isEvent);
+    var other = _received((Guid)TrackedGuid.New(), isEvent);
+    foreach (var message in new[] { head, behind, other }) {
+      await coordinator.StoreInboxMessagesAsync([message], partitionCount: 10000);
+    }
+    await _claimAsync(conn);
+    _ = await _fetchAsync(coordinator, waiting);
+    await conn.ExecuteAsync("UPDATE wh_inbox_state SET priority = 250 WHERE message_id = @id", new { id = other.MessageId });
+    await conn.ExecuteAsync("UPDATE wh_inbox_state SET priority = 50 WHERE stream_id = @waiting", new { waiting });
+    await coordinator.ReportFailuresAsync(WorkCategory.Inbox,
+      [new MessageFailure { MessageId = head.MessageId, CompletedStatus = MessageProcessingStatus.Stored, Error = "boom" }]);
+
+    var dispatched = new List<Guid>();
+    for (var poll = 0; poll < 5; poll++) {
+      var batch = await coordinator.ClaimWorkAsync(new ClaimWorkRequest(_a, "test", "test-host", 1,
+        MaxStreams: 1, PartitionCount: 10000, LeaseSeconds: 300, MaxAcquireRows: 1) { DrainStores = true });
+      foreach (var stream in batch.InboxStreamIds) {
+        dispatched.AddRange(await _fetchAsync(coordinator, stream));
+      }
+    }
+
+    await Assert.That(dispatched).Contains(other.MessageId);
+    await Assert.That(dispatched).DoesNotContain(behind.MessageId);
+  }
+
   private static async Task<List<Guid>> _fetchAsync(IWorkCoordinator coordinator, Guid stream) =>
     [.. (await coordinator.FetchInboxBatchStoredAsync([stream], _a, 100, null, 10000)).Select(r => r.MessageId)];
 
