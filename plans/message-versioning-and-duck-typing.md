@@ -96,7 +96,7 @@ From a read-only sweep at `73956a5ff`; recheck before editing. There is no singl
 
 ## Phase 0 findings (2026-12-28)
 
-Two processes, each built against its own build of one contracts assembly (`tests/Whizbang.IndependentDeploy.Fixtures`), reading deliveries as the Service Bus and RabbitMQ transports do.
+Two processes, each built against its own build of one contracts assembly (`tests/Whizbang.IndependentDeploy.Fixtures`), reading deliveries as the Service Bus and RabbitMQ transports do. `IndependentDeployTests` (`tests/Whizbang.Core.Integration.Tests/Versioning`) holds every result below that was run; its known-gap cases name the issue that will change each one.
 
 - **The assembly version blocks nothing.** Unchanged messages cross between a 1.0.0 and a 2.0.0 build both ways.
 - **An older reader strips new fields from what it stores.** Both transports hand over a typed envelope, and the consumer worker writes the inbox row from it, so every field the reader does not know is gone from the stored copy. The multi-service harness hides this, because its wire always delivers raw JSON.

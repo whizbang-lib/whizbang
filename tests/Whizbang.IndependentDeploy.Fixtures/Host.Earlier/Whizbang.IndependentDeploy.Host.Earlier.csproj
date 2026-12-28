@@ -4,6 +4,8 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>false</IsTestProject>
+    <!-- Whizbang.Testing brings TUnit, which would have "dotnet test" on the solution run this as a test application. -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
     <AssemblyName>Whizbang.IndependentDeploy.Host</AssemblyName>
     <PackageId>$(MSBuildProjectName)</PackageId>
     <GenerateTestingPlatformEntryPoint>false</GenerateTestingPlatformEntryPoint>
@@ -15,6 +17,8 @@
     <Compile Remove="$(MSBuildThisFileDirectory)../../KeyedNotInParallelRunsApart.cs" />
     <Compile Remove="$(MSBuildThisFileDirectory)../../StalledTestReport.cs" />
     <Compile Include="../Host/**/*.cs" />
+    <!-- Also by way of Whizbang.Testing, and no use to a host: 45 MB of native files for every platform. -->
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" ExcludeAssets="all" PrivateAssets="all" />
     <ProjectReference Include="../Contracts.Earlier/Whizbang.IndependentDeploy.Contracts.Earlier.csproj" />
     <ProjectReference Include="../../../src/Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../../../src/Whizbang.Testing/Whizbang.Testing.csproj" />

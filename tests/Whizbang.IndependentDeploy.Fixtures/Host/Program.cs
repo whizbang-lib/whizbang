@@ -114,7 +114,8 @@ static async Task<JsonObject> _receiveOneAsync(
     ["sent"] = JsonNode.Parse(envelope.Payload.GetRawText()),
   };
   await broker.DeliverAsync(bytes, await File.ReadAllTextAsync(Path.ChangeExtension(file, ".type")));
-  var row = (await receiver.Inbox.WaitForInboxAsync(count, TimeSpan.FromSeconds(10)))[^1];
+  // Returns as soon as the row is there; the minute only bounds a run in which it never comes.
+  var row = (await receiver.Inbox.WaitForInboxAsync(count, TimeSpan.FromMinutes(1)))[^1];
   result["storedType"] = row.MessageType;
   result["storedPayload"] = JsonNode.Parse(row.Envelope.Payload.GetRawText());
   result["discarded"] = row.DiscardedOnReceive;

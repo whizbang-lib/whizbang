@@ -122,6 +122,10 @@
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.ConventionIds.Fixtures/Whizbang.Data.EFCore.Postgres.ConventionIds.Fixtures.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Ids.Fixtures/Whizbang.Data.EFCore.Postgres.Ids.Fixtures.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Earlier/Whizbang.IndependentDeploy.Contracts.Earlier.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Later/Whizbang.IndependentDeploy.Contracts.Later.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Host.Earlier/Whizbang.IndependentDeploy.Host.Earlier.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Host.Later/Whizbang.IndependentDeploy.Host.Later.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Tests/Whizbang.Data.EFCore.Postgres.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Dapper.Postgres.Tests/Whizbang.Data.Dapper.Postgres.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests.csproj" />
