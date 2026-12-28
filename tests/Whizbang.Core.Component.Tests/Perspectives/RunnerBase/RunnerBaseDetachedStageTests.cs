@@ -55,10 +55,10 @@ public class RunnerBaseDetachedStageTests {
     await work.DrainAsync(CancellationToken.None);
 
     await Assert.That(thrown).IsSameReferenceAs(failure);
-    var line = harness.Log.Lines.Single(l => l.Message.Contains("PrePerspectiveDetached"));
-    await Assert.That(line.Level).IsEqualTo(LogLevel.Error)
+    var (level, message) = harness.Log.Lines.Single(l => l.Message.Contains("PrePerspectiveDetached"));
+    await Assert.That(level).IsEqualTo(LogLevel.Error)
       .Because("no apply is left to throw it, so this line is the only trace of the stage's failure");
-    await Assert.That(line.Message).Contains(RbHarness.NAME).And.Contains(harness.StreamId.ToString());
+    await Assert.That(message).Contains(RbHarness.NAME).And.Contains(harness.StreamId.ToString());
     await Assert.That(harness.Log.Exceptions).Contains(stageFailure);
   }
 
@@ -95,10 +95,10 @@ public class RunnerBaseDetachedStageTests {
     stage.Release.SetCanceled(handed);
     await work.DrainAsync(CancellationToken.None);
 
-    var line = harness.Log.Lines.Single(l => l.Message.Contains("PrePerspectiveDetached"));
-    await Assert.That(line.Level).IsEqualTo(LogLevel.Information)
+    var (level, message) = harness.Log.Lines.Single(l => l.Message.Contains("PrePerspectiveDetached"));
+    await Assert.That(level).IsEqualTo(LogLevel.Information)
       .Because("a stage the stop ends did not fail, and it is said that it did not finish");
-    await Assert.That(line.Message).Contains("the host is stopping");
+    await Assert.That(message).Contains("the host is stopping");
   }
 
   [Test]
@@ -111,8 +111,8 @@ public class RunnerBaseDetachedStageTests {
     stage.Release.SetCanceled();
     await work.DrainAsync(CancellationToken.None);
 
-    var line = harness.Log.Lines.Single(l => l.Message.Contains("PrePerspectiveDetached"));
-    await Assert.That(line.Level).IsEqualTo(LogLevel.Warning)
+    var (level, _) = harness.Log.Lines.Single(l => l.Message.Contains("PrePerspectiveDetached"));
+    await Assert.That(level).IsEqualTo(LogLevel.Warning)
       .Because("the host is not stopping, so the cancellation is the receptor's own and its work was not done");
     await Assert.That(harness.Log.Exceptions.OfType<OperationCanceledException>()).HasSingleItem();
   }

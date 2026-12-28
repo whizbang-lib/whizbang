@@ -1631,7 +1631,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// </remarks>
   /// <docs>fundamentals/lifecycle/lifecycle-stages#detached-stages-at-host-stop</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Shutdown/EndedApplyDetachedStageHostStopTests.cs</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseDetachedStageTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Perspectives/RunnerBase/RunnerBaseDetachedStageTests.cs</tests>
   private void _startDetachedStage(
       ApplyState state, IReadOnlyList<MessageEnvelope<IEvent>> envelopes, LifecycleExecutionContext context) {
     var hostStopping = global::Whizbang.Core.Lifecycle.DetachedStageCancellation.HostStopping(_serviceProvider);
