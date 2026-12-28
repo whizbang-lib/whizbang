@@ -416,7 +416,10 @@ public sealed partial class MaintenanceWorker(
       withdrawn?.UpdateLedgerBacklog(null);
       withdrawn?.UpdateRepairRates(null);
       withdrawn?.UpdateSealReading(null);
-      sp.GetService<Whizbang.Core.Observability.MaintenanceMetrics>()?.UpdateCutsAwaitingSeal(null);
+      var maintenance = sp.GetService<Whizbang.Core.Observability.MaintenanceMetrics>();
+      maintenance?.UpdateCutsAwaitingSeal(null);
+      // #3378: the streams that wait for the end-of-life step are the holder's to report too.
+      maintenance?.UpdateStreamDispositionBacklog(null, default);
       // #3164: the health report is the holder's too; what this instance logged is forgotten, so it states the whole
       // picture at once when it holds the duty again.
       withdrawn?.UpdateIntegrityHealth(null);

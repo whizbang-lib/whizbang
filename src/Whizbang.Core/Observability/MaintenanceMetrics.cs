@@ -28,6 +28,8 @@ namespace Whizbang.Core.Observability;
 ///   <b>whizbang.ephemeral.history_walk_remaining</b> (#2289): what cleanup has left to do, so a dashboard can tell
 ///   "nothing left to clean" from "cleanup is falling behind". See
 ///   <see cref="UpdatePendingReclamation(PendingReclamation)"/>.</description></item>
+///   <item><description><b>whizbang.maintenance.stream_disposition.*</b> (#3378): what the end-of-life step did with
+///   streams, what it put off and why, what still waits, and how long a run took.</description></item>
 /// </list>
 /// </remarks>
 /// <docs>fundamentals/perspectives/row-retention</docs>
@@ -214,6 +216,15 @@ public sealed class MaintenanceMetrics {
       "whizbang.maintenance.stream_disposition.duration",
       unit: "ms",
       description: "How long one run of the end-of-life step took, in milliseconds");
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.stream_disposition.waiting",
+      _observeWaitingStreams,
+      description: "Streams past their end-of-life policy or finalize grace that the step has not reached, after its last run; counted up to a cap (capped=true: at least that many); reported by the maintainer duty's holder only");
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.stream_disposition.oldest_waiting_age_seconds",
+      _observeOldestWaitingStream,
+      unit: "s",
+      description: "How long ago the first of the waiting streams came due, when the step last ran; with capped=true, the first of those counted");
     // #2365: cleanup lag the seal gate holds back.
     meter.CreateObservableGauge(
       "whizbang.maintenance.eligible_not_yet_deleted",
@@ -332,23 +343,23 @@ public sealed class MaintenanceMetrics {
     }
   }
 
-#pragma warning disable CA1822, RCS1163, IDE0060 // declared for the tests that call them; filled in by the change that follows
   /// <summary>Counts a stream the end-of-life step disposed of, and its events (#3378).</summary>
   /// <param name="outcome">A <see cref="StreamDispositionOutcome"/>.</param>
   /// <param name="trigger">What made it due.</param>
   /// <param name="events">The events that left the hot store.</param>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MaintenanceMetricsDispositionTests.cs</tests>
   public void RecordStreamDisposed(string outcome, string trigger, long events) {
-    // Not counted yet.
+    var tags = new TagList { { OUTCOME_TAG, outcome }, { TRIGGER_TAG, trigger } };
+    StreamsDisposed.Add(1, tags);
+    StreamEventsDisposed.Add(events, tags);
   }
 
   /// <summary>Counts a stream the end-of-life step put off or was refused (#3378).</summary>
   /// <param name="reason">A <see cref="StreamPutOffReason"/>, or the status the store or the truncate answered.</param>
   /// <param name="trigger">What made it due.</param>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MaintenanceMetricsDispositionTests.cs</tests>
-  public void RecordStreamPutOff(string reason, string trigger) {
-    // Not counted yet.
-  }
+  public void RecordStreamPutOff(string reason, string trigger) =>
+    StreamsPutOff.Add(1, new TagList { { REASON_TAG, reason }, { TRIGGER_TAG, trigger } });
 
   /// <summary>
   /// Replaces the reading of the streams that wait for the end-of-life step (#3378); null withdraws it, so an instance
@@ -358,11 +369,25 @@ public sealed class MaintenanceMetrics {
   /// <param name="now">When it was taken, which the oldest stream's age is measured to.</param>
   /// <docs>operations/observability/metrics#stream-end-of-life</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MaintenanceMetricsDispositionTests.cs:TheBacklog_IsOneSeriesWithItsCap_AndItsOldestAge_AndAWithdrawnOneIsNoneAsync</tests>
-  public void UpdateStreamDispositionBacklog(StreamDispositionBacklog? reading, DateTimeOffset now) {
-    // Not reported yet.
+  public void UpdateStreamDispositionBacklog(StreamDispositionBacklog? reading, DateTimeOffset now) =>
+    Volatile.Write(ref _dispositionBacklog, reading is null ? null : new DispositionBacklog(reading, now));
+
+  private sealed record DispositionBacklog(StreamDispositionBacklog Reading, DateTimeOffset TakenAt);
+
+  // The latest count of the streams that wait for the end-of-life step (#3378), replaced whole by each one.
+  private DispositionBacklog? _dispositionBacklog;
+
+  private IEnumerable<Measurement<long>> _observeWaitingStreams() {
+    if (Volatile.Read(ref _dispositionBacklog) is { Reading.Waiting: var waiting }) {
+      yield return new Measurement<long>(waiting.Rows, new KeyValuePair<string, object?>("capped", waiting.Capped));
+    }
   }
 
-#pragma warning restore CA1822, RCS1163, IDE0060
+  private IEnumerable<Measurement<double>> _observeOldestWaitingStream() {
+    if (Volatile.Read(ref _dispositionBacklog) is { Reading: { OldestDueAt: { } due, Waiting: var waiting }, TakenAt: var takenAt }) {
+      yield return new Measurement<double>((takenAt - due).TotalSeconds, new KeyValuePair<string, object?>("capped", waiting.Capped));
+    }
+  }
 
   /// <summary>Counts one maintenance pass by what started it and how the idle gate admitted it (#2752).</summary>
   /// <param name="trigger">What started the pass.</param>
