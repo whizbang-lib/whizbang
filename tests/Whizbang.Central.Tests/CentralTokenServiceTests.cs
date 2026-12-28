@@ -219,8 +219,7 @@ public class CentralTokenServiceTests {
     var otherCredential = await other.EnrollAsync();
     var (token, _) = await central.Tokens.ExchangeAsync(new TokenRequest(central.Assertion(credential.CredentialId), null), CancellationToken.None);
     var (foreign, _) = await other.Tokens.ExchangeAsync(new TokenRequest(other.Assertion(otherCredential.CredentialId, claims: new() { ["aud"] = "another-central" }), null), CancellationToken.None);
-    var (keyId, key) = await central.SigningKeys.CurrentAsync(CancellationToken.None);
-    string Signed(Action<System.Text.Json.Utf8JsonWriter> claims) => CompactJwt.SignEs256(key, keyId, claims);
+    async Task<string> SignedAsync(Action<System.Text.Json.Utf8JsonWriter> claims) => await central.SigningKeys.SignAsync(claims, CancellationToken.None);
     var exp = central.Clock.GetUtcNow().AddMinutes(5).ToUnixTimeSeconds();
 
     await Assert.That(await central.Tokens.ValidateAsync(null, CancellationToken.None)).IsNull();
@@ -228,10 +227,10 @@ public class CentralTokenServiceTests {
     await Assert.That(await central.Tokens.ValidateAsync(token!.AccessToken + "x", CancellationToken.None)).IsNull();
     await Assert.That(await central.Tokens.ValidateAsync(foreign!.AccessToken, CancellationToken.None)).IsNull();
     await Assert.That(await central.Tokens.ValidateAsync(central.Assertion(credential.CredentialId), CancellationToken.None)).IsNull();
-    await Assert.That(await central.Tokens.ValidateAsync(Signed(w => { w.WriteString("iss", "whizbang-central"); w.WriteString("aud", "other"); w.WriteNumber("exp", exp); w.WriteString("sub", "x"); }), CancellationToken.None)).IsNull();
-    await Assert.That(await central.Tokens.ValidateAsync(Signed(w => { w.WriteString("iss", "other"); w.WriteString("aud", "whizbang-central"); w.WriteNumber("exp", exp); w.WriteString("sub", "x"); }), CancellationToken.None)).IsNull();
-    await Assert.That(await central.Tokens.ValidateAsync(Signed(w => { w.WriteString("iss", "whizbang-central"); w.WriteString("aud", "whizbang-central"); w.WriteNumber("exp", exp); }), CancellationToken.None)).IsNull();
-    var bare = await central.Tokens.ValidateAsync(Signed(w => { w.WriteString("iss", "whizbang-central"); w.WriteString("aud", "whizbang-central"); w.WriteNumber("exp", exp); w.WriteString("sub", "x"); }), CancellationToken.None);
+    await Assert.That(await central.Tokens.ValidateAsync(await SignedAsync(w => { w.WriteString("iss", "whizbang-central"); w.WriteString("aud", "other"); w.WriteNumber("exp", exp); w.WriteString("sub", "x"); }), CancellationToken.None)).IsNull();
+    await Assert.That(await central.Tokens.ValidateAsync(await SignedAsync(w => { w.WriteString("iss", "other"); w.WriteString("aud", "whizbang-central"); w.WriteNumber("exp", exp); w.WriteString("sub", "x"); }), CancellationToken.None)).IsNull();
+    await Assert.That(await central.Tokens.ValidateAsync(await SignedAsync(w => { w.WriteString("iss", "whizbang-central"); w.WriteString("aud", "whizbang-central"); w.WriteNumber("exp", exp); }), CancellationToken.None)).IsNull();
+    var bare = await central.Tokens.ValidateAsync(await SignedAsync(w => { w.WriteString("iss", "whizbang-central"); w.WriteString("aud", "whizbang-central"); w.WriteNumber("exp", exp); w.WriteString("sub", "x"); }), CancellationToken.None);
     await Assert.That(bare!.Grants).IsEmpty();
     await Assert.That(bare.Identity).IsEqualTo("x");
   }
