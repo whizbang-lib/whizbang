@@ -102,7 +102,7 @@ Two processes, each built against its own build of one contracts assembly (`test
 - **An older reader strips new fields from what it stores.** Both transports hand over a typed envelope, and the consumer worker writes the inbox row from it, so every field the reader does not know is gone from the stored copy. The multi-service harness hides this, because its wire always delivers raw JSON.
 - **Handled, but with data silently missing:** a renamed field (top level or nested), a required field the sender does not have (null in a non-nullable member), an enum member the reader does not have.
 - **Refused and dead-lettered:** a changed field type, a decimal sent to a whole number, a derived type the reader does not have.
-- **Discarded, and stored without its body:** a message type the reader does not have, and a renamed message in both directions, even with a pin and a committed former name.
+- **Discarded, and stored without its body:** a message type the reader does not have, and a renamed message in both directions, even with a pin and a committed former name. The discard was run here; that the database keeps no body for it is held by `InboxDiscardedOnReceiveKeepsNoBodySqlTests`.
 - A derived type is written under its class name, not the name its `[JsonDerivedType]` declares, so renaming the class changes the wire.
 - Which instance serves is decided per service database, so one service's version does not stop another's deploy (read in the code, not run).
 
