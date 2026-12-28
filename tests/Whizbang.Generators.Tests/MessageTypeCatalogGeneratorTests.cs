@@ -821,4 +821,60 @@ public class MessageTypeCatalogGeneratorTests {
     await Assert.That(generated).Contains("Register(typeof(global::MyApp.BothEvent), global::Whizbang.Core.Dispatch.DispatchModes.Both)");
     await Assert.That(generated).Contains("Register(typeof(global::MyApp.StoreOnlyEvent), global::Whizbang.Core.Dispatch.DispatchModes.EventStoreOnly)");
   }
+
+  /// <summary>
+  /// A contracts type that implements an interface of a run's events is registered as one (#3359), so every service that
+  /// references the contracts knows a run by it; an item's event, a reset of an item and an event that says only which saga
+  /// it belongs to are not.
+  /// </summary>
+  /// <docs>fundamentals/events/stream-end-of-life#runs-typed-as-something-else</docs>
+  [Test]
+  public async Task Generator_ARunsEvent_IsRegisteredAsOne_AndAnItemsEventIsNotAsync() {
+    const string source = """
+      using Whizbang.Core;
+      using Whizbang.Sagas;
+
+      namespace Whizbang.Sagas {
+        public interface ISagaEvent : IEvent;
+        public interface ISagaInitiatedEvent : ISagaEvent;
+        public interface ISagaCompletedEvent : ISagaEvent;
+        public interface ISagaItemEvent : IEvent;
+        public interface ISagaResetEvent : ISagaEvent;
+      }
+
+      namespace Contracts {
+        public class Opened : ISagaInitiatedEvent;
+        public static class Typed { public sealed class Opened : Contracts.Opened, ISagaCompletedEvent; }
+        public class Finished : ISagaCompletedEvent;
+        public class ItemFinished : ISagaItemEvent, ISagaCompletedEvent;
+        public class ItemReset : ISagaResetEvent, ISagaCompletedEvent;
+        public class Other : ISagaEvent;
+        public abstract class OpenedBase : ISagaInitiatedEvent;
+      }
+      """;
+
+    var code = GeneratorTestHelper.GetGeneratedSource(GeneratorTestHelper.RunGenerator<MessageTypeCatalogGenerator>(source), "MessageTypeCatalog.g.cs")!;
+
+    var registrations = code.Split('\n').Select(l => l.Trim()).Where(l => l.Contains("RunStreamEvent(", StringComparison.Ordinal)).ToList();
+    await Assert.That(registrations).IsEquivalentTo([
+      "new global::Whizbang.Core.Archival.RunStreamEvent(null, \"Contracts.Finished\"),",
+      "new global::Whizbang.Core.Archival.RunStreamEvent(\"Contracts.Opened\", \"Contracts.Opened\"),",
+      "new global::Whizbang.Core.Archival.RunStreamEvent(\"Contracts.Typed+Opened\", \"Contracts.Typed+Opened\"),",
+    ]);
+    await Assert.That(code).Contains("global::Whizbang.Core.Archival.RunStreamDeclarations.RegisterEvents(new global::Whizbang.Core.Archival.RunStreamEvent[] {");
+    await Assert.That(code).DoesNotContain("RunStreamDeclarations.Register(")
+      .Because("a closed claim belongs to the service that runs the saga, never to one that knows only its contracts");
+  }
+
+  /// <summary>An assembly with no run event registers none.</summary>
+  [Test]
+  public async Task Generator_WithoutARunsEvent_RegistersNoneAsync() {
+    var result = GeneratorTestHelper.RunGenerator<MessageTypeCatalogGenerator>("""
+      using Whizbang.Core;
+      namespace MyApp;
+      public record OrderPlacedEvent : IEvent;
+      """);
+
+    await Assert.That(GeneratorTestHelper.GetGeneratedSource(result, "MessageTypeCatalog.g.cs")!).DoesNotContain("RunStreamDeclarations");
+  }
 }

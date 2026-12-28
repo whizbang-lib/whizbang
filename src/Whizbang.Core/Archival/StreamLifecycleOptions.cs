@@ -4,7 +4,7 @@
 namespace Whizbang.Core.Archival;
 
 /// <summary>
-/// How streams end. Bound from <c>Whizbang:StreamLifecycle</c>: <c>FinalizeGrace</c> and <c>SweepBatchSize</c> (#1734),
+/// How streams end. Bound from <c>Whizbang:StreamLifecycle</c>: <c>FinalizeGrace</c> and <c>SweepBatchSize</c> (#1734), <c>EndedRunGrace</c> (#3355),
 /// <c>Enabled</c> (#1740), <c>MaxRestoresForWaitingAppends</c> (#2802), and per stream type <c>Whizbang:StreamLifecycle:Types:&lt;StreamType&gt;:AppendToArchived</c>
 /// (<c>Whizbang__StreamLifecycle__Types__&lt;StreamType&gt;__AppendToArchived</c>) and the end-of-life policy's
 /// <c>IdleTtl</c>, <c>MaxAge</c>, <c>KeepTailVersions</c>, <c>TenantByteCap</c> and <c>Action</c> (#1740).
@@ -33,6 +33,17 @@ public sealed class StreamLifecycleOptions {
   /// (<c>Whizbang__StreamLifecycle__SweepBatchSize</c>). Default 500.
   /// </summary>
   public int SweepBatchSize { get; set; } = 500;
+
+  /// <summary>
+  /// How long a run stream with no closed claim must have been quiet before the events on it are asked whether its run ended
+  /// (#3355) (<c>Whizbang__StreamLifecycle__EndedRunGrace</c>). Default 7 days; above zero. A run that finished before the
+  /// framework took closed claims has none, and is ended by its policy once its stream shows the ending, this long has passed
+  /// since its newest append, and nothing is waiting to be done on it. A run that ends now is closed within minutes, so the
+  /// grace only keeps the check from racing its closing; the policy's own triggers still decide when a stream goes.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/StreamLifecycleOptionsBinderTests.cs:EndedRunGrace_DefaultsToSevenDays_Binds_AndRefusesWhatCannotBeUsedAsync</tests>
+  public TimeSpan EndedRunGrace { get; set; } = TimeSpan.FromDays(7);
 
   /// <summary>
   /// Whether the end-of-life policy triggers (<see cref="StreamTypeLifecycleOptions.IdleTtl"/>,
@@ -77,6 +88,7 @@ public sealed class StreamLifecycleOptions {
       .OrderBy(t => t.Key, StringComparer.Ordinal)
       .Select(t => new StreamEndOfLifePolicy(t.Key, t.Value.IdleTtl, t.Value.MaxAge, t.Value.KeepTailVersions, t.Value.TenantByteCap, t.Value.Action) {
         ClosedClaimKeyPrefixes = t.Value.ClosedClaimKeyPrefixes,
+        RunEndings = t.Value.RunEndings,
       })];
 
   /// <summary>Every listed stream type's append-to-archived policy, ordered by type, as the write paths store it.</summary>
@@ -124,6 +136,14 @@ public sealed class StreamTypeLifecycleOptions {
   /// <docs>fundamentals/events/archive-store#run-streams</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
   public IReadOnlyList<string> ClosedClaimKeyPrefixes { get; internal set; } = [];
+
+  /// <summary>
+  /// When the type is a run stream, the events that end a run or open it again (#3355), which show that a run with no closed
+  /// claim ended. Empty for any other type. Set from the registered runs, never from configuration.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:ApplyRunEndings_GivesEachRunTypeItsEndings_AndItsPolicyCarriesThemAsync</tests>
+  public IReadOnlyList<RunEndingEvent> RunEndings { get; internal set; } = [];
 }
 
 /// <summary>One stream type's end-of-life triggers and action (#1740), as the disposition step passes them to the ledger.</summary>
@@ -147,12 +167,21 @@ public sealed record StreamEndOfLifePolicy(
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs</tests>
   public IReadOnlyList<string> ClosedClaimKeyPrefixes { get; init; } = [];
 
-  /// <summary>Whether <paramref name="other"/> is the same policy: the same members and the same closed claim prefixes, in order.</summary>
+  /// <summary>
+  /// When the type is a run stream, the events that end a run or open it again (#3355). Empty for any other type. Compared by
+  /// value, like <see cref="ClosedClaimKeyPrefixes"/>.
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:ApplyRunEndings_GivesEachRunTypeItsEndings_AndItsPolicyCarriesThemAsync</tests>
+  public IReadOnlyList<RunEndingEvent> RunEndings { get; init; } = [];
+
+  /// <summary>Whether <paramref name="other"/> is the same policy: the same members, closed claim prefixes and run endings, in order.</summary>
   /// <param name="other">The other policy.</param>
   /// <returns><see langword="true"/> when they are equal.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/RunStreamDeclarationsTests.cs:EndOfLifePolicies_AreEqualByValue_IncludingTheirClosedClaimPrefixesAsync</tests>
   public bool Equals(StreamEndOfLifePolicy? other) =>
-    other is not null && _members().Equals(other._members()) && ClosedClaimKeyPrefixes.SequenceEqual(other.ClosedClaimKeyPrefixes, StringComparer.Ordinal);
+    other is not null && _members().Equals(other._members()) && ClosedClaimKeyPrefixes.SequenceEqual(other.ClosedClaimKeyPrefixes, StringComparer.Ordinal)
+    && RunEndings.SequenceEqual(other.RunEndings);
 
   /// <inheritdoc />
   public override int GetHashCode() {
@@ -160,6 +189,9 @@ public sealed record StreamEndOfLifePolicy(
     hash.Add(_members());
     foreach (var prefix in ClosedClaimKeyPrefixes) {
       hash.Add(prefix, StringComparer.Ordinal);
+    }
+    foreach (var ending in RunEndings) {
+      hash.Add(ending);
     }
     return hash.ToHashCode();
   }

@@ -2220,6 +2220,13 @@ public sealed partial class IntegrityManifestReceptor(
         LogVerifiedAboveSealKept(logger, message.OriginServiceName, keptFrom, keptUntil);
         return outcome;
       }
+      if (windowed && message.Digests.Count == 0) {
+        // #3345: a quiet answer names no bucket to disagree with: what this service holds there, of the types the origin
+        // reports, is a surplus over an origin count of zero, and in a sealed epoch it is asked about as any other is.
+        await _askAboutSurplusAsync(coordinator, options, message,
+          [.. localByBucket.Values.Where(d => originReports(d.EventType)).Select(d => (d with { EventCount = 0 }, (StreamDigest?)d))],
+          cancellationToken).ConfigureAwait(false);
+      }
       if (windowed) {
         // #2865: a quiet answer over what this service holds there is not proven; the part below what it holds may be. A
         // window that could not seal for another reason (several chunks, a start above the seal) narrows nothing.
@@ -2703,7 +2710,7 @@ public sealed partial class IntegrityManifestReceptor(
     var through = message.ComputedThrough.GetValueOrDefault();
     var since = message.SinceSequence.GetValueOrDefault();
     var placed = await coordinator.IntegrityPlaceHeldInWindowAsync(message.OriginServiceId, since, through, buckets,
-      options.OriginPositionFill.UnknownAnswersBeforeResolution, settle, cancellationToken).ConfigureAwait(false);
+      options.OriginPositionFill.UnknownAnswersBeforePlacement, settle, cancellationToken).ConfigureAwait(false);
     if (placed > 0) {
       LogHeldPlacedInWindow(logger, message.OriginServiceName, placed, since, through);
       return true;
@@ -2781,7 +2788,7 @@ public sealed partial class IntegrityManifestReceptor(
     var through = message.ComputedThrough.GetValueOrDefault();
     var fill = options.OriginPositionFill;
     var outcomes = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(message.OriginServiceId, since, through,
-      [.. search.Buckets.Select(b => b.Origin)], fill.UnknownAnswersBeforeResolution, search.Settle, fill.HeldSubsetMaxCandidates,
+      [.. search.Buckets.Select(b => b.Origin)], fill.UnknownAnswersBeforePlacement, search.Settle, fill.HeldSubsetMaxCandidates,
       fill.HeldSubsetMaxCombinations, fill.HeldSubsetMaxPairs, cancellationToken).ConfigureAwait(false);
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var placed = new HashSet<(string Tenant, string Type)>();

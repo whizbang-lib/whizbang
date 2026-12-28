@@ -91,3 +91,10 @@ __REPAIR_REFUSED_PURGED__ = 'repair refused: stream purged'
 # AppendToArchived policy refuses an append (855, #2722). store_inbox_messages writes it to wh_inbox_state.error, and the
 # bundle's answer record reads it back. The refusal is the answer, never a dead letter.
 __REPAIR_REFUSED_ARCHIVED__ = 'repair refused: stream archived'
+
+# The framework's own ephemeral events, each written to a stream of its own that nothing appends to after the occurrence,
+# as the type-name part of a stored type name (1740, #3354): every IEphemeralSystemEvent, and the two integrity control
+# messages, which are stored under their own message id. The pointer prune lets the last pointer of such a stream go; it
+# keeps an application stream's, which the stream's next version is numbered from. A type whose stream can be appended to
+# again must never be listed. EphemeralLastPointerPruneSqlTests holds the list equal to the declared types.
+__EPHEMERAL_OWN_STREAM_TYPES__ = ARRAY['Whizbang.Core.Events.System.PerspectiveRebuildStarted','Whizbang.Core.Events.System.PerspectiveRebuildProgress','Whizbang.Core.Events.System.PerspectiveRebuildCompleted','Whizbang.Core.Events.System.PerspectiveRebuildFailed','Whizbang.Core.Events.System.PerspectiveRewindStarted','Whizbang.Core.Events.System.PerspectiveRewindCompleted','Whizbang.Core.RunRequests.RunRequestCompleted','Whizbang.Core.Messaging.PerspectiveCoverageGapDetected','Whizbang.Core.Messaging.IntegrityCheckpoint','Whizbang.Core.Messaging.IntegrityManifest']

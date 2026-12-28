@@ -110,6 +110,41 @@ public sealed class ServiceBusEmulatorHostTests : IDisposable {
   }
 
   /// <summary>
+  /// An emulator can run, and serve its own topics, while every request for a topic it lacks waits 30 seconds for an
+  /// answer. Each run that reused it failed the same test, so the run that finds it so replaces it.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task AnEmulatorToReuse_IsAskedWhetherItWorks_AndReplacedWhenItDoesNotAsync(bool works) {
+    var left = await _runToTheEndAsync();
+    var asked = new List<string>();
+
+    await using var run = _run();
+    var reused = await run.StartOnDaemonAsync(CancellationToken.None, (connection, _) => {
+      asked.Add(connection);
+      return Task.FromResult(works);
+    });
+    run.KeepForReuse();
+
+    await Assert.That(asked).Count().IsEqualTo(1);
+    await Assert.That(asked[0]).StartsWith("Endpoint=sb://localhost:");
+    await Assert.That(reused).IsEqualTo(works);
+    await Assert.That(_idOf(run) == left.Id).IsEqualTo(works);
+    await Assert.That(_daemon.Count(" up -d")).IsEqualTo(works ? 1 : 2);
+    await Assert.That(await run.StartOnDaemonAsync(CancellationToken.None)).IsEqualTo(works).Because("a second start says what the first did");
+  }
+
+  [Test]
+  public async Task ANewEmulator_IsNotAskedWhetherItWorksAsync() {
+    await using var run = _run();
+
+    var reused = await run.StartOnDaemonAsync(CancellationToken.None, (_, _) => throw new InvalidOperationException("asked about a new emulator"));
+
+    await Assert.That(reused).IsFalse();
+  }
+
+  /// <summary>
   /// The SQL Server's administrator password is made for each emulator, so none is written in this library's code, and it
   /// meets the server's rule: at least three of upper case, lower case, digits and symbols.
   /// </summary>

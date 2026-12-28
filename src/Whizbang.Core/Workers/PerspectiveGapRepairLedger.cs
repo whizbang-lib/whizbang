@@ -81,6 +81,7 @@ internal sealed class PerspectiveGapRepairLedger {
   private readonly Lock _lock = new();
   private readonly Dictionary<(string Perspective, Guid Stream), Attempt> _attempts = [];
   private PerspectiveCoverageGap? _resumeAfter;
+  private CoverageWalkPosition? _resumeFrom;
   private long _pass;
   private long _attemptClock;
   private readonly Dictionary<string, long> _lapGaps = new(StringComparer.Ordinal);
@@ -95,6 +96,18 @@ internal sealed class PerspectiveGapRepairLedger {
     get {
       lock (_lock) {
         return _resumeAfter;
+      }
+    }
+  }
+
+  /// <summary>
+  /// The position a walk the server was too busy for stopped at (#3349), which the next one goes on from instead of
+  /// <see cref="ResumeAfter"/>; null after a walk that filled its page or ended the lap.
+  /// </summary>
+  internal CoverageWalkPosition? ResumeFrom {
+    get {
+      lock (_lock) {
+        return _resumeFrom;
       }
     }
   }
@@ -126,10 +139,12 @@ internal sealed class PerspectiveGapRepairLedger {
   /// <param name="isStateBased">Whether the rebuilder refuses the gap's stream for its perspective.</param>
   /// <param name="catchUpThreshold">The repairable gaps one lap may find of a perspective before it is caught up in bulk;
   /// 0 or negative queues no catch-up.</param>
+  /// <param name="stoppedAt">Where a walk cut short by a busy server stopped (#3349): the lap goes on from there, however
+  /// short the page; null when the walk ran to its cap or to the end of the store.</param>
   /// <returns>The page's plan.</returns>
   internal CoverageGapPlan Plan(
       IReadOnlyList<PerspectiveCoverageGap> page, int cap, int budget, Func<PerspectiveCoverageGap, bool> isStateBased,
-      int catchUpThreshold = 0) {
+      int catchUpThreshold = 0, CoverageWalkPosition? stoppedAt = null) {
     lock (_lock) {
       var decisions = new CoverageGapDecision[page.Count];
       var untried = new List<int>();
@@ -155,7 +170,7 @@ internal sealed class PerspectiveGapRepairLedger {
         decisions[index] = CoverageGapDecision.Rebuild;
         _recordAttempt(page[index]);
       }
-      var lap = _endPage(page, cap, catchUpThreshold);
+      var lap = _endPage(page, cap, catchUpThreshold, stoppedAt);
       return new CoverageGapPlan(decisions, due, lap);
     }
   }
@@ -248,10 +263,11 @@ internal sealed class PerspectiveGapRepairLedger {
     attempt.SkipsLeft = Math.Min(1 << Math.Min(attempt.Attempts - 1, 30), MAX_SKIPPED_APPEARANCES);
   }
 
-  private CoverageLap _endPage(IReadOnlyList<PerspectiveCoverageGap> page, int cap, int threshold) {
+  private CoverageLap _endPage(IReadOnlyList<PerspectiveCoverageGap> page, int cap, int threshold, CoverageWalkPosition? stoppedAt) {
     var byPerspective = _lapGaps.OrderBy(p => p.Key, StringComparer.Ordinal).ToList();
-    if (page.Count >= cap) {
-      _resumeAfter = page[^1];
+    _resumeFrom = stoppedAt;
+    if (stoppedAt is not null || page.Count >= cap) {
+      _resumeAfter = stoppedAt is null ? page[^1] : null;
       return new CoverageLap(_lapStreams, Completed: false, Record: _lastLapStreams is not { } last || _lapStreams > last,
         byPerspective);
     }

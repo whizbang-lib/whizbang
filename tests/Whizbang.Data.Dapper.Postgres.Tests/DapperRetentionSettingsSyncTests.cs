@@ -71,6 +71,7 @@ public class DapperRetentionSettingsSyncTests : PostgresTestBase {
       ["Whizbang:Ephemeral:PointerPrune:Enabled"] = "true",
       ["Whizbang:Ephemeral:PointerPrune:RetentionDays"] = "49",
       ["Whizbang:Ephemeral:PointerPrune:IntervalDays"] = "50",
+      ["Whizbang:Ephemeral:PointerPrune:BatchSize"] = "51",
     }));
 
     await using var conn = await _openAsync();
@@ -80,7 +81,7 @@ public class DapperRetentionSettingsSyncTests : PostgresTestBase {
       WHERE setting_key IN ('dedup_retention_days', 'stuck_inbox_retention_days', 'dead_letter_retention_days',
         'abandoned_stream_hours', 'instance_eviction_retention_hours', 'orphan_perspective_grace_hours',
         'collective_ordering_head_retention_days', 'ephemeral_rewind_grace_seconds',
-        'ephemeral_pointer_retention_days', 'ephemeral_pointer_prune_interval_days')"))
+        'ephemeral_pointer_retention_days', 'ephemeral_pointer_prune_interval_days', 'ephemeral_pointer_prune_batch_size')"))
       .Select(r => r.Split('='))
       .ToDictionary(r => r[0], r => int.Parse(r[1], System.Globalization.CultureInfo.InvariantCulture), StringComparer.Ordinal);
     await Assert.That(integers).IsEquivalentTo(new Dictionary<string, int> {
@@ -94,6 +95,7 @@ public class DapperRetentionSettingsSyncTests : PostgresTestBase {
       ["ephemeral_rewind_grace_seconds"] = 48,
       ["ephemeral_pointer_retention_days"] = 49,
       ["ephemeral_pointer_prune_interval_days"] = 50,
+      ["ephemeral_pointer_prune_batch_size"] = 51,
     });
     var enabled = await conn.ExecuteScalarAsync<bool>(
       "SELECT setting_value::BOOLEAN FROM wh_settings WHERE setting_key = 'ephemeral_deep_maintenance_enabled'");

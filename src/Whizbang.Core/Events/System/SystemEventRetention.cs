@@ -6,14 +6,14 @@ using Whizbang.Core.Attributes;
 namespace Whizbang.Core.Events.System;
 
 /// <summary>
-/// The retention of the framework's own rewind and rebuild events (#2320): every type that implements
+/// The retention of the framework's own operational events (#2320: rewinds and rebuilds; #3356: coverage gap reports): every type that implements
 /// <see cref="IEphemeralSystemEvent"/> is ephemeral, kept for <see cref="DEFAULT_TTL_SECONDS"/> unless
 /// <c>Whizbang:Ephemeral:SystemEvents:Ttl</c> says otherwise.
 /// </summary>
 /// <docs>fundamentals/events/ephemeral-events#framework-system-events</docs>
 /// <tests>tests/Whizbang.Core.Tests/Events/System/SystemEventRetentionTests.cs</tests>
 public static class SystemEventRetention {
-  /// <summary>The default retention of a rewind or rebuild event: 14 days, in seconds (30 days before #2585).</summary>
+  /// <summary>The default retention of a framework system event: 14 days, in seconds (30 days before #2585).</summary>
   public const int DEFAULT_TTL_SECONDS = 14 * 24 * 60 * 60;
 
   /// <summary>

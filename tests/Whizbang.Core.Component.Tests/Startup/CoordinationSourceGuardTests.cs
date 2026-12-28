@@ -82,6 +82,8 @@ public partial class CoordinationSourceGuardTests {
     ["src/Whizbang.Data.EFCore.Postgres/Collective/EFCoreCollectiveAdapter.cs"] = EXCLUSION,
     ["src/Whizbang.Data.Dapper.Postgres/Collective/DapperCollectiveEventApplier.cs"] = EXCLUSION,
     ["src/Whizbang.Data.Postgres/PostgresObjectArchiveStore.cs"] = EXCLUSION,
+    ["src/Whizbang.Data.EFCore.Postgres/PerspectiveCoverageGapSql.cs"] = "a cap, not a duty: one statement of the coverage "
+      + "walk tries for a slot and never waits, for its own transaction only, so no more run at once than configured (#3349)",
   };
 
   /// <summary>C# files that may compare a heartbeat's age or read session activity.</summary>

@@ -10,7 +10,7 @@ namespace Whizbang.Core.Workers;
 /// <see cref="MaintenancePartitioningOptions.CreateAhead"/> below one, and a
 /// <see cref="MaintenanceWorkerOptions.ReindexBloatThreshold"/> that is neither 0 nor a finite value above 1, where the
 /// options are read, and a table-rewrite threshold or regrowth factor that is not above 1, or a negative row floor
-/// (#2319), naming the configuration key, instead of letting it reach the sweep.
+/// (#2319), and a kept perspective table's retention or drop lock timeout that is not above zero (#3358), naming the configuration key, instead of letting it reach the sweep.
 /// </summary>
 /// <remarks>
 /// The sweep turns each window into <c>NOW() - n * INTERVAL</c>. A negative value puts the cutoff in the future,
@@ -32,6 +32,7 @@ public sealed class MaintenanceWorkerOptionsValidator : IValidateOptions<Mainten
     failures.AddRange(QueueIndexReindexStep.ValidateThreshold(options.ReindexBloatThreshold));
     failures.AddRange(QueueIndexReindexStep.ValidateLockTimeout(options.ReindexLockTimeout));
     failures.AddRange(TableRewriteSettings.Validate(options));
+    failures.AddRange(KeptPerspectiveTableStep.Validate(options));
     // #2911: a share of the interval; NaN fails both comparisons and is refused with them.
     if (!(options.FirstPassJitter >= 0 && options.FirstPassJitter <= 1)) {
       failures.Add($"Whizbang:Workers:Maintenance:FirstPassJitter must be from 0 to 1 (a share of IntervalMinutes); it is {options.FirstPassJitter}.");

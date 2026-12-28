@@ -632,7 +632,8 @@ public static class PostgresDriverExtensions {
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, LegacyCompositeChildHealthStep>());
         // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.
         selector.Services.TryAddSingleton<global::Whizbang.Core.Lifecycle.IStreamDispositionLedger>(sp =>
-          new PostgresStreamDispositionLedger(sp.GetRequiredService<PostgresArchiveConnection>()));
+          new PostgresStreamDispositionLedger(
+            sp.GetRequiredService<PostgresArchiveConnection>(), sp.GetService<ILogger<PostgresStreamDispositionLedger>>()));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Lifecycle.StreamDispositionStep>(
           global::Whizbang.Core.Lifecycle.StreamDispositionStep.FromServices));
         // TURNKEY: the stream finalizer (WS-3 S4), over the same data source and the host's clock. Sealing a stream is a

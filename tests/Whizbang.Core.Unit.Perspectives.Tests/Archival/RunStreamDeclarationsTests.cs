@@ -49,6 +49,25 @@ public class RunStreamDeclarationsTests {
   }
 
   [Test]
+  public async Task RegisterEvents_KeepsEachEventOnce_InADeterministicOrder_AndRefusesNullOrBlankAsync() {
+    const string run = "Whizbang.Tests.EventsRun";
+    var completed = new RunStreamEvent(run, run + "Completed");
+    var started = new RunStreamEvent(run, run + "AStarted");
+    var ending = new RunStreamEvent(run, run + "Completed", IsSuffix: true);
+
+    RunStreamDeclarations.RegisterEvents(ending, completed, started);
+    RunStreamDeclarations.RegisterEvents(completed);
+
+    await Assert.That(RunStreamDeclarations.Events().Where(e => e.StreamType == run))
+      .IsEquivalentTo([started, completed, ending], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(() => RunStreamDeclarations.RegisterEvents((IReadOnlyList<RunStreamEvent>)null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => RunStreamDeclarations.RegisterEvents(new RunStreamEvent(run, run + "First"), null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => RunStreamDeclarations.RegisterEvents(new RunStreamEvent(null, " ", IsSuffix: true))).Throws<ArgumentException>()
+      .Because("a blank ending would make every stream a run");
+    await Assert.That(RunStreamDeclarations.Events().Any(e => e.EventType == run + "First")).IsFalse().Because("a refused call registers nothing");
+  }
+
+  [Test]
   public async Task ApplyRuns_ARunTypeSharedBySeveralRuns_CarriesEachPrefixOnce_OrderedByPrefixAsync() {
     var options = new StreamLifecycleOptions();
     options.Types["Shop.SagaInitiatedEvent"] = new StreamTypeLifecycleOptions { IdleTtl = TimeSpan.FromDays(30) };
@@ -127,10 +146,60 @@ public class RunStreamDeclarationsTests {
       .Because("a stream type that is not a run has no closed claim to wait for");
   }
 
+  // ===== #3355: the events that end a run, or open it again =====
+
+  [Test]
+  public async Task RegisterEnding_KeepsEachEventOnce_Ordered_AndRefusesNullOrBlankAsync() {
+    const string type = "Whizbang.Tests.RunWithEndings";
+
+    RunStreamDeclarations.RegisterEnding(new RunEndingEvent(type, "Shop.Reset, Shop", Reopens: true));
+    RunStreamDeclarations.RegisterEnding(new RunEndingEvent(type, "Shop.Completed, Shop"));
+    RunStreamDeclarations.RegisterEnding(new RunEndingEvent(type, "Shop.Completed, Shop"));
+
+    await Assert.That(RunStreamDeclarations.Endings().Where(e => e.StreamType == type)).IsEquivalentTo(
+      [new RunEndingEvent(type, "Shop.Completed, Shop"), new RunEndingEvent(type, "Shop.Reset, Shop", Reopens: true)],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(() => RunStreamDeclarations.RegisterEnding(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => RunStreamDeclarations.RegisterEnding(new RunEndingEvent(" ", "Shop.Completed, Shop"))).Throws<ArgumentException>();
+    await Assert.That(() => RunStreamDeclarations.RegisterEnding(new RunEndingEvent(type, ""))).Throws<ArgumentException>();
+  }
+
+  [Test]
+  public async Task ApplyRunEndings_GivesEachRunTypeItsEndings_AndItsPolicyCarriesThemAsync() {
+    var options = new StreamLifecycleOptions();
+    foreach (var type in new[] { "Shop.Run", "Shop.Plain" }) {
+      options.Types[type] = new StreamTypeLifecycleOptions { IdleTtl = TimeSpan.FromDays(30) };
+    }
+    var ending = new RunEndingEvent("Shop.Run", "Shop.Completed, Shop");
+    ArchiveOptionsBinder.ApplyRuns([new RunStreamDeclaration("Shop.Run", "saga-closed:Run:")], options);
+
+    ArchiveOptionsBinder.ApplyRunEndings(
+      [ending, new RunEndingEvent("Shop.Plain", "Shop.Completed, Shop"), new RunEndingEvent("Shop.Unlisted", "Shop.Completed, Shop")], options);
+
+    var policies = options.EndOfLifePolicies();
+    await Assert.That(policies.Single(p => p.StreamType == "Shop.Run").RunEndings).IsEquivalentTo([ending]);
+    await Assert.That(policies.Single(p => p.StreamType == "Shop.Plain").RunEndings).IsEmpty()
+      .Because("a type that is no run is ended by its triggers alone");
+    await Assert.That(options.Types.ContainsKey("Shop.Unlisted")).IsFalse();
+  }
+
+  [Test]
+  public async Task Policies_WithOtherRunEndings_AreNotEqualAsync() {
+    var policy = new StreamEndOfLifePolicy("Shop.Run", TimeSpan.FromDays(1), null, null, null, StreamLifecycleAction.Archive) {
+      RunEndings = [new RunEndingEvent("Shop.Run", "Shop.Completed, Shop")],
+    };
+    var same = policy with { RunEndings = [new RunEndingEvent("Shop.Run", "Shop.Completed, Shop")] };
+
+    await Assert.That(same).IsEqualTo(policy);
+    await Assert.That(same.GetHashCode()).IsEqualTo(policy.GetHashCode());
+    await Assert.That(policy with { RunEndings = [] }).IsNotEqualTo(policy);
+  }
+
   [Test]
   public async Task Registration_StartsFromTheRegisteredRuns_EvenWithNoConfigurationAsync() {
     const string type = "Whizbang.Tests.RegisteredRun+InitiatedEvent";
     RunStreamDeclarations.Register(new RunStreamDeclaration(type, "saga-closed:RegisteredRun:"));
+    RunStreamDeclarations.RegisterEnding(new RunEndingEvent(type, "Whizbang.Tests.RegisteredRunCompleted, Whizbang.Tests"));
     var services = new ServiceCollection();
     services.AddWhizbangWorkers();
     await using var provider = services.BuildServiceProvider();
@@ -139,5 +208,6 @@ public class RunStreamDeclarationsTests {
 
     await Assert.That(options.Types[type].AppendToArchived).IsEqualTo(AppendToArchivedPolicy.AutoRestore);
     await Assert.That(options.Types[type].ClosedClaimKeyPrefixes).IsEquivalentTo(["saga-closed:RegisteredRun:"]);
+    await Assert.That(options.Types[type].RunEndings.Select(e => e.EventType)).IsEquivalentTo(["Whizbang.Tests.RegisteredRunCompleted, Whizbang.Tests"]);
   }
 }

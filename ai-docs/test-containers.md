@@ -174,6 +174,11 @@ everything docker knows the emulator by is named after the suite and the slot: `
 - **Runs that follow each other reuse the emulator.** A run takes the lowest free slot, so on an idle machine that is slot
   0, whose emulator the last run left running. It is reused when it runs the same configuration beside the current SQL
   Server image, and replaced otherwise; nobody else can be using it.
+- **An emulator to reuse is first asked whether it still works** (`StartAsync(isHealthy, ...)`), and replaced when it does
+  not. Its status and its log do not show every fault: one kept serving its own topics for hours while each send to a topic
+  it lacked waited 30 seconds and then timed out ("Waiting for cache refresh timed out"), so
+  `UnroutableFlippedCommand_NoEntityProvisioned_LoudTypedFailureAtPublishAsync` failed in every run that reused it. The
+  transport suite's check sends to a missing topic; a healthy emulator says "not found" in half a second, at any age.
 - **Only slot 0's emulator outlives its run**, and only after it has carried a message (`KeepForReuse`). The others exist
   because runs overlapped and are removed when their run ends, so an idle machine keeps one emulator per suite, as before.
 - **Docker picks the host port**, and the compose file lives beside the test assembly.

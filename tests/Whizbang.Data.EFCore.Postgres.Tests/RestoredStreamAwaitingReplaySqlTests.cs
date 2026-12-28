@@ -621,6 +621,10 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
 
   // ===== Helpers =====
 
+  // An instance declares its runs before anything is offered to a policy (#3359); this one has none.
+  [Before(Test)]
+  public Task DeclareNoRunsAsync() => _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
+
   private PostgresStreamDispositionLedger _ledger() =>
     new(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
 

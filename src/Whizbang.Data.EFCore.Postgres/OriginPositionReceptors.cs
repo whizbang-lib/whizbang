@@ -51,12 +51,14 @@ public sealed partial class RequestOriginPositionsReceptor(
     // is answered not placed yet rather than unknown.
     // #2962: what the asker holds under the prefixes of the ids it asks again places a composite's children by an exact
     // correspondence with this service's copies, however the two sides numbered them.
-    var lookups = await new OriginPositionStore(database)
+    var store = new OriginPositionStore(database);
+    var lookups = await store
       .PositionsOfAsync(message.EventIds, services.GetService<IMessageTypeCatalog>(), message.TypeRenderings, message.HeldUnderAskedPrefixes,
         services.GetService<IArchiveStore>() as PostgresObjectArchiveStore, cancellationToken)
       .ConfigureAwait(false);
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
+    List<Guid> unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)];
     var answer = new OriginPositionsAnswer {
       OriginServiceId = originServiceId,
       OriginServiceName = instanceProvider?.ServiceName,
@@ -74,7 +76,10 @@ public sealed partial class RequestOriginPositionsReceptor(
           StreamVersion = l.StreamVersion,
         })],
       NotYetStamped = [.. lookups.Where(l => l.State == "unstamped").Select(l => l.EventId)],
-      Unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)],
+      Unknown = unknown,
+      // #3345: of those, the ones a purge of their whole stream covered, as this service's own records prove.
+      Purged = await _purgedAsync(store, message.HeldPositions, unknown, options.OriginPositionFill.PurgeEvidenceMargin, cancellationToken)
+        .ConfigureAwait(false),
       // #2994: this release answers each position with its stream version.
       AnswersStreamVersions = true,
       // #3087: this instance's level, from the one source its hello and heartbeat read.
@@ -84,6 +89,20 @@ public sealed partial class RequestOriginPositionsReceptor(
     await IntegrityWire.From(services, transport, serializer, options).PublishAsync(answer,
       new IntegrityWireAddress(message.RequesterService, message.Topic, originServiceId), cancellationToken).ConfigureAwait(false);
     LogAnswered(logger, message.RequesterService, answer.Positions.Count, answer.NotYetStamped.Count, answer.Unknown.Count);
+  }
+
+  /// <summary>
+  /// #3345: the unknown events this service proves it purged with their whole stream; null when the ask did not say where it
+  /// holds its events, or nothing is proven.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  private static async Task<IReadOnlyList<Guid>?> _purgedAsync(OriginPositionStore store, IReadOnlyList<HeldPosition>? held,
+      List<Guid> unknown, TimeSpan margin, CancellationToken cancellationToken) {
+    if (held is null) {
+      return null;
+    }
+    var purged = await store.PurgedOfAsync([.. held.Where(h => unknown.Contains(h.EventId))], margin, cancellationToken).ConfigureAwait(false);
+    return purged.Count > 0 ? purged : null;
   }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
@@ -150,8 +169,10 @@ public sealed partial class OriginPositionsAnswerReceptor(
     if (result.PlacedChildReasksGivenBack > 0) {
       _countIncompatible(services, INCOMPATIBLE_PLACED_CHILD_IDS);
     }
-    if (result.OriginLost > 0) {
-      LogOriginLost(logger, result.OriginLost, message.OriginServiceName, message.OriginServiceId);
+    // #3345: what the origin proved it purged is excluded by rule; only the rest is lost, and waits for an operator.
+    var lost = result.OriginLost - await _excludePurgedAsync(services, store, message, fill, now, cancellationToken).ConfigureAwait(false);
+    if (lost > 0) {
+      LogOriginLost(logger, lost, message.OriginServiceName, message.OriginServiceId);
     }
     // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
     if (message.Unknown.Count > 0) {
@@ -185,6 +206,34 @@ public sealed partial class OriginPositionsAnswerReceptor(
       message.NotYetStamped.Count, result.UnknownRecorded, message.Unknown.Count - result.UnknownRecorded,
       result.StreamsReordered, result.PerspectivesRewound, result.StreamVersionsFilled);
   }
+
+  /// <summary>
+  /// #3345: excludes by rule the surplus events the answer proves the origin purged with their whole stream, while
+  /// <see cref="OriginPositionFillOptions.ExcludePurgedSurplus"/> is on. Only an event the answer also calls unknown counts.
+  /// </summary>
+  /// <returns>How many events it excluded.</returns>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PurgedSurplus.cs:Fill_AnAnswerNamingPurgedEvents_ExcludesThemWhileTheRuleIsOn_CountsThem_AndWarnsOfTheRestAsync</tests>
+  private async Task<int> _excludePurgedAsync(IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message,
+      OriginPositionFillOptions fill, DateTimeOffset now, CancellationToken cancellationToken) {
+    if (!fill.ExcludePurgedSurplus || message.Purged is not { } purged) {
+      return 0;
+    }
+    var excluded = await store.ExcludePurgedSurplusAsync(message.OriginServiceId, [.. purged.Intersect(message.Unknown)],
+      services.GetService<IServiceInstanceProvider>()?.ServiceName, now, cancellationToken).ConfigureAwait(false);
+    if (excluded > 0) {
+      LogPurgedExcluded(logger, excluded, message.OriginServiceName, message.OriginServiceId);
+      services.GetService<StreamIntegrityMetrics>()?.PurgedSurplusExcluded.Add(excluded,
+        new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString()));
+    }
+    return excluded;
+  }
+
+  [LoggerMessage(EventId = 14, Level = LogLevel.Information,
+    Message = "{Count} event(s) this service holds at positions inside a sealed epoch were excluded from integrity by rule: " +
+              "'{OriginServiceName}' ({OriginServiceId}) purged their whole stream and no longer counts them. Nothing is " +
+              "deleted, and an operator can unexclude them (Whizbang:StreamIntegrity:OriginPositionFill:ExcludePurgedSurplus, #3345)")]
+  static partial void LogPurgedExcluded(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   /// <summary>
   /// #2994: says how many received events the answer gave their origin stream version, and, for an answer from an origin

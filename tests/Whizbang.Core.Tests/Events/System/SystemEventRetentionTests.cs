@@ -42,6 +42,31 @@ public class SystemEventRetentionTests {
     typeof(PerspectiveRewindCompleted),
   ];
 
+  /// <summary>
+  /// #3356: the report of a perspective's coverage gap is written to a stream of its own and was stored for good. It is an
+  /// ephemeral system event like the others: the same configurable time to live, stamped on each new one.
+  /// </summary>
+  [Test]
+  public async Task TheCoverageGapReport_IsEphemeral_WithTheSystemEventTimeToLiveAsync() {
+    var report = new PerspectiveCoverageGapDetected {
+      ReportStreamId = Guid.Empty,
+      PerspectiveName = "Orders",
+      GapStreamId = Guid.Empty,
+      EventCount = 3,
+    };
+    var entry = _entryOf(typeof(PerspectiveCoverageGapDetected));
+    var catalog = new FakeCatalog(entry);
+
+    var byDefault = new EphemeralModeResolver(catalog, Options.Create(new EphemeralOptions()));
+    var configured = new EphemeralModeResolver(catalog, Options.Create(new EphemeralOptions { SystemEvents = { Ttl = TimeSpan.FromDays(7) } }));
+
+    await Assert.That(entry.Ephemeral).IsEqualTo(_entryOf(typeof(PerspectiveRewindStarted)).Ephemeral);
+    await Assert.That(EventFlagsDeriver.Derive(report, entry.ClrTypeName, new EventMarkerResolver(catalog), byDefault) & EventFlags.Ephemeral).IsEqualTo(EventFlags.Ephemeral)
+      .Because("the flag is what the store keeps and the digests leave out");
+    await Assert.That(EphemeralTtlDeriver.Derive(report, byDefault)).IsEqualTo(FOURTEEN_DAYS);
+    await Assert.That(EphemeralTtlDeriver.Derive(report, configured)).IsEqualTo(SEVEN_DAYS);
+  }
+
   private static MessageTypeCatalogEntry _entryOf(Type type) =>
     new Whizbang.Core.Generated.GeneratedMessageTypeCatalog().GetAll().Single(e => e.Type == type);
 

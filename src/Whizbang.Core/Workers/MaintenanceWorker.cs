@@ -395,11 +395,14 @@ public sealed partial class MaintenanceWorker(
   static partial void LogSealedEpochRefoldDrainFailed(ILogger logger, Exception ex);
 
   internal async Task RunMaintenanceOnceAsync(CancellationToken ct) {
+    // #3290: the run requests that do not wait for the idle gate, on every tick and ahead of the gate below. #3344: before
+    // the tick borrows its slot, because what a request runs may borrow a heavy one itself.
+    await _isolatedAsync(RUN_REQUESTS_TASK, () => _runPendingRequestsAsync(ct)).ConfigureAwait(false);
     // #2910: on the maintainer, the pass and every step run on a heavy maintenance-lane slot, whose connection is closed
     // after the pass, so the backend that compiled the maintenance functions exits. Elsewhere, a plain scope.
     await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
     var sp = scope.ServiceProvider;
-    // #2024: the integrity gauges first, on every instance and every tick, ahead of the duty check and the idle gate.
+    // #2024: the integrity gauges first of the tick's own work, on every instance and every tick, ahead of the duty check and the idle gate.
     await _refreshLedgerGaugesAsync(sp, ct).ConfigureAwait(false);
     // #2261: this instance's opened and closed buckets into the service's tally, whoever reports it.
     await _flushLedgerTallyAsync(sp, ct).ConfigureAwait(false);
@@ -660,7 +663,7 @@ public sealed partial class MaintenanceWorker(
       // any driver, so this runs whether or not integrity is on. Before the steps, so the coverage start moves before the
       // partition step drops the partitions behind it.
       ("handled_ledger_sweep", () => _sweepHandledLedgerAsync(coordinator, sp, integrity, ct)),
-      ("ephemeral_pointer_prune", () => _pruneAncientEphemeralPointersAsync(coordinator, ct)),
+      ("ephemeral_pointer_prune", () => _pruneAncientEphemeralPointersAsync(coordinator, sp, ct)),
       // Passive offload-claim sweep: drain the expired half of the blob ledger (delete the blob, then remove the row,
       // successes only). Age-based (fan-out safe: no consumer's action can break a sibling's download) and fleet-elected
       // (settings CAS watermark), so N replicas never issue N delete storms against one container.
@@ -881,18 +884,28 @@ public sealed partial class MaintenanceWorker(
   /// <summary>
   /// Tier-2 deep maintenance (E1 #13b3): prune ancient ephemeral pointers. The backing SQL self-gates on the opt-in flag
   /// (disabled by default) and a ~monthly interval, so this per-cycle call is a cheap no-op when disabled or not due.
+  /// While a drain has more to read, short calls follow one another within the cycle's budget (#3354).
   /// Best-effort: a prune failure is logged and never fails the cycle.
   /// </summary>
-  private async Task _pruneAncientEphemeralPointersAsync(IWorkCoordinator coordinator, CancellationToken ct) {
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerPointerPruneTests.cs</tests>
+  private async Task _pruneAncientEphemeralPointersAsync(IWorkCoordinator coordinator, IServiceProvider sp, CancellationToken ct) {
+    var rows = 0L;
     try {
-      var prune = await coordinator.PruneAncientEphemeralPointersAsync(ct);
-      if (prune.RowsPruned > 0) {
-        LogPointerPrune(_logger, prune.RowsPruned);
+      var budget = _ephemeralOptions(sp).PointerPrune.CycleBudget;
+      var deferred = await EphemeralPointerPruneDrain.RunAsync(
+        coordinator, sp.GetService<IHeavyWorkAdmission>(), budget, sp.GetService<TimeProvider>() ?? TimeProvider.System,
+        pruned => rows += pruned, ct).ConfigureAwait(false);
+      if (deferred) {
+        LogHeavyWorkDeferred(_logger, "ephemeral_pointer_prune", EphemeralPointerPruneDrain.HEAVY_WORK_KIND);
       }
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
       LogPointerPruneFailed(_logger, ex);
+    } finally {
+      if (rows > 0) {
+        LogPointerPrune(_logger, rows);
+      }
     }
   }
 
@@ -2032,11 +2045,11 @@ public sealed partial class MaintenanceWorker(
   static partial void LogReapDrivenSnapshotFailed(ILogger logger, Exception ex, string perspective, Guid streamId);
 
   [LoggerMessage(EventId = 22, Level = LogLevel.Information,
-    Message = "Tier-2 deep maintenance pruned {RowsPruned} ancient ephemeral event-store pointers (newest pointer per stream retained)")]
+    Message = "Tier-2 deep maintenance pruned {RowsPruned} ancient ephemeral event-store pointers (an application stream keeps its newest pointer)")]
   static partial void LogPointerPrune(ILogger logger, long rowsPruned);
 
   [LoggerMessage(EventId = 23, Level = LogLevel.Warning,
-    Message = "Tier-2 ephemeral pointer prune failed (non-fatal — retried next due interval)")]
+    Message = "Tier-2 ephemeral pointer prune failed (non-fatal: a later cycle goes on from where the last call that ended stopped)")]
   static partial void LogPointerPruneFailed(ILogger logger, Exception ex);
 
   [LoggerMessage(EventId = 51, Level = LogLevel.Information,
@@ -2325,6 +2338,26 @@ public sealed class MaintenanceWorkerOptions {
   /// </summary>
   /// <docs>operations/infrastructure/storage-maintenance#blue-green-rewrite</docs>
   public int BlueGreenRewriteMaxPerCycle { get; set; } = 1;
+
+  /// <summary>
+  /// How long the table a blue-green rebuild replaced is kept as the way back before the maintenance cycle drops it (#3358)
+  /// (<c>Whizbang:Workers:Maintenance:KeptPerspectiveTableRetention</c>). Default 14 days; above zero. Counted from the swap
+  /// that kept it; a table no swap recorded (kept before this release) is counted from the first cycle that finds it, and is
+  /// dropped only when the swap's own names show on it. To keep none, set
+  /// <see cref="Perspectives.BlueGreenRebuildOptions.KeepPreviousTable"/> to false instead.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#the-kept-table-has-a-time-limit</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/KeptPerspectiveTableStepTests.cs:TheSettings_HaveDefaults_AndAreValidatedNamingTheirKeysAsync</tests>
+  public TimeSpan KeptPerspectiveTableRetention { get; set; } = TimeSpan.FromDays(14);
+
+  /// <summary>
+  /// The longest the drop of a kept table waits for its lock before it leaves the table to a later cycle (#3358)
+  /// (<c>Whizbang:Workers:Maintenance:KeptPerspectiveTableDropLockTimeout</c>, applied as <c>lock_timeout</c>). Default 2
+  /// seconds; above zero.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#the-kept-table-has-a-time-limit</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/KeptPerspectiveTableStepTests.cs:TheSettings_HaveDefaults_AndAreValidatedNamingTheirKeysAsync</tests>
+  public TimeSpan KeptPerspectiveTableDropLockTimeout { get; set; } = TimeSpan.FromSeconds(2);
 
   /// <summary>
   /// How many times its expected size an index on a queue table that churns to empty may grow before the maintenance
