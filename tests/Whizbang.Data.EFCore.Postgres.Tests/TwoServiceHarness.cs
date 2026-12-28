@@ -81,6 +81,13 @@ internal enum TwoServiceRelease {
   /// whose held set holds a twin the correspondence fails, so it answers unknown every child of that prefix it would place.
   /// </summary>
   BeforeTwinSetAside,
+
+  /// <summary>
+  /// #3345: the release before an origin says which of the events it does not hold it purged with their stream: it ignores
+  /// where the asker holds an event (<see cref="RequestOriginPositions.HeldPositions"/>) and answers every such event unknown
+  /// with nothing more (<see cref="OriginPositionsAnswer.Purged"/> null).
+  /// </summary>
+  BeforePurgedAnswer,
 }
 
 /// <summary>One side's store.</summary>
@@ -272,7 +279,7 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
         new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
         new Whizbang.Data.Postgres.Notifications.DriverConnectionStringFallback(Consumer.ConnectionString))
       .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease switch {
-        TwoServiceRelease.Current => Whizbang.Core.Addressing.IntegrityCapability.MAX,
+        TwoServiceRelease.Current or TwoServiceRelease.BeforePurgedAnswer => Whizbang.Core.Addressing.IntegrityCapability.MAX,
         TwoServiceRelease.BeforeTwinSetAside => Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS,
         _ => Whizbang.Core.Addressing.IntegrityCapability.NONE,
       }, cancellationToken);
@@ -936,8 +943,11 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
     if (OriginRelease == TwoServiceRelease.Current && ConsumerRelease == TwoServiceRelease.Current) {
       return answer;
     }
+    if (OriginRelease == TwoServiceRelease.BeforePurgedAnswer) {
+      return answer with { Purged = null };
+    }
     if (OriginRelease == TwoServiceRelease.BeforeTwinSetAside) {
-      return _beforeTwinSetAside(answer);
+      return _beforeTwinSetAside(answer with { Purged = null });
     }
     var level = OriginRelease == TwoServiceRelease.Current ? answer.IntegrityLevel : Whizbang.Core.Addressing.IntegrityCapability.NONE;
     // #3169: a release that cannot place composite children answers unknown what only correspondence places.
@@ -945,6 +955,7 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
       ? answer.Positions.Where(p => p.OriginEventId is not null).ToList()
       : [];
     return answer with {
+      Purged = null,
       AnswersStreamVersions = false,
       IntegrityLevel = level,
       Positions = [.. answer.Positions.Except(unplaceable).Select(p => p with { StreamVersion = null, OriginEventId = null })],
@@ -1003,8 +1014,8 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
           if (OriginPredatesStreamStarts) {
             manifest = manifest with { StreamStarts = null };
           }
-          // #3293: every earlier release predates answers assembled across chunks.
-          if (OriginPredatesChunkAssembly || OriginRelease != TwoServiceRelease.Current) {
+          // #3293: every release before that one predates answers assembled across chunks.
+          if (OriginPredatesChunkAssembly || OriginRelease is not (TwoServiceRelease.Current or TwoServiceRelease.BeforePurgedAnswer)) {
             manifest = manifest with { AnswerId = null, ChunkIndex = null, AnswerDigestCount = null };
           }
           await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(IntegrityManifest),

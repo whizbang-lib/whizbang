@@ -3873,11 +3873,15 @@ public partial class IntegrityManifestReceptorTests {
     public List<HeldSubsetOutcome> SubsetOutcomes { get; set; } = [];
     public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Candidates, int Combinations, int Pairs)> SubsetSearches { get; } = [];
 
+    /// <summary>#3343: how many unknown answers each search asked of a held event before it may place it.</summary>
+    public List<int> SubsetSearchBounds { get; } = [];
+
     public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
         Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
         int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
         CancellationToken cancellationToken = default) {
       SubsetSearches.Add((sinceSequence, untilSequence, originBuckets, maxCandidates, maxCombinations, maxPairs));
+      SubsetSearchBounds.Add(unknownAnswersBeforeResolution);
       return Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>(SubsetOutcomes);
     }
 
@@ -4354,8 +4358,10 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    var (placementSince, placementUntil, placementBuckets, _) = coordinator.HeldPlacements.Single();
+    var (placementSince, placementUntil, placementBuckets, bound) = coordinator.HeldPlacements.Single();
     await Assert.That((placementSince, placementUntil)).IsEqualTo((100L, 300L));
+    await Assert.That(bound).IsEqualTo(1)
+      .Because("the digest proves the held events belong here, so one unknown answer is enough; the third only settles an exclusion (#3343)");
     await Assert.That(placementBuckets.Select(b => (b.EventType, b.DigestLo, b.EventCount)))
       .IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]).Because("the origin's digest of each bucket the held events completed");
     await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
@@ -4388,6 +4394,8 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(buckets.Select(b => (b.EventType, b.DigestLo, b.EventCount))).IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]);
     await Assert.That((candidates, combinations, pairs)).IsEqualTo((24, 4096, 100_000))
       .Because("the configured caps of the search, and the bound of its search by digest past them (#3243)");
+    await Assert.That(coordinator.SubsetSearchBounds).IsEquivalentTo([1])
+      .Because("the digest proves the subset belongs here, so one unknown answer is enough (#3343)");
     await Assert.That(coordinator.HeldPlacements).IsEmpty().Because("not every held event belongs: the all-or-none placement is not asked");
     await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L).Because("the placed subset proves the bucket");
     await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");

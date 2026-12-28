@@ -98,6 +98,24 @@ public class StreamLifecycleOptionsBinderTests {
     await Assert.That(edges.SweepBatchSize).IsEqualTo(1);
   }
 
+  /// <summary>#3355: how long a run stream with no closed claim must be quiet before its events are asked whether it ended.</summary>
+  [Test]
+  public async Task EndedRunGrace_DefaultsToSevenDays_Binds_AndRefusesWhatCannotBeUsedAsync() {
+    const string key = "Whizbang:StreamLifecycle:EndedRunGrace";
+    var unset = new StreamLifecycleOptions();
+    var set = new StreamLifecycleOptions();
+
+    ArchiveOptionsBinder.Bind(_config(), unset);
+    ArchiveOptionsBinder.Bind(_config((key, "2.00:00:00")), set);
+
+    await Assert.That(unset.EndedRunGrace).IsEqualTo(TimeSpan.FromDays(7));
+    await Assert.That(set.EndedRunGrace).IsEqualTo(TimeSpan.FromDays(2));
+    foreach (var refused in new[] { "soon", "00:00:00", "-1.00:00:00" }) {
+      await Assert.That(() => ArchiveOptionsBinder.Bind(_config((key, refused)), new StreamLifecycleOptions()))
+        .Throws<InvalidOperationException>().WithMessageContaining(key);
+    }
+  }
+
   [Test]
   [Arguments("Whizbang:StreamLifecycle:FinalizeGrace", "soon")]
   [Arguments("Whizbang:StreamLifecycle:FinalizeGrace", "-00:00:01")]

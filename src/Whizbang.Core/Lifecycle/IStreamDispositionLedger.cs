@@ -12,6 +12,24 @@ namespace Whizbang.Core.Lifecycle;
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs</tests>
 public interface IStreamDispositionLedger {
   /// <summary>
+  /// Tells the ledger which streams are runs, then corrects the rows of runs recorded as another type (#3359), a bounded
+  /// number of batches a call. A corrected open stream is offered to no policy for a day, so one that an instance picked by
+  /// its old type is not ended by it. Until a declaration has been stored, no stream is due and no policy picks one. Declarations
+  /// are only ever added.
+  /// </summary>
+  /// <param name="runs">The run stream types and their closed claims (<see cref="Archival.RunStreamDeclarations.All"/>).</param>
+  /// <param name="events">The other events a run's stream holds (<see cref="Archival.RunStreamDeclarations.Events"/>).</param>
+  /// <param name="batchSize">The most rows one batch checks.</param>
+  /// <param name="now">The host's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many rows were checked; 0 once every row there was has been.</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#runs-typed-as-something-else</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RunStreamTypedAsItemSqlTests.cs</tests>
+  Task<int> DeclareRunStreamsAsync(
+    IReadOnlyList<Archival.RunStreamDeclaration> runs, IReadOnlyList<Archival.RunStreamEvent> events, int batchSize, DateTimeOffset now,
+    CancellationToken cancellationToken = default);
+
+  /// <summary>
   /// Schedules the sealed streams that have no disposition scheduled: due when their grace has passed, counted from the
   /// later of the seal and <paramref name="now"/>.
   /// </summary>
@@ -57,6 +75,25 @@ public interface IStreamDispositionLedger {
   Task<IReadOnlyList<StreamPolicyCandidate>> GetPolicyCandidatesAsync(
     IReadOnlyList<Archival.StreamEndOfLifePolicy> policies, DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
 
+  /// <summary>
+  /// The run streams a whole-stream trigger would pick but for their missing closed claim (#3355), least recently appended
+  /// first, each with what its own events say of its run: a run that finished before the framework took closed claims has
+  /// none, and nothing takes one afterwards. Only a stream quiet for <paramref name="grace"/> is asked, and never one that is
+  /// another type's run (#3359), which is corrected instead. By default none.
+  /// </summary>
+  /// <param name="policies">The configured policies; only those with a closed claim prefix and
+  /// <see cref="Archival.StreamEndOfLifePolicy.RunEndings"/> are asked.</param>
+  /// <param name="now">The host's clock.</param>
+  /// <param name="grace">How long a stream must have been quiet (<see cref="Archival.StreamLifecycleOptions.EndedRunGrace"/>).</param>
+  /// <param name="limit">The most streams looked at; a closed run among them is not returned.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams.</returns>
+  /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EndedRunWithoutClaimSqlTests.cs</tests>
+  Task<IReadOnlyList<UnclosedRun>> GetUnclosedRunsAsync(
+    IReadOnlyList<Archival.StreamEndOfLifePolicy> policies, DateTimeOffset now, TimeSpan grace, int limit, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<UnclosedRun>>([]);
+
   /// <summary>Whether each stream can go now: the consumption gate and the destruction holds, as for a due stream (#1740).</summary>
   /// <param name="streamIds">The streams.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -82,7 +119,44 @@ public interface IStreamDispositionLedger {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task.</returns>
   Task SetTruncatedThroughAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// The perspectives on <paramref name="streamId"/> with no snapshot above a cut through <paramref name="throughVersion"/>
+  /// (#3357). A version cap takes those snapshots before it cuts, because an archiving cut refuses a prefix that holds a
+  /// perspective's newest snapshot, and a stream nobody writes to never gets a newer one by itself. By default none.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="throughVersion">The last version the cut removes.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One entry per such perspective.</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#a-version-cap-takes-the-snapshots-it-needs</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PrefixCutSnapshotSqlTests.cs:ASnapshotAboveTheCut_IsEnough_AndOneAtOrBelowIt_IsNotAsync</tests>
+  Task<IReadOnlyList<PrefixCutSnapshot>> GetPrefixCutSnapshotsAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<PrefixCutSnapshot>>([]);
+
+  /// <summary>
+  /// Whether the snapshot just taken at the stream's newest event stands (#3357): it is removed when the stream was
+  /// appended to since, because the row it was read from may already have held the new event. By default it stands.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">The perspective.</param>
+  /// <param name="snapshotEventId">The event the snapshot was taken at.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>False when it was removed.</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#a-version-cap-takes-the-snapshots-it-needs</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PrefixCutSnapshotSqlTests.cs:Keep_ASnapshotOfAStreamAppendedToSince_IsRemoved_AndOnlyThatOneAsync</tests>
+  Task<bool> KeepPrefixCutSnapshotAsync(Guid streamId, string perspectiveName, Guid snapshotEventId, CancellationToken cancellationToken = default) =>
+    Task.FromResult(true);
 }
+
+/// <summary>A perspective with no snapshot above a version-cap cut (#3357).</summary>
+/// <param name="PerspectiveName">The perspective.</param>
+/// <param name="SnapshotEventId">The event a snapshot of its row as it is now belongs to, the stream's newest; null while the
+/// perspective is behind the stream, when its row is no snapshot of it.</param>
+/// <param name="HoldsTheCut">Whether the prefix holds its newest snapshot, so the cut waits for a newer one. False when it has
+/// no snapshot at all.</param>
+/// <docs>fundamentals/events/stream-end-of-life#a-version-cap-takes-the-snapshots-it-needs</docs>
+public sealed record PrefixCutSnapshot(string PerspectiveName, Guid? SnapshotEventId, bool HoldsTheCut);
 
 /// <summary>Which end-of-life policy trigger picked a stream (#1740). The SQL answers with these numbers.</summary>
 /// <docs>fundamentals/events/stream-end-of-life#policies</docs>
@@ -108,6 +182,25 @@ public enum StreamEndOfLifeTrigger {
 /// <param name="ThroughVersion">For <see cref="StreamEndOfLifeTrigger.VersionCap"/>, the last version of the prefix that goes; otherwise null.</param>
 /// <docs>fundamentals/events/stream-end-of-life#policies</docs>
 public sealed record StreamPolicyCandidate(Guid StreamId, string StreamType, StreamEndOfLifeTrigger Trigger, long LastVersion, long? ThroughVersion);
+
+/// <summary>What the events of a run stream with no closed claim say of its run (#3355). The SQL answers with these numbers.</summary>
+/// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+public enum UnclosedRunState {
+  /// <summary>The run ended, and nothing waits to be done on it: its policy may end its stream.</summary>
+  Ended = 1,
+
+  /// <summary>Nothing on the stream ends the run, or something opened it again since: it stays open, however old.</summary>
+  Open = 2,
+
+  /// <summary>The run ended, and a message of its stream is still waiting in the outbox or the inbox.</summary>
+  WorkPending = 3,
+}
+
+/// <summary>A run stream a whole-stream trigger would pick but for its missing closed claim (#3355).</summary>
+/// <param name="Stream">The stream and the trigger, as <see cref="IStreamDispositionLedger.GetPolicyCandidatesAsync"/> names one.</param>
+/// <param name="State">What its events say of its run.</param>
+/// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
+public sealed record UnclosedRun(StreamPolicyCandidate Stream, UnclosedRunState State);
 
 /// <summary>Whether a due stream's disposition can run now.</summary>
 /// <docs>fundamentals/events/stream-end-of-life#scheduled-disposition</docs>

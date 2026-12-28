@@ -281,6 +281,19 @@ public class WorkCoordinatorDefaultsTests {
       .Because("a provider that cannot page the walk by streams answers the query it has rather than not at all (#3087)");
   }
 
+  [Test]
+  public async Task ReadCoverageWalkPageAsync_WithoutProviderSupport_AnswersTheWholeWalkAsItsLastPageAsync() {
+    var first = new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "P", EventCount = 1 };
+    IWorkCoordinator coordinator = new GapsFromTheStartCoordinator(first);
+
+    var page = await coordinator.ReadCoverageWalkPageAsync(new CoverageWalkQuery(TimeSpan.Zero, 5, null, null, new CoverageWalkLimits()));
+
+    await Assert.That(page.Gaps).IsEquivalentTo([first]);
+    await Assert.That((page.Next, page.Refused)).IsEqualTo(((CoverageWalkPosition?)null, false))
+      .Because("a provider with no statements of its own answers the walk it has, all of it (#3349)");
+    await Assert.That(async () => await coordinator.ReadCoverageWalkPageAsync(null!)).Throws<ArgumentNullException>();
+  }
+
   /// <summary>A provider that implements only the unresumed coverage-gap query.</summary>
   private sealed class GapsFromTheStartCoordinator(PerspectiveCoverageGap gap) : MinimalWorkCoordinator, IWorkCoordinator {
     Task<IReadOnlyList<PerspectiveCoverageGap>> IWorkCoordinator.GetPerspectiveCoverageGapsAsync(

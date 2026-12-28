@@ -36,6 +36,10 @@ public class StreamEndOfLifePolicySqlTests : EFCoreTestBase {
   private const string OTHER = "Whizbang.Tests.PolicyOther";
   private static readonly DateTimeOffset _t0 = new(2026, 11, 2, 9, 0, 0, TimeSpan.Zero);
 
+  // An instance declares its runs before anything is offered to a policy (#3359); this one has none.
+  [Before(Test)]
+  public Task DeclareNoRunsAsync() => _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
+
   private PostgresStreamDispositionLedger _ledger() =>
     new(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
 
@@ -195,7 +199,7 @@ public class StreamEndOfLifePolicySqlTests : EFCoreTestBase {
     await tx.RollbackAsync();
 
     var read = after.Where(a => !before.TryGetValue(a.Key, out var was) || was != a.Value).Select(a => a.Key).ToList();
-    await Assert.That(read).IsEquivalentTo(["wh_stream_lifecycle"])
+    await Assert.That(read).IsEquivalentTo(["wh_stream_lifecycle", "wh_run_stream_declarations"])
       .Because("finding end-of-life candidates must not cost a read of the event store, the cost the ledger exists to remove");
   }
 

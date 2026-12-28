@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="Version;PackageVersion;AssemblyVersion;FileVersion;InformationalVersion">
+  <!-- The Earlier build of the one contracts assembly (#3370): same source, same assembly name, version 1.0.0. A CI build passes one
+       version for everything on the command line, which would make both builds the same version, so these stay local. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>Whizbang.IndependentDeploy.Contracts</AssemblyName>
+    <RootNamespace>Whizbang.IndependentDeploy.Contracts</RootNamespace>
+    <PackageId>$(MSBuildProjectName)</PackageId>
+    <Version>1.0.0</Version>
+    <PackageVersion>1.0.0</PackageVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <InformationalVersion>1.0.0</InformationalVersion>
+    <DefineConstants>$(DefineConstants);EARLIER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Contracts/**/*.cs" />
+    <ProjectReference Include="../../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

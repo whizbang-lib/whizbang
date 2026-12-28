@@ -186,7 +186,8 @@ public static class IntegrityWireRules {
       return null;
     }
     var (first, second) = _halves(ask.EventIds);
-    return [_withHeldOf(ask, first), _withHeldOf(ask, second)];
+    // #3345: each half says where its own events are held.
+    return [_withPositionsOf(_withHeldOf(ask, first)), _withPositionsOf(_withHeldOf(ask, second))];
   }
 
   /// <summary>An answer naming two or more events, in halves; null otherwise.</summary>
@@ -204,17 +205,35 @@ public static class IntegrityWireRules {
     var notYet = Math.Min(half - positions, answer.NotYetStamped.Count);
     var unknown = half - positions - notYet;
     return [
-      answer with {
+      _withPurgedOf(answer with {
         Positions = [.. answer.Positions.Take(positions)],
         NotYetStamped = [.. answer.NotYetStamped.Take(notYet)],
         Unknown = [.. answer.Unknown.Take(unknown)],
-      },
-      answer with {
+      }),
+      _withPurgedOf(answer with {
         Positions = [.. answer.Positions.Skip(positions)],
         NotYetStamped = [.. answer.NotYetStamped.Skip(notYet)],
         Unknown = [.. answer.Unknown.Skip(unknown)],
-      },
+      }),
     ];
+  }
+
+  // #3345: where the asked events of the part are held.
+  private static RequestOriginPositions _withPositionsOf(RequestOriginPositions part) {
+    if (part.HeldPositions is not { } held) {
+      return part;
+    }
+    var asked = part.EventIds.ToHashSet();
+    return part with { HeldPositions = [.. held.Where(h => asked.Contains(h.EventId))] };
+  }
+
+  // #3345: the events proven purged that the part answers unknown.
+  private static OriginPositionsAnswer _withPurgedOf(OriginPositionsAnswer part) {
+    if (part.Purged is not { } purged) {
+      return part;
+    }
+    var unknown = part.Unknown.ToHashSet();
+    return part with { Purged = [.. purged.Where(unknown.Contains)] };
   }
 
   // The held events whose composite prefix (the first 80 bits, as the store reads them) is one of the asked events'.

@@ -15,7 +15,7 @@ namespace Whizbang.Core.Archival;
 /// <remarks>
 /// A policy is bound by its name only: a number is refused, because binding a policy by its position is a setting nobody
 /// reading the configuration can check. <c>FinalizeGrace</c> must be a time span of zero or more and
-/// <c>SweepBatchSize</c> a whole number of one or more (#1734). <c>Enabled</c> is a boolean; a type's <c>IdleTtl</c> and
+/// <c>SweepBatchSize</c> a whole number of one or more (#1734). <c>EndedRunGrace</c> is a time span above zero (#3355). <c>Enabled</c> is a boolean; a type's <c>IdleTtl</c> and
 /// <c>MaxAge</c> are time spans above zero, its <c>KeepTailVersions</c> and <c>TenantByteCap</c> whole numbers of one or
 /// more, and its <c>Action</c> a name (#1740). A <c>CloseBooks</c> action with no <see cref="Lifecycle.IBookClosingHandler"/>
 /// registered fails the start (#1741).
@@ -27,6 +27,7 @@ internal static class ArchiveOptionsBinder {
   private const string TYPES_SECTION = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.Types);
   private const string FINALIZE_GRACE_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.FinalizeGrace);
   private const string SWEEP_BATCH_SIZE_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.SweepBatchSize);
+  private const string ENDED_RUN_GRACE_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.EndedRunGrace);
   private const string ENABLED_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.Enabled);
   private const string MAX_RESTORES_KEY = StreamLifecycleOptions.SECTION + ":" + nameof(StreamLifecycleOptions.MaxRestoresForWaitingAppends);
 
@@ -65,7 +66,7 @@ internal static class ArchiveOptionsBinder {
   /// <param name="configuration">The host's configuration.</param>
   /// <param name="options">The options to fill.</param>
   /// <exception cref="InvalidOperationException">An <c>AppendToArchived</c> names no policy, <c>FinalizeGrace</c> is not a
-  /// time span of zero or more, or <c>SweepBatchSize</c> or <c>MaxRestoresForWaitingAppends</c> is not a whole number of
+  /// time span of zero or more, <c>EndedRunGrace</c> is not one above zero, or <c>SweepBatchSize</c> or <c>MaxRestoresForWaitingAppends</c> is not a whole number of
   /// one or more.</exception>
   internal static void Bind(IConfiguration configuration, StreamLifecycleOptions options) {
     if (configuration[FINALIZE_GRACE_KEY] is { } grace) {
@@ -75,6 +76,7 @@ internal static class ArchiveOptionsBinder {
     }
     options.SweepBatchSize = _wholeNumber(SWEEP_BATCH_SIZE_KEY, configuration[SWEEP_BATCH_SIZE_KEY]) ?? options.SweepBatchSize;
     options.MaxRestoresForWaitingAppends = _wholeNumber(MAX_RESTORES_KEY, configuration[MAX_RESTORES_KEY]) ?? options.MaxRestoresForWaitingAppends;
+    options.EndedRunGrace = _positiveSpan(ENDED_RUN_GRACE_KEY, configuration[ENDED_RUN_GRACE_KEY]) ?? options.EndedRunGrace;
     if (configuration[ENABLED_KEY] is { } enabled) {
       options.Enabled = bool.TryParse(enabled, out var on)
         ? on
@@ -183,6 +185,20 @@ internal static class ArchiveOptionsBinder {
     }
   }
 
+  /// <summary>
+  /// Applies the registered run endings (#3355) after <see cref="ApplyRuns"/>: each run type carries the events that end a run
+  /// of it or open one again. A type no run is registered for has no closed claim to be missing, so its endings are not kept.
+  /// </summary>
+  /// <param name="endings">The run endings (<see cref="RunStreamDeclarations.Endings"/>).</param>
+  /// <param name="options">The options to fill.</param>
+  internal static void ApplyRunEndings(IEnumerable<RunEndingEvent> endings, StreamLifecycleOptions options) {
+    foreach (var run in endings.GroupBy(e => e.StreamType, StringComparer.Ordinal)) {
+      if (options.Types.TryGetValue(run.Key, out var type) && type.ClosedClaimKeyPrefixes.Count > 0) {
+        type.RunEndings = [.. run];
+      }
+    }
+  }
+
   // An attribute cannot hold a null number, so 0 is "no trigger"; a negative count is refused.
   private static long? _declaredCount(string key, long value) => value switch {
     0 => null,
@@ -245,6 +261,7 @@ internal static class ArchiveOptionsBinder {
       // whose own events must always land, so an explicit AppendToArchived in configuration is the only thing above them.
       Apply(StreamEndOfLifeDeclarations.All(), options);
       ApplyRuns(RunStreamDeclarations.All(), options);
+      ApplyRunEndings(RunStreamDeclarations.Endings(), options);
       if (configuration is not null) {
         Bind(configuration, options);
       }

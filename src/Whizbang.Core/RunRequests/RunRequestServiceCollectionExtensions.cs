@@ -21,9 +21,9 @@ namespace Whizbang.Core.RunRequests;
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunRequestRegistrationTests.cs</tests>
 public static class RunRequestServiceCollectionExtensions {
   /// <summary>
-  /// Registers the run request intake and executor, the tick step that claims requests on the duty holder, the default
-  /// authorizer, the options (<see cref="RunRequestOptions.SECTION"/>) and the framework's integrity and worker actions.
-  /// Idempotent.
+  /// Registers the run request intake, the executor the maintenance worker claims requests through on the duty holder, the
+  /// default authorizer, the options (<see cref="RunRequestOptions.SECTION"/>) and the framework's integrity and worker
+  /// actions. Idempotent.
   /// </summary>
   /// <param name="services">The service collection.</param>
   /// <returns>The service collection.</returns>
@@ -51,7 +51,6 @@ public static class RunRequestServiceCollectionExtensions {
     services.TryAddSingleton(sp => new RunRequestIntake(sp,
       sp.GetService<ILogger<RunRequestIntake>>() ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<RunRequestIntake>.Instance));
     services.TryAddSingleton<IRunRequestAuthorizer, DefaultRunRequestAuthorizer>();
-    services.AddMaintenanceTickStep<RunRequestTickStep>();
     _addIntegrityActions(services);
     _addWorkerActions(services);
     return services;

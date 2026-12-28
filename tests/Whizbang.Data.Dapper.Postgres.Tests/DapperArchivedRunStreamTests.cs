@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -96,7 +97,54 @@ public class DapperArchivedRunStreamTests : PostgresTestBase {
       .Because("AddSagaService made the run stream AutoRestore, so the step moved the held completion onto the restore (#2772)");
   }
 
+  [Test]
+  public async Task ARunWhoseFirstStoredEventIsAnItemEvent_IsNotPurgedByTheItemsPolicy_AndIsLoggedAsync() {
+    var runType = _registerRun("TypedAsItem");
+    const string itemType = ASSEMBLY + ".TypedAsItemSaga+ItemStartedEvent";
+    var coordinator = _coordinator();
+    var run = (Guid)TrackedGuid.New();
+    var item = (Guid)TrackedGuid.New();
+    await coordinator.StoreOutboxMessagesAsync([_outbox(run, (Guid)TrackedGuid.New(), itemType)], partitionCount: 10000);
+    await coordinator.StoreOutboxMessagesAsync([_outbox(run, (Guid)TrackedGuid.New(), runType)], partitionCount: 10000);
+    await coordinator.StoreOutboxMessagesAsync([_outbox(item, (Guid)TrackedGuid.New(), itemType)], partitionCount: 10000);
+    var log = new CapturedLog();
+    var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
+    services.AddLogging(b => b.AddProvider(log));
+    services.AddSingleton<TimeProvider>(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(new DateTimeOffset(2090, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+    services.Configure<StreamLifecycleOptions>(o => {
+      o.Enabled = true;
+      o.Types[itemType] = new StreamTypeLifecycleOptions { IdleTtl = TimeSpan.FromDays(30), Action = StreamLifecycleAction.Purge };
+    });
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+    var step = scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<Whizbang.Core.Lifecycle.StreamDispositionStep>().Single();
+
+    await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+
+    await Assert.That(await _storedEventsAsync(item)).IsEqualTo(0L).Because("the control: the item policy does purge an item's stream");
+    await Assert.That(await _storedEventsAsync(run)).IsEqualTo(2L).Because("a stream that holds a run's event is a run (#3359)");
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await Assert.That(await conn.ExecuteScalarAsync<string>("SELECT stream_type FROM wh_stream_lifecycle WHERE stream_id = @run", new { run })).IsEqualTo(runType);
+    await Assert.That(log.Warnings.Any(w => w.Contains(run.ToString(), StringComparison.Ordinal))).IsTrue()
+      .Because("the driver gives the ledger the host's logger, so a correction is seen");
+  }
+
   // ===== Helpers =====
+
+  private sealed class CapturedLog : ILoggerProvider, ILogger {
+    public System.Collections.Concurrent.ConcurrentQueue<string> Warnings { get; } = [];
+    public ILogger CreateLogger(string categoryName) => this;
+    public void Dispose() { }
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (IsEnabled(logLevel)) {
+        Warnings.Enqueue(formatter(state, exception));
+      }
+    }
+  }
+
 
   // A run stream type, as SagaRunStreams registers a saga's; unique per test, so no test sees another's.
   private static string _registerRun(string name) {

@@ -288,6 +288,30 @@ public class IntegrityWireRulesTests {
     await Assert.That(parts.Select(p => p.Unknown.Count)).IsEquivalentTo([1, 2]);
   }
 
+  /// <summary>#3345: each half names only its own events' held positions, and only its own unknowns as purged.</summary>
+  [Test]
+  public async Task ThePurgeFieldsOfAnAskAndItsAnswer_GoWithTheirEvents_WhenHalvedAsync() {
+    var asked = _ids(4);
+    var stream = TrackedGuid.New().Value;
+    var ask = new RequestOriginPositions {
+      RequesterService = "c",
+      Topic = "t",
+      EventIds = asked,
+      HeldPositions = [.. asked.Select((id, i) => new HeldPosition(id, stream, i + 1))],
+    };
+    var answer = new OriginPositionsAnswer { OriginServiceId = TrackedGuid.New(), Unknown = asked, Purged = [asked[1], asked[2]] };
+
+    var asks = IntegrityWireRules.SplitOriginPositionRequest(ask)!;
+    var answers = IntegrityWireRules.SplitOriginPositionsAnswer(answer)!;
+
+    await Assert.That(asks[0].HeldPositions!.Select(h => h.EventId)).IsEquivalentTo(asked.Take(2));
+    await Assert.That(asks[1].HeldPositions!.Select(h => h.EventId)).IsEquivalentTo(asked.Skip(2));
+    await Assert.That(answers[0].Purged).IsEquivalentTo([asked[1]]);
+    await Assert.That(answers[1].Purged).IsEquivalentTo([asked[2]]);
+    await Assert.That(IntegrityWireRules.SplitOriginPositionsAnswer(answer with { Purged = null })!.All(a => a.Purged is null)).IsTrue();
+    await Assert.That(IntegrityWireRules.SplitOriginPositionRequest(ask with { HeldPositions = null })!.All(a => a.HeldPositions is null)).IsTrue();
+  }
+
   // ===== dispatch =====
 
   [Test]

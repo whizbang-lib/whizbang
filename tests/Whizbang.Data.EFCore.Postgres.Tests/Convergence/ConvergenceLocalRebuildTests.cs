@@ -96,16 +96,22 @@ public class ConvergenceLocalRebuildTests {
   /// cycle: the audit queues one catch-up per perspective past the threshold, and the host's rebuild queue worker runs each
   /// as batches of at most <see cref="CATCH_UP_BATCH"/> gaps. Liveness: no catch-up is left queued or running, every batch
   /// is a recorded rebuild that succeeded, and the next cycles find nothing to do. Without the catch-up (the threshold
-  /// bypassed) the same run leaves the backlog after the same cycles.
+  /// bypassed) the same run leaves the backlog after the same cycles. #3349: the same holds when a query of the walk reads
+  /// a single event, so every stream is read over several queries and the walk gives way after each.
   /// </summary>
   [Test]
-  public async Task ABacklogFarOverThePerAuditBudget_IsCaughtUpInBulk_AndReachesNoGapInTheFirstCycleAsync() {
+  [Arguments(2000, 20)]
+  [Arguments(1, 1)]
+  public async Task ABacklogFarOverThePerAuditBudget_IsCaughtUpInBulk_AndReachesNoGapInTheFirstCycleAsync(int eventsPerQuery, int queriesPerTurn) {
     var options = new StreamIntegrityOptions {
       RepairMode = IntegrityRepairMode.AutoRepairCapped,
       MaxAutoRebuildsPerAudit = CAP,
       AuditSettleWindowMinutes = 0,
       CoverageCatchUpThreshold = CATCH_UP_THRESHOLD,
       CoverageCatchUpBatchStreams = CATCH_UP_BATCH,
+      MaxCoverageWalkEventsPerQuery = eventsPerQuery,
+      CoverageWalkQueriesPerTurn = queriesPerTurn,
+      CoverageWalkTurnWait = TimeSpan.FromTicks(1),   // rounds to no wait: the turns are taken, and no time passes
     };
     // The catch-up runs on the rebuild queue, in its own scope, and reads the options there, as a host's does.
     await using var h = await CollectiveHarness.CreateAsync(services => {

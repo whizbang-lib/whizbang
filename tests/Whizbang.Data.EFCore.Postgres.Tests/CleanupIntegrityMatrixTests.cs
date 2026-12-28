@@ -299,7 +299,7 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
           // agreeing while one of them cannot purge yet.
           return Side == CleanupSide.Both;
         }
-        if (Cleanup == CleanupPath.RewindBookkeeping) {
+        if (Cleanup is CleanupPath.RewindBookkeeping or CleanupPath.CoverageGapReports) {
           // Local records on the local lane, never on the wire: only the per-store mechanisms of the store that has them.
           return Side == CleanupSide.Origin && Mechanism is IntegrityMechanism.StoredDigestHeal or IntegrityMechanism.EpochSeal;
         }
@@ -329,6 +329,11 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
     /// only, never on the wire, so only the origin side and the per-store mechanisms are meaningful.
     /// </summary>
     RewindBookkeeping,
+    /// <summary>
+    /// The reports of a perspective's coverage gaps (#3356): as <see cref="RewindBookkeeping"/>, one event per stream, stored
+    /// durable by earlier builds and declared ephemeral since.
+    /// </summary>
+    CoverageGapReports,
     /// <summary>A stream's prefix is truncated (wh_truncate_stream_prefix).</summary>
     PrefixTruncate,
     /// <summary>
@@ -419,7 +424,10 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
       CleanupPath.EphemeralBodyReap => new EphemeralScenario(prune: false),
       CleanupPath.EphemeralPointerPrune => new EphemeralScenario(prune: true),
       CleanupPath.ReclassifyToEphemeral => new ReclassifyScenario(),
-      CleanupPath.RewindBookkeeping => new RewindBookkeepingScenario(),
+      CleanupPath.RewindBookkeeping => new BookkeepingScenario(
+        "Whizbang.Core.Events.System.PerspectiveRewindStarted, Whizbang.Core",
+        "Whizbang.Core.Events.System.PerspectiveRewindCompleted, Whizbang.Core"),
+      CleanupPath.CoverageGapReports => new BookkeepingScenario("Whizbang.Core.Messaging.PerspectiveCoverageGapDetected, Whizbang.Core"),
       CleanupPath.PrefixTruncate => new PrefixScenario(PrefixKind.Truncate),
       CleanupPath.CloseTheBooks => new PrefixScenario(PrefixKind.Close),
       CleanupPath.ArchiveWhole => new PrefixScenario(PrefixKind.ArchiveWhole),
@@ -532,28 +540,23 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
     }
   }
 
-  private sealed class RewindBookkeepingScenario : Scenario {
-    private static readonly string[] _bookkeeping = [
-      "Whizbang.Core.Events.System.PerspectiveRewindStarted, Whizbang.Core",
-      "Whizbang.Core.Events.System.PerspectiveRewindCompleted, Whizbang.Core",
-    ];
-
-    public override string[] Types => [.. _bookkeeping, DURABLE];
+  private sealed class BookkeepingScenario(params string[] bookkeeping) : Scenario {
+    public override string[] Types => [.. bookkeeping, DURABLE];
     public override string ControlType => DURABLE;
 
     public override async Task SeedAsync(Harness h) {
-      // Two rewinds by an earlier build: each in a stream of its own, stored durable and folded, never delivered.
+      // Two records by an earlier build: each in a stream of its own, stored durable and folded, never delivered.
       for (var i = 0; i < 2; i++) {
         var stream = (Guid)TrackedGuid.New();
         Streams.Add(stream);
-        await h.EmitAsync(new Emit(stream, _bookkeeping[0], 0, null), new Emit(stream, _bookkeeping[1], 0, null));
+        await h.EmitAsync([.. bookkeeping.Select(t => new Emit(stream, t, 0, null))]);
       }
       await Harness.SetSettingAsync(h.Origin, "ephemeral_deep_maintenance_enabled", "true", "boolean");
     }
 
     protected override async Task CleanOnAsync(Harness h, Store store) {
       // The startup reconcile of the now-ephemeral family, then maintenance's reap and the pointer prune.
-      await Harness.ExecuteAsync(store, "SELECT * FROM reclassify_events_ephemeral(@t)", ("t", _bookkeeping));
+      await Harness.ExecuteAsync(store, "SELECT * FROM reclassify_events_ephemeral(@t)", ("t", bookkeeping));
       await Harness.ExecuteAsync(store, "SELECT * FROM perform_maintenance()");
       await Harness.ExecuteAsync(store, "DELETE FROM wh_settings WHERE setting_key = 'ephemeral_pointer_prune_last_run'");
       await Harness.ExecuteAsync(store, "SELECT * FROM prune_ancient_ephemeral_pointers()");

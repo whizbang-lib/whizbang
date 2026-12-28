@@ -16,8 +16,10 @@ namespace Whizbang.Core.Workers;
 /// </para>
 /// <para>
 /// A tick step must bound what one tick reads and writes, and leave the heavy part of its work (applying, rewinding,
-/// rewriting) to gated work. Steps run one after another in the tick's scope; one that throws is logged by name and
-/// counted like a failed task, and the next one runs; cancellation is shutdown and propagates. Register one with
+/// rewriting) to gated work. It runs on the tick's heavy maintenance lane slot, so it must not run work that borrows a
+/// heavy slot itself, which would wait for the slot the tick holds (#3344). Steps run one after another in the tick's
+/// scope; one that throws is logged by name and counted like a failed task, and the next one runs; cancellation is
+/// shutdown and propagates. Register one with
 /// <see cref="MaintenanceStepServiceCollectionExtensions.AddMaintenanceTickStep{TStep}(Microsoft.Extensions.DependencyInjection.IServiceCollection)"/>.
 /// </para>
 /// </remarks>

@@ -169,6 +169,7 @@ internal static class IntegrityEntryPoints {
     ["AuditBodyConversionStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["FlaggedRewindCarryStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["MetadataDistillationStep"] = EntryPointClass.Cycle(IntegrityMechanism.Folds),
+    ["KeptPerspectiveTableStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["MetadataHistoryConversionStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["MetadataTrimGateStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["ReadContractWindowStep"] = EntryPointClass.NotIntegrity(STORAGE),
