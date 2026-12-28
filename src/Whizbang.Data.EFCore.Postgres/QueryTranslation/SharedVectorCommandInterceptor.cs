@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// <docs>fundamentals/perspectives/vector-fields#turning-shared-on-or-off</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SharedVectorSearchTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SharedVectorTurnOffTests.cs</tests>
-public sealed partial class SharedVectorCommandInterceptor : DbCommandInterceptor {
+public sealed class SharedVectorCommandInterceptor : DbCommandInterceptor {
   /// <summary>
   /// The statement put before a tagged search: it sets the scan's widening for the implicit transaction the batch runs
   /// in, and returns no rows.
@@ -112,9 +112,15 @@ public sealed partial class SharedVectorCommandInterceptor : DbCommandIntercepto
   // query thread a loaded machine descheduled for a second threw RegexMatchTimeoutException out of a valid query
   // (#1942 found the same in the generators). Without one, the backtracking engine is quadratic on a statement full of
   // quotes; the non-backtracking engine is linear in the statement whatever it holds. That engine has no lookaround, so
-  // the character that ends a reference is captured as "after" and written back by the replacement.
-  [GeneratedRegex(
+  // the character that ends a reference is captured as "after" and written back by the replacement. It is built here,
+  // once, rather than declared for the regex source generator: the generator cannot emit the non-backtracking engine
+  // and would build the same object at run time behind a diagnostic (SYSLIB1044). Building it needs no dynamic code, so
+  // it is safe under native AOT.
+  private static readonly Regex _tableReference = new(
     """(?<keyword>\b(?:FROM|JOIN))(?<space>\s+)(?<prefix>(?<schema>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)(?<after>[\s),;]|$)""",
-    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
-  internal static partial Regex TableReference();
+    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
+    Regex.InfiniteMatchTimeout);
+
+  /// <summary>The scan of a statement's table references.</summary>
+  internal static Regex TableReference() => _tableReference;
 }
