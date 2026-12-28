@@ -1032,6 +1032,9 @@ public class StreamDispositionStepTests {
   public async Task ALedgerThatSaysNothingOfSnapshotsOrRuns_NeedsNone_FindsNone_AndLetsATakenOneStandAsync() {
     IStreamDispositionLedger ledger = new Ledger([]);
 
+    await using (var kept = ledger.KeepConnectionOpen()) {
+      await Assert.That(kept).IsNotNull().Because("a ledger that keeps no connection still has something to dispose");
+    }
     await Assert.That(await ledger.GetUnclosedRunsAsync([], _now, TimeSpan.FromDays(7), 10)).IsEmpty();
 
     await Assert.That(await ledger.GetPrefixCutSnapshotsAsync(_stream, 9)).IsEmpty();

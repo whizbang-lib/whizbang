@@ -12,6 +12,18 @@ namespace Whizbang.Core.Lifecycle;
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs</tests>
 public interface IStreamDispositionLedger {
   /// <summary>
+  /// Keeps the connection this ledger, and an archive store on the same database, open from one call to the next in the
+  /// calling flow, until the result is disposed (#3379). Without it, each call on the maintenance lane opens a session of its
+  /// own, whose first call of a function also has to compile it. It holds no more connections than the calls use at once.
+  /// The default keeps nothing.
+  /// </summary>
+  /// <returns>What ends it; dispose it in the flow that asked.</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#several-streams-at-once</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/LaneSessionReuseTests.cs:KeptOpen_TheLedgersCallsShareOneSession_AndItEndsWithTheRunAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:ALedgerThatSaysNothingOfSnapshotsOrRuns_NeedsNone_FindsNone_AndLetsATakenOneStandAsync</tests>
+  IAsyncDisposable KeepConnectionOpen() => NothingKept.Instance;
+
+  /// <summary>
   /// Tells the ledger which streams are runs, then corrects the rows of runs recorded as another type (#3359), a bounded
   /// number of batches a call. A corrected open stream is offered to no policy for a day, so one that an instance picked by
   /// its old type is not ended by it. Until a declaration has been stored, no stream is due and no policy picks one. Declarations
@@ -237,3 +249,10 @@ public sealed record DueStreamDisposition(Guid StreamId, StreamDispositionReadin
 /// <param name="LastEventId">The last event it applied; null when it has applied none.</param>
 /// <docs>fundamentals/events/stream-end-of-life#the-final-snapshot</docs>
 public sealed record StreamCursorPosition(string PerspectiveName, Guid? LastEventId);
+
+/// <summary>A ledger that keeps no connection between its calls: disposing it does nothing.</summary>
+internal sealed class NothingKept : IAsyncDisposable {
+  public static NothingKept Instance { get; } = new();
+
+  public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

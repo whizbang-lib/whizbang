@@ -129,7 +129,13 @@ public sealed class MaintenanceLaneConnection {
     return services.GetService<MaintenanceLaneConnection>() is { IsBound: true };
   }
 
-  internal void Bind(DbConnection connection) => Connection = connection;
+  internal void Bind(DbConnection connection, Action<IServiceProvider> bindChild) {
+    Connection = connection;
+    BindChild = bindChild;
+  }
+
+  /// <summary>Binds another scope to this scope's slots (<see cref="MaintenanceLaneScope.CreateChildOf"/>); null off the lane.</summary>
+  internal Action<IServiceProvider>? BindChild { get; private set; }
 
   // The lane scopes open in this flow, innermost first. A scope enters its link before it is created and leaves it when
   // it is disposed, both synchronously in the caller's flow, so the link is ambient to everything that flow runs next.
@@ -324,6 +330,28 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
     return new MaintenanceLaneScope(scope, Slot, lease: null, lanes: _lanes);
   }
 
+  /// <summary>
+  /// Opens a scope for one unit of work of the cycle that <paramref name="services"/> is the scope of (#3379), for a
+  /// maintenance step, which has its scope's provider only: on the same slot when that scope is on the lane, borrowing
+  /// nothing, otherwise a plain scope. Every such scope shares the one connection, so use them from one flow, never two at
+  /// once, and only while the cycle's scope is alive.
+  /// </summary>
+  /// <param name="services">The cycle's scope, or a scope opened by this method.</param>
+  /// <returns>The scope, which the caller disposes.</returns>
+  /// <docs>operations/configuration/configuration-reference#the-maintenance-lane</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceLaneScopeTests.cs:AChildOfAStepsProvider_RunsOnTheSameSlot_BorrowingNothing_AndIsPlainOffTheLaneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceLaneScopeTests.cs:AChildOfAStepsProvider_WhoseBindingFails_IsDisposedAsync</tests>
+  public static AsyncServiceScope CreateChildOf(IServiceProvider services) {
+    ArgumentNullException.ThrowIfNull(services);
+    var scope = services.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+    try {
+      return scope;
+    } catch {
+      scope.Dispose();
+      throw;
+    }
+  }
+
   /// <summary>Ends the slot's cycle now; a later dispose does not end it again. A plain or child scope has nothing to end.</summary>
   /// <param name="heavyCycleEnded">True when the cycle ran heavy work.</param>
   /// <returns>True when the slot's connection was closed.</returns>
@@ -405,7 +433,7 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
     }
 
     // The scope's connection holder, when the host registers one, names the host lane's connection.
-    private void _bindHolder(IServiceProvider services) => services.GetService<MaintenanceLaneConnection>()?.Bind(HostConnection);
+    private void _bindHolder(IServiceProvider services) => services.GetService<MaintenanceLaneConnection>()?.Bind(HostConnection, BindChild);
 
     public async ValueTask EndOthersAsync(bool heavyCycleEnded) {
       foreach (var lease in _others) {
