@@ -265,7 +265,13 @@ public partial class PerspectivePrepareCompleteIntegrationTests : EFCoreTestBase
       taken.Add((await snapshots.GetLatestSnapshotAsync(stream, "action_test"))?.SnapshotEventId);
     }
 
-    await Assert.That(taken).IsEquivalentTo(new Guid?[] { null, null, applied[2], applied[2], applied[2] });
+    await Assert.That(taken).IsEquivalentTo(new Guid?[] { null, null, applied[2], applied[2], applied[2] },
+      TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    // Both reads an apply makes return the count: the stream's own and a batch's.
+    await using var context = CreateDbContext();
+    IPerspectiveStore<ActionTestModel> store = new EFCorePostgresPerspectiveStore<ActionTestModel>(context, ACTION_TABLE);
+    await Assert.That((await store.ReadForApplyAsync(stream)).Metadata!.EventsSinceSnapshot).IsEqualTo(2);
+    await Assert.That((await store.ReadForApplyManyAsync([stream]))![stream].ApplyRead.Metadata!.EventsSinceSnapshot).IsEqualTo(2);
   }
 
   // ---------------------------------------------------------------------------------------------------------------

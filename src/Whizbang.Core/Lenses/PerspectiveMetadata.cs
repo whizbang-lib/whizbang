@@ -79,4 +79,15 @@ public class PerspectiveMetadata {
   /// </summary>
   /// <docs>fundamentals/messaging/collective-events</docs>
   public string? LifeId { get; set; }
+
+  /// <summary>
+  /// The events applied to the stream since its newest snapshot was taken on the perspective's interval (#3360). The
+  /// runner carries it forward in each row write, which is what makes
+  /// <see cref="Perspectives.PerspectiveSnapshotOptions.SnapshotEveryNEvents"/> hold across drains, instances and restarts
+  /// with no read or write of its own. Null on a record written before the count was recorded, or while the perspective
+  /// takes no snapshots: counting then starts at the stream's next event.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/snapshots#the-interval</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseSnapshotIntervalTests.cs:EventsThatArriveOnePerDrain_AreSnapshottedAtEveryIntervalAsync</tests>
+  public int? EventsSinceSnapshot { get; set; }
 }
