@@ -127,7 +127,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
       await transport.PublishAsync(
         envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
 
-      // Assert — the message reaches the DLQ the transport declared for this queue. Its arrival
+      // Assert: the message reaches the DLQ the transport declared for this queue. Its arrival
       // there IS the completion signal; there is no sleep.
       var deadLettered = await _drainDeadLetterQueueAsync(
         $"{subscriber}-{exchange}.dlq", envelope.MessageId.Value.ToString(), cancellationToken);
