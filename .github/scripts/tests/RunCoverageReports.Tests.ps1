@@ -173,6 +173,59 @@ Describe 'Select-CoverageReport' {
     $picked.LeftOut | Should -Be 0
   }
 
+  # dotnet clean deletes a module's DLL and leaves its TestResults, and nothing deletes the bin of a project that is
+  # gone, so a missing DLL does not make a report a gathered one (#3362).
+  It 'judges a report left in <Under>/ by when it was collected though its module is gone, and its binary report' -ForEach @(
+    @{ Under = 'tests' }, @{ Under = 'samples' }) {
+    $tree = New-Tree
+    New-Item -ItemType Directory -Path (Join-Path $tree '.git') | Out-Null
+    $cleaned = Join-Path $tree $Under 'Gone.Tests' 'bin' 'Debug' 'net10.0' 'TestResults'
+    New-Report (Join-Path $cleaned 'old.cobertura.xml') 1 $Before $Before
+    New-Binary (Join-Path $cleaned 'old.coverage') $Before
+    New-Report (Join-Path $cleaned 'cleaned-after-the-run.cobertura.xml') 1 $After $After
+    New-Report (Join-Path (Get-ResultsDir $tree) 'new.cobertura.xml') 0 $After $After
+    Write-CoverageRunStart -RepoRoot $tree -StartedUtc $RunStart
+
+    $picked = Select-CoverageReport -CoverageRoot $tree
+
+    Get-Name $picked.Cobertura | Should -Be @('cleaned-after-the-run.cobertura.xml', 'new.cobertura.xml')
+    $picked.Binary.Count | Should -Be 0
+    $picked.LeftOut | Should -Be 2
+  }
+
+  It 'judges them so in a git worktree, whose .git is a file, and from a directory inside it' {
+    $tree = New-Tree
+    Set-Content -LiteralPath (Join-Path $tree '.git') -Value 'gitdir: elsewhere'
+    New-Report (Join-Path $tree 'tests' 'Gone.Tests' 'bin' 'Debug' 'net10.0' 'TestResults' 'old.cobertura.xml') 1 $Before $Before
+    New-Report (Join-Path (Get-ResultsDir $tree) 'new.cobertura.xml') 0 $After $After
+    Write-CoverageRunStart -RepoRoot $tree -StartedUtc $RunStart
+
+    Get-Name (Select-CoverageReport -CoverageRoot (Join-Path $tree 'tests')).Cobertura | Should -Be @('new.cobertura.xml')
+  }
+
+  It 'counts every report gathered inside a repository, laid out as <Case>' -ForEach @(
+    # reusable-quality.yml: every coverage-* artifact merged into one directory. An artifact holds its files from their
+    # deepest common directory on, so tests/, the project or everything may be missing from the front.
+    @{ Case = 'CI''s merged artifacts'; Dirs = @('coverage/tests/A.Tests/bin/Release/net11.0/TestResults', 'coverage/samples/S.Tests/bin/Release/net11.0/TestResults', 'coverage/B.Tests/bin/Release/net11.0/TestResults', 'coverage') }
+    # Find-UncoveredNewLines.ps1 -DownloadFromRun: a directory per artifact.
+    @{ Case = 'the artifacts of -DownloadFromRun'; Dirs = @('coverage-ci/coverage-unit/tests/A.Tests/bin/Release/net11.0/TestResults', 'coverage-ci/coverage-azureblob') }
+    # The build servers' merge: one archive of tests/ and samples/ per leg.
+    @{ Case = 'the build servers'' legs'; Dirs = @('.covin/unit/tests/A.Tests/bin/Release/net11.0/TestResults', '.covin/pg-1/samples/S.Tests/bin/Release/net11.0/TestResults') }) {
+    $tree = New-Tree
+    New-Item -ItemType Directory -Path (Join-Path $tree '.git') | Out-Null
+    Write-CoverageRunStart -RepoRoot $tree -StartedUtc $RunStart
+    foreach ($dir in $Dirs) {
+      New-Report (Join-Path $tree $dir 'a.cobertura.xml') 1 $Before $Before
+      New-Binary (Join-Path $tree $dir 'a.coverage') $Before
+    }
+
+    $picked = Select-CoverageReport -CoverageRoot (Join-Path $tree ($Dirs[0] -split '/')[0])
+
+    $picked.Cobertura.Count | Should -Be $Dirs.Count
+    $picked.Binary.Count | Should -Be $Dirs.Count
+    $picked.LeftOut | Should -Be 0
+  }
+
   It 'returns nothing for a directory with no report' {
     $empty = Join-Path $TestDrive 'empty'
     New-Item -ItemType Directory -Force -Path $empty | Out-Null

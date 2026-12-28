@@ -10,8 +10,10 @@
 #
 # Reports copied out of a tree are another matter: CI's artifacts, and the reports gathered from several build servers
 # into one directory. They are one run's by construction, their file times say only when they were copied, and the
-# machines' clocks differ, so every one of them is counted. The two are told apart by the test module's DLL, which is
-# beside TestResults in a tree and is never copied with the reports.
+# machines' clocks differ, so every one of them is counted. The layout below the directory they were gathered in is the
+# tree's own, so what tells the two apart is where that layout starts: at the repository's root, or below a directory of
+# its own (coverage/tests/..., .covin/<leg>/tests/...). A module's DLL beside TestResults, which is never copied with the
+# reports, also marks a tree, and is all there is to go by outside a repository.
 
 $script:RunStartFile = 'coverage-run-started.txt'
 
@@ -41,10 +43,19 @@ function Get-CoverageRunStart([string]$Path) {
     return $null
 }
 
-# Whether a report lies where its test module wrote it: in TestResults, beside the module's DLL.
+# Whether a report lies where its test module wrote it: in TestResults beside the module's DLL, or in
+# bin/<configuration>/<framework>/TestResults of a project under the repository's tests/ or samples/, where every test
+# project is. The second holds when the module is gone, which a clean or a removed project leaves behind (#3362).
 function Test-ReportInPlace([System.IO.FileInfo]$Report) {
     if ($Report.Directory.Name -ne 'TestResults') { return $false }
-    return @(Get-ChildItem -LiteralPath $Report.Directory.Parent.FullName -Filter '*.dll' -File).Count -gt 0
+    if (@(Get-ChildItem -LiteralPath $Report.Directory.Parent.FullName -Filter '*.dll' -File).Count -gt 0) { return $true }
+    for ($dir = $Report.Directory; $dir; $dir = $dir.Parent) {
+        # A directory in a clone, a file in a worktree.
+        if (Test-Path -LiteralPath (Join-Path $dir.FullName '.git')) {
+            return [System.IO.Path]::GetRelativePath($dir.FullName, $Report.Directory.FullName) -match '^(tests|samples)[/\\](.+[/\\])?bin[/\\][^/\\]+[/\\][^/\\]+[/\\]TestResults$'
+        }
+    }
+    return $false
 }
 
 # When a report was collected: the time the collector wrote in a Cobertura report, in whole seconds, which survives a
@@ -71,8 +82,8 @@ function Get-EarlierReport([System.IO.FileInfo[]]$Reports, [datetime]$StartUtc) 
     The coverage reports under CoverageRoot a gate counts: Cobertura (*.cobertura.xml) and Binary (*.coverage) full
     paths, LeftOut (how many an earlier run left), and RunStartedUtc ($null when no report needed it).
 .DESCRIPTION
-    A report still beside its test module is counted when it was collected since RunStartedUtc, by default the start
-    Run-Tests.ps1 recorded in the tree. Any other report was gathered there on purpose and is counted.
+    A report still where its test module wrote it is counted when it was collected since RunStartedUtc, by default the
+    start Run-Tests.ps1 recorded in the tree. Any other report was gathered there on purpose and is counted.
 
     Throws rather than let a gate report a number that may mix runs: when a tree's reports cannot be tied to a run,
     when all of them are older than the run, and when a module has more binary reports of the run than Cobertura ones,
@@ -94,7 +105,7 @@ function Select-CoverageReport {
 
     $start = if ($null -ne $RunStartedUtc) { $RunStartedUtc.ToUniversalTime() } else { Get-CoverageRunStart (Resolve-Path -LiteralPath $CoverageRoot).ProviderPath }
     if ($null -eq $start) {
-        throw "$($inPlace.Count) coverage report(s) under '$CoverageRoot' lie beside their test modules, where every run leaves its reports, and nothing says which run is being checked. Run the tests with scripts/Run-Tests.ps1 -ModuleCoverage, which records it, or pass -RunStartedUtc <when the run started>."
+        throw "$($inPlace.Count) coverage report(s) under '$CoverageRoot' lie where their test modules wrote them, beside every other run's, and nothing says which run is being checked. Run the tests with scripts/Run-Tests.ps1 -ModuleCoverage, which records it, or pass -RunStartedUtc <when the run started>."
     }
 
     $old = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
