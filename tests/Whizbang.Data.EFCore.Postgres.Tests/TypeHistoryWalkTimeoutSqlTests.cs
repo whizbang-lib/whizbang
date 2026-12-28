@@ -39,6 +39,7 @@ public class TypeHistoryWalkTimeoutSqlTests : EFCoreTestBase {
   public async Task ABatchThatTimesOut_IsRetriedSmaller_AndTheWalkFinishesAsync() {
     await using var conn = await _openAsync();
     var streams = await _appendAsync(conn, _pinged, 8);
+    var durable = await _appendAsync(conn, "Contracts.Durable, Contracts", 1);
     await _cancelStampsAsync(conn, "SELECT count(*) > 2 FROM stamped");
     var logger = new ListLogger();
 
@@ -46,9 +47,9 @@ public class TypeHistoryWalkTimeoutSqlTests : EFCoreTestBase {
 
     await Assert.That(result.EventsReclassified).IsEqualTo(8L).Because("batches of two fit, so the walk gets past the batch that did not");
     await Assert.That(result.EventsScanned).IsEqualTo(8L).Because("a batch that timed out rolled back, and its events are read once more, not counted twice");
-    await Assert.That(result.TypesFinished).IsEqualTo(1);
+    await Assert.That(result.TypesFinished).IsEqualTo(2).Because("the type after it, which has no events, had its turn too");
     await Assert.That(await _sourcedAsync(conn, _pinged)).IsEqualTo(0L);
-    await StoredDigestInvariant.AssertAgreeAsync(conn, streams);
+    await StoredDigestInvariant.AssertAgreeAsync(conn, [.. streams, .. durable]);
     await Assert.That(logger.Entries.Count(e => e.Contains("8 events", StringComparison.Ordinal) && e.Contains(OUT_OF_TIME, StringComparison.Ordinal))).IsEqualTo(1)
       .Because("a timed-out batch is said, with what comes next");
   }
