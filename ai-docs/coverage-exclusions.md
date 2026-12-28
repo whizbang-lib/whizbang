@@ -221,8 +221,11 @@ gate locally. `/pr-health` prints the same line and reports a gap as a failure.
 Run over your working tree, the gate counts only the last run `Run-Tests.ps1` collected coverage in (`-ModuleCoverage`
 or `-Coverage`). Each test project keeps every run's reports, and an earlier one names lines that have since moved. The
 gate says how many reports it left out, and refuses when it cannot tell which run a report is from. To count several
-runs together, or tests run without the script, pass `-RunStartedUtc` with the first run's start. Reports gathered into
-a directory (CI's artifacts, several machines' reports) are all counted (`scripts/lib/RunCoverageReports.psm1`).
+runs together, or tests run without the script, pass `-RunStartedUtc` with the first run's start. A report left under
+`tests/` or `samples/` is judged this way even when a clean or a removed project took its module away. Reports gathered into
+a directory of their own (CI's artifacts, several machines' reports) are all counted (`scripts/lib/RunCoverageReports.psm1`).
+`Run-PR.ps1` goes by the same rule: its coverage report merges the reports of the suites it just ran, and fails when they
+left none.
 
 ---
 

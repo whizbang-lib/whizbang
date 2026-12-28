@@ -3,6 +3,7 @@
 
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Whizbang.Central.Client;
 using Whizbang.Core.Offloads;
 using Whizbang.Core.ValueObjects;
@@ -14,17 +15,32 @@ namespace Whizbang.Central;
 /// database's key encryption key, like every other key. One key signs for <see cref="WhizbangCentralOptions.SigningKeyRotation"/>;
 /// then the next instance to sign creates a new one, and the retired key stays published until the last token it signed
 /// has expired, so verification never depends on which key signed. Instances share the keys through the database: one
-/// that meets a key id it has not loaded reloads.
+/// that meets a key id it has not loaded reloads. No caller ever holds a private key (#3361): <see cref="SignAsync"/> signs,
+/// so a rotation can destroy the retired key at once without failing a signature under way.
 /// </summary>
 internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBodyKeyWrapper wrapper, WhizbangCentralOptions options,
     TimeProvider timeProvider) : IDisposable {
   private const string WRAP_CONTEXT = "whizbang-central-signing-key";
   private readonly SemaphoreSlim _gate = new(1, 1);
   private IReadOnlyList<SigningKeyRecord> _keys = [];
-  private (string KeyId, ECDsa Key)? _current;
+  private SigningKey? _current;
 
-  /// <summary>The key to sign with now, creating one when none is younger than the rotation period.</summary>
-  internal async ValueTask<(string KeyId, ECDsa Key)> CurrentAsync(CancellationToken cancellationToken) {
+  /// <summary>
+  /// A token with the claims <paramref name="writeClaims"/> writes, signed with the key that signs now and naming it. When a
+  /// rotation retires that key before it signed, the token is made again with its successor, so
+  /// <paramref name="writeClaims"/> may run more than once.
+  /// </summary>
+  internal async ValueTask<string> SignAsync(Action<Utf8JsonWriter> writeClaims, CancellationToken cancellationToken) {
+    while (true) {
+      var key = await _currentAsync(cancellationToken).ConfigureAwait(false);
+      if (key.TrySign(writeClaims) is { } token) {
+        return token;
+      }
+    }
+  }
+
+  // The key to sign with now, creating one when none is younger than the rotation period.
+  private async ValueTask<SigningKey> _currentAsync(CancellationToken cancellationToken) {
     var now = timeProvider.GetUtcNow();
     if (_current is { } current && _newest() is { } newest && newest.KeyId == current.KeyId && !_due(newest, now)) {
       return current;
@@ -38,15 +54,17 @@ internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBo
         await _reloadAsync(now, cancellationToken).ConfigureAwait(false);
         signing = _newest()!;
       }
-      if (_current?.KeyId != signing.KeyId) {
-        var material = await wrapper.UnwrapAsync(signing.WrappedPrivateKey, signing.KekId, AssociatedData(signing.KeyId), cancellationToken)
-          .ConfigureAwait(false);
-        var key = ECDsa.Create();
-        key.ImportPkcs8PrivateKey(material.Span, out _);
-        _current?.Key.Dispose();
-        _current = (signing.KeyId, key);
+      var retired = _current;
+      if (retired?.KeyId == signing.KeyId) {
+        return retired;
       }
-      return _current.Value;
+      var material = await wrapper.UnwrapAsync(signing.WrappedPrivateKey, signing.KekId, AssociatedData(signing.KeyId), cancellationToken)
+        .ConfigureAwait(false);
+      var loaded = new SigningKey(signing.KeyId, material.Span);
+      // Replaced before it is retired: a signature that finds its key retired must find the next one here.
+      _current = loaded;
+      retired?.Dispose();
+      return loaded;
     } finally {
       _gate.Release();
     }
@@ -74,8 +92,11 @@ internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBo
   }
 
   public void Dispose() {
-    _current?.Key.Dispose();
+    var last = _current;
+    // Cleared first, so a signature that finds its key retired meets the disposed gate rather than the same key again.
+    _current = null;
     _gate.Dispose();
+    last?.Dispose();
   }
 
   // The oldest a published key can be: signing for the rotation period, then verifying for a token's life and the skew.
@@ -107,4 +128,34 @@ internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBo
 
   /// <summary>What a signing key's wrap binds: its key id, so a wrapped key moved to another id does not unwrap.</summary>
   internal static byte[] AssociatedData(string keyId) => Encoding.UTF8.GetBytes($"{WRAP_CONTEXT}|{keyId}");
+
+  // One private key and its id, which can only be read together. Signing and destroying the key exclude each other, and so
+  // do two signatures: ECDsa does not promise that one instance can sign for two threads on any platform.
+  private sealed class SigningKey : IDisposable {
+    private readonly Lock _signing = new();
+    private readonly ECDsa _key = ECDsa.Create();
+    private bool _retired;
+
+    internal SigningKey(string keyId, ReadOnlySpan<byte> privateKey) {
+      KeyId = keyId;
+      _key.ImportPkcs8PrivateKey(privateKey, out _);
+    }
+
+    internal string KeyId { get; }
+
+    // A token signed with this key, or null when the key was retired first.
+    internal string? TrySign(Action<Utf8JsonWriter> writeClaims) {
+      var signingInput = CompactJwt.Es256SigningInput(KeyId, writeClaims);
+      lock (_signing) {
+        return _retired ? null : CompactJwt.SignEs256(_key, signingInput);
+      }
+    }
+
+    public void Dispose() {
+      lock (_signing) {
+        _retired = true;
+        _key.Dispose();
+      }
+    }
+  }
 }
