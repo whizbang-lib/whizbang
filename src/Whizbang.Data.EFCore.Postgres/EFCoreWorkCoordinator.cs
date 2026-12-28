@@ -7494,7 +7494,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     CancellationToken cancellationToken = default) {
     // #3349: the same walk every caller runs, a page at a time under the service's cap, holding nothing between pages.
     await using var walk = new Whizbang.Core.Workers.PerspectiveCoverageWalk(this,
-      new CoverageWalkLimits { StreamsPerQuery = Math.Max(1, maxStreamsPerQuery) }, "coverage-gaps");
+      new CoverageWalkLimits { StreamsPerQuery = Math.Max(1, maxStreamsPerQuery) }, "coverage-gaps", admission: null);
     var found = await walk.RunAsync(settleWindow, maxGaps, after, from: null, cancellationToken).ConfigureAwait(false);
     return found.Gaps;
   }

@@ -43,7 +43,7 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
   /// <param name="admission">Admits the walk as heavy work; null walks unadmitted.</param>
   /// <param name="timeProvider">The clock the walk's waits are kept by; the system clock when null.</param>
   public PerspectiveCoverageWalk(
-      IWorkCoordinator coordinator, CoverageWalkLimits limits, string kind, IHeavyWorkAdmission? admission = null,
+      IWorkCoordinator coordinator, CoverageWalkLimits limits, string kind, IHeavyWorkAdmission? admission,
       TimeProvider? timeProvider = null) {
     ArgumentNullException.ThrowIfNull(coordinator);
     ArgumentNullException.ThrowIfNull(limits);

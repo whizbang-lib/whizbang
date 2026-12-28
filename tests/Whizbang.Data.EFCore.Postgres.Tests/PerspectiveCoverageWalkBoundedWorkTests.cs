@@ -313,7 +313,7 @@ public partial class PerspectiveCoverageWalkBoundedWorkTests : EFCoreTestBase {
   // Every gap of one walk, as "stream:perspective:events", in the walk's order.
   private static async Task<List<string>> _walkAsync(
       WorkCoordinationDbContext ctx, CoverageWalkLimits limits, CancellationToken cancellationToken, PerspectiveCoverageGap? after = null) {
-    await using var walk = new PerspectiveCoverageWalk(_coordinator(ctx), limits, "test-walk");
+    await using var walk = new PerspectiveCoverageWalk(_coordinator(ctx), limits, "test-walk", admission: null);
     var found = await walk.RunAsync(_settle, 100, after, cancellationToken: cancellationToken);
     return [.. found.Gaps.Select(g => $"{g.StreamId}:{g.PerspectiveName}:{g.EventCount}")];
   }

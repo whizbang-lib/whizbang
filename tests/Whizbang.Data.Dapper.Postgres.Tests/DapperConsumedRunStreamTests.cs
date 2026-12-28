@@ -104,7 +104,7 @@ public class DapperConsumedRunStreamTests : PostgresTestBase {
   }
 
   private StreamLifecycleOptions _lifecycle() {
-    using var host = _host(TimeProvider.System);
+    using var host = _host(new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
     return host.GetRequiredService<IOptions<StreamLifecycleOptions>>().Value;
   }
 

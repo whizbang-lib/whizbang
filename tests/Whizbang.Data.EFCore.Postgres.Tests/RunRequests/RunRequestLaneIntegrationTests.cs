@@ -82,7 +82,7 @@ public sealed class RunRequestLaneIntegrationTests : EFCoreTestBase {
     await using var scope = provider.CreateAsyncScope();
     var submitted = await scope.ServiceProvider.GetRequiredService<IRunRequestStore>().SubmitAsync(
       new RunRequestSubmission { RequestId = _request, Kind = RunRequestKinds.INTEGRITY, Targets = [DEEP_AUDIT] },
-      TimeProvider.System.GetUtcNow(), cancellationToken);
+      provider.GetRequiredService<TimeProvider>().GetUtcNow(), cancellationToken);
     await Assert.That(submitted.Recorded).IsTrue();
   }
 

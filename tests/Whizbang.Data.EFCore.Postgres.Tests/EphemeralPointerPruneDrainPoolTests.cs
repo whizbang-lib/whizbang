@@ -173,7 +173,7 @@ public class EphemeralPointerPruneDrainPoolTests : EFCoreTestBase {
       await using var scope = Root.CreateAsyncScope();
       var pruned = 0L;
       _ = await EphemeralPointerPruneDrain.RunAsync(scope.ServiceProvider.GetRequiredService<IWorkCoordinator>(), admission,
-        TimeSpan.FromDays(1), TimeProvider.System, rows => pruned += rows, cancellationToken);
+        TimeSpan.FromDays(1), new Microsoft.Extensions.Time.Testing.FakeTimeProvider(), rows => pruned += rows, cancellationToken);
       return pruned;
     }
 

@@ -98,7 +98,7 @@ public class MaintenanceWorkerPointerPruneTests {
     var coord = new EphemeralPointerPruneDrainTests.PruneCoordinator([], more);
     var logs = new Microsoft.Extensions.Logging.Testing.FakeLogger<MaintenanceWorker>();
 
-    await _drainWorker(coord, logs, TimeProvider.System, new BusyServer()).RunMaintenanceOnceAsync(CancellationToken.None);
+    await _drainWorker(coord, logs, new Microsoft.Extensions.Time.Testing.FakeTimeProvider(), new BusyServer()).RunMaintenanceOnceAsync(CancellationToken.None);
 
     await Assert.That(coord.Calls).IsEqualTo(1);
     await Assert.That(logs.Collector.GetSnapshot().Any(r => r.Message.Contains("ephemeral-pointer-prune", StringComparison.Ordinal))).IsTrue();

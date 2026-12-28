@@ -140,6 +140,7 @@
     <!-- #3344: the watched maintenance lane and the dispatcher double, shared with the worker unit tests: a request that
          waits for a slot its own tick holds fails at once. -->
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/WatchedMaintenanceLane.cs" Link="Shared/Workers/WatchedMaintenanceLane.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/StubDbConnection.cs" Link="Shared/Workers/StubDbConnection.cs" />
     <Compile Include="../Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildEventDispatcherDouble.cs" Link="Shared/Perspectives/RebuildEventDispatcherDouble.cs" />
     <!-- #3007: the held-set volume scenario dispatches through the inbox dispatch's own queue, compiled here from its source
          (an internal type; granting this project Core's internals makes Core's internal query extensions ambiguous here). -->

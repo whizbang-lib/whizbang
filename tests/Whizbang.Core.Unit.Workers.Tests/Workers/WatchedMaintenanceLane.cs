@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Data.Common;
-using Npgsql;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
@@ -58,7 +57,7 @@ internal sealed class WatchedMaintenanceLane(IMaintenanceLane lane, bool opens) 
 
   private sealed class Lease(WatchedMaintenanceLane owner, IMaintenanceLaneLease lease, string name, bool opens) : IMaintenanceLaneLease {
     public ValueTask<DbConnection> OpenAsync(CancellationToken cancellationToken) =>
-      opens ? lease.OpenAsync(cancellationToken) : ValueTask.FromResult<DbConnection>(new NpgsqlConnection());
+      opens ? lease.OpenAsync(cancellationToken) : ValueTask.FromResult<DbConnection>(new StubDbConnection());
 
     public ValueTask<bool> EndCycleAsync(bool heavyCycleEnded) =>
       opens ? lease.EndCycleAsync(heavyCycleEnded) : ValueTask.FromResult(heavyCycleEnded);

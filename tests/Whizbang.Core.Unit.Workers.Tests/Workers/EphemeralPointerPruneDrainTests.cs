@@ -3,7 +3,6 @@
 
 using System.Data.Common;
 using Microsoft.Extensions.Time.Testing;
-using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -114,11 +113,11 @@ public class EphemeralPointerPruneDrainTests {
   public async Task MissingArguments_AreRefusedAsync() {
     var coordinator = new PruneCoordinator([], _done);
 
-    await Assert.That(async () => await EphemeralPointerPruneDrain.RunAsync(null!, null, TimeSpan.Zero, TimeProvider.System, static _ => { }, default))
+    await Assert.That(async () => await EphemeralPointerPruneDrain.RunAsync(null!, null, TimeSpan.Zero, new FakeTimeProvider(), static _ => { }, default))
       .Throws<ArgumentNullException>();
     await Assert.That(async () => await EphemeralPointerPruneDrain.RunAsync(coordinator, null, TimeSpan.Zero, null!, static _ => { }, default))
       .Throws<ArgumentNullException>();
-    await Assert.That(async () => await EphemeralPointerPruneDrain.RunAsync(coordinator, null, TimeSpan.Zero, TimeProvider.System, null!, default))
+    await Assert.That(async () => await EphemeralPointerPruneDrain.RunAsync(coordinator, null, TimeSpan.Zero, new FakeTimeProvider(), null!, default))
       .Throws<ArgumentNullException>();
   }
 
@@ -149,7 +148,7 @@ public class EphemeralPointerPruneDrainTests {
   }
 
   private sealed class LendingLease(List<string> log) : IHeavyWorkLease {
-    public DbConnection? Connection { get; } = new NpgsqlConnection();
+    public DbConnection? Connection { get; } = new StubDbConnection();
 
     public ValueTask DisposeAsync() {
       log.Add("release");

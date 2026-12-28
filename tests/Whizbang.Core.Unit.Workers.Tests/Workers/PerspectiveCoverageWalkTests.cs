@@ -20,13 +20,12 @@ namespace Whizbang.Core.Tests.Workers;
 public class PerspectiveCoverageWalkTests {
   private const string KIND = "test-walk";
   private static readonly TimeSpan _settle = TimeSpan.FromMinutes(5);
-  private static readonly TimeSpan _backstop = TimeSpan.FromSeconds(30);
 
   [Test]
   public async Task AWalk_RunsPageAfterPage_ToTheEndOfTheStoreAsync() {
     var (first, second) = (_gap(1), _gap(3));
     var coordinator = new ScriptedCoordinator(new([first], _at(2)), new([], _at(3)), new([second], null));
-    await using var walk = new PerspectiveCoverageWalk(coordinator, new CoverageWalkLimits(), KIND);
+    await using var walk = new PerspectiveCoverageWalk(coordinator, new CoverageWalkLimits(), KIND, admission: null);
 
     var found = await walk.RunAsync(_settle, 10);
 
@@ -41,7 +40,7 @@ public class PerspectiveCoverageWalkTests {
   public async Task AWalk_StopsAtItsReportCap_AndACapBelowOneIsReadAsOneAsync() {
     var after = _gap(1);
     var coordinator = new ScriptedCoordinator(new CoverageWalkPage([_gap(2)], _at(3)));
-    await using var walk = new PerspectiveCoverageWalk(coordinator, new CoverageWalkLimits(), KIND);
+    await using var walk = new PerspectiveCoverageWalk(coordinator, new CoverageWalkLimits(), KIND, admission: null);
 
     var found = await walk.RunAsync(_settle, 0, after);
 
@@ -51,17 +50,17 @@ public class PerspectiveCoverageWalkTests {
   }
 
   [Test]
-  public async Task AWalk_RestsAfterItsTurn_HoldingNoLeaseAsync() {
+  public async Task AWalk_RestsAfterItsTurn_HoldingNoLeaseAsync(CancellationToken cancellationToken) {
     var clock = new ArmedClock();
     var admission = new Admission();
     var coordinator = new ScriptedCoordinator(new([], _at(2)), new([], _at(3)), new([_gap(3)], null));
     await using var walk = new PerspectiveCoverageWalk(coordinator, _limits(queriesPerTurn: 2), KIND, admission, clock);
 
-    var run = walk.RunAsync(_settle, 10);
-    var rest = await clock.NextArmedAsync(_backstop);
+    var run = walk.RunAsync(_settle, 10, cancellationToken: cancellationToken);
+    var rest = await clock.NextArmedAsync(cancellationToken);
     var (askedAtRest, heldAtRest) = (coordinator.Asked.Count, admission.Held);
     clock.Advance(rest);
-    var found = await run.WaitAsync(_backstop);
+    var found = await run.WaitAsync(cancellationToken);
 
     await Assert.That((askedAtRest, heldAtRest)).IsEqualTo((2, 0))
       .Because("after two statements its turn is over, and what rests holds neither a lease nor its connection (#3349)");
@@ -74,17 +73,17 @@ public class PerspectiveCoverageWalkTests {
   }
 
   [Test]
-  public async Task ARefusedWalk_WaitsHoldingNoLease_AndAsksTheSamePageAgainAsync() {
+  public async Task ARefusedWalk_WaitsHoldingNoLease_AndAsksTheSamePageAgainAsync(CancellationToken cancellationToken) {
     var clock = new ArmedClock();
     var admission = new Admission();
     var coordinator = new ScriptedCoordinator(new([], _at(2)), new([], null, Refused: true), new([_gap(2)], null));
     await using var walk = new PerspectiveCoverageWalk(coordinator, _limits(), KIND, admission, clock);
 
-    var run = walk.RunAsync(_settle, 10);
-    var wait = await clock.NextArmedAsync(_backstop);
+    var run = walk.RunAsync(_settle, 10, cancellationToken: cancellationToken);
+    var wait = await clock.NextArmedAsync(cancellationToken);
     var heldWhileWaiting = admission.Held;
     clock.Advance(wait);
-    var found = await run.WaitAsync(_backstop);
+    var found = await run.WaitAsync(cancellationToken);
 
     await Assert.That(heldWhileWaiting).IsEqualTo(0);
     await Assert.That(coordinator.Asked.ConvertAll(q => q.From))
@@ -94,15 +93,15 @@ public class PerspectiveCoverageWalkTests {
   }
 
   [Test]
-  public async Task AServerTooBusyToAdmitTheWalkAgain_EndsItWithWhatItFound_AndWhereItStoppedAsync() {
+  public async Task AServerTooBusyToAdmitTheWalkAgain_EndsItWithWhatItFound_AndWhereItStoppedAsync(CancellationToken cancellationToken) {
     var clock = new ArmedClock();
     var admission = new Admission { Admits = 1 };
     var coordinator = new ScriptedCoordinator(new CoverageWalkPage([_gap(1)], _at(2)));
     await using var walk = new PerspectiveCoverageWalk(coordinator, _limits(queriesPerTurn: 1), KIND, admission, clock);
 
-    var run = walk.RunAsync(_settle, 10);
-    clock.Advance(await clock.NextArmedAsync(_backstop));
-    var found = await run.WaitAsync(_backstop);
+    var run = walk.RunAsync(_settle, 10, cancellationToken: cancellationToken);
+    clock.Advance(await clock.NextArmedAsync(cancellationToken));
+    var found = await run.WaitAsync(cancellationToken);
 
     await Assert.That(found.Gaps.Count).IsEqualTo(1);
     await Assert.That((found.StoppedAt, found.Deferred)).IsEqualTo((_at(2), true));
@@ -130,7 +129,7 @@ public class PerspectiveCoverageWalkTests {
       _ = await lending.RunAsync(_settle, 10);
       await using var lendingNone = new PerspectiveCoverageWalk(coordinator, _limits(), KIND, new Admission());
       _ = await lendingNone.RunAsync(_settle, 10);
-      await using var unadmitted = new PerspectiveCoverageWalk(coordinator, _limits(), KIND);
+      await using var unadmitted = new PerspectiveCoverageWalk(coordinator, _limits(), KIND, admission: null);
       _ = await unadmitted.RunAsync(_settle, 10);
     }
 
@@ -144,7 +143,7 @@ public class PerspectiveCoverageWalkTests {
   public async Task ACanceledWalk_StopsAsync() {
     using var canceled = new CancellationTokenSource();
     await canceled.CancelAsync();
-    await using var walk = new PerspectiveCoverageWalk(new ScriptedCoordinator(), _limits(), KIND);
+    await using var walk = new PerspectiveCoverageWalk(new ScriptedCoordinator(), _limits(), KIND, admission: null);
 
     await Assert.That(async () => await walk.RunAsync(_settle, 10, cancellationToken: canceled.Token)).Throws<OperationCanceledException>();
   }
@@ -206,22 +205,6 @@ public class PerspectiveCoverageWalkTests {
     }
   }
 
-  /// <summary>A connection told apart only by reference; it is never opened.</summary>
-  private sealed class StubDbConnection : DbConnection {
-#pragma warning disable CS8765
-    public override string ConnectionString { get; set; } = "";
-#pragma warning restore CS8765
-    public override string Database => "";
-    public override string DataSource => "";
-    public override string ServerVersion => "0";
-    public override System.Data.ConnectionState State => System.Data.ConnectionState.Closed;
-    public override void ChangeDatabase(string databaseName) => throw new NotSupportedException();
-    public override void Close() { }
-    public override void Open() => throw new NotSupportedException();
-    protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) => throw new NotSupportedException();
-    protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
-  }
-
   /// <summary>A fake clock that reports each timer armed on it, so a test advances past a wait instead of sleeping.</summary>
   private sealed class ArmedClock() : FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)) {
     private readonly Channel<TimeSpan> _armed = Channel.CreateUnbounded<TimeSpan>();
@@ -232,9 +215,6 @@ public class PerspectiveCoverageWalkTests {
       return timer;
     }
 
-    public async Task<TimeSpan> NextArmedAsync(TimeSpan timeout) {
-      using var cts = new CancellationTokenSource(timeout);
-      return await _armed.Reader.ReadAsync(cts.Token);
-    }
+    public ValueTask<TimeSpan> NextArmedAsync(CancellationToken cancellationToken) => _armed.Reader.ReadAsync(cancellationToken);
   }
 }

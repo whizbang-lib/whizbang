@@ -20,7 +20,7 @@ namespace Whizbang.Sagas.Services;
 /// type as the type of the event that opened it:
 /// <code>
 /// public sealed class ImportSagaService : BaseSagaService&lt;SagaInitiatedEvent, ...&gt;, ISagaRunStreamOwner {
-///   static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) =&gt; 
+///   static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) =&gt;
 ///     SagaRunStreams.Register&lt;ImportInitiatedEvent, ImportCompletedEvent, ImportResetEvent&gt;(sagaName);
 /// }
 /// </code>
