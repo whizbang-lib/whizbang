@@ -53,21 +53,17 @@ public partial class PerspectiveCoverageWalkBoundedWorkTests : EFCoreTestBase {
     await _associateAsync(conn, PERSPECTIVE);
     await _appendAsync(conn, LARGE_STREAM, LARGE, flags: 8);
     await _appendAsync(conn, LAST_STREAM, 3);
-    await _executeAsync(conn, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements; ANALYZE wh_event_store;");
+    await _executeAsync(conn, "ANALYZE wh_event_store;");
     await using var ctx = CreateDbContext();
 
-    var (callsBefore, buffersBefore) = await _walkWorkAsync(conn);
-    var gaps = await _coordinator(ctx).GetPerspectiveCoverageGapsAsync(_settle, 100, cancellationToken);
-    var (callsAfter, buffersAfter) = await _walkWorkAsync(conn);
-    var calls = callsAfter - callsBefore;
-    var perCall = (buffersAfter - buffersBefore) / Math.Max(1, calls);
-    Console.WriteLine($"walk over one stream of {LARGE} ephemeral events: {calls} statement(s), {perCall} buffers per statement");
+    var (gaps, pages) = await _walkByPageAsync(conn, _coordinator(ctx), cancellationToken);
+    Console.WriteLine($"walk over one stream of {LARGE} ephemeral events: {pages.Count} statement(s), at most {pages.Max()} events fetched by one");
 
-    await Assert.That(gaps.Select(g => (g.StreamId, g.PerspectiveName, g.EventCount)).ToList())
+    await Assert.That(gaps.ConvertAll(g => (g.StreamId, g.PerspectiveName, g.EventCount)))
       .IsEquivalentTo([(Guid.Parse(LAST_STREAM), PERSPECTIVE, 3)]).Because("the walk goes on past the large stream to the gap after it");
-    await Assert.That(calls).IsGreaterThanOrEqualTo(LARGE / 2_000)
+    await Assert.That(pages.Count).IsGreaterThanOrEqualTo(LARGE / 2_000)
       .Because("each statement reads at most two thousand events by default, so the large stream takes many of them");
-    await Assert.That(perCall).IsLessThan(1_000)
+    await Assert.That(pages.Max()).IsLessThanOrEqualTo(3L * 2_000)
       .Because("a statement's work is bounded by the events it may read, whatever the stream it stands in holds (#3349)");
   }
 
@@ -76,15 +72,13 @@ public partial class PerspectiveCoverageWalkBoundedWorkTests : EFCoreTestBase {
     await using var conn = await _openAsync(cancellationToken);
     await _associateAsync(conn, PERSPECTIVE);
     await _appendAsync(conn, LARGE_STREAM, 9_001);
-    await _executeAsync(conn, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements; ANALYZE wh_event_store;");
+    await _executeAsync(conn, "ANALYZE wh_event_store;");
     await using var ctx = CreateDbContext();
 
-    var (callsBefore, _) = await _walkWorkAsync(conn);
-    var gaps = await _coordinator(ctx).GetPerspectiveCoverageGapsAsync(_settle, 100, cancellationToken);
-    var (callsAfter, _) = await _walkWorkAsync(conn);
+    var (gaps, pages) = await _walkByPageAsync(conn, _coordinator(ctx), cancellationToken);
 
-    await Assert.That(callsAfter - callsBefore).IsEqualTo(5L).Because("nine thousand and one events are five pages of two thousand");
-    await Assert.That(gaps.Select(g => (g.StreamId, g.PerspectiveName, g.EventCount)).ToList())
+    await Assert.That(pages.Count).IsEqualTo(5).Because("nine thousand and one events are five pages of two thousand");
+    await Assert.That(gaps.ConvertAll(g => (g.StreamId, g.PerspectiveName, g.EventCount)))
       .IsEquivalentTo([(Guid.Parse(LARGE_STREAM), PERSPECTIVE, 9_001)])
       .Because("a gap in a stream read over several statements is one gap, counting every event of the stream");
   }
@@ -367,16 +361,35 @@ public partial class PerspectiveCoverageWalkBoundedWorkTests : EFCoreTestBase {
       FROM generate_series({fromVersion}, {fromVersion + events - 1}) AS v
       """);
 
-  private static async Task<(long Calls, long Buffers)> _walkWorkAsync(NpgsqlConnection conn) {
-    await using var cmd = new NpgsqlCommand("""
-      SELECT COALESCE(SUM(s.calls), 0)::bigint, COALESCE(SUM(s.shared_blks_hit + s.shared_blks_read), 0)::bigint
-      FROM pg_stat_statements s
-      WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-        AND s.toplevel AND s.query LIKE '%WITH RECURSIVE walk(%' AND s.query NOT LIKE '%pg_stat_statements%'
-      """, conn);
-    await using var reader = await cmd.ExecuteReaderAsync();
-    await reader.ReadAsync();
-    return (reader.GetInt64(0), reader.GetInt64(1));
+  /// <summary>
+  /// Walks the store a statement at a time, as <c>PerspectiveCoverageWalk</c> does, on <paramref name="conn"/>: the gaps, and
+  /// for each statement the rows of the event store it fetched. The counters are this session's own, read inside one
+  /// transaction, so nothing another test does on the server is in them.
+  /// </summary>
+  private static async Task<(List<PerspectiveCoverageGap> Gaps, List<long> FetchedByPage)> _walkByPageAsync(
+      NpgsqlConnection conn, IWorkCoordinator coordinator, CancellationToken cancellationToken) {
+    var gaps = new List<PerspectiveCoverageGap>();
+    var fetched = new List<long>();
+    await using var transaction = await conn.BeginTransactionAsync(cancellationToken);
+    using var pinned = PinnedConnectionContext.Push(conn);
+    CoverageWalkPosition? from = null;
+    do {
+      var before = await _fetchedAsync(conn);
+      var page = await coordinator.ReadCoverageWalkPageAsync(
+        new CoverageWalkQuery(_settle, 100 - gaps.Count, After: null, from, new CoverageWalkLimits()), cancellationToken);
+      fetched.Add(await _fetchedAsync(conn) - before);
+      await Assert.That(page.Refused).IsFalse().Because("premise: no other walk of this service runs");
+      gaps.AddRange(page.Gaps);
+      from = page.Next;
+    } while (from is not null);
+    return (gaps, fetched);
+  }
+
+  // The rows of the event store this session fetched in its open transaction, by a scan of the table or through an index.
+  private static async Task<long> _fetchedAsync(NpgsqlConnection conn) {
+    await using var cmd = new NpgsqlCommand(
+      "SELECT pg_stat_get_xact_tuples_returned('wh_event_store'::regclass) + pg_stat_get_xact_tuples_fetched('wh_event_store'::regclass)", conn);
+    return (long)(await cmd.ExecuteScalarAsync())!;
   }
 
   private static async Task _executeAsync(NpgsqlConnection conn, string sql) {
