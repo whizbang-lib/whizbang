@@ -104,7 +104,7 @@ public class UnmeasuredHeapBloatSqlTests : EFCoreTestBase {
     await _createAsync(kept: 10, cancellationToken);
 
     await Assert.That(await _estimateAsync(cancellationToken)).IsNull()
-      .Because("with no column widths there is no expected row size to compare the heap with");
+      .Because("with no column widths there is no expected row size, and the empty TOAST relation is no measure of the heap");
     await Assert.That(await _offeredAsync(cancellationToken)).IsNull()
       .Because("the table holds no dead row, so a rewrite would return nothing");
 
@@ -190,7 +190,6 @@ public class UnmeasuredHeapBloatSqlTests : EFCoreTestBase {
   public async Task TheApproximateMeasurement_HasNoAnswerForAnUnmeasuredHeap_AndOneOnceAnalyzedAsync(CancellationToken cancellationToken) {
     await _executeAsync("CREATE EXTENSION IF NOT EXISTS pgstattuple", cancellationToken);
     await _createAsync(kept: 10, cancellationToken);
-    await _executeAsync($"ALTER TABLE {PROBE} ALTER COLUMN payload SET STORAGE MAIN", cancellationToken);
     await using var ctx = CreateDbContext();
     var coordinator = _coordinator(ctx);
 
@@ -198,8 +197,8 @@ public class UnmeasuredHeapBloatSqlTests : EFCoreTestBase {
     await _executeAsync($"ANALYZE {PROBE}", cancellationToken);
     var after = await coordinator.MeasureTableBloatAsync(PROBE, BloatMeasurementMethod.Approx, cancellationToken);
 
-    await Assert.That(before ?? 0.0).IsLessThan(0.5)
-      .Because("pgstattuple counts the rows but not the width they should have, so only the empty TOAST relation is measured");
+    await Assert.That(before).IsNull()
+      .Because("pgstattuple counts the rows but not the width they should have, and an empty TOAST relation says nothing for them");
     await Assert.That(after!.Value).IsBetween(0.5, 1.5);
   }
 
