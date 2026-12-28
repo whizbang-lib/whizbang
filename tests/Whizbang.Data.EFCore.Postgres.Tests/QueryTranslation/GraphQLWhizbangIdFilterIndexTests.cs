@@ -223,10 +223,15 @@ public class GraphQLWhizbangIdFilterIndexTests {
 
   }
 
+  /// <summary>Runs fixture setup: the table and its seed, never anything a test measures.</summary>
+  /// <remarks>
+  /// The limit is a hang guard only: the 30 s default failed the 20,000-row seed and its ANALYZE on a loaded build
+  /// server. What a test checks is the plan a filter gets, never how long the seed took.
+  /// </remarks>
   private static async Task _executeAsync(string connectionString, string sql) {
     await using var db = new NpgsqlConnection(connectionString);
     await db.OpenAsync();
-    await using var command = new NpgsqlCommand(sql, db);
+    await using var command = new NpgsqlCommand(sql, db) { CommandTimeout = 300 };
     await command.ExecuteNonQueryAsync();
   }
 
