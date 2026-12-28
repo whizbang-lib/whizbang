@@ -233,6 +233,41 @@ public partial class PerspectivePrepareCompleteIntegrationTests : EFCoreTestBase
     await Assert.That(snapshotA.GetValueOrDefault().SnapshotEventId).IsEqualTo(aThird.MessageId.Value);
   }
 
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task EventsThatArriveOnePerDrain_AreSnapshottedAtTheInterval_ThoughEachDrainHasItsOwnRunnerAsync(bool setBased) {
+    // #3360: the count is stored with the row, in the row's own write, so it holds across runners, instances and restarts.
+    await using var dataSource = NpgsqlDataSource.Create(ConnectionString);
+    var snapshots = new EFCorePerspectiveSnapshotStore(dataSource);
+    var eventStore = new InMemoryEventStore();
+    var stream = Guid.CreateVersion7();
+    IPerspectiveRunner Runner(IEventStore events, WorkCoordinationDbContext context, IPerspectivePurgeMarkerStore? markers,
+        Func<object, object>? wrapStore, IPerspectiveApplyCoordinator? coordinator) =>
+      _generated("ActionTestPerspectiveRunner", _services<ActionTestPerspective>(markers), events,
+        _wrap(wrapStore, new EFCorePostgresPerspectiveStore<ActionTestModel>(context, ACTION_TABLE)), snapshots,
+        Options.Create(new PerspectiveSnapshotOptions { Enabled = true, SnapshotEveryNEvents = 3, MaxSnapshotsPerStream = 10 }),
+        coordinator);
+
+    var taken = new List<Guid?>();
+    var applied = new List<Guid>();
+    for (var i = 1; i <= 5; i++) {
+      var next = i == 1
+        ? await _appendAsync(eventStore, stream, new ActionTestCreatedEvent { StreamId = stream, Name = "a", Value = 1 }, i)
+        : await _appendAsync(eventStore, stream, new ActionTestUpdatedEvent { StreamId = stream, NewValue = i }, i);
+      var cursor = applied.Count == 0 ? (Guid?)null : applied[^1];
+      if (setBased) {
+        await _setBasedAsync(Runner, eventStore, stream, "action_test", cursor, [next]);
+      } else {
+        await _perPairAsync(Runner, eventStore, stream, "action_test", cursor, [next]);
+      }
+      applied.Add(next.MessageId.Value);
+      taken.Add((await snapshots.GetLatestSnapshotAsync(stream, "action_test"))?.SnapshotEventId);
+    }
+
+    await Assert.That(taken).IsEquivalentTo(new Guid?[] { null, null, applied[2], applied[2], applied[2] });
+  }
+
   // ---------------------------------------------------------------------------------------------------------------
   // Cases the batch write does not take are handed to the per-pair path, which ends as it always did
   // ---------------------------------------------------------------------------------------------------------------

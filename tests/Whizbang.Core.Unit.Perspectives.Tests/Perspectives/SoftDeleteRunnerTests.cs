@@ -1214,13 +1214,42 @@ public class SoftDeleteRunnerTests {
       .Because("a replayed delete that makes the record starts its life");
   }
 
+  // ===== #3360: a deleted record keeps the events counted toward its stream's next snapshot =====
+
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task AStreamDeletedAndUndeleted_KeepsItsSnapshotCount_ThroughTheDeletedRecordAsync(bool rewound) {
+    var streamId = Guid.CreateVersion7();
+    var events = new InMemoryEventStore();
+    var rows = new LivesRowStore();
+    var snapshots = new RunnerBase.RbSnapshots();
+    // A new runner for every drain, as the worker makes one.
+    Harness Drain() => new(events, rows, snapshots: snapshots,
+      snapshotOptions: new PerspectiveSnapshotOptions { SnapshotEveryNEvents = 4, RewindSnapshotIntervalEvents = 0 });
+    var history = await _liveAsync(Drain(), streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }), _envelope(new LivesRenamed { StreamId = streamId, Name = "b" }));
+    var deleted = await _liveAsync(Drain(), streamId, _envelope(new LivesDeleted { StreamId = streamId }));
+    if (rewound) {
+      await Drain().Runner.RewindAndRunAsync(streamId, PERSPECTIVE_NAME, history[0], CancellationToken.None);
+    }
+    await Assert.That(rows.Deleted(streamId).Single().DeletedId).IsEqualTo(deleted[0]).Because("the control: the stream is deleted");
+    await Assert.That(snapshots.Created).IsEmpty().Because("a stream that ends deleted has no live record to snapshot");
+
+    var restored = await _liveAsync(Drain(), streamId, _envelope(new LivesRestored { StreamId = streamId }));
+
+    await Assert.That(snapshots.Created.Select(static s => s.EventId)).IsEquivalentTo(restored)
+      .Because("the undelete is the fourth event applied to the stream since it began");
+  }
+
   private sealed class Harness {
     public InMemoryEventStore Events { get; }
     public LivesRowStore Rows { get; }
     public IPerspectiveRunner Runner { get; }
     public MetricAssertionHelper Metrics { get; }
 
-    public Harness(InMemoryEventStore? events = null, LivesRowStore? rows = null, ICollectiveReplayApplier? collectives = null) {
+    public Harness(InMemoryEventStore? events = null, LivesRowStore? rows = null, ICollectiveReplayApplier? collectives = null,
+        IPerspectiveSnapshotStore? snapshots = null, PerspectiveSnapshotOptions? snapshotOptions = null) {
       Events = events ?? new InMemoryEventStore();
       Rows = rows ?? new LivesRowStore();
       var services = new ServiceCollection();
@@ -1242,6 +1271,8 @@ public class SoftDeleteRunnerTests {
       args[2] = Events;
       args[3] = Rows;
       args[4] = provider.GetRequiredService<IServiceScopeFactory>();
+      args[6] = snapshots;
+      args[7] = snapshotOptions is null ? null : Microsoft.Extensions.Options.Options.Create(snapshotOptions);
       args[9] = collectives;
       Runner = (IPerspectiveRunner)ctor.Invoke(args);
     }

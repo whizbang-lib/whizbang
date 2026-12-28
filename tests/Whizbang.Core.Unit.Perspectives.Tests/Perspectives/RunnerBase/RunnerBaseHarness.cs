@@ -718,7 +718,13 @@ internal sealed class RbSnapshots : IPerspectiveSnapshotStore {
   public Task<PerspectiveSnapshotFloor?> GetLatestSnapshotFloorAsync(Guid streamId, string perspectiveName, CancellationToken ct = default) =>
     Task.FromResult(Floor);
 
-  public Task<bool> HasAnySnapshotAsync(Guid streamId, string perspectiveName, CancellationToken ct = default) => Task.FromResult(HasAny);
+  /// <summary>How many times a run asked whether the stream holds a snapshot.</summary>
+  public int SlotProbes { get; private set; }
+
+  public Task<bool> HasAnySnapshotAsync(Guid streamId, string perspectiveName, CancellationToken ct = default) {
+    SlotProbes++;
+    return Task.FromResult(HasAny);
+  }
 
   public Task PruneOldSnapshotsAsync(Guid streamId, string perspectiveName, int keepCount, CancellationToken ct = default) {
     Prunes.Add(keepCount);
