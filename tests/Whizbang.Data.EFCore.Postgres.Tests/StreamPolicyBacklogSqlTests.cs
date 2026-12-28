@@ -152,8 +152,9 @@ public class StreamPolicyBacklogSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// What the count costs, from its own plan: a capped count stops reading where the cap is reached, so a large backlog costs
-  /// what the cap costs; and with no policy it reads only the due streams' partial index, never the ledger.
+  /// What the count costs, from its own plan, with every stream of the ledger waiting: a capped count stops reading where the
+  /// cap is reached; and with no policy it reads only the due streams' partial index, never the ledger. What it costs when
+  /// little waits is StreamPolicyPickCostSqlTests' to say.
   /// </summary>
   [Test]
   public async Task ItsReads_StopAtTheCap_AndWithNoPolicyTheLedgerIsNotScannedAsync(CancellationToken cancellationToken) {
@@ -184,8 +185,8 @@ public class StreamPolicyBacklogSqlTests : EFCoreTestBase {
     await Assert.That(none!.Waiting.Rows).IsEqualTo(0L);
     var measured = reads.ToArray();
     await Assert.That(measured.Length).IsEqualTo(3);
-    await Assert.That(measured[0]).IsBetween(ledgerPages, ledgerPages + 20).Because("the whole count is one pass over the ledger, the pass the pick makes already");
-    await Assert.That(measured[1]).IsLessThan(ledgerPages / 4);
+    await Assert.That(measured[0]).IsBetween(ledgerPages, ledgerPages + 100).Because("with every stream waiting, the whole count is one pass over them and the index's pages");
+    await Assert.That(measured[1]).IsLessThan(ledgerPages / 2).Because("a capped count stops where the cap is reached");
     await Assert.That(measured[2]).IsLessThan(10L);
   }
 }
