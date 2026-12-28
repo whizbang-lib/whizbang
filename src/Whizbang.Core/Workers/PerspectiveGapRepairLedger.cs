@@ -29,10 +29,20 @@ internal enum CoverageGapDecision {
 /// <param name="Streams">The distinct streams with a gap the lap has found, each counted once across its pages.</param>
 /// <param name="Completed">True when this page ended the lap, so <paramref name="Streams"/> is its exact total.</param>
 /// <param name="Record">True when the count should be recorded now: always at the end of a lap, and mid-lap only once it is
-/// more than the last completed lap's total (which stands until then), or when no lap has completed yet.</param>
+/// more than the last completed lap's total, which stands until then, or more than zero when no lap has completed yet
+/// (#3382: a lap under way that found nothing says nothing).</param>
 /// <param name="GapsByPerspective">The gaps the lap has found per perspective, in ordinal name order.</param>
 internal sealed record CoverageLap(
-  long Streams, bool Completed, bool Record, IReadOnlyList<KeyValuePair<string, long>> GapsByPerspective);
+  long Streams, bool Completed, bool Record, IReadOnlyList<KeyValuePair<string, long>> GapsByPerspective) {
+  /// <summary>The audits that have walked a part of this lap (#3382).</summary>
+  public int Audits { get; init; }
+
+  /// <summary>The statements those audits ran.</summary>
+  public long Queries { get; init; }
+
+  /// <summary>When the lap's first walk started.</summary>
+  public DateTimeOffset StartedAt { get; init; }
+}
 
 /// <summary>A bulk catch-up the audit should queue (#3294): the perspective and the repairable gaps its lap has found.</summary>
 /// <param name="PerspectiveName">The perspective.</param>
@@ -89,7 +99,10 @@ internal sealed class PerspectiveGapRepairLedger {
   private readonly Dictionary<string, CatchUp> _catchUps = new(StringComparer.Ordinal);
   private long _lapStreams;
   private Guid? _lapLastStream;
-  private long? _lastLapStreams;
+  private long _lastLapStreams;
+  private DateTimeOffset _lapStartedAt;
+  private int _lapAudits;
+  private long _lapQueries;
 
   /// <summary>The gap the next query resumes after; null starts a new pass from the beginning.</summary>
   internal PerspectiveCoverageGap? ResumeAfter {
@@ -101,8 +114,8 @@ internal sealed class PerspectiveGapRepairLedger {
   }
 
   /// <summary>
-  /// The position a walk the server was too busy for stopped at (#3349), which the next one goes on from instead of
-  /// <see cref="ResumeAfter"/>; null after a walk that filled its page or ended the lap.
+  /// The position a walk stopped at because the server was too busy for it (#3349) or its budget was spent (#3382), which
+  /// the next one goes on from instead of <see cref="ResumeAfter"/>; null after a walk that filled its page or ended the lap.
   /// </summary>
   internal CoverageWalkPosition? ResumeFrom {
     get {
@@ -128,6 +141,18 @@ internal sealed class PerspectiveGapRepairLedger {
     }
   }
 
+  /// <summary>Adds one audit's walk to the lap (#3382), before its page is planned.</summary>
+  /// <param name="startedAt">When the walk started; the lap's start when it is the lap's first.</param>
+  /// <param name="queries">The statements it ran.</param>
+  internal void Walked(DateTimeOffset startedAt, int queries) {
+    lock (_lock) {
+      if (_lapAudits++ == 0) {
+        _lapStartedAt = startedAt;
+      }
+      _lapQueries += queries;
+    }
+  }
+
   /// <summary>
   /// Decides each gap of one page and records the page: the gaps of a perspective caught up in bulk are left to its
   /// catch-up, and the rebuilds are the untried gaps first, in page order, then the tried ones whose back-off is over,
@@ -139,8 +164,8 @@ internal sealed class PerspectiveGapRepairLedger {
   /// <param name="isStateBased">Whether the rebuilder refuses the gap's stream for its perspective.</param>
   /// <param name="catchUpThreshold">The repairable gaps one lap may find of a perspective before it is caught up in bulk;
   /// 0 or negative queues no catch-up.</param>
-  /// <param name="stoppedAt">Where a walk cut short by a busy server stopped (#3349): the lap goes on from there, however
-  /// short the page; null when the walk ran to its cap or to the end of the store.</param>
+  /// <param name="stoppedAt">Where a walk cut short by a busy server (#3349) or its budget (#3382) stopped: the lap goes on
+  /// from there, however short the page; null when the walk ran to its cap or to the end of the store.</param>
   /// <returns>The page's plan.</returns>
   internal CoverageGapPlan Plan(
       IReadOnlyList<PerspectiveCoverageGap> page, int cap, int budget, Func<PerspectiveCoverageGap, bool> isStateBased,
@@ -268,8 +293,7 @@ internal sealed class PerspectiveGapRepairLedger {
     _resumeFrom = stoppedAt;
     if (stoppedAt is not null || page.Count >= cap) {
       _resumeAfter = stoppedAt is null ? page[^1] : null;
-      return new CoverageLap(_lapStreams, Completed: false, Record: _lastLapStreams is not { } last || _lapStreams > last,
-        byPerspective);
+      return _lap(completed: false, record: _lapStreams > _lastLapStreams, byPerspective);
     }
     // The pass reached the end of the store: a tried gap it never saw again was repaired.
     _resumeAfter = null;
@@ -281,15 +305,20 @@ internal sealed class PerspectiveGapRepairLedger {
                  .Select(c => c.Key).ToList()) {
       _catchUps.Remove(key);
     }
-    var lap = new CoverageLap(_lapStreams, Completed: true, Record: true, byPerspective);
+    var lap = _lap(completed: true, record: true, byPerspective);
     _lastLapStreams = _lapStreams;
     _lapStreams = 0;
+    _lapAudits = 0;
+    _lapQueries = 0;
     _lapLastStream = null;
     _lapGaps.Clear();
     _lapRepairable.Clear();
     _pass++;
     return lap;
   }
+
+  private CoverageLap _lap(bool completed, bool record, IReadOnlyList<KeyValuePair<string, long>> byPerspective) =>
+    new(_lapStreams, completed, record, byPerspective) { Audits = _lapAudits, Queries = _lapQueries, StartedAt = _lapStartedAt };
 
   private sealed class CatchUp {
     public Guid? InFlight { get; set; }

@@ -144,6 +144,23 @@ public class PerspectiveCoverageCatchUpTests {
   }
 
   [Test]
+  public async Task ACatchUp_ReachesTheEndOfTheStore_HoweverLongItTakes_WhateverTheAuditsWalkBudgetIsAsync() {
+    // #3382: the audit's walk goes on from a position it keeps; a catch-up keeps none, so a budget would send it back to
+    // the start of the store each time and it might never reach the end.
+    var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    var coordinator = new PagingCoordinator([.. Enumerable.Range(1, 6).Select(i => _at(i, ORDERS))]) {
+      OnRead = () => clock.Advance(TimeSpan.FromHours(1)),
+    };
+    var handler = new CaptureHandler();
+    await using var services = _services(coordinator, handler,
+      new StreamIntegrityOptions { CoverageCatchUpBatchStreams = 1, CoverageWalkBudgetPerAudit = TimeSpan.FromSeconds(1) }, clock: clock);
+
+    var result = await PerspectiveCoverageCatchUp.RunAsync(services, ORDERS, new RebuildOrigin(), CancellationToken.None);
+
+    await Assert.That((result.Success, result.StreamsProcessed)).IsEqualTo((true, 6));
+  }
+
+  [Test]
   public async Task NullArguments_AreRefusedAsync() {
     await using var services = new ServiceCollection().BuildServiceProvider();
     await Assert.That(async () => await PerspectiveCoverageCatchUp.RunAsync(null!, ORDERS, new RebuildOrigin(), CancellationToken.None))
@@ -212,11 +229,13 @@ public class PerspectiveCoverageCatchUpTests {
       [.. gaps.OrderBy(g => g.StreamId).ThenBy(g => g.PerspectiveName, StringComparer.Ordinal)];
     public List<PerspectiveCoverageGap?> AskedAfter { get; } = [];
     public HashSet<(int Batch, int PerQuery, TimeSpan Settle)> Asked { get; } = [];
+    public Action OnRead { get; init; } = static () => { };
 
     public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
         TimeSpan settleWindow, int maxGaps, PerspectiveCoverageGap? after, int maxStreamsPerQuery,
         CancellationToken cancellationToken = default) {
       AskedAfter.Add(after);
+      OnRead();
       Asked.Add((maxGaps, maxStreamsPerQuery, settleWindow));
       var start = after is null ? 0 : Ordered.IndexOf(after) + 1;
       return Task.FromResult<IReadOnlyList<PerspectiveCoverageGap>>([.. Ordered.Skip(start).Take(maxGaps)]);
