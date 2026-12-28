@@ -673,6 +673,7 @@ Whizbang:StreamLifecycle:Enabled
 Whizbang:StreamLifecycle:EndedRunGrace
 Whizbang:StreamLifecycle:FinalizeGrace
 Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends
+Whizbang:StreamLifecycle:MaxStreamsInFlight
 Whizbang:StreamLifecycle:SweepBatchSize
 Whizbang:StreamLifecycle:Types:*:Action
 Whizbang:StreamLifecycle:Types:*:AppendToArchived
