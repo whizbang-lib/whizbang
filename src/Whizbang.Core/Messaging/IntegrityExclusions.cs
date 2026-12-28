@@ -172,7 +172,7 @@ public sealed record IntegrityExclusionResult {
   public bool Capped { get; init; }
 
   /// <summary>Per origin and outcome, how many events.</summary>
-  public IReadOnlyList<IntegrityExclusionOutcome> Outcomes { get; init; } = [];
+  public IReadOnlyList<IntegrityExclusionOutcome> Outcomes { get; init => field = value ?? []; } = [];
 }
 
 /// <summary>One origin's exclusions (#2588).</summary>
@@ -197,7 +197,7 @@ public sealed record IntegrityExclusionOriginSummary(
 /// <docs>resilience/integrity-exclusions#the-summary</docs>
 public sealed record IntegrityExclusionSummary {
   /// <summary>Per origin with any mark.</summary>
-  public IReadOnlyList<IntegrityExclusionOriginSummary> Origins { get; init; } = [];
+  public IReadOnlyList<IntegrityExclusionOriginSummary> Origins { get; init => field = value ?? []; } = [];
 
   /// <summary>Requests queued and not finished.</summary>
   public long OpenRequests { get; init; }
