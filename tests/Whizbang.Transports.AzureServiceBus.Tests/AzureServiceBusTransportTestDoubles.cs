@@ -214,6 +214,22 @@ internal sealed class RaisableServiceBusClient(string fullyQualifiedNamespace = 
     return processor;
   }
 
+  /// <summary>The messages a peek of any subscription finds, in sequence order, whether or not a receiver holds them.</summary>
+  public List<ServiceBusReceivedMessage> PeekableMessages { get; } = [];
+
+  public override ServiceBusReceiver CreateReceiver(string topicName, string subscriptionName) =>
+    new PeekingReceiver(PeekableMessages);
+
+  /// <summary>A receiver that only peeks: the first message at or after the asked sequence number.</summary>
+  private sealed class PeekingReceiver(List<ServiceBusReceivedMessage> messages) : ServiceBusReceiver {
+    public override Task<ServiceBusReceivedMessage> PeekMessageAsync(
+        long? fromSequenceNumber = null, CancellationToken cancellationToken = default) =>
+      Task.FromResult(messages.Find(m => m.SequenceNumber >= (fromSequenceNumber ?? 0))!);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2215:Dispose methods should call base class dispose", Justification = "Base ServiceBusReceiver.DisposeAsync() calls CloseAsync which fails on mocking-constructor instances; this fake holds nothing")]
+    public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
+  }
+
   public override ServiceBusSender CreateSender(string queueOrTopicName) {
     CreatedSenderTopics.Add(queueOrTopicName);
     LastSender = new RecordingBatchSender {

@@ -285,7 +285,8 @@ public class AsbComponentBranchCoverageTests {
     await using var watchdog = new ReceiveLivenessWatchdog(
       new AzureServiceBusOptions { ReceiveLivenessSilenceThreshold = TimeSpan.FromSeconds(30) },
       (topic, subscription, _) => { probed.Add($"{topic}/{subscription}"); return Task.FromResult(0L); },
-      _ => Task.CompletedTask,
+      (_, _, _, _) => Task.FromResult<long?>(null),
+      (_, _, _) => Task.CompletedTask,
       time,
       NullLogger.Instance);
     watchdog.Track("a-topic", "silent");

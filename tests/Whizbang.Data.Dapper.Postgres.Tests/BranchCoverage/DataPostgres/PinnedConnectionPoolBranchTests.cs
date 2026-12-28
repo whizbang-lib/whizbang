@@ -114,7 +114,7 @@ public class PinnedConnectionPoolBranchTests : PostgresTestBase {
 
   private WhizbangPinnedPoolOptions _options(int size) => new() {
     Enabled = true,
-    // No bound of Npgsql's own either: its connect timeout (15 s by default) also ends a wait for a pooled connection.
+    // No connect timeout either, so a loaded server is slow rather than an error.
     ConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { Timeout = 0 }.ConnectionString,
     Size = size,
     IncludeFlushWorkers = false,

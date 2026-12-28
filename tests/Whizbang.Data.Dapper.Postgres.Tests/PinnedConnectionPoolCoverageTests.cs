@@ -1,6 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Net;
+using System.Net.Sockets;
+using Microsoft.Extensions.Time.Testing;
+using Npgsql;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
@@ -55,6 +59,63 @@ public class PinnedConnectionPoolCoverageTests {
     await Assert.That(async () => await pool.DisposeAsync()).ThrowsNothing()
       .Because("a second Dispose on the same pool must be a no-op, not a second attempt to dispose the underlying data source");
   }
+
+  /// <summary>
+  /// #3338: a server that cannot be reached fails the borrow with the server's own error, deadline or not, and gives the
+  /// place in the pool back: a later borrow reports the same failure instead of waiting forever for a connection that
+  /// never opened.
+  /// </summary>
+  [Test]
+  public async Task Borrow_ServerRefusesTheConnection_FailsEveryTimeInsteadOfWaitingAsync(CancellationToken cancellationToken) {
+    using var closed = new TcpListener(IPAddress.Loopback, 0);
+    closed.Start();
+    var port = ((IPEndPoint)closed.LocalEndpoint).Port;
+    closed.Stop();
+    await using var pool = new PinnedConnectionPool(_unreachable(port, borrowTimeoutMilliseconds: 0), _registry());
+
+    await Assert.That(async () => await pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken)).Throws<NpgsqlException>();
+    await Assert.That(async () => await pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken)).Throws<NpgsqlException>()
+      .Because("the first failure must not keep the pool's only place");
+  }
+
+  /// <summary>
+  /// #3338: a borrow that reaches its deadline while the server is not answering says so. Blaming the pool's size would
+  /// send an operator to the wrong setting: nothing else is holding a connection.
+  /// </summary>
+  [Test]
+  public async Task Borrow_DeadlineWhileTheServerDoesNotAnswer_NamesTheServerNotThePoolSizeAsync(CancellationToken cancellationToken) {
+    using var silent = new TcpListener(IPAddress.Loopback, 0);
+    silent.Start();
+    var clock = new FakeTimeProvider();
+    await using var pool = new PinnedConnectionPool(
+      _unreachable(((IPEndPoint)silent.LocalEndpoint).Port, borrowTimeoutMilliseconds: 3_600_000), _registry()) { Clock = clock };
+
+    var borrow = pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken).AsTask();
+    using var accepted = await silent.AcceptTcpClientAsync(cancellationToken);
+    clock.Advance(TimeSpan.FromHours(1));
+
+    var timeout = await Assert.That(async () => await borrow).Throws<OperationCanceledException>();
+    await Assert.That(timeout!.Message).Contains("3600000 ms");
+    await Assert.That(timeout.Message).Contains("the server did not open a connection");
+    await Assert.That(timeout.Message).DoesNotContain("Raise WhizbangPinnedPoolOptions.Size");
+  }
+
+  private static WhizbangPinnedPoolOptions _unreachable(int port, int borrowTimeoutMilliseconds) => new() {
+    Enabled = true,
+    // No connect timeout: only the refusal or the borrow's own deadline can end these borrows.
+    ConnectionString = $"Host=127.0.0.1;Port={port};Database=coverage;Username=coverage;Password=coverage;Timeout=0",
+    Size = 1,
+    BorrowTimeoutMilliseconds = borrowTimeoutMilliseconds,
+  };
+
+  private static PinnedWorkerRegistry _registry() {
+    var registry = new PinnedWorkerRegistry();
+    registry.AddOptIn(typeof(PinnedWorker));
+    return registry;
+  }
+
+  /// <summary>Stand-in worker type used as the eligibility key; not a real BackgroundService.</summary>
+  private sealed class PinnedWorker;
 }
 
 /// <summary>
