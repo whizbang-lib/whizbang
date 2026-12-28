@@ -37,7 +37,7 @@ internal sealed class TestOutputLog(TestContext? test) : ILoggerProvider {
       if (!IsEnabled(logLevel)) {
         return;
       }
-      var line = $"{DateTimeOffset.UtcNow:HH:mm:ss.fff} {logLevel} {category}: {formatter(state, exception)}";
+      var line = $"{DateTimeOffset.UtcNow:HH:mm:ss.fff} {logLevel} {category}: {formatter(state, exception)}"; // review-checks:allow a stamp on diagnostic output, so a stall shows how long it waited; nothing waits on it
       test!.Output.StandardOutput.WriteLine(exception is null ? line : $"{line}{Environment.NewLine}{exception}");
     }
   }
