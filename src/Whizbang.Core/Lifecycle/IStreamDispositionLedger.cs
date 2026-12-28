@@ -59,6 +59,23 @@ public interface IStreamDispositionLedger {
   /// <returns>The due streams.</returns>
   Task<IReadOnlyList<DueStreamDisposition>> GetDueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
 
+  /// <summary>
+  /// Counts the streams past their policy, or whose grace has passed, that the step has not reached (#3378), up to
+  /// <paramref name="cap"/>: the ones <see cref="GetDueAsync"/> and <see cref="GetPolicyCandidatesAsync"/> would return at
+  /// <paramref name="now"/> with no limit. A stream that was put off is not among them until its next try. Reads only, on the
+  /// maintenance path. The default does not count.
+  /// </summary>
+  /// <param name="policies">The configured policies; empty when they are not evaluated.</param>
+  /// <param name="now">The host's clock.</param>
+  /// <param name="cap">The most streams counted.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The count, or null when this ledger does not count.</returns>
+  /// <docs>operations/observability/metrics#stream-end-of-life</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamPolicyBacklogSqlTests.cs</tests>
+  Task<Observability.StreamDispositionBacklog?> GetBacklogAsync(
+    IReadOnlyList<Archival.StreamEndOfLifePolicy> policies, DateTimeOffset now, int cap, CancellationToken cancellationToken = default) =>
+    Task.FromResult<Observability.StreamDispositionBacklog?>(null);
+
   /// <summary>The perspective cursors on <paramref name="streamId"/>, where each final snapshot is taken.</summary>
   /// <param name="streamId">The stream.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
