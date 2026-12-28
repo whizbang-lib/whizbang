@@ -82,9 +82,14 @@ public class DapperInboxDrainPrefixTests : PostgresTestBase {
 
     var dispatched = new List<Guid>();
     for (var poll = 0; poll < 5; poll++) {
-      var batch = await coordinator.ClaimWorkAsync(new ClaimWorkRequest(_a, "test", "test-host", 1,
-        MaxStreams: 1, PartitionCount: 10000, LeaseSeconds: 300, MaxAcquireRows: 1) { DrainStores = true });
-      foreach (var stream in batch.InboxStreamIds) {
+      // In SQL: this coordinator's own claim takes perspective streams only.
+      var offered = await conn.QueryAsync<Guid>("""
+        SELECT work_stream_id FROM claim_work(
+          p_instance_id => @a, p_service_name => 'test', p_host_name => 'test-host', p_process_id => 1,
+          p_max_streams => 1, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => 1, p_drain_stores => TRUE)
+        WHERE source = 'inbox'
+        """, new { a = _a });
+      foreach (var stream in offered) {
         dispatched.AddRange(await _fetchAsync(coordinator, stream));
       }
     }
