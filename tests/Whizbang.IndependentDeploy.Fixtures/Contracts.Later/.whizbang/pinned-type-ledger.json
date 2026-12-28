@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "types": [
+    {
+      "pinnedId": "0f0a4d3e-6c1b-4f0e-9d53-6d5a8f0b7c11",
+      "clrTypeName": "Whizbang.IndependentDeploy.Contracts.MessageAfterRename",
+      "kind": "event",
+      "assembly": "Whizbang.IndependentDeploy.Contracts",
+      "formerNames": [
+        "Whizbang.IndependentDeploy.Contracts.MessageBeforeRename"
+      ]
+    }
+  ]
+}
