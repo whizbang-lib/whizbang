@@ -943,6 +943,21 @@ public class StreamDispositionStepTests {
   }
 
   [Test]
+  [Arguments(SnapshotBootstrapOutcome.Written, true)]
+  [Arguments(SnapshotBootstrapOutcome.Written, false)]
+  [Arguments(SnapshotBootstrapOutcome.NotReported, true)]
+  [Arguments(SnapshotBootstrapOutcome.NotReported, false)]
+  public async Task TheVersionCap_ASnapshotWritten_OrNotSaidToBe_IsKept_AndTheCutWaitsUnlessItStandsAsync(SnapshotBootstrapOutcome outcome, bool stands) {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", _tip, HoldsTheCut: true)], stands, new ReportingRunner(outcome));
+
+    string[] expected = stands
+      ? ["needed:9", $"keep:Orders:{_tip}", "truncate", "floor"]
+      : ["needed:9", $"keep:Orders:{_tip}", "defer"];
+    await Assert.That(h.Log).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the ledger says whether the snapshot still stands for the stream; the runner only says it wrote one");
+  }
+
+  [Test]
   public async Task TheVersionCap_WithNoRunnerRegistry_AsksForNoSnapshot_AndCutsAsync() {
     var log = new List<string>();
     var ledger = new Ledger(log) { Candidates = [_candidate(StreamEndOfLifeTrigger.VersionCap, through: 9)] };
