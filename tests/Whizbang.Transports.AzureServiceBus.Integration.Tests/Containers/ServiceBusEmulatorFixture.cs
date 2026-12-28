@@ -62,7 +62,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
     }
 
     try {
-      var reused = await _emulator.StartAsync(cancellationToken);
+      var reused = await _emulator.StartAsync(_saysWhenATopicIsMissingAsync, cancellationToken);
       if (!reused) {
         // Wait for AMQP connections to be fully ready
         _report.Step("waiting 40 seconds for AMQP connections to stabilize");
@@ -81,6 +81,24 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
       await _writeSetupReportAsync(failure);
       await _emulator.DisposeAsync();
       throw;
+    }
+  }
+
+  /// <summary>
+  /// Whether the emulator answers a send to a topic it does not have. A healthy one says so within a second, whatever its
+  /// age. One got stuck so that it held each such send for 30 seconds and then reported a timeout, while its own topics
+  /// worked, and the test that expects "not found" failed in every run that reused it.
+  /// </summary>
+  private static async Task<bool> _saysWhenATopicIsMissingAsync(string connectionString, CancellationToken cancellationToken) {
+    await using var client = new ServiceBusClient(connectionString, new ServiceBusClientOptions {
+      RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(15) }
+    });
+    await using var sender = client.CreateSender("topic-this-configuration-lacks");
+    try {
+      await sender.SendMessageAsync(new ServiceBusMessage("{}"), cancellationToken);
+      return false;
+    } catch (ServiceBusException answer) {
+      return answer.Reason == ServiceBusFailureReason.MessagingEntityNotFound;
     }
   }
 
