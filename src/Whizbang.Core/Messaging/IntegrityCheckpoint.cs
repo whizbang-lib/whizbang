@@ -782,6 +782,22 @@ public sealed class StreamIntegrityOptions {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:ARefusedWalk_WaitsHoldingNoLease_AndAsksTheSamePageAgainAsync</tests>
   public TimeSpan CoverageWalkTurnWait { get; set; } = DefaultCoverageWalkTurnWait;
 
+  /// <summary>
+  /// Phase L (#3382): how long one audit walks the store for coverage gaps (default 5 minutes, more than zero; host start
+  /// fails otherwise). When it is spent, the audit reports what the walk found and ends, and the next audit goes on from
+  /// the position the walk stopped at, so a lap of a large store is spread over several audits. A page is always read
+  /// before the budget is checked, so every audit moves the walk on. A healthy service has few gaps to fill
+  /// <see cref="MaxCoverageGapReportsPerAudit"/>, so without a budget each audit walked the whole store, and on a store of
+  /// 1.8 million streams it held the maintenance lane's heavy slot for hours. The default is half of the 10 minutes another
+  /// heavy borrower waits for that slot before it gives up. A bulk catch-up is not bound by it: a catch-up keeps no
+  /// position, so one cut short would start over and might never reach the end of the store.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs</tests>
+  public TimeSpan CoverageWalkBudgetPerAudit { get; set; } = DefaultCoverageWalkBudgetPerAudit;
+
+  internal static readonly TimeSpan DefaultCoverageWalkBudgetPerAudit = TimeSpan.FromMinutes(5);
   internal const int DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY = 50;
   internal const int DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY = 2000;
   internal const int DEFAULT_CONCURRENT_COVERAGE_WALKS = 1;

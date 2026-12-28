@@ -124,4 +124,12 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
 /// end, however few the gaps are.</param>
 /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs</tests>
-public sealed record CoverageWalkResult(IReadOnlyList<PerspectiveCoverageGap> Gaps, CoverageWalkPosition? StoppedAt, bool Deferred);
+public sealed record CoverageWalkResult(IReadOnlyList<PerspectiveCoverageGap> Gaps, CoverageWalkPosition? StoppedAt, bool Deferred) {
+  /// <summary>True when the walk ended because <see cref="CoverageWalkLimits.Budget"/> was spent (#3382): the store was not
+  /// read to its end, and <see cref="StoppedAt"/> is where the next walk goes on from.</summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  public bool BudgetSpent { get; init; }
+
+  /// <summary>The statements that read a page of the store; a refused one is not counted.</summary>
+  public int Queries { get; init; }
+}

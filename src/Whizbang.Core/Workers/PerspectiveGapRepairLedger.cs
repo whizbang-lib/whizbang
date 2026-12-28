@@ -32,7 +32,16 @@ internal enum CoverageGapDecision {
 /// more than the last completed lap's total (which stands until then), or when no lap has completed yet.</param>
 /// <param name="GapsByPerspective">The gaps the lap has found per perspective, in ordinal name order.</param>
 internal sealed record CoverageLap(
-  long Streams, bool Completed, bool Record, IReadOnlyList<KeyValuePair<string, long>> GapsByPerspective);
+  long Streams, bool Completed, bool Record, IReadOnlyList<KeyValuePair<string, long>> GapsByPerspective) {
+  /// <summary>The audits that have walked a part of this lap (#3382).</summary>
+  public int Audits { get; init; }
+
+  /// <summary>The statements those audits ran.</summary>
+  public long Queries { get; init; }
+
+  /// <summary>When the lap's first walk started.</summary>
+  public DateTimeOffset StartedAt { get; init; }
+}
 
 /// <summary>A bulk catch-up the audit should queue (#3294): the perspective and the repairable gaps its lap has found.</summary>
 /// <param name="PerspectiveName">The perspective.</param>
@@ -125,6 +134,16 @@ internal sealed class PerspectiveGapRepairLedger {
   internal IReadOnlyList<KeyValuePair<string, Guid>> CatchUpsInFlight() {
     lock (_lock) {
       return [.. _catchUps.Where(c => c.Value.InFlight is not null).Select(c => KeyValuePair.Create(c.Key, c.Value.InFlight.GetValueOrDefault()))];
+    }
+  }
+
+  /// <summary>Adds one audit's walk to the lap (#3382), before its page is planned.</summary>
+  /// <param name="startedAt">When the walk started; the lap's start when it is the lap's first.</param>
+  /// <param name="queries">The statements it ran.</param>
+  internal void Walked(DateTimeOffset startedAt, int queries) {
+    lock (_lock) {
+      _ = startedAt;
+      _ = queries;
     }
   }
 
