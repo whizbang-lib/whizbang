@@ -45,7 +45,7 @@ public partial class PerspectiveWorker {
           && !cursor.HeldByRebuild
           && cursor.RewindTriggerEventId is Guid trigger
           && unapplied.TryGetValue((cursor.StreamId, cursor.PerspectiveName), out var pairRows)) {
-        await _rewindFlaggedPairAsync(cursor.StreamId, cursor.PerspectiveName, trigger, pairRows, cursor.Generation, ct).ConfigureAwait(false);
+        await _rewindFlaggedPairAsync(cursor.StreamId, cursor.PerspectiveName, trigger, pairRows, (cursor.Generation, cursor.LastCommitSequence), ct).ConfigureAwait(false);
       }
     }
   }
@@ -86,7 +86,8 @@ public partial class PerspectiveWorker {
 
   /// <summary>One flagged pair's rewind, in its own scope and under its affinity gate, as a drain pair's rewind runs.</summary>
   private async Task _rewindFlaggedPairAsync(
-      Guid streamId, string perspectiveName, Guid trigger, List<StreamEventData> rows, long? generation, CancellationToken ct) {
+      Guid streamId, string perspectiveName, Guid trigger, List<StreamEventData> rows,
+      (long? Generation, long? CommitSequence) cursor, CancellationToken ct) {
     await using var scope = _scopeFactory.CreateAsyncScope();
     // The registry is there: this path runs only once the worker has read its perspectives from it.
     var runner = scope.ServiceProvider.GetRequiredService<IPerspectiveRunnerRegistry>().GetRunner(perspectiveName, scope.ServiceProvider);
@@ -103,7 +104,7 @@ public partial class PerspectiveWorker {
     Guid[] workIds = [.. rows.Select(r => r.EventWorkId)];
     LogFlaggedRewindWithNothingToApply(_logger, streamId, perspectiveName, trigger, workIds.Length);
     try {
-      await _rewindFlaggedPairUnderGateAsync(scope, runner, workCoordinator, (streamId, perspectiveName, trigger, generation), workIds, ct)
+      await _rewindFlaggedPairUnderGateAsync(scope, runner, workCoordinator, (streamId, perspectiveName, trigger, cursor.Generation, cursor.CommitSequence), workIds, ct)
         .ConfigureAwait(false);
     } finally {
       _releaseRepairRewindSlot();
@@ -112,8 +113,8 @@ public partial class PerspectiveWorker {
 
   /// <summary>One flagged pair's rewind under its affinity gate, holding a repair rewind slot.</summary>
   private async Task _rewindFlaggedPairUnderGateAsync(AsyncServiceScope scope, IPerspectiveRunner runner, IWorkCoordinator workCoordinator,
-      (Guid StreamId, string PerspectiveName, Guid Trigger, long? Generation) flag, Guid[] workIds, CancellationToken ct) {
-    var (streamId, perspectiveName, trigger, generation) = flag;
+      (Guid StreamId, string PerspectiveName, Guid Trigger, long? Generation, long? CursorBefore) flag, Guid[] workIds, CancellationToken ct) {
+    var (streamId, perspectiveName, trigger, generation, cursorBefore) = flag;
     await WithStreamAffinityGateAsync(streamId, perspectiveName, async _ => {
       _cursorCache.Invalidate(streamId, perspectiveName);
       PerspectiveCursorCompletion result;
@@ -142,6 +143,7 @@ public partial class PerspectiveWorker {
       result = result with { Generation = generation };
       await _completionStrategy.ReportCompletionAsync(result, workCoordinator, ct).ConfigureAwait(false);
       if (result.Status == PerspectiveProcessingStatus.Completed) {
+        _recordReplayedPastCursor(result, streamId, perspectiveName, cursorBefore);
         foreach (var workId in workIds) {
           await _perspectiveCompletionChannel.EnqueueEventWorkIdAsync(workId, ct).ConfigureAwait(false);
         }

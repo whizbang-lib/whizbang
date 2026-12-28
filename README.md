@@ -1,5 +1,5 @@
 <p align="center">
-  <img alt="Whizbang — One Runtime. Any Store. Every Message." src="assets/hero-banner.svg" width="100%">
+  <img alt="Whizbang: Start simple. Never start over." src="assets/hero-banner.svg" width="100%">
 </p>
 
 <p align="center">
