@@ -1600,16 +1600,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       // continuations + transport callbacks during heavy processing. This invocation IS awaited
       // via backgroundTasks below - without LongRunning, pool starvation causes the await to
       // block past the test deadline even though the body is trivial.
-      var preAsyncTask = global::Whizbang.Core.Workers.BackgroundStageDispatch.StartLongRunning(async () => {
-        await using var lifecycleScope = _scopeFactory.CreateAsyncScope();
-        var receptorInvoker = lifecycleScope.ServiceProvider.GetService<global::Whizbang.Core.Messaging.IReceptorInvoker>();
-        if (receptorInvoker is not null) {
-          foreach (var envelope in detached) {
-            await receptorInvoker.InvokeAsync(envelope, LifecycleStage.PrePerspectiveDetached, context with { CurrentStage = LifecycleStage.PrePerspectiveDetached }, cancellationToken);
-          }
-        }
-      }, cancellationToken);
-      state.BackgroundTasks.Add(preAsyncTask);
+      _startDetachedStage(state, detached, context with { CurrentStage = LifecycleStage.PrePerspectiveDetached });
     }
 
     // Slice 30A - same gate for inline PrePerspective. Inline cost is lower (no OS thread
@@ -1627,6 +1618,75 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       }
     }
   }
+
+  /// <summary>
+  /// Starts a detached stage of an apply on its own thread, for each of <paramref name="envelopes"/> in turn, and hands it
+  /// to the apply, which waits for it at its end, and to the host, whose stop waits for it (#3336).
+  /// </summary>
+  /// <remarks>
+  /// The apply is not enough to wait for it: one that fails, is canceled, or was prepared for a batch that never completes
+  /// it ends before that wait, and the stage ran on into a stopping host's disposed service provider. The stage runs on the
+  /// host's detached-stage token, as every detached stage does (#2661): the apply's own is a lease that ends with the
+  /// apply, and a stage it cut short would not run again in this process, whose stage tracker holds its claim.
+  /// </remarks>
+  /// <docs>fundamentals/lifecycle/lifecycle-stages#detached-stages-at-host-stop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Shutdown/EndedApplyDetachedStageHostStopTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseDetachedStageTests.cs</tests>
+  private void _startDetachedStage(
+      ApplyState state, IReadOnlyList<MessageEnvelope<IEvent>> envelopes, LifecycleExecutionContext context) {
+    var hostStopping = global::Whizbang.Core.Lifecycle.DetachedStageCancellation.HostStopping(_serviceProvider);
+    var stage = global::Whizbang.Core.Workers.BackgroundStageDispatch.StartLongRunning(async () => {
+      await using var lifecycleScope = _scopeFactory.CreateAsyncScope();
+      var receptorInvoker = lifecycleScope.ServiceProvider.GetService<global::Whizbang.Core.Messaging.IReceptorInvoker>();
+      if (receptorInvoker is not null) {
+        foreach (var envelope in envelopes) {
+          await receptorInvoker.InvokeAsync(envelope, context.CurrentStage, context, hostStopping);
+        }
+      }
+    }, CancellationToken.None);
+    state.BackgroundTasks.Add(stage);
+    var observed = _observeDetachedStageAsync(stage, context.CurrentStage, state.PerspectiveName, state.StreamId, hostStopping);
+    _serviceProvider.GetService<DetachedLifecycleWork>()?.Track(observed);
+  }
+
+  /// <summary>
+  /// Logs how a detached stage ended when it did not finish. Its apply may have ended first, and then nothing else says
+  /// so. Never throws: the stage's own task carries the failure to an apply still waiting for it.
+  /// </summary>
+  private async Task _observeDetachedStageAsync(
+      Task stage, LifecycleStage name, string perspectiveName, Guid streamId, CancellationToken hostStopping) {
+    try {
+      await stage.ConfigureAwait(false);
+    } catch (OperationCanceledException ex) when (hostStopping.IsCancellationRequested) {
+      _logger.LogInformation(
+          ex,
+          "Detached lifecycle stage {Stage} of {PerspectiveName} stream {StreamId} did not finish: the host is stopping",
+          name,
+          perspectiveName,
+          streamId);
+    } catch (OperationCanceledException ex) {
+      _logger.LogWarning(
+          ex,
+          "Detached lifecycle stage {Stage} of {PerspectiveName} stream {StreamId} was canceled by its receptor before it finished",
+          name,
+          perspectiveName,
+          streamId);
+    } catch (Exception ex) {
+      _logger.LogError(
+          ex,
+          "Detached lifecycle stage {Stage} of {PerspectiveName} stream {StreamId} failed",
+          name,
+          perspectiveName,
+          streamId);
+    }
+  }
+
+  /// <summary>
+  /// Waits for the detached stages an apply started, and throws the failure of one that failed. The apply's token ends the
+  /// wait, not the stages: one that never ends cannot hold its stream past the lease, and the host's stop waits for it.
+  /// </summary>
+  private static Task _detachedStagesEndedAsync(ApplyState state, CancellationToken cancellationToken) =>
+    Task.WhenAll(state.BackgroundTasks).WaitAsync(cancellationToken);
 
   /// <summary>
   /// The events of a batch whose type has a receptor at <paramref name="stage"/>, in the batch's order: by the runtime
@@ -2437,7 +2497,6 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       ApplyState state, bool rowChanged, CancellationToken cancellationToken) {
     var streamId = state.StreamId;
     var perspectiveName = state.PerspectiveName;
-    var backgroundTasks = state.BackgroundTasks;
     var eventsProcessed = state.EventsProcessed;
     var lastSuccessfulEventId = state.LastSuccessfulEventId;
     var snapshotBeforeWrite = state.SnapshotBeforeWrite;
@@ -2481,16 +2540,14 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       snapshotBeforeWrite?.Dispose(); // not due this run
       modelAtLastEvent?.Dispose(); // not handed to the snapshot write
 
-      _firePostPerspectiveDetached(state, cancellationToken);
+      _firePostPerspectiveDetached(state);
     }
 
     // CRITICAL: Wait for all background async lifecycle tasks to complete before returning
     // This ensures async stages (PrePerspectiveDetached, PostPerspectiveDetached) actually execute
     // even under thread pool exhaustion. Without this, Task.Run might not execute due to
     // thread pool saturation, causing lifecycle receptors to never fire.
-    if (backgroundTasks.Count > 0) {
-      await Task.WhenAll(backgroundTasks);
-    }
+    await _detachedStagesEndedAsync(state, cancellationToken);
 
     var resultStatus = eventsProcessed > 0 ? PerspectiveProcessingStatus.Completed : PerspectiveProcessingStatus.None;
 
@@ -2550,9 +2607,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     }
     snapshotBeforeWrite?.Dispose();
     modelAtLastEvent?.Dispose();
-    if (state.BackgroundTasks.Count > 0) {
-      await Task.WhenAll(state.BackgroundTasks);
-    }
+    await _detachedStagesEndedAsync(state, cancellationToken);
     var earliest = global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(
         state.ProcessedEvents, await _streamOrderRuleAsync(cancellationToken))[0];
     _logger.LogWarning(
@@ -2668,7 +2723,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// registry is resolved once for the loop; singleton lookup is cheap. Falls back to the static check when the registry
   /// isn't registered.
   /// </remarks>
-  private void _firePostPerspectiveDetached(ApplyState state, CancellationToken cancellationToken) {
+  private void _firePostPerspectiveDetached(ApplyState state) {
     var streamId = state.StreamId;
     var lastSuccessfulEventId = state.LastSuccessfulEventId;
     var postRuntimeReceptorRegistry = _serviceProvider.GetService<global::Whizbang.Core.Messaging.IReceptorRegistry>();
@@ -2701,14 +2756,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       // for the same reason as PrePerspectiveDetached - under heavy parallel load,
       // pooled-thread Task.Run continuations get starved and the awaiting Task.WhenAll
       // hangs past the test deadline.
-      var postAsyncTask = global::Whizbang.Core.Workers.BackgroundStageDispatch.StartLongRunning(async () => {
-        await using var lifecycleScope = _scopeFactory.CreateAsyncScope();
-        var receptorInvoker = lifecycleScope.ServiceProvider.GetService<global::Whizbang.Core.Messaging.IReceptorInvoker>();
-        if (receptorInvoker is not null) {
-          await receptorInvoker.InvokeAsync(envelope, LifecycleStage.PostPerspectiveDetached, context with { CurrentStage = LifecycleStage.PostPerspectiveDetached }, cancellationToken);
-        }
-      }, cancellationToken);
-      state.BackgroundTasks.Add(postAsyncTask);
+      _startDetachedStage(state, [envelope], context);
     }
   }
 
