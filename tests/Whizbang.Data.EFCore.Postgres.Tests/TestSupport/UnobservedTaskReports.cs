@@ -15,8 +15,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 /// The runtime raises that event for the whole process when it collects the task, whichever test abandoned it and
 /// however long ago, and says only what was thrown. A host that logs it cannot know whether the task was its own, so a
 /// test that asserts what its own host logged leaves these entries out: with them in, it fails on whatever another test
-/// of the run left behind. Two listeners write one each: <see cref="UnobservedExceptionDiagnostics"/> and the exit path
-/// (<see cref="WhizbangInstanceExit"/>).
+/// of the run left behind. A host writes one (#3337): through <see cref="UnobservedExceptionDiagnostics"/> where the worker
+/// pipeline registers it, and through the exit path (<see cref="WhizbangInstanceExit"/>) otherwise.
 /// </remarks>
 internal static class UnobservedTaskReports {
   /// <summary>Whether a log entry reports an unobserved task exception, which may be any test's.</summary>
