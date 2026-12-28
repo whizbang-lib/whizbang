@@ -4,7 +4,7 @@
 namespace Whizbang.Core.Archival;
 
 /// <summary>
-/// How streams end. Bound from <c>Whizbang:StreamLifecycle</c>: <c>FinalizeGrace</c> and <c>SweepBatchSize</c> (#1734), <c>EndedRunGrace</c> (#3355),
+/// How streams end. Bound from <c>Whizbang:StreamLifecycle</c>: <c>FinalizeGrace</c> and <c>SweepBatchSize</c> (#1734), <c>MaxStreamsInFlight</c> (#3379), <c>EndedRunGrace</c> (#3355),
 /// <c>Enabled</c> (#1740), <c>MaxRestoresForWaitingAppends</c> (#2802), and per stream type <c>Whizbang:StreamLifecycle:Types:&lt;StreamType&gt;:AppendToArchived</c>
 /// (<c>Whizbang__StreamLifecycle__Types__&lt;StreamType&gt;__AppendToArchived</c>) and the end-of-life policy's
 /// <c>IdleTtl</c>, <c>MaxAge</c>, <c>KeepTailVersions</c>, <c>TenantByteCap</c> and <c>Action</c> (#1740).
@@ -33,6 +33,21 @@ public sealed class StreamLifecycleOptions {
   /// (<c>Whizbang__StreamLifecycle__SweepBatchSize</c>). Default 500.
   /// </summary>
   public int SweepBatchSize { get; set; } = 500;
+
+  /// <summary>The default of <see cref="MaxStreamsInFlight"/>.</summary>
+  public const int DEFAULT_MAX_STREAMS_IN_FLIGHT = 8;
+
+  /// <summary>
+  /// The most streams the disposition step has in flight at once (#3379)
+  /// (<c>Whizbang__StreamLifecycle__MaxStreamsInFlight</c>). Default 8; a whole number of 1 or more, and 1 disposes of one
+  /// stream at a time. Only sending objects to storage overlaps: the database work of every stream runs one step after
+  /// another on one connection, so a higher value never needs a larger connection pool. It needs memory for the events of
+  /// that many streams, and has no effect where archives stay in the database.
+  /// </summary>
+  /// <docs>fundamentals/events/stream-end-of-life#several-streams-at-once</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/StreamLifecycleOptionsBinderTests.cs:MaxStreamsInFlight_DefaultsToEight_AndBindsAWholeNumberOfOneOrMoreAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionConcurrencyTests.cs:Uploads_OverlapUpToTheLimit_AndTheNextStreamStartsOnlyWhenOneEndsAsync</tests>
+  public int MaxStreamsInFlight { get; set; } = DEFAULT_MAX_STREAMS_IN_FLIGHT;
 
   /// <summary>
   /// How long a run stream with no closed claim must have been quiet before the events on it are asked whether its run ended
