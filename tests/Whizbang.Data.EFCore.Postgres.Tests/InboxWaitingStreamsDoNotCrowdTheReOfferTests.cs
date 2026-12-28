@@ -139,6 +139,30 @@ public class InboxWaitingStreamsDoNotCrowdTheReOfferTests : EFCoreTestBase {
     await Assert.That(await node.PollAsync(polls: 1, maxStreams: 1)).IsEquivalentTo([first]);
   }
 
+  /// <summary>
+  /// One walk passes over a bounded number of waiting streams. With more than that in an urgent lane, the poll goes on to
+  /// the lanes after it.
+  /// </summary>
+  [Test]
+  public async Task MoreWaitingStreamsThanAWalkPassesOver_StillLeaveThePlaceToALaterLaneAsync() {
+    await using var node = await _nodeAsync();
+    await node.ExecAsync($"""
+      WITH m AS (
+        INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
+        SELECT gen_random_uuid(), 'H', 'T, T', '{"{}"}', '{"{}"}', NOW() - INTERVAL '1 hour' + r * INTERVAL '1 millisecond', md5((r % 1200)::text)::uuid, FALSE, 50
+        FROM generate_series(0, 2399) r
+        RETURNING message_id, stream_id, received_at, priority, is_event)
+      INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, attempts, partition_number, status, scheduled_for, instance_id, lease_expiry)
+      SELECT message_id, stream_id, received_at, priority, is_event, 1, 0,
+             CASE WHEN is_head THEN 32769 ELSE 1 END, CASE WHEN is_head THEN NOW() + INTERVAL '1 hour' END,
+             CASE WHEN NOT is_head THEN '{node.Instance}'::uuid END, CASE WHEN NOT is_head THEN NOW() + INTERVAL '5 minutes' END
+      FROM (SELECT m.*, row_number() OVER (PARTITION BY stream_id ORDER BY received_at) = 1 AS is_head FROM m) x
+      """);
+    var other = await node.InsertAsync(_id(), isEvent: false, WorkPriority.BACKGROUND, leased: true);
+
+    await Assert.That(await node.PollAsync(polls: 1, maxStreams: 1)).IsEquivalentTo([other]);
+  }
+
   private async Task<Node> _nodeAsync() {
     var conn = await HolderReleaseFixture.OpenAsync(ConnectionString);
     var node = new Node(_id(), conn, CreateDbContext());
