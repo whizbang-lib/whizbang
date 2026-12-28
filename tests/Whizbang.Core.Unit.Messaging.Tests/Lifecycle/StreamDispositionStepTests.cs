@@ -932,6 +932,8 @@ public class StreamDispositionStepTests {
   [Test]
   [Arguments(SnapshotBootstrapOutcome.Deferred, true, false)]
   [Arguments(SnapshotBootstrapOutcome.Deferred, false, true)]
+  [Arguments(SnapshotBootstrapOutcome.Refused, true, false)]
+  [Arguments(SnapshotBootstrapOutcome.Refused, false, true)]
   [Arguments(SnapshotBootstrapOutcome.RowMissing, true, true)]
   [Arguments(SnapshotBootstrapOutcome.SnapshotsOff, true, true)]
   public async Task TheVersionCap_ASnapshotNotWritten_DefersTheCutOnlyWhenOneIsStillToComeAsync(SnapshotBootstrapOutcome outcome, bool holds, bool cut) {

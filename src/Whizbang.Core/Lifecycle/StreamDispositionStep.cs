@@ -308,9 +308,9 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
   // snapshot, and a purging one removes it, while a stream nobody writes to never gets a newer one by itself; so each
   // perspective with none above the cut has its row snapshotted at the stream's newest event, and nothing is taken of the
   // others. False when the cut must wait: a perspective whose newest snapshot it would take is behind the stream, its
-  // collectives were moving, or the stream was appended to while its row was read. A perspective with no snapshot at all
-  // holds nothing back, nor does one that will never have a newer one (no runner here, no row, snapshots off): the
-  // truncate's own rules decide, as they did.
+  // collectives were moving, its snapshot was refused, or the stream was appended to while its row was read. A
+  // perspective with no snapshot at all holds nothing back, nor does one that will never have a newer one (no runner here,
+  // no row, snapshots off): the truncate's own rules decide, as they did.
   private static async Task<bool> _takeCutSnapshotsAsync(Run run, Guid streamId, long through, CancellationToken ct) {
     if (run.Services.GetService<IPerspectiveRunnerRegistry>() is not { } registry) {
       return true;
@@ -332,10 +332,11 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       return false;
     }
     return await runner.TryBootstrapSnapshotAsync(streamId, needed.PerspectiveName, newest, ct).ConfigureAwait(false) switch {
-      SnapshotBootstrapOutcome.Deferred => false,
       SnapshotBootstrapOutcome.Written or SnapshotBootstrapOutcome.NotReported =>
         await ledger.KeepPrefixCutSnapshotAsync(streamId, needed.PerspectiveName, newest, ct).ConfigureAwait(false),
-      _ => true,
+      SnapshotBootstrapOutcome.RowMissing or SnapshotBootstrapOutcome.SnapshotsOff => true,
+      // Put off or refused: nothing was written, so what the prefix holds is still the only place to rewind from.
+      _ => false,
     };
   }
 
