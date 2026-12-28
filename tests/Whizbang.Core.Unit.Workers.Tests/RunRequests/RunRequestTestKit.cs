@@ -30,6 +30,9 @@ internal sealed class InMemoryRunRequestStore : IRunRequestStore {
   public bool FailRenewals { get; set; }
   public int Renewals { get; private set; }
 
+  /// <summary>Called with each claim, before it is taken.</summary>
+  public Action<RunRequestClaim>? Claiming { get; set; }
+
   public RunRequest Row(Guid requestId) => _rows.Single(r => r.RequestId == requestId);
 
   public Task<RunRequestSubmitted> SubmitAsync(RunRequestSubmission submission, DateTimeOffset now, CancellationToken cancellationToken) {
@@ -66,6 +69,7 @@ internal sealed class InMemoryRunRequestStore : IRunRequestStore {
   }
 
   public Task<IReadOnlyList<RunRequest>> ClaimAsync(RunRequestClaim claim, CancellationToken cancellationToken) {
+    Claiming?.Invoke(claim);
     if (FailClaims) {
       throw new InvalidOperationException("the store is unreachable");
     }
@@ -207,16 +211,22 @@ internal sealed class RefusingHeavyAdmission : IHeavyWorkAdmission {
 /// <summary>A logger that keeps every entry, for any category.</summary>
 internal sealed class EntryLogger<T> : ILogger<T> {
   public List<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = [];
+
+  /// <summary>Called with each entry's message as it is written.</summary>
+  public Action<string>? OnEntry { get; set; }
   public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
   public bool IsEnabled(LogLevel logLevel) => true;
-  public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-    Entries.Add((logLevel, formatter(state, exception), exception));
+  public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+    var message = formatter(state, exception);
+    Entries.Add((logLevel, message, exception));
+    OnEntry?.Invoke(message);
+  }
   public bool Saw(string text) => Entries.Exists(e => e.Message.Contains(text, StringComparison.Ordinal));
 }
 
 /// <summary>
 /// One service's run-request plumbing, wired the way <c>AddWhizbang</c> and a Postgres driver wire it, over the in-memory
-/// store: the intake, the executor and tick step, and a maintenance worker on a fake clock.
+/// store: the intake, the executor, and a maintenance worker on a fake clock.
 /// </summary>
 internal sealed class RunRequestHost : IAsyncDisposable {
   public static readonly DateTimeOffset Start = new(2026, 12, 23, 9, 0, 0, TimeSpan.Zero);
@@ -274,7 +284,7 @@ internal sealed class RunRequestHost : IAsyncDisposable {
   public async Task<RunRequest> SubmitAsync(RunRequestSubmission submission) =>
     (await Intake.SubmitAsync(submission, CancellationToken.None))!.Request;
 
-  /// <summary>Runs the requests that run at once, as the tick step does on the duty holder.</summary>
+  /// <summary>Runs the requests that run at once, as the maintenance worker does on the duty holder.</summary>
   public async Task<int> RunPendingAsync() {
     await using var scope = Provider.CreateAsyncScope();
     return await Executor.RunPendingAsync(scope.ServiceProvider, CancellationToken.None);

@@ -16,7 +16,7 @@ using Whizbang.Core.Workers;
 namespace Whizbang.Core.Tests.RunRequests;
 
 /// <summary>
-/// #3290: on-demand runs are turn-key: <c>AddWhizbang</c>'s worker pipeline registers the intake, executor, tick step,
+/// #3290: on-demand runs are turn-key: <c>AddWhizbang</c>'s worker pipeline registers the intake, executor,
 /// default authorizer, options and the framework's actions once, every option binds from configuration with a working
 /// default, and the commands are control-plane system commands.
 /// </summary>
@@ -45,7 +45,8 @@ public sealed class RunRequestRegistrationTests {
 
     await Assert.That(services.Count(d => d.ServiceType == typeof(IRunNowAction))).IsEqualTo(actions)
       .Because("a second registration adds nothing");
-    await Assert.That(services.Count(d => d.ServiceType == typeof(IMaintenanceTickStep))).IsEqualTo(1);
+    await Assert.That(services.Count(d => d.ServiceType == typeof(IMaintenanceTickStep))).IsEqualTo(0)
+      .Because("#3344: a tick step runs on the tick's lane slot, which what a request runs may ask for; the worker runs requests itself");
     await using var provider = services.BuildServiceProvider();
     var options = provider.GetRequiredService<IOptions<RunRequestOptions>>().Value;
     await Assert.That(options.Enabled).IsFalse();
@@ -83,7 +84,6 @@ public sealed class RunRequestRegistrationTests {
 
     await Assert.That(services.Any(d => d.ServiceType == typeof(RunRequestExecutor))).IsTrue();
     await Assert.That(services.Any(d => d.ServiceType == typeof(RunRequestIntake))).IsTrue();
-    await Assert.That(services.Any(d => d.ImplementationType == typeof(RunRequestTickStep))).IsTrue();
   }
 
   [Test]

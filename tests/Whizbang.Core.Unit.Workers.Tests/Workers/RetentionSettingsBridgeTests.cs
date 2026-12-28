@@ -41,8 +41,8 @@ public class RetentionSettingsBridgeTests {
     "completed_outbox_purge_batch_size", "completed_perspective_event_purge_batch_size", "deduplication_purge_batch_size",
     "stuck_inbox_purge_batch_size",
     "ephemeral_rewind_grace_seconds", "ephemeral_deep_maintenance_enabled",
-    "ephemeral_pointer_retention_days", "ephemeral_pointer_prune_interval_days", "ephemeral_reap_scan_batch_size",
-    "partition_maintenance_enabled",
+    "ephemeral_pointer_retention_days", "ephemeral_pointer_prune_interval_days", "ephemeral_pointer_prune_batch_size",
+    "ephemeral_reap_scan_batch_size", "partition_maintenance_enabled",
   ];
 
   private static MaintenanceRetentionOptions _allRetentionSet() => new() {
@@ -75,6 +75,7 @@ public class RetentionSettingsBridgeTests {
       Enabled = true,
       RetentionDays = 19,
       IntervalDays = 20,
+      BatchSize = 35,
     },
   };
 
@@ -105,6 +106,7 @@ public class RetentionSettingsBridgeTests {
   [Arguments("ephemeral_rewind_grace_seconds", "18", "Whizbang:Ephemeral:RewindGraceSeconds")]
   [Arguments("ephemeral_pointer_retention_days", "19", "Whizbang:Ephemeral:PointerPrune:RetentionDays")]
   [Arguments("ephemeral_pointer_prune_interval_days", "20", "Whizbang:Ephemeral:PointerPrune:IntervalDays")]
+  [Arguments("ephemeral_pointer_prune_batch_size", "35", "Whizbang:Ephemeral:PointerPrune:BatchSize")]
   [Arguments("ephemeral_reap_scan_batch_size", "34", "Whizbang:Ephemeral:ReapScanBatchSize")]
   public async Task EachIntegerOption_PublishesItsKeyAsAnIntegerLiteralAsync(string key, string value, string source) {
     var settings = _byKey(RetentionSettingsBridge.SettingsFor(false, _allRetentionSet(), _allEphemeralSet()));

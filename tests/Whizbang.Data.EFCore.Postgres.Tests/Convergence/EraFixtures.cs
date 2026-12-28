@@ -49,6 +49,26 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// Era "purged before a cut carried its digest" (before migration 460, #3345): weeks after it wrote its history the origin
+  /// purged the streams by their disposition, as a purge did then: their events and their digest buckets went, no epoch kept
+  /// a count of them and no position was kept; the purge's marker and its audit row are all that is left. The purge is dated
+  /// at the history's last event and the history thirty days before that, both on the clock the pair's events are written on,
+  /// so whatever the origin writes next is written after the purge.
+  /// </summary>
+  public static async Task PurgeBeforeCutsWereCarriedAsync(TwoServiceHarness h, IReadOnlyList<Guid> streams) {
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      INSERT INTO wh_stream_purge_markers (stream_id, perspective_name, purged_at, purge_id)
+      SELECT s, '*', (SELECT MAX(es.created_at) FROM wh_event_store es), @p FROM unnest(@s) s;
+      UPDATE wh_event_store SET created_at = created_at - INTERVAL '30 days';
+      DELETE FROM wh_event_body WHERE event_id IN (SELECT es.event_id FROM wh_event_store es WHERE es.stream_id = ANY(@s));
+      DELETE FROM wh_event_store WHERE stream_id = ANY(@s);
+      DELETE FROM wh_stream_digests WHERE stream_id = ANY(@s);
+      INSERT INTO wh_stream_purge_audit (purge_id, batch_index, requested_by, reason, stream_ids, row_counts)
+      VALUES (@p, 0, 'stream-disposition', @r, @s, '{}'::jsonb);
+      """, ("s", streams.ToArray()), ("p", TrackedGuid.New().Value), ("r", DISPOSITION_PURGE_REASON));
+  }
+
+  /// <summary>
   /// Emits <paramref name="emit"/> on the origin and checks the position the origin gave it, so a history sits exactly where
   /// a scenario lays it out.
   /// </summary>

@@ -120,7 +120,7 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
 
   /// <summary>
   /// Downloads the emulator's images, unless its slot already holds an emulator to reuse, so a caller can bound the
-  /// download apart from the start (#3127). <see cref="StartAsync"/> downloads them itself when this has not run.
+  /// download apart from the start (#3127). <see cref="StartAsync(CancellationToken)"/> downloads them itself when this has not run.
   /// </summary>
   /// <param name="cancellationToken">Bounds the download.</param>
   /// <returns>A task that completes when the images are local.</returns>
@@ -148,23 +148,60 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
   [WaitsOnContainerStart]
   public Task<bool> StartAsync(CancellationToken cancellationToken) => StartOnDaemonAsync(cancellationToken);
 
-  /// <summary><see cref="StartAsync"/>, as <see cref="PullImagesOnDaemonAsync"/> is <see cref="PullImagesAsync"/>.</summary>
-  internal async Task<bool> StartOnDaemonAsync(CancellationToken cancellationToken) {
+  /// <summary>
+  /// <see cref="StartAsync(CancellationToken)"/>, except that an emulator an earlier run left is reused only when
+  /// <paramref name="isHealthy"/> says so, and is replaced otherwise. A running emulator can be broken in a way its status
+  /// and its log do not show: one kept serving its own topics while every request for a topic it did not have waited 30
+  /// seconds for an answer, in each run that reused it.
+  /// </summary>
+  /// <param name="isHealthy">Given the connection string of the emulator to reuse, says whether it works. It is not asked about a new one.</param>
+  /// <param name="cancellationToken">Bounds the start.</param>
+  /// <returns>Whether a running emulator was reused.</returns>
+  /// <exception cref="InvalidOperationException">Docker failed, or every slot is held.</exception>
+  [WaitsOnContainerStart]
+  public Task<bool> StartAsync(Func<string, CancellationToken, Task<bool>> isHealthy, CancellationToken cancellationToken) =>
+    StartOnDaemonAsync(cancellationToken, isHealthy);
+
+  /// <summary>
+  /// <see cref="StartAsync(CancellationToken)"/>, as <see cref="PullImagesOnDaemonAsync"/> is <see cref="PullImagesAsync"/>.
+  /// </summary>
+  internal async Task<bool> StartOnDaemonAsync(
+      CancellationToken cancellationToken, Func<string, CancellationToken, Task<bool>>? isHealthy = null) {
     if (_port != 0) {
       return _reused;
     }
     await _takeSlotAsync(cancellationToken);
     _reused = await _isReusableAsync(cancellationToken);
-    if (!_reused) {
-      _onStep($"removing what an earlier run left of '{Name}' (docker compose down)");
-      _ = await _composeAsync(REMOVE, cancellationToken);
-      if (!_imagesPulled) {
-        await _pullImagesAsync(cancellationToken);
+    if (_reused) {
+      _port = await _waitUntilUpAsync(cancellationToken);
+      if (isHealthy is null) {
+        return true;
       }
-      _onStep("creating and starting the emulator and its SQL Server (docker compose up)");
-      _ = await _composeAsync("up -d", cancellationToken);
+      _onStep($"checking that the emulator to reuse, '{Name}', still works");
+      if (await isHealthy(ConnectionString, cancellationToken)) {
+        return true;
+      }
+      Console.WriteLine($"[ServiceBusEmulator] '{EmulatorContainer}' runs but no longer works; replacing it");
+      _reused = false;
+      _port = 0;
     }
+    await _createAsync(cancellationToken);
+    _port = await _waitUntilUpAsync(cancellationToken);
+    return false;
+  }
 
+  private async Task _createAsync(CancellationToken cancellationToken) {
+    _onStep($"removing what an earlier run left of '{Name}' (docker compose down)");
+    _ = await _composeAsync(REMOVE, cancellationToken);
+    if (!_imagesPulled) {
+      await _pullImagesAsync(cancellationToken);
+    }
+    _onStep("creating and starting the emulator and its SQL Server (docker compose up)");
+    _ = await _composeAsync("up -d", cancellationToken);
+  }
+
+  /// <summary>Waits until the slot's emulator serves, and returns the port Docker gave it.</summary>
+  private async Task<int> _waitUntilUpAsync(CancellationToken cancellationToken) {
     // A reused emulator has logged the line already, unless the run that started it was killed while it was coming up.
     _onStep($"waiting for '{EmulatorContainer}' to log \"{READY_LINE}\"");
     while (!(await _logAsync(EmulatorContainer, cancellationToken)).Contains(READY_LINE, StringComparison.Ordinal)) {
@@ -174,8 +211,7 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
     _onStep($"reading the port Docker gave '{EmulatorContainer}'");
     // "0.0.0.0:49153", and a second line for IPv6 with the same port.
     var published = _succeeded(await _docker($"port {EmulatorContainer} 5672", cancellationToken), "docker port");
-    _port = int.Parse(published.Split('\n')[0].Split(':')[^1], System.Globalization.CultureInfo.InvariantCulture);
-    return _reused;
+    return int.Parse(published.Split('\n')[0].Split(':')[^1], System.Globalization.CultureInfo.InvariantCulture);
   }
 
   /// <summary>
