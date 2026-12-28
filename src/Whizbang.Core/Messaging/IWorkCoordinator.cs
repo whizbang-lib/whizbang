@@ -2226,6 +2226,20 @@ public interface IWorkCoordinator {
     Task.FromResult<double?>(null);
 
   /// <summary>
+  /// Rewrites a table as <see cref="RewriteTableAsync"/> does, and says as well how many dead rows the rewrite could not
+  /// remove yet because an older transaction was still open (#3368).
+  /// </summary>
+  /// <remarks>Default: <see cref="RewriteTableAsync"/>, reporting no such rows.</remarks>
+  /// <param name="tableName">A framework table offered by <see cref="GetTablesNeedingRewriteAsync"/>.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The re-measured ratio, null when nothing was rewritten, and the dead rows left in the table.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#rewrite-held-by-an-older-transaction</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTableMaintenanceTests.cs:RewriteTable_ReportsTheDeadRowsAnOlderTransactionHoldsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:RewriteTableWithResultAsync_WithoutProviderSupport_WrapsTheRatioAsync</tests>
+  async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) =>
+    new(await RewriteTableAsync(tableName, cancellationToken).ConfigureAwait(false), 0);
+
+  /// <summary>
   /// Rewrites a table with a program outside the process (the pg_repack client), returning the ratio afterwards so the
   /// caller can confirm it worked. The coordinator checks the table name, chooses the connection (the
   /// schema-initialization one, which owns the table, when configured; otherwise the application's, and only for a

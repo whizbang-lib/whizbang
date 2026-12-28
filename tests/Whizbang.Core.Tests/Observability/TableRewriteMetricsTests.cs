@@ -110,6 +110,7 @@ public class TableRewriteMetricsTests {
   [Test]
   [Arguments(TableRewriteMetricOutcome.NoGain, "no_gain")]
   [Arguments(TableRewriteMetricOutcome.Failed, "failed")]
+  [Arguments(TableRewriteMetricOutcome.DeadRowsKept, "dead_rows_kept")]
   public async Task AnAttemptThatReturnedNothing_IsCountedByItsOutcome_AndAddsNoBytesAsync(TableRewriteMetricOutcome outcome, string tag) {
     using var instruments = new Instruments();
 

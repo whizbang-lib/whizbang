@@ -531,6 +531,13 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task RewriteTableWithResultAsync_WithoutProviderSupport_WrapsTheRatioAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(await coordinator.RewriteTableWithResultAsync("x")).IsEqualTo(new TableRewriteResult(null, 0));
+  }
+
+  [Test]
   public async Task ClearTableRewriteRequestAsync_WithoutProviderSupport_UsesInheritedDefaultAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

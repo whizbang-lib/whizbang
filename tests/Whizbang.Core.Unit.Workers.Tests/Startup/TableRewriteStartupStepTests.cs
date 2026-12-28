@@ -38,6 +38,12 @@ public class TableRewriteStartupStepTests {
       Rewritten.Add(tableName);
       return Task.FromResult(RatioAfterRewrite);
     }
+
+    /// <summary>The dead rows each rewrite reports it could not remove yet (#3368).</summary>
+    public long UnremovableDeadRows { get; init; }
+
+    public async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) =>
+      new(await RewriteTableAsync(tableName, cancellationToken), UnremovableDeadRows);
     public Task ClearTableRewriteRequestAsync(string tableName, CancellationToken cancellationToken = default) {
       Cleared.Add(tableName);
       return Task.CompletedTask;
@@ -471,6 +477,59 @@ public class TableRewriteStartupStepTests {
     await Assert.That(report.Reason).IsEqualTo("rewrote 0 table(s); 1 brought no gain, not rewritten again until regrown");
   }
 
+  /// <summary>
+  /// #3368: a blocking rewrite copies the dead rows an older open transaction might still see. When it leaves such rows
+  /// and the table still measures at or over the line, it proved nothing about the table: the request stays queued for
+  /// the next boot and no ratio is recorded, so no floor holds the table back. That is so whether the ratio fell a
+  /// little or not at all.
+  /// </summary>
+  [Test]
+  [Arguments(9.0, 3.0)]
+  [Arguments(9.5, 3.0)]
+  [Arguments(8.0, 3.0)]
+  [Arguments(3.0, 3.0)]
+  [Arguments(9.0, 20.0)]
+  public async Task ARewriteThatKeptDeadRows_AndLeftTheTableBloated_StaysQueued_AndRecordsNothingAsync(double after, double threshold) {
+    using var meters = new MeterReadings();
+    var logger = new FakeLogger<TableRewriteStartupStep>();
+    var coordinator = new RewriteCoordinator {
+      Candidates = { new TableRewriteCandidate("wh_event_store", 9.0, Requested: true) { RewriteThreshold = threshold } },
+      RatioAfterRewrite = after,
+      UnremovableDeadRows = 18_500,
+    };
+    var options = new MaintenanceWorkerOptions { TableRewriteStrategy = TableRewriteStrategy.VacuumFull, AllowTableRewrite = true };
+
+    var report = await _stepFor(coordinator, options, null, logger, meters.Metrics, new Microsoft.Extensions.Time.Testing.FakeTimeProvider(),
+      [new VacuumFullTableRewriter(Options.Create(options))]).ExecuteAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Rewritten).IsEquivalentTo(["wh_event_store"]).Because("one boot attempts a table once");
+    await Assert.That(coordinator.Completed).IsEmpty();
+    await Assert.That(coordinator.Cleared).IsEmpty();
+    await Assert.That(report.Reason).IsEqualTo("rewrote 0 table(s); 1 left queued for the next boot");
+    await Assert.That(meters.Of("whizbang.table.rewrites").Single().Tags["outcome"]).IsEqualTo("dead_rows_kept");
+    await Assert.That(logger.Collector.GetSnapshot().Single().Message).IsEqualTo(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+      $"Rewrite step: wh_event_store was rewritten, but 18500 dead row(s) could not be removed yet because an older transaction was still open (9x (estimate) -> {after}x (estimate)); it stays owed a rewrite, and the next boot tries again"));
+  }
+
+  /// <summary>
+  /// #3368's other side: a few dead rows left behind do not matter once the table measures under the line, and a rewrite
+  /// that removed every dead row and still measures no better ends its request.
+  /// </summary>
+  [Test]
+  [Arguments(1.2, 5L)]
+  [Arguments(9.0, 0L)]
+  public async Task ARewriteThatReachedTheLine_OrKeptNoDeadRows_EndsTheRequestAsync(double after, long deadRows) {
+    var coordinator = new RewriteCoordinator {
+      Candidates = { new TableRewriteCandidate("wh_event_store", 9.0, Requested: true) { RewriteThreshold = 3.0 } },
+      RatioAfterRewrite = after,
+      UnremovableDeadRows = deadRows,
+    };
+
+    await _stepOver(coordinator).ExecuteAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Completed.Select(c => c.BloatAfter)).IsEquivalentTo([after]);
+  }
+
   /// <summary>#3368: the log tells a rewrite that brought no gain, which ends its request, from one that did not run, which keeps it.</summary>
   [Test]
   public async Task TheLog_TellsARewriteWithoutGain_FromOneThatDidNotRunAsync() {
@@ -493,7 +552,7 @@ public class TableRewriteStartupStepTests {
     ]);
     await Assert.That(coordinator.Cleared).IsEquivalentTo(["wh_inbox"]);
     await Assert.That(report.Reason).IsEqualTo(
-      "rewrote 0 table(s); 1 brought no gain, not rewritten again until regrown; 1 not rewritten, left queued for the next boot");
+      "rewrote 0 table(s); 1 brought no gain, not rewritten again until regrown; 1 left queued for the next boot");
   }
 
   [Test]
@@ -508,7 +567,7 @@ public class TableRewriteStartupStepTests {
     await Assert.That(coordinator.Cleared).IsEmpty()
       .Because("no measurement after the rewrite is no evidence it worked");
     await Assert.That(report.Outcome).IsEqualTo(StartupStepOutcome.Completed);
-    await Assert.That(report.Reason).IsEqualTo("rewrote 0 table(s); 1 not rewritten, left queued for the next boot");
+    await Assert.That(report.Reason).IsEqualTo("rewrote 0 table(s); 1 left queued for the next boot");
   }
 
   [Test]

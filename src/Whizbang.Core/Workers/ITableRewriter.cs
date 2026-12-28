@@ -46,4 +46,22 @@ public interface ITableRewriter {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The re-measured bloat ratio, or null when nothing was rewritten.</returns>
   Task<double?> RewriteAsync(IWorkCoordinator coordinator, string tableName, CancellationToken cancellationToken);
+
+  /// <summary>
+  /// Rewrites <paramref name="tableName"/> as <see cref="RewriteAsync"/> does, and says as well how many dead rows the
+  /// rewrite could not remove yet. The boot-time <c>Rewrite</c> step calls this: a rewrite an older transaction held back
+  /// keeps the table's request (#3368).
+  /// </summary>
+  /// <remarks>
+  /// Default: <see cref="RewriteAsync"/>, reporting no such rows. That is right for a rewriter that copies only the rows a
+  /// snapshot sees, as pg_squeeze and pg_repack do; one that copies the heap as it is, as <c>VACUUM FULL</c> does,
+  /// overrides it.
+  /// </remarks>
+  /// <param name="coordinator">The work coordinator of the scope the step runs in.</param>
+  /// <param name="tableName">A framework table offered by <see cref="IWorkCoordinator.GetTablesNeedingRewriteAsync"/>.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The re-measured ratio, null when nothing was rewritten, and the dead rows left in the table.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#rewrite-held-by-an-older-transaction</docs>
+  async Task<TableRewriteResult> RewriteWithResultAsync(IWorkCoordinator coordinator, string tableName, CancellationToken cancellationToken) =>
+    new(await RewriteAsync(coordinator, tableName, cancellationToken).ConfigureAwait(false), 0);
 }
