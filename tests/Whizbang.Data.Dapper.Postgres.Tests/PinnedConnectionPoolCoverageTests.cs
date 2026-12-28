@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.Time.Testing;
@@ -98,6 +99,86 @@ public class PinnedConnectionPoolCoverageTests {
     await Assert.That(timeout!.Message).Contains("3600000 ms");
     await Assert.That(timeout.Message).Contains("the server did not open a connection");
     await Assert.That(timeout.Message).DoesNotContain("Raise WhizbangPinnedPoolOptions.Size");
+  }
+
+  /// <summary>
+  /// #3338: Npgsql does not observe a token while it logs in, so a server that accepts the connection and then goes quiet
+  /// would hold a borrow past its deadline, and past its caller's cancellation. Both end the borrow on time, and the
+  /// abandoned open gives its place back once it ends.
+  /// </summary>
+  [Test]
+  public async Task Borrow_ServerGoesQuietDuringLogin_StillEndsAtTheDeadlineAndOnCancelAsync(CancellationToken cancellationToken) {
+    using var quiet = new TcpListener(IPAddress.Loopback, 0);
+    quiet.Start();
+    var clock = new FakeTimeProvider();
+    await using var pool = new PinnedConnectionPool(
+      _unreachable(((IPEndPoint)quiet.LocalEndpoint).Port, borrowTimeoutMilliseconds: 3_600_000), _registry()) { Clock = clock };
+
+    var borrow = _borrowAsync(pool, cancellationToken);
+    using (var login = await _acceptUntilLoginAsync(quiet, cancellationToken)) {
+      clock.Advance(TimeSpan.FromHours(1));
+
+      var timeout = await Assert.That(async () => await borrow.WaitAsync(cancellationToken)).Throws<OperationCanceledException>();
+      await Assert.That(timeout!.Message).Contains("the server did not open a connection");
+    }
+
+    // The first login's connection is closed now, so its open ends and the pool's only place is free again.
+    using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    var second = _borrowAsync(pool, caller.Token);
+    using var secondLogin = await _acceptUntilLoginAsync(quiet, cancellationToken);
+    await caller.CancelAsync();
+
+    await Assert.That(async () => await second.WaitAsync(cancellationToken)).Throws<OperationCanceledException>();
+  }
+
+  /// <summary>
+  /// #3338: a connection that opens just after its borrow reached the deadline belongs to nobody: it goes back to the
+  /// pool, and its place with it, so the next borrow is served.
+  /// </summary>
+  [Test]
+  public async Task Borrow_OpenSucceedsAfterTheDeadline_ReturnsTheConnectionAndItsPlaceAsync(CancellationToken cancellationToken) {
+    var clock = new FakeTimeProvider();
+    var slowOpen = new TaskCompletionSource<NpgsqlConnection>();
+    await using var late = new NpgsqlConnection();
+    await using var next = new NpgsqlConnection();
+    var opens = 0;
+    await using var pool = new PinnedConnectionPool(_unreachable(port: 1, borrowTimeoutMilliseconds: 3_600_000), _registry()) {
+      Clock = clock,
+      Opener = _ => ++opens == 1 ? new ValueTask<NpgsqlConnection>(slowOpen.Task) : ValueTask.FromResult(next),
+    };
+
+    var borrow = _borrowAsync(pool, cancellationToken);
+    clock.Advance(TimeSpan.FromHours(1));
+    await Assert.That(async () => await borrow.WaitAsync(cancellationToken)).Throws<OperationCanceledException>();
+    slowOpen.SetResult(late);
+
+    await using var served = await _borrowAsync(pool, cancellationToken);
+    await Assert.That(served.Connection).IsSameReferenceAs(next);
+    await Assert.That(async () => await late.OpenAsync(cancellationToken)).Throws<ObjectDisposedException>()
+      .Because("nobody holds the late connection, so it must have been returned");
+  }
+
+  private static async Task<IBorrowedConnection> _borrowAsync(PinnedConnectionPool pool, CancellationToken cancellationToken) =>
+    await pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken);
+
+  /// <summary>
+  /// Accepts a connection and answers "no" to each encryption request, until the client has sent its startup message and
+  /// waits for the login's first answer, which never comes.
+  /// </summary>
+  private static async Task<TcpClient> _acceptUntilLoginAsync(TcpListener server, CancellationToken cancellationToken) {
+    const int ENCRYPTION_REQUEST_LENGTH = 8;
+    var client = await server.AcceptTcpClientAsync(cancellationToken);
+    var stream = client.GetStream();
+    var header = new byte[4];
+    while (true) {
+      await stream.ReadExactlyAsync(header, cancellationToken);
+      var length = BinaryPrimitives.ReadInt32BigEndian(header);
+      await stream.ReadExactlyAsync(new byte[length - header.Length], cancellationToken);
+      if (length != ENCRYPTION_REQUEST_LENGTH) {
+        return client;
+      }
+      await stream.WriteAsync("N"u8.ToArray(), cancellationToken);
+    }
   }
 
   private static WhizbangPinnedPoolOptions _unreachable(int port, int borrowTimeoutMilliseconds) => new() {
