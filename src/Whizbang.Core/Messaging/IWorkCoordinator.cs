@@ -5912,11 +5912,19 @@ public sealed record EphemeralSnapshotTarget(Guid StreamId, string PerspectiveNa
 /// <summary>
 /// Result of the tier-2 ancient-ephemeral-pointer prune
 /// (<see cref="IWorkCoordinator.PruneAncientEphemeralPointersAsync"/>): how many pointers were deleted and
-/// why/why-not (<c>disabled</c> | <c>skipped (debug_mode=true)</c> | <c>not due</c> | <c>ok</c> |
-/// <c>unsupported</c>).
+/// why/why-not (<c>disabled</c> | <c>skipped (debug_mode=true)</c> | <c>not due</c> | <c>running on another instance</c> |
+/// <c>ok</c> | <c>ok (more due, next cycle)</c> | <c>unsupported</c>).
 /// </summary>
 /// <docs>fundamentals/events/ephemeral-events</docs>
-public sealed record EphemeralPointerPruneResult(long RowsPruned, string Status);
+public sealed record EphemeralPointerPruneResult(long RowsPruned, string Status) {
+  /// <summary>The status of a call that left pointers to read: the next call is due at once.</summary>
+  public const string MORE_DUE = "ok (more due, next cycle)";
+
+  /// <summary>Whether the prune's drain is under way, so calling it again now goes on with it (#3354).</summary>
+  /// <docs>fundamentals/events/ephemeral-events#a-drain-is-many-short-calls</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/EphemeralPointerPruneDrainTests.cs</tests>
+  public bool MoreDue => Status == MORE_DUE;
+}
 
 /// <summary>
 /// Result of an A1 gated prefix truncate (<see cref="IWorkCoordinator.TruncateStreamPrefixAsync"/>): the
