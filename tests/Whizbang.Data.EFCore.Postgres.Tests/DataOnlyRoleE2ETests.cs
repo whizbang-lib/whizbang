@@ -162,6 +162,12 @@ public class DataOnlyRoleE2ETests {
     // A rewrite owed between starts, as a migration or the bloat detector records one.
     await TableBloat.ManufactureAsync(_database.ConnectionString, cancellationToken);
     await _execAsync("SELECT wh_request_table_rewrite('wh_settings')");
+    // #3363: autovacuum may reach a table's VACUUM before its first ANALYZE, which leaves it a row count and no column
+    // statistics. Made here on purpose, on the one other table of a fresh service with enough rows to be measured, so the
+    // test holds on every run that such a table is not rewritten, instead of when autovacuum happens to land.
+    await _execAsync("ALTER TABLE wh_partition_ownership SET (autovacuum_enabled = false)");
+    await _execAsync("UPDATE wh_partition_ownership SET partition_number = partition_number");
+    await _execAsync("VACUUM wh_partition_ownership");
 
     // Second start: the rewrite step and every maintenance step run with the application role as the main connection.
     var restartErrors = new ErrorLog();
