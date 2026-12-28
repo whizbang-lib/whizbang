@@ -120,7 +120,7 @@ public sealed class ScopeContextTransportIntegrationTests {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
 
       // Assert
-      var received = await awaiter.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+      var received = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
       await Assert.That(received.MessageId).IsEqualTo(envelope.MessageId);
 
       var scope = received.GetCurrentScope();
@@ -164,7 +164,7 @@ public sealed class ScopeContextTransportIntegrationTests {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
 
       // Assert
-      var received = await awaiter.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+      var received = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
       await Assert.That(received.MessageId).IsEqualTo(envelope.MessageId);
       var scope = received.GetCurrentScope();
       await Assert.That(scope).IsNotNull()
@@ -218,7 +218,7 @@ public sealed class ScopeContextTransportIntegrationTests {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
 
       // Assert
-      var received = await awaiter.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+      var received = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
       await Assert.That(received.MessageId).IsEqualTo(envelope.MessageId);
       var scope = received.GetCurrentScope();
       await Assert.That(scope).IsNull()
@@ -259,7 +259,7 @@ public sealed class ScopeContextTransportIntegrationTests {
     try {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
 
-      var received = await awaiter.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+      var received = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
       await Assert.That(received.MessageId).IsEqualTo(envelope.MessageId);
       await Assert.That(received.DispatchContext.Mode).IsEqualTo(mode)
         .Because("whether the sender already handled the copy must survive the broker");
