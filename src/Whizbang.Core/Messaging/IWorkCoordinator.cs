@@ -2326,7 +2326,8 @@ public interface IWorkCoordinator {
   /// Clears a table's recorded rewrite request, as <see cref="ClearTableRewriteRequestAsync"/> does, and records in the
   /// rewrite history which strategy carried it out, why the table was owed it, and its ratio before and after (#2301).
   /// Call only once the rewrite ran and the table was measured again: a rewrite that brought no gain ends its request too,
-  /// and the ratio recorded here is the floor that holds the table back until it regrows (#3368).
+  /// and the ratio recorded here is the floor that holds the table back until it regrows (#3368). Not for a rewrite that an
+  /// older open transaction kept from removing dead rows (<see cref="TableRewriteResult.UnremovableDeadRows"/>).
   /// </summary>
   /// <param name="outcome">The rewrite that carried out the request.</param>
   /// <param name="cancellationToken">Cancellation token.</param>

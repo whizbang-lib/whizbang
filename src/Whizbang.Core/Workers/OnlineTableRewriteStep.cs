@@ -43,7 +43,9 @@ namespace Whizbang.Core.Workers;
 /// (#2300). A rewrite that brought no gain ends its request too (#3368): some tables cannot measure better, such as a small
 /// one whose new file PostgreSQL extends in blocks of pages, and repeating the copy every cycle changes nothing. The ratio
 /// it reached goes into the rewrite history as any other rewrite's does, so the post-rewrite floor holds the table back
-/// until it has really regrown, and detection does not queue it again before that. They are taken largest bloat ratio
+/// until it has really regrown, and detection does not queue it again before that. An older open transaction cannot make
+/// an online rewrite look like that: pg_squeeze and pg_repack copy the rows a snapshot sees, never dead ones, unlike the
+/// boot step's <c>VACUUM FULL</c>. They are taken largest bloat ratio
 /// first, ties by name. A table whose heap does not fit what is
 /// left of the budget is deferred to a later cycle and the next smaller one that fits is taken, so one large table does
 /// not hold the rest back. A table larger than the whole budget gets a cycle of its own (#2434): the cycle that reaches it

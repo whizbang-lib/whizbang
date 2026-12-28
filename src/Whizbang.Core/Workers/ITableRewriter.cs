@@ -11,7 +11,8 @@ namespace Whizbang.Core.Workers;
 /// One way of rewriting a bloated framework table to give back the space it holds but cannot use.
 /// The <c>Rewrite</c> startup step (for a blocking rewrite) or the maintenance cycle's <see cref="OnlineTableRewriteStep"/>
 /// (for an online one) offers each table the bloat detector recorded to the rewriter whose <see cref="Strategy"/> is
-/// selected, and ends the table's request once the rewriter returns a ratio; one that throws or returns null keeps it.
+/// selected, and ends the table's request once the rewriter returns a ratio; one that throws or returns null keeps it,
+/// and so does a blocking one that an older open transaction kept from removing dead rows (<see cref="RewriteWithResultAsync"/>).
 /// </summary>
 /// <remarks>
 /// <para>

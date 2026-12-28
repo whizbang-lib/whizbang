@@ -61,7 +61,7 @@ internal static class TableBloat {
   /// correctly reported no gain. PostgreSQL says as much when asked --
   /// <c>VACUUM (FULL, VERBOSE)</c> reported "0 removable, 20022 nonremovable row versions" -- and a
   /// second rewrite did no better, because the horizon, not the rewrite, was the problem. Nothing
-  /// was wrong with the product: it reported the rewrite as bringing no gain, which it did.</para>
+  /// was wrong with the product: it reported the dead rows it had to keep, and kept the request.</para>
   ///
   /// <para>The snapshot's own xmax after the DELETE is a transaction id no older than it, so once
   /// the cluster's oldest running transaction reaches that mark, every transaction that could
