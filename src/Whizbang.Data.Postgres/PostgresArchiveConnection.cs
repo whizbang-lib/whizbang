@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Data;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Whizbang.Core.Workers;
@@ -116,11 +115,8 @@ public sealed record PostgresArchiveConnection(Func<CancellationToken, ValueTask
         var pooled = new NpgsqlConnectionStringBuilder(lane.ConnectionString) { Pooling = true, MinPoolSize = 0 }.ConnectionString;
         var clone = await lane.CloneWithAsync(pooled, cancellationToken).ConfigureAwait(false);
         await clone.OpenAsync(cancellationToken).ConfigureAwait(false);
-        clone.StateChange += (_, e) => {
-          if (e.CurrentState == ConnectionState.Closed) {
-            _giveBack();
-          }
-        };
+        // Open now, so its next change is its close, by the caller or by a broken session.
+        clone.StateChange += (_, _) => _giveBack();
         return _last = clone;
       } catch {
         _giveBack();
