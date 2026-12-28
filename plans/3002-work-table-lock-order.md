@@ -1,6 +1,6 @@
 # #3002, #3003, #3004, #3108, #3325: one lock order per work table, and claims that lease a stream only as a prefix
 
-Migrations 1710 to 1714, 1800 and 1801. Follows the outbox's (172, 1340, 1690 to 1692; `plans/2845-outbox-claim-one-lock-pass.md`).
+Migrations 1710 to 1714 and 1800 to 1803. Follows the outbox's (172, 1340, 1690 to 1692; `plans/2845-outbox-claim-one-lock-pass.md`).
 Reuses the design of an earlier, unmerged change for #3002 and #3003, rebuilt on each function's latest definition.
 
 ## The orders
@@ -119,12 +119,20 @@ ordered lock pass), and its row budget in `PerspectiveWorkQueueBacklogCostSqlTes
   retry ends the kind; one parked for good, or merely scheduled for later, does not. The rows behind a gate keep their
   leases, are charged nothing, and go out when the retry is claimed or the head is completed or dead-lettered: `claim_work`
   offers a stream whose rows the instance holds on every poll, so no lease has to lapse.
+- **The claim does not offer the drain a stream whose rows all wait.** 1802: the gate alone starved other streams. The
+  re-offer goes most urgent band first, commands before events, and the outstanding budget can narrow it to one stream; a
+  waiting urgent stream then took that place on every poll until its retry. Each step of the inbox walk now asks whether the
+  rows it landed on wait, by the fetch's rule, and passes over the stream, at most 1,000 a lane and class. Waiting rows still
+  count against the budget, being leased: rows that fill it leave each claim one stream and one new row, never none. The
+  outbox has the same gap since 1691 (a claim narrowed to one stream offers a waiting urgent one), not changed here.
+- **The report lists leased rows that wait.** 1803: `wh_report_inbox_rows_awaiting_head` also reads the rows under a live
+  lease and reports one when a row its holder does not have stands before it.
 - **The store pass (`_wh_emit_received_events`) writes in `message_id` order.** 1801, without a lock pass: `FOR UPDATE` marks
   each row, which is a write, and this is a hot path. Each of its three writes reads its ids and hands them to a function that
   writes by `message_id = ANY(ids)`, read through the primary key in its order; the function rules out the two scans that
   would read in another. The same rows are written, once each.
 
-One fetch and one store pass, before and after (PostgreSQL 17, custom plan; 1,040,000 and 300,000 pending rows):
+One fetch, claim and store pass, before and after (PostgreSQL 17, custom plan; 1,040,000, 605,000 and 300,000 pending rows):
 
 | | Buffers before | after | Time before | after |
 |---|---|---|---|---|
@@ -132,10 +140,13 @@ One fetch and one store pass, before and after (PostgreSQL 17, custom plan; 1,04
 | Fetch, 25 streams, 500 rows | 2,415 | 3,125 | 241 ms | 252 ms |
 | Fetch, 1,000 streams, 20,000 rows | 80,748 | 108,803 | 338 ms | 384 ms |
 | Fetch, 25 streams, every head in retry | 2,215 | 2,450 | 204 ms | 10 ms |
+| Claim, 1,000 streams held, none waiting, batch 100, acquiring 100 | 28,575 | 28,401 | 229 ms | 229 ms |
+| Claim, 1,000 streams held, none waiting, batch 1,000, acquiring none | 9,524 | 18,587 | 33 ms | 42 ms |
+| Claim, 900 of 1,000 held waiting, batch 1, acquiring none | 408 | 14,069 | 17 ms | 35 ms |
 | Store pass, 1,000 events stored | 91,074 | 95,224 | 461 ms | 482 ms |
 | Store pass, 1,000 events held back | 62,230 | 77,601 | 246 ms | 258 ms |
 
-Neither adds a write: the fetch writes nothing, and the store pass's WAL has no record more per row it writes.
+None adds a write: the fetch and the claim's walk write nothing, and the store pass's WAL has no record more per row it writes.
 
 **Planner trap.** Joined to the gates, a generic plan expected one row of each and compared every row with every gate. The
 rows behind a gate are found by one window over the rows and the gates together, skipped when there is no gate.
