@@ -18,12 +18,12 @@
 --              run recorded as another type is at most one too many, until the pick corrects it.
 --
 --              Cost: a maintenance path, once a run of the step, after its streams. The due streams come from
---              idx_stream_lifecycle_due, in order, up to the cap. The others are one pass over wh_stream_lifecycle joined to
---              the policies, the pass _wh_pick_policy_streams makes for the same run, but with no sort, and it stops at the cap:
---              it costs most when little or nothing waits. A run past a trigger adds one primary key probe for its closed
---              claim, as the pick does. Only a policy with a tenant byte cap adds the window over its type's streams, a second
---              pass; without one the condition is false before the scan starts. No index is added: one that served the
---              triggers would be written by every append.
+--              idx_stream_lifecycle_due, in order, up to the cap. The others come from idx_stream_lifecycle_open_type (built by
+--              the framework after the migrations, #3383): of each policy's type, the open streams first appended to early
+--              enough to be past it, so with nothing waiting it reads the index's few pages, and it stops at the cap. A type
+--              with a version cap or a tenant byte cap is read whole, because only its rows can say, and a byte cap adds the
+--              window over its type's streams. A run past a trigger adds one primary key probe for its closed claim, as the pick
+--              does. Until that index is valid it is one unsorted pass over wh_stream_lifecycle, which stops at the cap.
 --
 -- Reversal: reversible (the down file drops the function; it holds no data)
 -- Dependencies: 060 (wh_unique_emission_claims), 260 (wh_stream_lifecycle, idx_stream_lifecycle_due), 1790 (the two picks
@@ -70,7 +70,85 @@ BEGIN
     LIMIT p_cap::bigint + 1
   ) d;
 
-  IF v_has_policies AND v_due <= p_cap THEN
+  IF v_has_policies AND v_due <= p_cap AND EXISTS (
+       SELECT 1 FROM pg_index i
+       WHERE i.indexrelid = to_regclass('__SCHEMA__.idx_stream_lifecycle_open_type') AND i.indisvalid AND i.indisready) THEN
+    -- 1835 (#3383): once the framework has built the index, an index range per policy. A wrong estimate would read the whole
+    -- ledger instead; this function's own setting ends with it (its SET clause).
+    PERFORM set_config('enable_seqscan', 'off', TRUE);
+    WITH policy AS (
+      -- closed_prefixes is NULL for a type that is not a run.
+      SELECT p.stream_type, p.idle_us, p.age_us, p.keep_tail, p.byte_cap,
+             (SELECT array_agg(DISTINCT r.prefix)
+              FROM unnest(p_closed_claim_types, p_closed_claim_prefixes) AS r(stream_type, prefix)
+              WHERE r.stream_type = p.stream_type) AS closed_prefixes,
+             -- 1835's bound: a stream's newest append is never before its first, so no stream first appended to after this is
+             -- idle or old enough; a version cap and a byte cap reach every open stream of the type.
+             CASE WHEN p.keep_tail IS NOT NULL OR p.byte_cap IS NOT NULL THEN 'infinity'::timestamptz
+                  ELSE GREATEST(p_now - p.idle_us * INTERVAL '1 microsecond', p_now - p.age_us * INTERVAL '1 microsecond') END AS reach
+      FROM unnest(p_stream_types, p_idle_ttl_us, p_max_age_us, p_keep_tail_versions, p_tenant_byte_caps)
+        AS p(stream_type, idle_us, age_us, keep_tail, byte_cap)
+    ),
+    over_cap AS (
+      -- As the pick: per type and tenant, the streams that must go for the ones appended after them to fit.
+      SELECT k.stream_id
+      FROM (
+        SELECT l.stream_id, p.byte_cap,
+               SUM(l.approx_bytes) OVER (
+                 PARTITION BY p.stream_type, l.tenant
+                 ORDER BY l.last_appended_bucket DESC, l.first_appended_at DESC, l.stream_id DESC) AS running_bytes
+        FROM policy p
+        CROSS JOIN LATERAL (
+          SELECT o.stream_id, o.tenant, o.approx_bytes, o.last_appended_bucket, o.first_appended_at
+          FROM __SCHEMA__.wh_stream_lifecycle o
+          WHERE o.stream_type = p.stream_type
+            AND o.state = 'Active'
+            AND o.sealed_at IS NULL
+            AND o.disposition_due_at IS NULL
+          OFFSET 0
+        ) l
+        WHERE p.byte_cap IS NOT NULL
+      ) k
+      WHERE k.running_bytes > k.byte_cap
+    ),
+    past AS (
+      SELECT CASE t.whole_stream_trigger
+               WHEN 1 THEN l.last_appended_bucket + INTERVAL '1 hour' + p.idle_us * INTERVAL '1 microsecond'
+               WHEN 2 THEN l.first_appended_at + p.age_us * INTERVAL '1 microsecond'
+             END AS due_at
+      FROM policy p
+      -- OFFSET 0 keeps the read an index range per policy.
+      CROSS JOIN LATERAL (
+        SELECT f.stream_id, f.first_appended_at, f.last_appended_bucket, f.last_version, f.truncated_through_version
+        FROM __SCHEMA__.wh_stream_lifecycle f
+        WHERE f.stream_type = p.stream_type
+          AND f.state = 'Active'
+          AND f.sealed_at IS NULL
+          AND f.disposition_due_at IS NULL
+          AND f.first_appended_at <= p.reach
+        OFFSET 0
+      ) l
+      LEFT JOIN over_cap o ON o.stream_id = l.stream_id
+      CROSS JOIN LATERAL (
+        SELECT CASE
+                 WHEN l.last_appended_bucket + INTERVAL '1 hour' <= p_now - p.idle_us * INTERVAL '1 microsecond' THEN 1
+                 WHEN l.first_appended_at <= p_now - p.age_us * INTERVAL '1 microsecond' THEN 2
+                 WHEN o.stream_id IS NOT NULL THEN 3
+               END AS whole_stream_trigger
+      ) t
+      -- A CASE stops at the first condition that holds, so a claim is probed only for a run a whole-stream trigger picks.
+      WHERE CASE
+              WHEN l.last_version - COALESCE(l.truncated_through_version, 0) > p.keep_tail THEN TRUE
+              WHEN t.whole_stream_trigger IS NULL THEN FALSE
+              WHEN p.closed_prefixes IS NULL THEN TRUE
+              ELSE EXISTS (
+                SELECT 1 FROM __SCHEMA__.wh_unique_emission_claims c
+                WHERE c.claim_key = ANY (ARRAY(SELECT x || l.stream_id::text FROM unnest(p.closed_prefixes) AS x)))
+            END
+      LIMIT p_cap::bigint + 1 - v_due
+    )
+    SELECT count(*), MIN(s.due_at) INTO v_picked, v_picked_oldest FROM past s;
+  ELSIF v_has_policies AND v_due <= p_cap THEN
     WITH policy AS (
       -- closed_prefixes is NULL for a type that is not a run.
       SELECT p.stream_type, p.idle_us, p.age_us, p.keep_tail, p.byte_cap,
@@ -132,7 +210,7 @@ BEGIN
 
   RETURN QUERY SELECT LEAST(v_due + v_picked, p_cap::bigint), v_due + v_picked > p_cap, LEAST(v_due_oldest, v_picked_oldest);
 END;
-$$ LANGUAGE plpgsql STABLE;
+$$ LANGUAGE plpgsql STABLE SET enable_seqscan = on;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_stream_policy_backlog(
   TIMESTAMPTZ, INTEGER, TEXT[], BIGINT[], BIGINT[], BIGINT[], BIGINT[], TEXT[], TEXT[]) IS

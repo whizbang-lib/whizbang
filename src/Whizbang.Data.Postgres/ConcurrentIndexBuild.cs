@@ -98,6 +98,8 @@ public static partial class ConcurrentIndexBuild {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimStreamOrderSqlTests.cs:OnceTheIndexesAreBuilt_TheWalkAndItsProbesReadTheStreamOrderIndexesAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Locks/PgNamedLockCarrierIndexTests.cs:TheCarrierIndexes_HoldOnlyRowsThatCarryAGrant_SoAnOrdinaryWriteAddsNoEntryAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Locks/PgNamedLockCarrierIndexTests.cs:TheInboxAndOutboxProbes_ReadOnlyTheCarriersWrittenSinceTheGrantAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamPolicyPickCostSqlTests.cs:APick_ReadsWhatItReturns_NotTheLedger_HoweverItIsPlannedAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamLifecycleLedgerSqlTests.cs:WithTheOpenStreamIndexBuilt_AnAppendIsStillHeapOnly_InTheHourAndInTheNextAsync</tests>
   public static IReadOnlyList<ConcurrentIndexDefinition> FrameworkIndexes { get; } = [
     new ConcurrentIndexDefinition(
       "wh_event_store",
@@ -269,6 +271,14 @@ public static partial class ConcurrentIndexBuild {
       "(origin_service_id, scope_tenant, event_type, stream_id)",
       "carried_at IS NOT NULL",
       "Digest buckets a cut ever carried into, by lane, tenant, type and stream (#3312): the check of one group's removed rows (1662) and the group's sums behind it (1319) read these alone, not every bucket of the group. Built concurrently after the migrations."),
+    // #3383: the open streams by type and first append, never by their newest append: the ledger is written by every append,
+    // which stays a heap-only update only while no index names a column it changes, in its key or in its predicate.
+    new ConcurrentIndexDefinition(
+      "wh_stream_lifecycle",
+      "idx_stream_lifecycle_open_type",
+      "(stream_type, first_appended_at)",
+      "state = 'Active' AND sealed_at IS NULL AND disposition_due_at IS NULL",
+      "The open streams with no disposition scheduled, by type and first append (#3383): the end-of-life pick and the count of what waits read each policy's streams from it (1835, 1830), and the streams recorded as another event of a run are looked up by it. No append changes a column it names, so an append's ledger update stays heap-only. Built concurrently after the migrations."),
   ];
 
   // #3185: the rows whose metadata carries any named-lock grant (some hop names whizbang.locks). The carried check in
