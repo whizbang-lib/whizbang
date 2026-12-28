@@ -35,19 +35,31 @@ namespace Whizbang.Data.Postgres;
 /// The pool is realised by Npgsql's own
 /// <c>NpgsqlDataSource</c> with <c>MinPoolSize=MaxPoolSize=Size</c> — letting
 /// the SDK handle physical connection management, keepalives, and recycle
-/// timing instead of reimplementing them. <c>NpgsqlDataSource.OpenConnectionAsync</c>
-/// blocks (honouring the supplied CT) when the pool is at capacity.
+/// timing instead of reimplementing them.
+/// </para>
+/// <para>
+/// A borrow waits for its turn here, not in Npgsql's pool (#3338). Npgsql ends a wait in its own pool at the connection
+/// string's <c>Timeout</c>, 15 seconds by default, whatever the borrow asked for. With one place per connection held
+/// here, Npgsql is asked only when it has a connection to give or to open, so the two waits stay apart: an exhausted
+/// pool is waited for until the borrow's deadline or its caller's token, and <c>Timeout</c> bounds only opening a
+/// connection, so a server that cannot be reached still fails the borrow with Npgsql's own error.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/workers/pinned-connection-pool</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_BorrowAndDispose_RoundTripsConnectionAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_Size1_SecondBorrowBlocksUntilFirstDisposesAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_NoBorrowTimeout_ExhaustedPool_WaitsOutsideTheConnectTimeoutUntilCanceledAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolCoverageTests.cs:Borrow_ServerRefusesTheConnection_FailsEveryTimeInsteadOfWaitingAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_DisposeReusesConnection_NoDiscardAllOnSuccessivePinAsync</tests>
 public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposable {
   private readonly WhizbangPinnedPoolOptions _options;
   private readonly PinnedWorkerRegistry _registry;
   private readonly PinnedPoolMetrics? _metrics;
   private readonly NpgsqlDataSource _dataSource;
+  // One place per connection of the pool, held by a borrow from before it opens until its connection is returned.
+  // Not disposed: a borrow returned after the pool is disposed still gives its place back, and a SemaphoreSlim that
+  // never allocated a wait handle holds nothing to release.
+  private readonly SemaphoreSlim _places;
   private bool _disposed;
 
   /// <summary>The clock a borrow's deadline runs on; a test drives it instead of waiting the deadline out.</summary>
@@ -86,6 +98,7 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
       ConnectionLifetime = options.ConnectionLifetimeSeconds,
     };
     _dataSource = NpgsqlDataSource.Create(connStrBuilder.ConnectionString);
+    _places = new SemaphoreSlim(poolSize, poolSize);
   }
 
   /// <inheritdoc />
@@ -107,22 +120,33 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
     using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
 
     var sw = Stopwatch.StartNew();
+    var hasPlace = false;
     NpgsqlConnection conn;
     try {
+      await _places.WaitAsync(linked.Token).ConfigureAwait(false);
+      hasPlace = true;
       conn = await _dataSource.OpenConnectionAsync(linked.Token).ConfigureAwait(false);
-    } catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+    } catch (Exception ex) {
+      if (hasPlace) {
+        _places.Release();
+      }
+      if (ex is not OperationCanceledException || cancellationToken.IsCancellationRequested) {
+        throw;
+      }
       // Caller's CT didn't fire — the borrow timeout deadline did. Record timeout and
       // surface as OCE rooted at the original CT so callers don't confuse a pool-starvation
       // timeout with their own cancellation.
       _metrics?.BorrowTimeouts.Add(1, new KeyValuePair<string, object?>("worker", TypeNameFormatter.ForLog(workerType)));
       throw new OperationCanceledException(
         $"Pinned pool borrow timed out after {_options.BorrowTimeoutMilliseconds} ms (worker={TypeNameFormatter.ForLog(workerType)}). " +
-        "Raise WhizbangPinnedPoolOptions.Size or investigate worker that's holding too long.");
+        (hasPlace
+          ? "The pool had room, but the server did not open a connection in that time; check that it can be reached."
+          : "Raise WhizbangPinnedPoolOptions.Size or investigate worker that's holding too long."));
     }
     sw.Stop();
     _metrics?.BorrowDuration.Record(sw.Elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("worker", TypeNameFormatter.ForLog(workerType)));
 
-    return new ActiveBorrow(conn);
+    return new ActiveBorrow(conn, _places);
   }
 
   /// <inheritdoc />
@@ -140,9 +164,10 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
   }
 
-  /// <summary>Borrow handle for an eligible worker; <see cref="Connection"/> is the borrowed Npgsql conn; dispose returns it to the pool.</summary>
-  private sealed class ActiveBorrow(NpgsqlConnection conn) : IBorrowedConnection {
+  /// <summary>Borrow handle for an eligible worker; <see cref="Connection"/> is the borrowed Npgsql conn; dispose returns it, and its place, to the pool.</summary>
+  private sealed class ActiveBorrow(NpgsqlConnection conn, SemaphoreSlim places) : IBorrowedConnection {
     private readonly NpgsqlConnection _conn = conn;
+    private readonly SemaphoreSlim _places = places;
     private bool _disposed;
 
     public DbConnection? Connection => _conn;
@@ -152,7 +177,11 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
         return;
       }
       _disposed = true;
-      await _conn.DisposeAsync().ConfigureAwait(false);
+      try {
+        await _conn.DisposeAsync().ConfigureAwait(false);
+      } finally {
+        _places.Release();
+      }
     }
   }
 }
