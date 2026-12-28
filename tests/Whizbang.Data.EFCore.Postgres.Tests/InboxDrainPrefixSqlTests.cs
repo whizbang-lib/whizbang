@@ -262,7 +262,7 @@ public class InboxDrainPrefixSqlTests : EFCoreTestBase {
       .Select(n => n.GetProperty("Actual Loops").GetDouble())
       .ToList();
     await Assert.That(loops).IsNotEmpty().Because("the premise: the fetch tests its rows against the gates");
-    await Assert.That(loops.Max()).IsEqualTo(1d);
+    await Assert.That(loops.Max()).IsEqualTo(1d).Because("a generic plan expects one row, and must not compare every row with every gate");
   }
 
   // --- helpers ---------------------------------------------------------------------------------------
