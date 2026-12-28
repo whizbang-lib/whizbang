@@ -2226,6 +2226,20 @@ public interface IWorkCoordinator {
     Task.FromResult<double?>(null);
 
   /// <summary>
+  /// Rewrites a table as <see cref="RewriteTableAsync"/> does, and says as well how many dead rows the rewrite could not
+  /// remove yet because an older transaction was still open (#3368).
+  /// </summary>
+  /// <remarks>Default: <see cref="RewriteTableAsync"/>, reporting no such rows.</remarks>
+  /// <param name="tableName">A framework table offered by <see cref="GetTablesNeedingRewriteAsync"/>.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The re-measured ratio, null when nothing was rewritten, and the dead rows left in the table.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#rewrite-held-by-an-older-transaction</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTableMaintenanceTests.cs:RewriteTable_ReportsTheDeadRowsAnOlderTransactionHoldsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:RewriteTableWithResultAsync_WithoutProviderSupport_WrapsTheRatioAsync</tests>
+  async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) =>
+    new(await RewriteTableAsync(tableName, cancellationToken).ConfigureAwait(false), 0);
+
+  /// <summary>
   /// Rewrites a table with a program outside the process (the pg_repack client), returning the ratio afterwards so the
   /// caller can confirm it worked. The coordinator checks the table name, chooses the connection (the
   /// schema-initialization one, which owns the table, when configured; otherwise the application's, and only for a
@@ -2311,7 +2325,9 @@ public interface IWorkCoordinator {
   /// <summary>
   /// Clears a table's recorded rewrite request, as <see cref="ClearTableRewriteRequestAsync"/> does, and records in the
   /// rewrite history which strategy carried it out, why the table was owed it, and its ratio before and after (#2301).
-  /// Call only after verifying success.
+  /// Call only once the rewrite ran and the table was measured again: a rewrite that brought no gain ends its request too,
+  /// and the ratio recorded here is the floor that holds the table back until it regrows (#3368). Not for a rewrite that an
+  /// older open transaction kept from removing dead rows (<see cref="TableRewriteResult.UnremovableDeadRows"/>).
   /// </summary>
   /// <param name="outcome">The rewrite that carried out the request.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -2325,7 +2341,7 @@ public interface IWorkCoordinator {
     return ClearTableRewriteRequestAsync(outcome.TableName, cancellationToken);
   }
 
-  /// <summary>Clears a table's recorded rewrite request. Call only after verifying success.</summary>
+  /// <summary>Clears a table's recorded rewrite request. Call only once the rewrite ran.</summary>
   Task ClearTableRewriteRequestAsync(string tableName, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 
