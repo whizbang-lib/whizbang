@@ -198,13 +198,26 @@ public partial class PerspectiveCoverageWalkBoundedWorkTests : EFCoreTestBase {
       ANALYZE wh_perspective_cursors;
       """);
     await using var ctx = CreateDbContext();
+    await using var tx = await ctx.Database.BeginTransactionAsync(cancellationToken);
+    var limits = new CoverageWalkLimits();
+    var gaps = new List<PerspectiveCoverageGap>();
+    var pages = new List<long>();
+    CoverageWalkPosition? from = null;
 
-    var (gaps, pages) = await _walkByPageAsync(conn, _coordinator(ctx), cancellationToken);
-    Console.WriteLine($"walk over {STREAMS} streams of {perStream} events: {pages.Count} statement(s), at most {pages.Max()} events fetched by one");
+    do {
+      var before = await _rowsReadAsync(ctx);
+      var page = await _coordinator(ctx).ReadCoverageWalkPageAsync(new CoverageWalkQuery(_settle, 100, null, from, limits), cancellationToken);
+      pages.Add(await _rowsReadAsync(ctx) - before);
+      gaps.AddRange(page.Gaps);
+      from = page.Next;
+    } while (from is not null);
+    await tx.RollbackAsync(cancellationToken);
+    Console.WriteLine($"walk over {STREAMS} streams of {perStream} events: {pages.Count} statement(s), at most {pages.Max()} rows and index entries read by one");
 
     await Assert.That(gaps).IsEmpty();
     await Assert.That(pages.Count).IsEqualTo(5).Because("nine thousand events are five statements of two thousand, not twenty of fifty streams");
-    await Assert.That(pages.Max()).IsLessThanOrEqualTo(3L * 2_000).Because("a statement still reads no more events than its bound (#3349)");
+    await Assert.That(pages.Max()).IsBetween(limits.EventsPerQuery, (2L * limits.EventsPerQuery) + (2L * limits.StreamsPerQuery))
+      .Because("a statement still reads no more than its bound: an index entry and a row an event, and a step or two a stream (#3349)");
   }
 
   [Test]

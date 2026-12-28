@@ -729,12 +729,14 @@ public sealed class StreamIntegrityOptions {
   public int MaxCoverageGapReportsPerAudit { get; set; } = 100;
 
   /// <summary>
-  /// Phase L: the streams one query of the coverage walk visits (default 50, at least 1; host start fails otherwise). The
-  /// audit still walks the whole store up to <see cref="MaxCoverageGapReportsPerAudit"/>, but in queries of this many
-  /// streams each, the next starting after the last stream the previous one visited (#3087). One unbounded query read every
+  /// Phase L: the most streams one query of the coverage walk visits (default 500, at least 1; host start fails otherwise).
+  /// The audit walks the store up to <see cref="MaxCoverageGapReportsPerAudit"/> in queries of at most this many streams
+  /// each, the next starting after the last stream the previous one visited (#3087). One unbounded query read every
   /// stream of a store with no gap, its events and a work-item probe per event, which at production volume was a hundred
   /// passes over the event table in one statement. Smaller pages make each statement cheaper and the audit run more of
-  /// them; the audit's total work and how soon a gap is reported do not change.
+  /// them. <see cref="MaxCoverageWalkEventsPerQuery"/> bounds the same query, and whichever fills first ends it: at the
+  /// default, streams of four events or more end it on its events (#3382). At 50 streams, a query over streams of nine
+  /// events read 450 of the 2000 events it may, and a walk took four times the queries.
   /// </summary>
   /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
@@ -765,9 +767,11 @@ public sealed class StreamIntegrityOptions {
   public int MaxConcurrentCoverageWalks { get; set; } = DEFAULT_CONCURRENT_COVERAGE_WALKS;
 
   /// <summary>
-  /// Phase L (#3349): the queries a coverage walk runs before it rests for <see cref="CoverageWalkTurnWait"/> (default 20,
+  /// Phase L (#3349): the queries a coverage walk runs before it rests for <see cref="CoverageWalkTurnWait"/> (default 50,
   /// at least 1; host start fails otherwise), so another walk of the service that waits for its turn gets one long before
-  /// this one has read the whole store.
+  /// this one has read the whole store. Each turn costs the rest and a new admission as heavy work, which a busy server
+  /// makes wait: a turn of 20 queries was a fraction of a second of reading, and most of a long walk went between them
+  /// (#3382).
   /// </summary>
   /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:AWalk_RestsAfterItsTurn_HoldingNoLeaseAsync</tests>
@@ -798,10 +802,10 @@ public sealed class StreamIntegrityOptions {
   public TimeSpan CoverageWalkBudgetPerAudit { get; set; } = DefaultCoverageWalkBudgetPerAudit;
 
   internal static readonly TimeSpan DefaultCoverageWalkBudgetPerAudit = TimeSpan.FromMinutes(5);
-  internal const int DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY = 50;
+  internal const int DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY = 500;
   internal const int DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY = 2000;
   internal const int DEFAULT_CONCURRENT_COVERAGE_WALKS = 1;
-  internal const int DEFAULT_COVERAGE_WALK_QUERIES_PER_TURN = 20;
+  internal const int DEFAULT_COVERAGE_WALK_QUERIES_PER_TURN = 50;
   internal static readonly TimeSpan DefaultCoverageWalkTurnWait = TimeSpan.FromMilliseconds(250);
 
   /// <summary>
