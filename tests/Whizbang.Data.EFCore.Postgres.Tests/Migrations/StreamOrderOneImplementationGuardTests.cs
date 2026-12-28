@@ -120,6 +120,10 @@ public partial class StreamOrderOneImplementationGuardTests {
     ("prune_ancient_ephemeral_pointers", "ORDER BY h.origin_commit_sequence LIMIT c_head_probe",
       "a bounded look above one origin's position, across every stream, for any settled event: whether a lane keeps its head "
       + "without a pointer (#3354), never a stream's order"),
+    ("wh_prefix_cut_snapshots", "later.event_id > c.last_event_id",
+      "#3357: a filter only, beside the version. A cursor may stand on either of two applied events, one with the higher version "
+      + "and one with the higher id, so an event counts as unread only past it by both; by one alone a cut would wait forever. "
+      + "It places no event (PrefixCutSnapshotSqlTests.AnEventAfterTheCursorInOneOrderOnly_IsNotBehindAsync)"),
     ("wh_refile_events", "ORDER BY es.origin_commit_sequence NULLS LAST",
       "orders fan-out children moved from several streams onto one by the only position they share; the re-sequence "
       + "then stores the target stream by the one order"),
