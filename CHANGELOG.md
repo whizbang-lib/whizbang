@@ -11,19 +11,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-#### Events & storage
-- **Marking stored history as ephemeral finishes on a large event store (#3377).** On a store of millions of events
-  each batch of the walk (`Whizbang:Ephemeral:ReconcileHistoricalOnStartup`) read and sorted the whole event store to
-  find the events of its own streams, ran past the command timeout, rolled back, and was asked for again in the next
-  maintenance cycle, so that type and every type after it stayed where they were and their events were never reclaimed.
-  A batch now looks up its own streams, whatever the size of the store (migration 1810). A batch of any history walk
-  (ephemeral, superseding, audit bodies, stored vectors) that still times out is retried with half the events, down to
-  one, and grows back once batches are well inside the connection's command timeout. An event that times out alone
-  leaves its type for the next cycle, no longer holds the other types back, and still fails the step so it is reported.
-  **Upgrade:** nothing to change.
-
 ## [0.4521.0] - 2026-11-20
 
 ### Changed

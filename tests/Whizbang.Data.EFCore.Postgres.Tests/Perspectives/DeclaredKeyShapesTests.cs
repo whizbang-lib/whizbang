@@ -156,6 +156,28 @@ public class DeclaredKeyShapesTests {
     await Assert.That(a.JournalName).IsEqualTo(c.JournalName);
   }
 
+  /// <summary>
+  /// #3360: the recorded name of a table's check covers what its metadata declared before the snapshot count was added,
+  /// so the release that adds the count does not scan every perspective table again at startup.
+  /// </summary>
+  [Test]
+  public async Task TheSnapshotCount_DoesNotChangeWhatATableIsRecordedUnderAsync() {
+    var table = DeclaredKeyTable.ForSerializedModels(
+      [new PerspectiveDocumentModel("wh_per_unknown__store", typeof(DeclaredKeyShapesTests))], PerspectiveDocumentSerialization.Options).Single();
+    var scope = table.Columns.Single(c => c.Column == "scope");
+    var before = new DeclaredKeyTable(table.Table, [
+      new DeclaredKeyColumn("metadata", DeclaredKeyShape.ForObject(
+        new DeclaredMember("EventType"), new DeclaredMember("EventId"), new DeclaredMember("Timestamp"), new DeclaredMember("CorrelationId"),
+        new DeclaredMember("CausationId"), new DeclaredMember("CommitSequence"), new DeclaredMember("LifeId"))),
+      scope,
+    ]);
+
+    await Assert.That(table.Columns.Single(c => c.Column == "metadata").Shape.Describe()).Contains("EventsSinceSnapshot")
+      .Because("the control: the metadata's reader declares the count");
+    await Assert.That(table.ContentHash).IsEqualTo(before.ContentHash);
+    await Assert.That(table.JournalName).IsEqualTo(before.JournalName);
+  }
+
   [Test]
   public async Task AMemberDeclaredRequired_ThatTheReaderTolerates_IsStillRequiredInTheShapeAsync() {
     var before = DeclaredKeyShape.FromSerializer(PerspectiveDocumentSerialization.Options, typeof(DeclaredHistoryStroke))!.Describe();
