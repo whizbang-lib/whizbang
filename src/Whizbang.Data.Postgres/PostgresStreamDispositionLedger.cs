@@ -16,8 +16,8 @@ namespace Whizbang.Data.Postgres;
 /// (<c>wh_due_stream_dispositions</c>, and the end-of-life policies of #1740: <c>wh_stream_policy_candidates</c>, whose
 /// run-aware definition of migrations 895 and 896 leaves an open run stream alone (#2765, #2772),
 /// <c>wh_stream_disposition_readiness</c>, <c>wh_seal_stream_if_unchanged</c>, <c>wh_set_stream_truncated_through</c>),
-/// 1750 (<c>wh_unclosed_run_candidates</c>: runs that ended before closed claims were taken, #3355) and 1770
-/// (<c>wh_prefix_cut_snapshots</c>, <c>wh_keep_prefix_cut_snapshot</c>: the snapshots a version cap takes before it cuts, #3357)
+/// 1770 (<c>wh_prefix_cut_snapshots</c>, <c>wh_keep_prefix_cut_snapshot</c>: the snapshots a version cap takes before it
+/// cuts, #3357) and 1791 (<c>wh_unclosed_run_candidates</c>: runs that ended before closed claims were taken, #3355)
 /// and a read of the stream's perspective cursors. Both drivers register one over
 /// their <see cref="PostgresArchiveConnection"/>, so it reaches the same database and schema as the archive store.
 /// </summary>
@@ -180,7 +180,7 @@ public sealed partial class PostgresStreamDispositionLedger(
     }
     var claims = runs.SelectMany(p => p.ClosedClaimKeyPrefixes.Select(prefix => (p.StreamType, Prefix: prefix))).ToArray();
     var endings = runs.SelectMany(p => p.RunEndings).ToArray();
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
       "SELECT run_stream_id, run_stream_type, end_of_life_trigger, run_last_version, run_state " +
       $"FROM {_prefix}wh_unclosed_run_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", connection);

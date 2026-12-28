@@ -27,7 +27,7 @@ public partial class RunStreamTypeGuardTests {
 
   private static readonly Dictionary<string, string> _exempt = new(StringComparer.Ordinal) {
     ["_wh_correct_run_stream_types"] = "the rule itself",
-    ["_wh_pick_policy_streams"] = "the unchecked pick; its only caller, wh_stream_policy_candidates, checks what it returns",
+    ["_wh_pick_policy_streams"] = "the unchecked pick; every caller has to check what it returns, which this guard asks of each",
     ["wh_archive_stream"] = "archives the stream it is given and only writes the type of a stream that has no ledger row",
     ["wh_finalize_stream"] = "an application's explicit seal of the stream it names; it only writes the type of a stream that has no ledger row, "
       + "and the disposition of the sealed stream is decided by wh_due_stream_dispositions",
@@ -47,7 +47,7 @@ public partial class RunStreamTypeGuardTests {
     var latest = _latest(_migrations());
 
     await Assert.That(latest.Count).IsGreaterThan(100).Because("precondition: the scan read the migrations' functions");
-    foreach (var path in (string[])["wh_stream_policy_candidates", "wh_due_stream_dispositions"]) {
+    foreach (var path in (string[])["wh_stream_policy_candidates", "wh_unclosed_run_candidates", "wh_due_stream_dispositions"]) {
       await Assert.That(_paths(latest)).Contains(path).Because("precondition: the shapes find the paths that choose by type");
     }
     // The seal chooses nothing by type, so no shape finds it, but it is what an older instance has to get past.

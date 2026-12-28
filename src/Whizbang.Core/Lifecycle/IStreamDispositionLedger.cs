@@ -78,13 +78,14 @@ public interface IStreamDispositionLedger {
   /// <summary>
   /// The run streams a whole-stream trigger would pick but for their missing closed claim (#3355), least recently appended
   /// first, each with what its own events say of its run: a run that finished before the framework took closed claims has
-  /// none, and nothing takes one afterwards. Only a stream quiet for <paramref name="grace"/> is asked. By default none.
+  /// none, and nothing takes one afterwards. Only a stream quiet for <paramref name="grace"/> is asked, and never one that is
+  /// another type's run (#3359), which is corrected instead. By default none.
   /// </summary>
   /// <param name="policies">The configured policies; only those with a closed claim prefix and
   /// <see cref="Archival.StreamEndOfLifePolicy.RunEndings"/> are asked.</param>
   /// <param name="now">The host's clock.</param>
   /// <param name="grace">How long a stream must have been quiet (<see cref="Archival.StreamLifecycleOptions.EndedRunGrace"/>).</param>
-  /// <param name="limit">The most streams returned.</param>
+  /// <param name="limit">The most streams looked at; a closed run among them is not returned.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The streams.</returns>
   /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>

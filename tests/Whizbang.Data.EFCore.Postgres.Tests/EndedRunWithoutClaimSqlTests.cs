@@ -12,6 +12,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Lifecycle;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
@@ -19,12 +20,12 @@ using Whizbang.Data.Postgres;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// A run that finished before the framework took closed claims (#3355, migration 1750), against a database the EF Core driver
+/// A run that finished before the framework took closed claims (#3355, migration 1791), against a database the EF Core driver
 /// migrated: its stream shows it ended, so its end-of-life policy ends it once past its trigger. A run nothing ended stays,
 /// however old, as does one opened again since; one with a message still waiting is not ended early; and no claim is written.
 /// </summary>
 /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1750_ARunThatEndedBeforeClosedClaimsIsFound.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1791_ARunThatEndedBeforeClosedClaimsIsFound.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/PostgresStreamDispositionLedger.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Lifecycle/StreamDispositionStep.cs</code-under-test>
 [Category("Integration")]
@@ -33,6 +34,7 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
   private const string RUN_TYPE = "Probe.Runs.RunSaga+InitiatedEvent";
   private const string INITIATED = RUN_TYPE + ", Probe.Runs";
   private const string ITEM = "Probe.Runs.RunSaga+ItemCompletedEvent, Probe.Runs";
+  private const string ITEM_TYPE = "Probe.Runs.RunSaga+ItemCompletedEvent";
   private const string COMPLETED = "Probe.Runs.RunSaga+CompletedEvent, Probe.Runs";
   private const string RESET = "Probe.Runs.RunSaga+ResetEvent, Probe.Runs";
   private const string CLOSED_PREFIX = "saga-closed:Run:";
@@ -198,6 +200,180 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
     await Assert.That(async () => await _ledger().GetUnclosedRunsAsync(null!, _pastIdle, _grace, 10)).Throws<ArgumentNullException>();
   }
 
+  // ===== Beside the check of what a stream is (#3359, migration 1790) =====
+
+  /// <summary>
+  /// The real case: a run stored with an item event first, so recorded as an item, that ended before closed claims were
+  /// taken, in the service that runs the saga, which purges its item streams. It is corrected and held for a day, then its
+  /// own policy ends it, archived with every event; the item policy never touches it.
+  /// </summary>
+  [Test]
+  public async Task AnOldMisfiledRun_ThatEndedWithNoClaim_IsCorrected_HeldADay_ThenArchivedByItsOwnPolicy_NeverPurgedAsync() {
+    var run = await _runAsync(ITEM, INITIATED, COMPLETED);
+    var item = await _runAsync(ITEM, ITEM);
+    var clock = new FakeTimeProvider(_pastIdle);
+    await Assert.That(await _rowAsync(run)).IsEqualTo($"{ITEM_TYPE}|Active").Because("the control: the ledger recorded the run as an item");
+
+    await _stepAsync(clock);
+    var corrected = await _rowAsync(run);
+    clock.Advance(TimeSpan.FromDays(1) - TimeSpan.FromSeconds(1));
+    await _stepAsync(clock);
+    var held = await _rowAsync(run);
+    var hotWhileHeld = await _countAsync("SELECT count(*) FROM wh_event_store WHERE stream_id = @s", ("s", run));
+    clock.Advance(TimeSpan.FromSeconds(1));
+    await _stepAsync(clock);
+
+    await Assert.That(corrected).IsEqualTo($"{RUN_TYPE}|Active");
+    await Assert.That(held).IsEqualTo($"{RUN_TYPE}|Active").Because("an instance that picked it as an item before the correction must have given up on it first");
+    await Assert.That(hotWhileHeld).IsEqualTo(3L);
+    await Assert.That(await _rowAsync(run)).IsEqualTo($"{RUN_TYPE}|Archived");
+    await Assert.That(await _countAsync("SELECT count(*) FROM wh_event_archive WHERE stream_id = @s", ("s", run))).IsEqualTo(3L).Because("its history is kept");
+    await Assert.That(await _countAsync("SELECT count(*) FROM wh_event_store WHERE stream_id = @s", ("s", item))).IsEqualTo(0L)
+      .Because("the control: the item policy did purge, so a run left under it would be gone");
+    await Assert.That(await _countAsync("SELECT count(*) FROM wh_unique_emission_claims WHERE claim_key LIKE 'saga-%'")).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task ARunJustCorrected_IsNotFoundBeforeItsHoldIsOverAsync() {
+    var run = await _runAsync(ITEM, INITIATED, COMPLETED);
+    _ = await _ledger().GetPolicyCandidatesAsync([new StreamEndOfLifePolicy(ITEM_TYPE, TimeSpan.FromDays(1), null, null, null, StreamLifecycleAction.Purge)], _pastIdle, 10);
+    var corrected = await _rowAsync(run);
+
+    var held = await _ledger().GetUnclosedRunsAsync([_policy(idle: _idle)], _pastIdle, _grace, 10);
+    await _ledger().SetDueAsync(run, null);
+    var released = await _ledger().GetUnclosedRunsAsync([_policy(idle: _idle)], _pastIdle, _grace, 10);
+
+    await Assert.That(corrected).IsEqualTo($"{RUN_TYPE}|Active").Because("the control: the pick for the item policy corrected it");
+    await Assert.That(held).IsEmpty();
+    await Assert.That(released.Select(r => (r.Stream.StreamId, r.State))).IsEquivalentTo([(run, UnclosedRunState.Ended)]).Because("the control: only the hold kept it back");
+  }
+
+  [Test]
+  public async Task UntilAnInstanceHasDeclaredItsRuns_NothingIsFoundAsync() {
+    var run = await _storeAsync(INITIATED, COMPLETED);
+
+    var before = await _ledger().GetUnclosedRunsAsync([_policy(idle: _idle)], _pastIdle, _grace, 10);
+    _ = await _declareAsync();
+    var after = await _ledger().GetUnclosedRunsAsync([_policy(idle: _idle)], _pastIdle, _grace, 10);
+
+    await Assert.That(before).IsEmpty();
+    await Assert.That(after.Select(r => r.Stream.StreamId)).IsEquivalentTo([run]);
+  }
+
+  /// <summary>
+  /// The work is bounded by the limit: with four times the runs, one call reads the same rows of the event store and the
+  /// archive and probes the claims as often. Counted by the database in the call's own transaction, never timed.
+  /// </summary>
+  [Test]
+  public async Task HoweverManyRunsAreUnclosed_OneCallReadsNoMoreStreamsThanItsLimitAsync() {
+    for (var i = 0; i < 6; i++) {
+      _ = await _runAsync(INITIATED, ITEM, COMPLETED);
+    }
+    var few = await _readsOfOneCallAsync(limit: 3);
+    for (var i = 0; i < 18; i++) {
+      _ = await _runAsync(INITIATED, ITEM, COMPLETED);
+    }
+    var many = await _readsOfOneCallAsync(limit: 3);
+
+    await Assert.That(few.Found).IsEqualTo(3L);
+    await Assert.That(few.Events).IsGreaterThan(0L).Because("the control: the events decide, so some are read");
+    await Assert.That(many).IsEqualTo(few);
+  }
+
+  /// <summary>
+  /// Runs recorded under another event of their own are wh_stream_policy_candidates' to correct, a batch a cycle. This call
+  /// neither reads nor locks them, however many there are.
+  /// </summary>
+  [Test]
+  public async Task RunsRecordedUnderAnotherOfTheirEvents_AreLeftToTheOtherCallAsync() {
+    _ = await _declareAsync();
+    for (var i = 0; i < 5; i++) {
+      _ = await _storeAsync(COMPLETED, INITIATED);
+    }
+    var run = await _storeAsync(INITIATED, COMPLETED);
+    var before = await _everyLedgerRowAsync();
+
+    var found = await _ledger().GetUnclosedRunsAsync([_policy(idle: _idle)], _pastIdle, _grace, 3);
+
+    await Assert.That(found.Select(r => r.Stream.StreamId)).IsEquivalentTo([run]);
+    await Assert.That(await _everyLedgerRowAsync()).IsEquivalentTo(before);
+  }
+
+  /// <summary>
+  /// The function checks what it picked as every path that ends a stream does, so it can write: a stream recorded as the
+  /// policy's type that is another type's run is corrected and held, and not returned. Nothing else in the ledger changes.
+  /// </summary>
+  [Test]
+  public async Task OneCall_ChangesNoLedgerRow_ButThatOfARunRecordedAsAnotherTypeAsync() {
+    const string OTHER = "Probe.Runs.Ledger";
+    var run = await _runAsync(INITIATED, COMPLETED);
+    var ordinary = await _everyLedgerRowAsync();
+    _ = await _ledger().GetUnclosedRunsAsync([_policy(idle: _idle)], _pastIdle, _grace, 10);
+    var afterAnOrdinaryCall = await _everyLedgerRowAsync();
+    var misfiled = await _runAsync(OTHER + ", Probe.Runs", INITIATED, COMPLETED);
+    var before = await _everyLedgerRowAsync();
+
+    var found = await _ledger().GetUnclosedRunsAsync([_policy(idle: _idle), _policy(idle: _idle) with {
+      StreamType = OTHER, RunEndings = [new RunEndingEvent(OTHER, COMPLETED)],
+    }], _pastIdle, _grace, 10);
+    var after = await _everyLedgerRowAsync();
+
+    await Assert.That(afterAnOrdinaryCall).IsEquivalentTo(ordinary);
+    await Assert.That(found.Select(r => r.Stream.StreamId)).IsEquivalentTo([run]);
+    await Assert.That(after.Except(before)).IsEquivalentTo([$"{misfiled}|{RUN_TYPE}|Active|{_pastIdle.AddDays(1).UtcDateTime:yyyy-MM-dd HH:mm}"]);
+    await Assert.That(await _countAsync("SELECT count(*) FROM pg_proc WHERE proname = 'wh_unclosed_run_candidates' AND provolatile = 'v'")).IsEqualTo(1L)
+      .Because("a function that may write says so");
+  }
+
+  // What one call of the function read, as the database counted it in the call's own transaction.
+  private async Task<(long Found, long Events, long Archived, long ClaimProbes)> _readsOfOneCallAsync(int limit) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    // Tables this small would be read whole whatever is asked of them; by index, what is read is what is asked.
+    const string READS = """
+      SELECT (SELECT COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0) + COALESCE(idx_scan, 0) FROM pg_stat_xact_user_tables WHERE relid = 'wh_event_store'::regclass),
+             (SELECT COALESCE(seq_tup_read, 0) + COALESCE(idx_scan, 0) FROM pg_stat_xact_user_tables WHERE relid = 'wh_event_archive'::regclass),
+             (SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0) FROM pg_stat_xact_user_tables WHERE relid = 'wh_unique_emission_claims'::regclass);
+      """;
+    // The counters of a pooled session may still hold its earlier work, so the call is what they grew by.
+    await using var cmd = new NpgsqlCommand($"""
+      BEGIN;
+      SET LOCAL enable_seqscan = off;
+      {READS}
+      SELECT count(*), 0::bigint, 0::bigint FROM wh_unclosed_run_candidates('{_pastIdle:O}', {limit}, '7 days', ARRAY['{RUN_TYPE}'], ARRAY[1]::bigint[],
+        ARRAY[NULL]::bigint[], ARRAY[NULL]::bigint[], ARRAY['{RUN_TYPE}'], ARRAY['{CLOSED_PREFIX}'],
+        ARRAY['{RUN_TYPE}'], ARRAY['{COMPLETED}'], ARRAY[false]);
+      {READS}
+      ROLLBACK;
+      """, conn);
+    var rows = new List<(long First, long Second, long Third)>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    do {
+      while (await reader.ReadAsync()) {
+        rows.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2)));
+      }
+    } while (await reader.NextResultAsync());
+    var (before, call, after) = (rows[0], rows[1], rows[2]);
+    return (call.First, after.First - before.First, after.Second - before.Second, after.Third - before.Third);
+  }
+
+  // Every ledger row as stream|type|state|due.
+  private async Task<List<string>> _everyLedgerRowAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = new NpgsqlCommand(
+      "SELECT stream_id || '|' || stream_type || '|' || state || '|' || COALESCE(to_char(disposition_due_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), '') FROM wh_stream_lifecycle", conn);
+    var rows = new List<string>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      rows.Add(reader.GetString(0));
+    }
+    return rows;
+  }
+
+  private async Task<string> _rowAsync(Guid stream) => (await _everyLedgerRowAsync()).Single(r => r.StartsWith(stream.ToString(), StringComparison.Ordinal))
+    .Split('|') is [_, var type, var state, ..] ? $"{type}|{state}" : "";
+
   // =================================================================================================
 
   private async Task<Dictionary<Guid, UnclosedRunState>> _statesAsync() =>
@@ -216,10 +392,13 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
     foreach (var ending in _endings()) {
       RunStreamDeclarations.RegisterEnding(ending);
     }
+    RunStreamDeclarations.RegisterEvents(new RunStreamEvent(RUN_TYPE, COMPLETED.Split(',')[0]), new RunStreamEvent(RUN_TYPE, RESET.Split(',')[0]));
     var host = new ServiceCollection();
     host.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
       ["Whizbang:StreamLifecycle:Enabled"] = "true",
       [$"Whizbang:StreamLifecycle:Types:{RUN_TYPE}:IdleTtl"] = "90.00:00:00",
+      [$"Whizbang:StreamLifecycle:Types:{ITEM_TYPE}:IdleTtl"] = "30.00:00:00",
+      [$"Whizbang:StreamLifecycle:Types:{ITEM_TYPE}:Action"] = "Purge",
     }).Build());
     host.AddSingleton<IArchiveStore>(new PostgresTableArchiveStore(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync));
     host.AddWhizbangWorkers();
@@ -231,6 +410,7 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
     await using var services = new ServiceCollection()
       .AddSingleton<IStreamDispositionLedger>(_ledger())
       .AddSingleton<IArchiveStore>(new PostgresTableArchiveStore(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync))
+      .AddSingleton<IStreamPurger>(new PostgresStreamPurger(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync))
       .AddSingleton(Options.Create(lifecycle))
       .AddSingleton(Options.Create(new MaintenanceWorkerOptions()))
       .BuildServiceProvider();
@@ -289,10 +469,13 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
     return (string)(await cmd.ExecuteScalarAsync())!;
   }
 
-  private async Task<long> _countAsync(string sql) {
+  private async Task<long> _countAsync(string sql, params (string Name, object Value)[] parameters) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await using var cmd = new NpgsqlCommand(sql, conn);
+    foreach (var (name, value) in parameters) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
     return (long)(await cmd.ExecuteScalarAsync())!;
   }
 
