@@ -12,6 +12,24 @@ namespace Whizbang.Core.Lifecycle;
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs</tests>
 public interface IStreamDispositionLedger {
   /// <summary>
+  /// Tells the ledger which streams are runs, then corrects the rows of runs recorded as another type (#3359), a bounded
+  /// number of batches a call. A corrected open stream is offered to no policy for a day, so one that an instance picked by
+  /// its old type is not ended by it. Until a declaration has been stored, no stream is due and no policy picks one. Declarations
+  /// are only ever added.
+  /// </summary>
+  /// <param name="runs">The run stream types and their closed claims (<see cref="Archival.RunStreamDeclarations.All"/>).</param>
+  /// <param name="events">The other events a run's stream holds (<see cref="Archival.RunStreamDeclarations.Events"/>).</param>
+  /// <param name="batchSize">The most rows one batch checks.</param>
+  /// <param name="now">The host's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many rows were checked; 0 once every row there was has been.</returns>
+  /// <docs>fundamentals/events/stream-end-of-life#runs-typed-as-something-else</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RunStreamTypedAsItemSqlTests.cs</tests>
+  Task<int> DeclareRunStreamsAsync(
+    IReadOnlyList<Archival.RunStreamDeclaration> runs, IReadOnlyList<Archival.RunStreamEvent> events, int batchSize, DateTimeOffset now,
+    CancellationToken cancellationToken = default);
+
+  /// <summary>
   /// Schedules the sealed streams that have no disposition scheduled: due when their grace has passed, counted from the
   /// later of the seal and <paramref name="now"/>.
   /// </summary>

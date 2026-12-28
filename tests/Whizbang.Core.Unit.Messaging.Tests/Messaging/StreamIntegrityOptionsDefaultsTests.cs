@@ -56,6 +56,11 @@ public class StreamIntegrityOptionsDefaultsTests {
     await Assert.That(options.MaxAutoRebuildsPerAudit).IsEqualTo(5);
     await Assert.That(options.MaxCoverageGapReportsPerAudit).IsEqualTo(100);
     await Assert.That(options.MaxCoverageWalkStreamsPerQuery).IsEqualTo(50);
+    // #3349: a walk's statement is bounded by events, one runs at a time per service, and a turn is short.
+    await Assert.That(options.MaxCoverageWalkEventsPerQuery).IsEqualTo(2000);
+    await Assert.That(options.MaxConcurrentCoverageWalks).IsEqualTo(1);
+    await Assert.That(options.CoverageWalkQueriesPerTurn).IsEqualTo(20);
+    await Assert.That(options.CoverageWalkTurnWait).IsEqualTo(TimeSpan.FromMilliseconds(250));
     await Assert.That(options.MaxDrillDownTypesPerAudit).IsEqualTo(10);
     await Assert.That(options.FullSweepEveryNthAudit).IsEqualTo(7);
   }

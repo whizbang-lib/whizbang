@@ -127,9 +127,9 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
     var plain = await _readsOfAsync(conn, null);
     var runs = await _readsOfAsync(conn, CLOSED_PREFIX);
 
-    await Assert.That(plain).IsEquivalentTo(["wh_stream_lifecycle"])
-      .Because("a service with no run stream type pays nothing for the run check");
-    await Assert.That(runs).IsEquivalentTo(["wh_stream_lifecycle", "wh_unique_emission_claims"])
+    await Assert.That(plain).IsEquivalentTo(["wh_stream_lifecycle", "wh_run_stream_declarations"])
+      .Because("a service with no run stream type pays one read of a table of one row for the run check (#3359)");
+    await Assert.That(runs).IsEquivalentTo(["wh_stream_lifecycle", "wh_run_stream_declarations", "wh_unique_emission_claims"])
       .Because("the run check is a primary key probe of the claims, never a read of the event store");
   }
 
@@ -241,6 +241,10 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
   }
 
   // ===== Helpers =====
+
+  // An instance declares its runs before anything is offered to a policy (#3359); this one has none.
+  [Before(Test)]
+  public Task DeclareNoRunsAsync() => _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
 
   private PostgresStreamDispositionLedger _ledger() =>
     new(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));

@@ -94,6 +94,8 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     // 1337 (#3087): the closure skips the lanes its cycle found blocked and answers the ones it finds, under a name of its
     // own (092's COMMENT ON names close_digest_epochs without its arguments, so it cannot take an overload).
     ["close_digest_epochs"] = "wh_close_digest_epochs",
+    // 1790 (#3359): the pick by recorded type, under a name of its own; the function checks that type before it returns one.
+    ["wh_stream_policy_candidates"] = "_wh_pick_policy_streams",
     // 1251 (#3024): the floor guard is the ranges guard with one range from the floor.
     ["wh_integrity_seal_guard"] = "wh_integrity_seal_guard_ranges",
     // 1203 (#2994): the re-sequence apply, which takes the rule its caller planned by; the wrapper is the call of an

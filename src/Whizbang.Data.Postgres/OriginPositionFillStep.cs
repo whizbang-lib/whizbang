@@ -512,6 +512,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
         ? null
         : await wire.Store.TypeRenderingsAsync(ask.EventIds, wire.Catalog, cancellationToken).ConfigureAwait(false),
       HeldUnderAskedPrefixes = held.Held,
+      // #3345: a surplus ask says where each event is held, so the origin can tell what a purge of its stream covered.
+      HeldPositions = ask.HeldPositions,
     }, new IntegrityWireAddress(origin.Name, origin.Topic, ask.OriginServiceId), cancellationToken)
       .ConfigureAwait(false);
     return origin.Name;

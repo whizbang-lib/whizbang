@@ -739,7 +739,54 @@ public sealed class StreamIntegrityOptions {
   /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerGapEligibilityTests.cs:TheGapQuery_AsksPagesOfTheConfiguredStreamsAsync</tests>
-  public int MaxCoverageWalkStreamsPerQuery { get; set; } = 50;
+  public int MaxCoverageWalkStreamsPerQuery { get; set; } = DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY;
+
+  /// <summary>
+  /// Phase L (#3349): the events one query of the coverage walk reads (default 2000, at least 1; host start fails
+  /// otherwise), beside the streams <see cref="MaxCoverageWalkStreamsPerQuery"/> lets it visit. A query that reaches it
+  /// inside a stream ends there, and the next goes on after the last event read, so a stream of any size is read in
+  /// pieces and judged once, over all its events. Bounded by streams alone, one page read a stream of 114,016 events in one
+  /// 28-second statement. A smaller bound makes each statement shorter and the walk run more of them.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageWalkBoundedWorkTests.cs:AStreamOfManyEphemeralEvents_IsReadInBoundedStatements_AndTheGapAfterItIsFoundAsync</tests>
+  public int MaxCoverageWalkEventsPerQuery { get; set; } = DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY;
+
+  /// <summary>
+  /// Phase L (#3349): the queries of the coverage walk this service runs at once, across all its instances (default 1, at
+  /// least 1; host start fails otherwise). The audit and every bulk catch-up walk the store, on any instance; past this
+  /// many, a walk waits <see cref="CoverageWalkTurnWait"/> and asks again, holding no connection while it waits. Set it
+  /// below the server connections a transaction pooler gives the service, so a walk can never take the last one.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageWalkBoundedWorkTests.cs:CatchUpsOfSeveralPerspectives_OnSeveralInstances_WaitForTheServicesOneWalk_HoldingNoConnectionAsync</tests>
+  public int MaxConcurrentCoverageWalks { get; set; } = DEFAULT_CONCURRENT_COVERAGE_WALKS;
+
+  /// <summary>
+  /// Phase L (#3349): the queries a coverage walk runs before it rests for <see cref="CoverageWalkTurnWait"/> (default 20,
+  /// at least 1; host start fails otherwise), so another walk of the service that waits for its turn gets one long before
+  /// this one has read the whole store.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:AWalk_RestsAfterItsTurn_HoldingNoLeaseAsync</tests>
+  public int CoverageWalkQueriesPerTurn { get; set; } = DEFAULT_COVERAGE_WALK_QUERIES_PER_TURN;
+
+  /// <summary>
+  /// Phase L (#3349): how long, on average, a coverage walk rests after its turn, and how long one refused a turn waits
+  /// before it asks again (default 250 milliseconds, more than zero; host start fails otherwise). Each wait is drawn from
+  /// half to one and a half times this, so walks that wait together part.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:ARefusedWalk_WaitsHoldingNoLease_AndAsksTheSamePageAgainAsync</tests>
+  public TimeSpan CoverageWalkTurnWait { get; set; } = DefaultCoverageWalkTurnWait;
+
+  internal const int DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY = 50;
+  internal const int DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY = 2000;
+  internal const int DEFAULT_CONCURRENT_COVERAGE_WALKS = 1;
+  internal const int DEFAULT_COVERAGE_WALK_QUERIES_PER_TURN = 20;
+  internal static readonly TimeSpan DefaultCoverageWalkTurnWait = TimeSpan.FromMilliseconds(250);
 
   /// <summary>
   /// Phase L (#3294): a perspective whose coverage gaps in the current lap of the walk pass this many (default 50) is

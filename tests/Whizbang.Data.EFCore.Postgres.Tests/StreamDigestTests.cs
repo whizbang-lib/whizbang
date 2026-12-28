@@ -292,7 +292,8 @@ public class StreamDigestTests : EFCoreTestBase {
     var conn = await _openAsync(ctx);
     await _associateAsync(conn, "Contracts.TypeX", COVERAGE_PERSPECTIVE);
     const int CAP = 3;
-    const int SHALLOW_STREAMS = 10;
+    // Both stores hold more streams than one page visits, so each statement reads one page (#3349).
+    const int SHALLOW_STREAMS = 60;
     const int DEEP_STREAMS = 400;
 
     await _seedUncoveredStreamsAsync(conn, SHALLOW_STREAMS);
@@ -398,13 +399,19 @@ public class StreamDigestTests : EFCoreTestBase {
       query.CommandText = PerspectiveCoverageGapSql.Build("public");
       query.Parameters.AddWithValue("p_settle", "3600 seconds");
       query.Parameters.AddWithValue("p_max", cap);
-      query.Parameters.AddWithValue("p_after_stream", Guid.Empty);
+      query.Parameters.AddWithValue("p_from_stream", Guid.Empty);
+      query.Parameters.AddWithValue("p_after_version", int.MinValue);
       query.Parameters.AddWithValue("p_after_perspective", string.Empty);
-      query.Parameters.AddWithValue("p_max_streams", PerspectiveCoverageGapSql.DEFAULT_STREAMS_PER_STATEMENT);
+      query.Parameters.AddWithValue("p_max_streams", new CoverageWalkLimits().StreamsPerQuery);
+      query.Parameters.AddWithValue("p_max_events", new CoverageWalkLimits().EventsPerQuery);
+      query.Parameters.AddWithValue("p_slots", 1);
+      query.Parameters.AddWithValue("p_slot_key", PerspectiveCoverageGapSql.SlotKeyBase("public"));
+      query.Parameters.AddWithValue("p_held_types", Array.Empty<string>());
+      query.Parameters.AddWithValue("p_held_counts", Array.Empty<long>());
+      query.Parameters.AddWithValue("p_held_through", Array.Empty<long>());
       await using var reader = await query.ExecuteReaderAsync();
       while (await reader.ReadAsync()) {
-        // a row with no perspective is no gap: it names the stream the next page starts at (#3087)
-        if (!await reader.IsDBNullAsync(1)) {
+        if (reader.GetInt32(0) == (int)PerspectiveCoverageGapSql.RowKind.Gap) {
           gaps++;
         }
       }

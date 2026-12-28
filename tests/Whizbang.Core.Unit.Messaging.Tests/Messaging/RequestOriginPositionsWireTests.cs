@@ -53,4 +53,42 @@ public class RequestOriginPositionsWireTests {
     await Assert.That(fromNewer.EventIds).IsEquivalentTo([_a])
       .Because("an origin that predates a field ignores it, as one that predates HeldUnderAskedPrefixes ignores that");
   }
+
+  /// <summary>#3345: a surplus ask carries where the asker holds each event, and the answer names the ones purged.</summary>
+  [Test]
+  public async Task HeldPositions_AndThePurgedAnswer_RoundTripOnTheWireAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var request = new RequestOriginPositions {
+      RequesterService = "consumer-svc",
+      Topic = "consumer.inbox",
+      EventIds = [_a],
+      HeldPositions = [new(_a, _b, 24)],
+    };
+    var answer = new OriginPositionsAnswer { OriginServiceId = _b, Unknown = [_a], Purged = [_a] };
+
+    var readRequest = _roundTrip(request, options);
+    var readAnswer = _roundTrip(answer, options);
+
+    await Assert.That(readRequest.HeldPositions).IsEquivalentTo([new HeldPosition(_a, _b, 24)]);
+    await Assert.That(readAnswer.Purged).IsEquivalentTo([_a]);
+    await Assert.That(readAnswer.Unknown).IsEquivalentTo([_a]).Because("an asker that predates the field still reads it unknown");
+  }
+
+  [Test]
+  public async Task AnAskOrAnAnswerFromBeforeThePurgeFields_ReadsAsNoEvidenceAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var olderAsk = $$"""{"RequesterService":"consumer-svc","Topic":"consumer.inbox","EventIds":["{{_a}}"]}""";
+    var olderAnswer = $$"""{"OriginServiceId":"{{_b}}","Unknown":["{{_a}}"]}""";
+
+    var ask = (RequestOriginPositions)JsonSerializer.Deserialize(olderAsk, options.GetTypeInfo(typeof(RequestOriginPositions)))!;
+    var answer = (OriginPositionsAnswer)JsonSerializer.Deserialize(olderAnswer, options.GetTypeInfo(typeof(OriginPositionsAnswer)))!;
+
+    await Assert.That(ask.HeldPositions).IsNull();
+    await Assert.That(answer.Purged).IsNull();
+  }
+
+  private static T _roundTrip<T>(T message, JsonSerializerOptions options) {
+    var info = options.GetTypeInfo(typeof(T));
+    return (T)JsonSerializer.Deserialize(JsonSerializer.Serialize(message, info), info)!;
+  }
 }

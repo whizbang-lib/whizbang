@@ -1656,6 +1656,27 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, cancellationToken);
 
   /// <summary>
+  /// Runs one statement of the coverage walk (#3349): the gaps of the streams it read to their end, and where the next
+  /// statement starts. It reads at most <see cref="CoverageWalkLimits.EventsPerQuery"/> events of at most
+  /// <see cref="CoverageWalkLimits.StreamsPerQuery"/> streams, and answers "refused" without reading any when the service
+  /// already runs <see cref="CoverageWalkLimits.MaxConcurrent"/> of them. Walk through <see cref="Workers.PerspectiveCoverageWalk"/>,
+  /// which runs the statements in turn and waits when one is refused. The default has no statements of its own: it asks the
+  /// whole walk from <see cref="GetPerspectiveCoverageGapsAsync(TimeSpan, int, PerspectiveCoverageGap?, int, CancellationToken)"/>
+  /// and answers it as the last page.
+  /// </summary>
+  /// <param name="query">The statement to run.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What the statement found and where the next one starts.</returns>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageWalkBoundedWorkTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ReadCoverageWalkPageAsync_WithoutProviderSupport_AnswersTheWholeWalkAsItsLastPageAsync</tests>
+  async Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(query);
+    return new CoverageWalkPage(await GetPerspectiveCoverageGapsAsync(query.SettleWindow, query.MaxGaps, query.After,
+      query.Limits.StreamsPerQuery, cancellationToken).ConfigureAwait(false), Next: null);
+  }
+
+  /// <summary>
   /// Claims the current integrity-audit cycle for the calling instance — the same
   /// first-instance-wins discipline the schema initializer (advisory lock) and the deep-prune
   /// watermark (settings CAS) already apply to their one-per-service work. True: this instance

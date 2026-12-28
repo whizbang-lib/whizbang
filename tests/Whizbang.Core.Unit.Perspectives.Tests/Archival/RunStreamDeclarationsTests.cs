@@ -49,6 +49,25 @@ public class RunStreamDeclarationsTests {
   }
 
   [Test]
+  public async Task RegisterEvents_KeepsEachEventOnce_InADeterministicOrder_AndRefusesNullOrBlankAsync() {
+    const string run = "Whizbang.Tests.EventsRun";
+    var completed = new RunStreamEvent(run, run + "Completed");
+    var started = new RunStreamEvent(run, run + "AStarted");
+    var ending = new RunStreamEvent(run, run + "Completed", IsSuffix: true);
+
+    RunStreamDeclarations.RegisterEvents(ending, completed, started);
+    RunStreamDeclarations.RegisterEvents(completed);
+
+    await Assert.That(RunStreamDeclarations.Events().Where(e => e.StreamType == run))
+      .IsEquivalentTo([started, completed, ending], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(() => RunStreamDeclarations.RegisterEvents((IReadOnlyList<RunStreamEvent>)null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => RunStreamDeclarations.RegisterEvents(new RunStreamEvent(run, run + "First"), null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => RunStreamDeclarations.RegisterEvents(new RunStreamEvent(null, " ", IsSuffix: true))).Throws<ArgumentException>()
+      .Because("a blank ending would make every stream a run");
+    await Assert.That(RunStreamDeclarations.Events().Any(e => e.EventType == run + "First")).IsFalse().Because("a refused call registers nothing");
+  }
+
+  [Test]
   public async Task ApplyRuns_ARunTypeSharedBySeveralRuns_CarriesEachPrefixOnce_OrderedByPrefixAsync() {
     var options = new StreamLifecycleOptions();
     options.Types["Shop.SagaInitiatedEvent"] = new StreamTypeLifecycleOptions { IdleTtl = TimeSpan.FromDays(30) };

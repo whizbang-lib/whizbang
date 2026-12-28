@@ -396,6 +396,13 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> OriginPositionsEscalated { get; }
 
   /// <summary>
+  /// #3345: received events excluded from integrity by rule, tagged by <c>origin</c>: positioned events of a sealed epoch's
+  /// surplus whose origin answered that it purged their whole stream. Each exclusion counts once.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  public PassiveCounter<long> PurgedSurplusExcluded { get; }
+
+  /// <summary>
   /// #3087: integrity answers that were not evidence, tagged by <c>kind</c>, the question the answer's level could not
   /// answer (<c>composite_child_unknown</c>: a composite child answered unknown; <c>placed_child_ids</c>: a placed child's
   /// re-ask). Such an answer counts toward nothing, and the question stays open.
@@ -861,6 +868,9 @@ public sealed class StreamIntegrityMetrics {
     IncompatibleAnswers = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.incompatible_answers",
       description: "Integrity answers that were not evidence because the answering instance's level could not answer the question; tagged by kind: composite_child_unknown or placed_child_ids");
+    PurgedSurplusExcluded = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.purged_surplus_excluded",
+      description: "Received events excluded from integrity by rule because their origin answered that it purged their whole stream and no longer counts them; tagged by origin");
     OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_escalated",
       description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");

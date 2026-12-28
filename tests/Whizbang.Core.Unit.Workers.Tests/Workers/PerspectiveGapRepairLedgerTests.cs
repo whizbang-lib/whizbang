@@ -190,6 +190,25 @@ public class PerspectiveGapRepairLedgerTests {
   }
 
   [Test]
+  public async Task AWalkCutShort_KeepsTheLapOpen_AndIsGoneOnWithFromItsPositionAsync() {
+    // #3349: a busy server ends a walk before its cap and before the store's end, so a short page is not the lap's end.
+    var ledger = new PerspectiveGapRepairLedger();
+    var position = new CoverageWalkPosition(TrackedGuid.New().Value, 4, string.Empty, []);
+    _ = ledger.Plan([_gap()], cap: 1, budget: 0, _ => false);
+    var resumedAfterAGap = ledger.ResumeAfter;
+
+    var cut = ledger.Plan([], cap: 10, budget: 0, _ => false, stoppedAt: position).Lap;
+    var (from, after) = (ledger.ResumeFrom, ledger.ResumeAfter);
+    var end = ledger.Plan([_gap()], cap: 10, budget: 0, _ => false).Lap;
+
+    await Assert.That(resumedAfterAGap).IsNotNull();
+    await Assert.That((cut.Streams, cut.Completed)).IsEqualTo((1L, false));
+    await Assert.That((from, after)).IsEqualTo((position, (PerspectiveCoverageGap?)null)).Because("the position is where the next walk starts");
+    await Assert.That((end.Streams, end.Completed)).IsEqualTo((2L, true)).Because("the lap counts both parts of the walk");
+    await Assert.That(ledger.ResumeFrom).IsNull();
+  }
+
+  [Test]
   public async Task WithoutAThreshold_NoCatchUpIsEverDueAsync() {
     var ledger = new PerspectiveGapRepairLedger();
 

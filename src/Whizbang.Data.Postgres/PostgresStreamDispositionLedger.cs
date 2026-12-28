@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core.Archival;
@@ -19,7 +21,13 @@ namespace Whizbang.Data.Postgres;
 /// and a read of the stream's perspective cursors. Both drivers register one over
 /// their <see cref="PostgresArchiveConnection"/>, so it reaches the same database and schema as the archive store.
 /// </summary>
+/// <remarks>
+/// A stream's recorded type is checked by the database wherever it decides about one (#3359, migration 1790): a stream that
+/// holds a run's event is never returned under another type. What the database corrected or kept reaches this class as a
+/// warning on its connection, and is logged.
+/// </remarks>
 /// <param name="database">The service's database.</param>
+/// <param name="logger">Logs the streams whose recorded type was corrected, and those kept because it cannot be told.</param>
 /// <docs>fundamentals/events/stream-end-of-life#scheduled-disposition</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDispositionSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamDispositionTests.cs</tests>
@@ -27,14 +35,62 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedRunStreamSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PrefixCutSnapshotSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EndedRunWithoutClaimSqlTests.cs</tests>
-public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection database) : IStreamDispositionLedger {
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RunStreamTypedAsItemSqlTests.cs</tests>
+public sealed partial class PostgresStreamDispositionLedger(
+    PostgresArchiveConnection database, ILogger<PostgresStreamDispositionLedger>? logger) : IStreamDispositionLedger {
+  /// <summary>A ledger that logs nothing.</summary>
+  /// <param name="database">The service's database.</param>
+  public PostgresStreamDispositionLedger(PostgresArchiveConnection database) : this(database, null) { }
+
+  // How migration 1790's warnings begin.
+  private const string RUN_STREAMS_NOTICE = "whizbang run streams: ";
+
+  // The batches of the walk over the existing rows one call runs.
+  private const int MAX_WALK_ROUNDS = 20;
+
+  private readonly ILogger _logger = logger ?? NullLogger<PostgresStreamDispositionLedger>.Instance;
   private readonly PostgresArchiveConnection _database = database ?? throw new ArgumentNullException(nameof(database));
 
   private string _prefix => _database.Schema is null ? string.Empty : SqlText.Identifier(_database.Schema) + ".";
 
   /// <inheritdoc />
+  public async Task<int> DeclareRunStreamsAsync(
+      IReadOnlyList<RunStreamDeclaration> runs, IReadOnlyList<RunStreamEvent> events, int batchSize, DateTimeOffset now,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(runs);
+    ArgumentNullException.ThrowIfNull(events);
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+    // The event that opens a run is the run stream type itself, so its own name is one of its events.
+    (string Type, string Kind, string Name)[] rows = [
+      .. runs.Select(r => (r.StreamType, "Event", r.StreamType)),
+      .. runs.Select(r => (r.StreamType, "ClosedClaim", r.ClosedClaimKeyPrefix)),
+      .. events.Select(e => (e.StreamType ?? string.Empty, e.IsSuffix ? "EventSuffix" : "Event", e.EventType)),
+    ];
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using (var declare = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_declare_run_streams($1, $2, $3)", connection)) {
+      declare.Parameters.Add(_texts(rows.Select(r => r.Type)));
+      declare.Parameters.Add(_texts(rows.Select(r => r.Kind)));
+      declare.Parameters.Add(_texts(rows.Select(r => r.Name)));
+      _ = await declare.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    }
+    // Each batch commits on its own. 0: done, or nothing to look for; -1: another instance is walking.
+    var visited = 0;
+    for (var round = 0; round < MAX_WALK_ROUNDS; round++) {
+      await using var walk = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_correct_run_stream_types_batch($1, $2)", connection);
+      walk.Parameters.AddWithValue(batchSize);
+      walk.Parameters.AddWithValue(now);
+      var batch = (int)(await walk.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+      if (batch <= 0) {
+        break;
+      }
+      visited += batch;
+    }
+    return visited;
+  }
+
+  /// <inheritdoc />
   public async Task<int> ScheduleAsync(TimeSpan grace, int limit, DateTimeOffset now, CancellationToken cancellationToken = default) {
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_schedule_stream_dispositions($1, $2, $3)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = grace });
     command.Parameters.AddWithValue(limit);
@@ -44,7 +100,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
 
   /// <inheritdoc />
   public async Task<IReadOnlyList<DueStreamDisposition>> GetDueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) {
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand($"SELECT due_stream_id, readiness, due_stream_type FROM {_prefix}wh_due_stream_dispositions($1, $2)", connection);
     command.Parameters.AddWithValue(now);
     command.Parameters.AddWithValue(limit);
@@ -59,7 +115,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
 
   /// <inheritdoc />
   public async Task<IReadOnlyList<StreamCursorPosition>> GetCursorsAsync(Guid streamId, CancellationToken cancellationToken = default) {
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
       $"SELECT perspective_name, last_event_id FROM {_prefix}wh_perspective_cursors WHERE stream_id = $1 ORDER BY perspective_name", connection);
     command.Parameters.AddWithValue(streamId);
@@ -73,7 +129,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
 
   /// <inheritdoc />
   public async Task SetDueAsync(Guid streamId, DateTimeOffset? due, CancellationToken cancellationToken = default) {
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_set_stream_disposition_due($1, $2)", connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = due is { } at ? at : DBNull.Value });
@@ -84,7 +140,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   public async Task<IReadOnlyList<StreamPolicyCandidate>> GetPolicyCandidatesAsync(
       IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, int limit, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(policies);
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
       "SELECT candidate_stream_id, candidate_stream_type, end_of_life_trigger, candidate_last_version, through_version " +
       $"FROM {_prefix}wh_stream_policy_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9)", connection);
@@ -153,7 +209,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   /// <inheritdoc />
   public async Task<IReadOnlyDictionary<Guid, StreamDispositionReadiness>> GetReadinessAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(streamIds);
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand($"SELECT ready_stream_id, readiness FROM {_prefix}wh_stream_disposition_readiness($1)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = streamIds.ToArray() });
     var readiness = new Dictionary<Guid, StreamDispositionReadiness>();
@@ -166,7 +222,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
 
   /// <inheritdoc />
   public async Task<bool> SealIfUnchangedAsync(Guid streamId, long lastVersion, string reason, DateTimeOffset now, CancellationToken cancellationToken = default) {
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_seal_stream_if_unchanged($1, $2, $3, $4)", connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.AddWithValue(lastVersion);
@@ -177,7 +233,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
 
   /// <inheritdoc />
   public async Task SetTruncatedThroughAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) {
-    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_set_stream_truncated_through($1, $2)", connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.AddWithValue(throughVersion);
@@ -213,9 +269,23 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   // A time span as whole microseconds, the resolution PostgreSQL keeps.
   private static long? _microseconds(TimeSpan? span) => span is { } value ? value.Ticks / TimeSpan.TicksPerMicrosecond : null;
 
+  private static NpgsqlParameter _bigints(IEnumerable<long?> values) =>
+    new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = values.ToArray() };
+
   private static NpgsqlParameter _texts(IEnumerable<string> values) =>
     new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = values.ToArray() };
 
-  private static NpgsqlParameter _bigints(IEnumerable<long?> values) =>
-    new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = values.ToArray() };
+  // A connection whose run stream warnings are logged. The handler goes with the connection object.
+  private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
+    var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    connection.Notice += (_, e) => {
+      if (e.Notice.MessageText.StartsWith(RUN_STREAMS_NOTICE, StringComparison.Ordinal)) {
+        LogRunStreams(_logger, e.Notice.MessageText[RUN_STREAMS_NOTICE.Length..]);
+      }
+    };
+    return connection;
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning, Message = "Stream lifecycle ledger: {Outcome}")]
+  private static partial void LogRunStreams(ILogger logger, string outcome);
 }

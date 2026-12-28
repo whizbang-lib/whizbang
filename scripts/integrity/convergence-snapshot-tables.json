@@ -43,6 +43,7 @@
       "scrub": { "stream_type": "type", "tenant": "tenant", "state": "keep", "archive_locator": "key", "sealed_reason": "redact" }
     },
     { "name": "wh_stream_type_policies", "order": "stream_type", "scrub": { "stream_type": "type", "append_to_archived": "keep" }, "heartbeat": ["synced_at"] },
+    { "name": "wh_run_stream_declarations", "order": "stream_type, kind, name", "scrub": { "stream_type": "type", "kind": "keep", "name": "type" }, "heartbeat": ["declared_at"] },
     { "name": "wh_stream_purge_markers", "order": "stream_id, perspective_name", "scrub": { "perspective_name": "type" } },
     { "name": "wh_stream_purge_audit", "order": "purge_id, batch_index", "scrub": { "requested_by": "service", "reason": "redact", "row_counts": "keep" } },
     { "name": "wh_purged_event_positions", "order": "event_id", "scrub": { "tenant_scope": "tenant", "event_type": "type" } },
@@ -161,6 +162,7 @@
     { "name": "wh_placed_child_reasks", "order": "event_id", "churn": ["asks", "next_ask_at"] },
     { "name": "wh_origin_answers_ids", "order": "origin_service_id", "churn": ["recorded_at"] },
     { "name": "wh_place_checks", "order": "event_id", "churn": ["asked_at"] },
+    { "name": "wh_origin_purge_exclusions", "order": "event_id", "churn": ["excluded_at"] },
     { "name": "wh_origin_surplus_buckets", "order": "origin_service_id, scope_tenant, event_type, epoch_id", "scrub": { "scope_tenant": "tenant", "event_type": "type", "outcome": "keep" }, "churn": ["recorded_at"] },
     { "name": "wh_origin_surplus_checks", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["recorded_at", "asked_at", "answered_at"] },
     { "name": "wh_legacy_child_id_boundary", "order": "singleton" },

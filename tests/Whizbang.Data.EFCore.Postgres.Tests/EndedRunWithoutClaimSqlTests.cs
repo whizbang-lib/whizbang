@@ -45,6 +45,12 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
   private PostgresStreamDispositionLedger _ledger(string? schema = null) =>
     new(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, schema));
 
+  // What an instance that runs the saga declares before anything is offered to a policy (#3359).
+  private Task<int> _declareAsync() =>
+    _ledger().DeclareRunStreamsAsync([new RunStreamDeclaration(RUN_TYPE, CLOSED_PREFIX)], [
+      new RunStreamEvent(RUN_TYPE, COMPLETED.Split(',')[0]), new RunStreamEvent(RUN_TYPE, RESET.Split(',')[0]),
+    ], 500, _t0);
+
   private static StreamEndOfLifePolicy _policy(TimeSpan? idle = null, TimeSpan? age = null, long? cap = null) =>
     new(RUN_TYPE, idle, age, null, cap, StreamLifecycleAction.Archive) {
       ClosedClaimKeyPrefixes = [CLOSED_PREFIX],
@@ -233,6 +239,11 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
 
   // A run's stream: one event per type through the emit chain, its ledger row last appended to at _t0, no message waiting.
   private async Task<Guid> _runAsync(params string[] types) {
+    _ = await _declareAsync();
+    return await _storeAsync(types);
+  }
+
+  private async Task<Guid> _storeAsync(params string[] types) {
     var stream = (Guid)TrackedGuid.New();
     foreach (var type in types) {
       var id = (Guid)TrackedGuid.New();
