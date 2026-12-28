@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Later build of the one contracts assembly (#3370): same source, same assembly name, version 2.0.0. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>Whizbang.IndependentDeploy.Contracts</AssemblyName>
+    <RootNamespace>Whizbang.IndependentDeploy.Contracts</RootNamespace>
+    <PackageId>$(MSBuildProjectName)</PackageId>
+    <Version>2.0.0</Version>
+    <DefineConstants>$(DefineConstants);LATER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Contracts/**/*.cs" />
+    <AdditionalFiles Include=".whizbang/pinned-type-ledger.json" />
+    <ProjectReference Include="../../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

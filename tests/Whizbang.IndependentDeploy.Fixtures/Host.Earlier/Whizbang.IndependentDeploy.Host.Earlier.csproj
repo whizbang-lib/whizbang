@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A service process built against the Earlier contracts (#3370). Not a test project: a test runs it as its own process. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <AssemblyName>Whizbang.IndependentDeploy.Host</AssemblyName>
+    <PackageId>$(MSBuildProjectName)</PackageId>
+    <GenerateTestingPlatformEntryPoint>false</GenerateTestingPlatformEntryPoint>
+    <RootNamespace>Whizbang.IndependentDeploy.Host</RootNamespace>
+    <DefineConstants>$(DefineConstants);EARLIER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="$(MSBuildThisFileDirectory)../../TestRunnerDefaults.cs" />
+    <Compile Remove="$(MSBuildThisFileDirectory)../../KeyedNotInParallelRunsApart.cs" />
+    <Compile Remove="$(MSBuildThisFileDirectory)../../StalledTestReport.cs" />
+    <Compile Include="../Host/**/*.cs" />
+    <ProjectReference Include="../Contracts.Earlier/Whizbang.IndependentDeploy.Contracts.Earlier.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Testing/Whizbang.Testing.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>
