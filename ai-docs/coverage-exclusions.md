@@ -223,6 +223,8 @@ or `-Coverage`). Each test project keeps every run's reports, and an earlier one
 gate says how many reports it left out, and refuses when it cannot tell which run a report is from. To count several
 runs together, or tests run without the script, pass `-RunStartedUtc` with the first run's start. Reports gathered into
 a directory (CI's artifacts, several machines' reports) are all counted (`scripts/lib/RunCoverageReports.psm1`).
+`Run-PR.ps1` goes by the same rule: its coverage report merges the reports of the suites it just ran, and fails when they
+left none.
 
 ---
 

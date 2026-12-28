@@ -1,7 +1,7 @@
 # Copyright (c) whizbang-lib contributors.
 # SPDX-License-Identifier: MIT
 
-# Which coverage reports a coverage gate counts (#3235).
+# Which coverage reports a coverage gate counts (#3235), and which Run-PR.ps1's coverage report merges (#3333).
 #
 # A test module writes its coverage to bin/<config>/<framework>/TestResults beside its DLL, and nothing removes the
 # reports of earlier runs. A gate over a working tree therefore has to know which run it is checking: Run-Tests.ps1
@@ -59,6 +59,13 @@ function Get-CollectedUtc([System.IO.FileInfo]$Report) {
     return $Report.LastWriteTimeUtc
 }
 
+# The full paths of the reports collected before a run that started at $StartUtc. The collector writes whole seconds, so
+# a report of the run's first second would otherwise read as older than the run.
+function Get-EarlierReport([System.IO.FileInfo[]]$Reports, [datetime]$StartUtc) {
+    $from = $StartUtc.AddTicks(-($StartUtc.Ticks % [timespan]::TicksPerSecond))
+    return @($Reports | Where-Object { (Get-CollectedUtc $_) -lt $from } | ForEach-Object { $_.FullName })
+}
+
 <#
 .SYNOPSIS
     The coverage reports under CoverageRoot a gate counts: Cobertura (*.cobertura.xml) and Binary (*.coverage) full
@@ -90,10 +97,8 @@ function Select-CoverageReport {
         throw "$($inPlace.Count) coverage report(s) under '$CoverageRoot' lie beside their test modules, where every run leaves its reports, and nothing says which run is being checked. Run the tests with scripts/Run-Tests.ps1 -ModuleCoverage, which records it, or pass -RunStartedUtc <when the run started>."
     }
 
-    # The collector writes whole seconds, so a report of the run's first second reads as older than the run.
-    $from = $start.AddTicks(-($start.Ticks % [timespan]::TicksPerSecond))
-    $old = [System.Collections.Generic.HashSet[string]]::new([string[]]@($cobertura + $binary |
-                Where-Object { $_.FullName -in $inPlace -and (Get-CollectedUtc $_) -lt $from } | ForEach-Object { $_.FullName }))
+    $old = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+            Get-EarlierReport @($cobertura + $binary | Where-Object { $_.FullName -in $inPlace }) $start))
     $keptCobertura = @($cobertura | Where-Object { -not $old.Contains($_.FullName) })
     $keptBinary = @($binary | Where-Object { -not $old.Contains($_.FullName) })
     $when = $start.ToString('u', [cultureinfo]::InvariantCulture)
@@ -109,4 +114,32 @@ function Select-CoverageReport {
     return [pscustomobject]@{ Cobertura = @($keptCobertura | ForEach-Object FullName); Binary = @($keptBinary | ForEach-Object FullName); LeftOut = $old.Count; RunStartedUtc = $start }
 }
 
-Export-ModuleMember -Function Write-CoverageRunStart, Select-CoverageReport
+<#
+.SYNOPSIS
+    The Cobertura reports the run that started at RunStartedUtc left under TestsRoot, a working tree's tests directory:
+    their full paths, and LeftOut (how many reports earlier runs left).
+.DESCRIPTION
+    For a script that has just run the tests and so knows the run's start and that it collected coverage. Every report
+    here is some run's, never one gathered on purpose, so each is judged by when it was collected, also one whose module
+    a clean deleted since. The framework and configuration a report was built for do not matter.
+
+    Throws when the run left no Cobertura report: its coverage is unknown, not fine.
+#>
+function Get-RunCoberturaReport {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$TestsRoot,
+        [Parameter(Mandatory)] [datetime]$RunStartedUtc
+    )
+    $start = $RunStartedUtc.ToUniversalTime()
+    $reports = @(Get-ChildItem -LiteralPath $TestsRoot -Recurse -Filter '*.cobertura.xml' -File)
+    $earlier = @(Get-EarlierReport $reports $start)
+    $picked = @($reports | ForEach-Object FullName | Where-Object { $_ -notin $earlier })
+    if ($picked.Count -eq 0) {
+        $when = $start.ToString('u', [cultureinfo]::InvariantCulture)
+        throw "The test run that started at $when collected coverage but left no Cobertura report under '$TestsRoot' ($($earlier.Count) report(s) there are older)."
+    }
+    return [pscustomobject]@{ Cobertura = $picked; LeftOut = $earlier.Count }
+}
+
+Export-ModuleMember -Function Write-CoverageRunStart, Select-CoverageReport, Get-RunCoberturaReport

@@ -48,7 +48,7 @@ BeforeAll {
     Set-Content -LiteralPath (Join-Path (Split-Path -Parent (Get-ResultsDir $tree)) 'A.Tests.dll') -Value ''
     return $tree
   }
-  function Get-ResultsDir([string]$Tree) { Join-Path $Tree 'tests' 'A.Tests' 'bin' 'Release' 'net11.0' 'TestResults' }
+  function Get-ResultsDir([string]$Tree, [string]$Framework = 'net11.0') { Join-Path $Tree 'tests' 'A.Tests' 'bin' 'Release' $Framework 'TestResults' }
   function Get-Name($Files) { @($Files | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object) }
 
   function Invoke-Gate([string]$CoverageRoot, [string]$SourceRoot, [string[]]$Extra = @()) {
@@ -178,6 +178,44 @@ Describe 'Select-CoverageReport' {
     New-Item -ItemType Directory -Force -Path $empty | Out-Null
 
     (Select-CoverageReport -CoverageRoot $empty).Cobertura.Count | Should -Be 0
+  }
+}
+
+Describe 'Get-RunCoberturaReport (#3333)' {
+  It 'answers the run''s report whatever framework it was built for, and how many it left out' {
+    $tree = New-Tree
+    New-Report (Join-Path (Get-ResultsDir $tree 'net10.0') 'high.cobertura.xml') 1 $Before $Before
+    Set-Content -LiteralPath (Join-Path (Split-Path -Parent (Get-ResultsDir $tree 'net10.0')) 'A.Tests.dll') -Value ''
+    New-Report (Join-Path (Get-ResultsDir $tree) 'low.cobertura.xml') 0 $After $After
+
+    $picked = Get-RunCoberturaReport -TestsRoot (Join-Path $tree 'tests') -RunStartedUtc $RunStart
+
+    Get-Name $picked.Cobertura | Should -Be @('low.cobertura.xml')
+    $picked.LeftOut | Should -Be 1
+  }
+
+  It 'leaves out an earlier report whose module a clean has since deleted' {
+    $tree = New-Tree
+    New-Report (Join-Path (Get-ResultsDir $tree 'net10.0') 'high.cobertura.xml') 1 $Before $Before
+    New-Report (Join-Path (Get-ResultsDir $tree) 'low.cobertura.xml') 0 $After $After
+
+    $picked = Get-RunCoberturaReport -TestsRoot (Join-Path $tree 'tests') -RunStartedUtc $RunStart
+
+    Get-Name $picked.Cobertura | Should -Be @('low.cobertura.xml') -Because 'dotnet clean deletes the DLL and leaves TestResults'
+    $picked.LeftOut | Should -Be 1
+  }
+
+  It 'fails when the run left no report, with <Case>' -ForEach @(
+    @{ Case = 'none at all'; Files = @() }
+    @{ Case = 'an earlier run''s report'; Files = @('old.cobertura.xml') }
+    @{ Case = 'only a binary report of the run'; Files = @('new.coverage') }) {
+    $tree = New-Tree
+    foreach ($file in $Files) {
+      $path = Join-Path (Get-ResultsDir $tree) $file
+      if ($file -like '*.coverage') { New-Binary $path $After } else { New-Report $path 1 $Before $Before }
+    }
+
+    { Get-RunCoberturaReport -TestsRoot (Join-Path $tree 'tests') -RunStartedUtc $RunStart } | Should -Throw '*left no Cobertura report*'
   }
 }
 
