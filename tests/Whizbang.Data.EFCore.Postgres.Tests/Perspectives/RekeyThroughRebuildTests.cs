@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Messaging;
@@ -41,8 +42,11 @@ public class RekeyThroughRebuildTests : EFCoreTestBase {
   /// (mirrors ServiceCollectionExtensions Layer 0). Append writes the old shape; rebuild reads
   /// through the decorator so the upcaster fires on the polymorphic read path.
   /// </summary>
-  private ServiceProvider _buildRekeyServices() {
+  private ServiceProvider _buildRekeyServices(IMessageTypeCatalog? catalog = null) {
     var services = new ServiceCollection();
+    if (catalog is not null) {
+      services.AddSingleton(catalog);
+    }
     services.AddLogging();
 
     services.AddScoped<WorkCoordinationDbContext>(_ => new WorkCoordinationDbContext(DbContextOptions));
@@ -197,6 +201,38 @@ public class RekeyThroughRebuildTests : EFCoreTestBase {
 
     await Assert.That(row.Data.Marker).IsEqualTo("a|b");
     await _assertPositionedOnAsync(row, last);
+  }
+
+  /// <summary>
+  /// Scenario E5 of the message versioning plan, end to end: a stream holding only an event stored under its type's
+  /// former name is visited by a rebuild (#3288) and its event is folded, so the read model keeps the row.
+  /// </summary>
+  [Test]
+  public async Task Rebuild_AStreamStoredOnlyUnderAFormerName_FoldsItsEventAsync() {
+    const string former = "Legacy.Contracts.RekeyTestEvent";
+    var stored = TypeNameFormatter.FormatFormerName(typeof(RekeyTestEvent), former);
+    Whizbang.Core.Serialization.JsonContextRegistry.RegisterTypeName(stored, typeof(RekeyTestEvent),
+      Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+    var stream = Guid.CreateVersion7();
+    await using var sp = _buildRekeyServices(new RenamedCatalog(former));
+    var id = await _appendCommittedAsync(sp, stream, "before the rename");
+    await using (var rename = CreateDbContext()) {
+      var renamed = await rename.Database.ExecuteSqlRawAsync(
+        "UPDATE wh_event_store SET event_type = {0} WHERE event_id = {1}", stored, id);
+      await Assert.That(renamed).IsEqualTo(1).Because("the row must really carry the former name");
+    }
+
+    var row = await _rebuiltRowAsync(sp, stream);
+
+    await Assert.That(row.Data.Marker).IsEqualTo("before the rename");
+  }
+
+  private sealed class RenamedCatalog(string formerName) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [
+      new MessageTypeCatalogEntry(typeof(RekeyTestEvent), TypeNameFormatter.GetFullName(TypeNameFormatter.Format(typeof(RekeyTestEvent))), "event", null) {
+        FormerNames = [formerName],
+      },
+    ];
   }
 
   [Test]
