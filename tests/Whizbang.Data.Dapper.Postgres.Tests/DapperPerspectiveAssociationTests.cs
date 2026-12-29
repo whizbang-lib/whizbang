@@ -440,6 +440,77 @@ public class DapperPerspectiveAssociationTests : PostgresTestBase {
     await Assert.That(assessment).IsNotNull();
   }
 
+  /// <summary>
+  /// A renamed type is not a removed one: its former name stays associated, so the work queued under it survives the
+  /// start and an older sender's events are still queued. A handler removed in the same release is still cleaned up.
+  /// </summary>
+  [Test]
+  public async Task Initializer_WhenAnAppliedEventIsRenamed_KeepsItsFormerNameAndTheWorkQueuedUnderItAsync() {
+    const string perspective = "Sample.App.OrderPerspective";
+    const string former = "Sample.Contracts.OrderPlacedBeforeTheRename";
+    var current = TypeNameFormatter.Format(typeof(OrderPlacedAfterTheRename));
+    var stored = TypeNameFormatter.FormatFormerName(typeof(OrderPlacedAfterTheRename), former);
+    static FixedRunnerRegistry applying(params string[] events) => new([
+      new PerspectiveRegistrationInfo(perspective, "global::Sample.App.OrderPerspective", "global::Sample.App.OrderModel", events) {
+        ServiceName = SERVICE,
+      },
+    ]);
+    await new PostgresSchemaInitializer(ConnectionString, _orderEntries) {
+      PerspectiveRunnerRegistry = applying(stored, ORDER_CANCELLED),
+    }.InitializeSchemaAsync();
+    var underFormerName = await _queueWorkAsync(stored, perspective);
+    var underRemovedHandler = await _queueWorkAsync(ORDER_CANCELLED, perspective);
+
+    var services = new ServiceCollection();
+    services.AddSingleton<IMessageTypeCatalog>(new RenamedCatalog(former));
+    await using var provider = services.BuildServiceProvider();
+    var renamed = new PostgresSchemaInitializer(ConnectionString, _orderEntries) {
+      PerspectiveRunnerRegistry = applying(current),
+      Services = provider,
+    };
+    await renamed.InitializeSchemaAsync();
+
+    using (Assert.Multiple()) {
+      await Assert.That(await _associationsForServiceAsync(SERVICE)).IsEquivalentTo([
+        (current, "perspective", perspective),
+        (stored, "perspective", perspective),
+      ]);
+      await Assert.That(await _workExistsAsync(underFormerName)).IsTrue()
+        .Because("the event was waiting to be applied; a rename must not drop it from the read model");
+      await Assert.That(await _workExistsAsync(underRemovedHandler)).IsFalse()
+        .Because("work for a handler that was really removed is still cleaned up");
+      await Assert.That(await renamed.IsCurrentAsync()).IsTrue();
+    }
+  }
+
+  public sealed record OrderPlacedAfterTheRename([property: StreamId] Guid OrderId) : IEvent;
+
+  private sealed class RenamedCatalog(string formerName) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [
+      new MessageTypeCatalogEntry(typeof(OrderPlacedAfterTheRename),
+        TypeNameFormatter.GetFullName(TypeNameFormatter.Format(typeof(OrderPlacedAfterTheRename))), "event", null) {
+        FormerNames = [formerName],
+      },
+    ];
+  }
+
+  private async Task<Guid> _queueWorkAsync(string eventType, string perspective) {
+    var ids = new { stream = Guid.CreateVersion7(), evt = Guid.CreateVersion7(), work = Guid.CreateVersion7(), eventType, perspective };
+    await _execAsync(
+      "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at) "
+      + "VALUES (@evt, @stream, @stream, 'TestAggregate', @eventType, 1, NOW())", ids);
+    await _execAsync(
+      "INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, status, attempts, created_at) "
+      + "VALUES (@work, @stream, @perspective, @evt, 0, 0, NOW())", ids);
+    return ids.work;
+  }
+
+  private async Task<bool> _workExistsAsync(Guid workId) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    return await conn.ExecuteScalarAsync<bool>(
+      "SELECT EXISTS (SELECT 1 FROM wh_perspective_events WHERE event_work_id = @workId)", new { workId });
+  }
+
   private async Task<List<(string MessageType, string AssociationType, string TargetName)>> _associationsForServiceAsync(string serviceName) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     var rows = await conn.QueryAsync<(string MessageType, string AssociationType, string TargetName)>(
