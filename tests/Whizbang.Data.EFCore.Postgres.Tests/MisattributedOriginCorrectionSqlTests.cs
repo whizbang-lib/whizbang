@@ -481,8 +481,10 @@ public partial class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
     return listener;
   }
 
+  // The seeds are fixture setup (the volume cell writes 82,000 rows in one statement), so the command timeout is a hang
+  // guard only: the 30 s default failed a seed on a loaded server. What a cell measures is each call's plan, never time.
   private async Task<NpgsqlConnection> _openAsync() {
-    var conn = new NpgsqlConnection(ConnectionString);
+    var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 300 }.ConnectionString);
     await conn.OpenAsync();
     return conn;
   }

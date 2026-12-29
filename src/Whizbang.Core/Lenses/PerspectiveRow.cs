@@ -129,26 +129,50 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchemaDefinitionTests.cs:PerspectiveTable_ShouldHaveCorrectSchemaAsync</tests>
   public int Version { get; set; }
 
-  // The storage key of the record's life (#3063): the live record holds PerspectiveLives.LiveKey, a deleted one the id of
-  // the event that deleted it. A field, mapped by the generated configuration as the deleted_id key column, so the
-  // sentinel never surfaces: the public surface is DeletedId, DeletedAt and IsDeleted.
-  private Guid _deletedId = global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey;
+  /// <summary>
+  /// Storage only: the record's life as the <c>deleted_id</c> key column holds it, the stream's live record holding
+  /// <see cref="global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey"/> and a deleted one the id of the event that
+  /// deleted it (#3063). Application code reads <see cref="DeletedId"/>, <see cref="DeletedAt"/> and
+  /// <see cref="IsDeleted"/>, never this.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A public settable property only so Entity Framework Core can reach it through its accessor, which a native AOT
+  /// build needs (#3319): through a field of this generic row the query precompiler declares an accessor whose name has a
+  /// backtick, and the code does not compile (upstream-workaround: dotnet/efcore#40022).
+  /// </para>
+  /// <para>
+  /// It never surfaces: hidden from IntelliSense, never written or read by System.Text.Json (so by no source-generated
+  /// context either), left out of every GraphQL type <c>AddWhizbangLenses</c> builds, and no column Whizbang's query
+  /// engine translates. Not mapped by convention, so a hand-configured context gains no column; only the generated
+  /// configuration maps it, as <c>deleted_id</c>, which the explicit mapping overrides the exclusion for.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowStorageKeyTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRowStorageKeyMappingTests.cs</tests>
+  /// <tests>tests/Whizbang.Transports.HotChocolate.Tests/Unit/PerspectiveRowStorageKeySchemaTests.cs</tests>
+  [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+  [global::System.ComponentModel.DataAnnotations.Schema.NotMapped]
+  [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Always)]
+  public Guid StorageOnlyLifeKey { get; set; } = global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey;
 
   /// <summary>
   /// The id of the event whose Apply soft-deleted this record, or null for the stream's live record. Together with
   /// <see cref="Id"/> it is the record's key: a stream has at most one live record and any number of deleted ones.
   /// </summary>
   /// <remarks>
-  /// Not mapped by convention, so a hand-configured context sees no new column; the generated configuration maps the
-  /// record's life as the <c>deleted_id</c> key column. Lens reads return live records unless asked for deleted ones.
+  /// Not mapped: it reads and writes <see cref="StorageOnlyLifeKey"/>, which the generated configuration maps as the
+  /// <c>deleted_id</c> key column. Lens reads return live records unless asked for deleted ones.
   /// </remarks>
   /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_LiveRecord_HasNoDeletedId_AndIsNotDeletedAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_DeletedRecord_ExposesItsDeletingEventAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowStorageKeyTests.cs:DeletedId_AndTheKey_AreOneValue_TheSentinelShownAsNoDeletedIdAsync</tests>
   [global::System.ComponentModel.DataAnnotations.Schema.NotMapped]
   public Guid? DeletedId {
-    get => global::Whizbang.Core.Perspectives.PerspectiveLives.ToDeletedId(_deletedId);
-    set => _deletedId = global::Whizbang.Core.Perspectives.PerspectiveLives.ToKey(value);
+    get => global::Whizbang.Core.Perspectives.PerspectiveLives.ToDeletedId(StorageOnlyLifeKey);
+    set => StorageOnlyLifeKey = global::Whizbang.Core.Perspectives.PerspectiveLives.ToKey(value);
   }
 
   /// <summary>

@@ -87,3 +87,42 @@ public class ManifestPerspective : IPerspectiveFor<ManifestView, ManifestFiled> 
     return currentData;
   }
 }
+
+/// <summary>An event a schedule perspective applies.</summary>
+public record ScheduleSet : IEvent {
+  /// <summary>The schedule's stream.</summary>
+  [StreamId] public Guid ScheduleId { get; init; }
+}
+
+/// <summary>A mapped model with a member of every temporal kind the canonical form stores (#3320).</summary>
+public class ScheduleView {
+  /// <summary>The schedule's stream.</summary>
+  [StreamId] public Guid ScheduleId { get; set; }
+
+  /// <summary>An instant.</summary>
+  public DateTime StartsAt { get; set; }
+
+  /// <summary>An instant carrying an offset.</summary>
+  public DateTimeOffset RecordedAt { get; set; }
+
+  /// <summary>A date without a time.</summary>
+  public DateOnly Day { get; set; }
+
+  /// <summary>A time of day.</summary>
+  public TimeOnly Opens { get; set; }
+
+  /// <summary>A duration.</summary>
+  public TimeSpan Length { get; set; }
+
+  /// <summary>A primitive collection of instants, whose element carries the reader/writer.</summary>
+  public List<DateTime> Reminders { get; set; } = [];
+}
+
+/// <summary>Projects <see cref="ScheduleView"/>.</summary>
+public class SchedulePerspective : IPerspectiveFor<ScheduleView, ScheduleSet> {
+  /// <inheritdoc />
+  public ScheduleView Apply(ScheduleView currentData, ScheduleSet eventData) {
+    currentData.ScheduleId = eventData.ScheduleId;
+    return currentData;
+  }
+}

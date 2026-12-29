@@ -1,9 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
-using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
 using Whizbang.Core;
 using Whizbang.Data.EFCore.Postgres.EntityFrameworkCoreLines;
 
@@ -18,8 +17,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// The jsonb containment rewrite exists because neither library will currently compile a perspective
 /// filter into a form a GIN index can answer. That is a statement about specific versions, not a
 /// permanent fact. If a future provider translates a JSON member comparison to containment on its
-/// own, or exposes a public way to emit an arbitrary operator, the framework should stand its
-/// rewrite down rather than keep a private path alive forever.
+/// own, the framework should stand its rewrite down rather than keep a path of its own alive forever.
 /// </para>
 /// <para>
 /// So the decision is made here, from data that is available at run time, instead of being assumed
@@ -63,11 +61,12 @@ public static class ProviderCapabilities {
     TypeNameFormatter.AssemblyVersion(typeof(DbContext).Assembly)!;
 
   /// <summary>The Npgsql Entity Framework Core provider version actually loaded.</summary>
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "Anchoring the version read on the very type the containment rewrite depends on is the " +
-      "point: if that type moves or disappears, this stops compiling, which is exactly the signal wanted.")]
+  /// <remarks>
+  /// Read from the provider's public expression factory, whose <c>Contains</c> builds every containment test the rewrite
+  /// emits (#3317): the type the rewrite depends on, so this stops compiling if it moves.
+  /// </remarks>
   public static Version NpgsqlProviderVersion { get; } =
-    TypeNameFormatter.AssemblyVersion(typeof(PgUnknownBinaryExpression).Assembly)!;
+    TypeNameFormatter.AssemblyVersion(typeof(NpgsqlSqlExpressionFactory).Assembly)!;
 
   /// <summary>
   /// Whether both loaded versions fall inside the ranges the containment rewrite was verified

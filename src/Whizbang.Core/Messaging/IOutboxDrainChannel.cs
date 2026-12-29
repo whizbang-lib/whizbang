@@ -44,6 +44,17 @@ public interface IOutboxDrainChannel {
   /// <summary>The streams being drained now (#2557): a partition is handed over only once none of its streams is.</summary>
   /// <docs>fundamentals/work-coordinator/partition-assignment#handover</docs>
   IEnumerable<Guid> InFlightStreams => [];
+
+  /// <summary>
+  /// Raised when a stream stops being in flight: <see cref="MarkDrained"/> cleared its marker, or the marker lapsed
+  /// (#3314). <see cref="ClaimWorker"/> answers from it a doorbell whose claim passed the stream over because its drain was
+  /// in flight. A channel that does not raise it leaves such a doorbell to the next claim.
+  /// </summary>
+  event Action<Guid>? StreamDrained {
+    // A channel that keeps no in-flight markers has no drain end to report, so its handlers are never kept.
+    add => _ = value;
+    remove => _ = value;
+  }
 }
 
 /// <summary>Default unbounded channel implementation.</summary>
@@ -89,4 +100,10 @@ public sealed class OutboxDrainChannel : IOutboxDrainChannel {
 
   /// <inheritdoc />
   public IEnumerable<Guid> InFlightStreams => _inFlight.Streams;
+
+  /// <inheritdoc />
+  public event Action<Guid>? StreamDrained {
+    add => _inFlight.Ended += value;
+    remove => _inFlight.Ended -= value;
+  }
 }

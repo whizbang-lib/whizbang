@@ -56,6 +56,44 @@ public class SharedVectorCommandInterceptorTests {
       + "JOIN wh_per_other o ON o.id = w.id WHERE EXTRACT(EPOCH FROM w.created_at) > 0 AND w.id IN (SELECT id FROM \"wh_per_t__read\")");
   }
 
+  /// <summary>
+  /// The scan of a statement's table references runs on every query the interceptor sees, so its cost is bounded by
+  /// the engine, never by a clock. A match timeout measures the wall clock rather than the work: a query thread a
+  /// loaded machine descheduled for a second threw <see cref="System.Text.RegularExpressions.RegexMatchTimeoutException"/>
+  /// out of a valid query (it failed this class's rewrite test on a loaded build server). Without one, a backtracking
+  /// engine is quadratic on a statement full of quotes. The non-backtracking engine is linear in the statement whatever
+  /// it holds, so it needs no deadline.
+  /// </summary>
+  [Test]
+  public async Task TheTableReferenceScan_IsLinearByItsEngine_AndHasNoWallClockDeadlineAsync() {
+    var scan = SharedVectorCommandInterceptor.TableReference();
+
+    await Assert.That(scan.Options.HasFlag(System.Text.RegularExpressions.RegexOptions.NonBacktracking)).IsTrue()
+      .Because("the engine, not a deadline, bounds the work on any statement");
+    await Assert.That(scan.MatchTimeout).IsEqualTo(System.Text.RegularExpressions.Regex.InfiniteMatchTimeout)
+      .Because("a deadline on the clock fails a valid query whenever the machine is loaded, whatever the statement");
+  }
+
+  /// <summary>
+  /// A statement dense with quotes, the shape a backtracking scan is slowest on, is still read reference by reference:
+  /// a quoted name with doubled quotes, a keyword followed by a run of quotes that closes no name, and a reference closed by a
+  /// parenthesis, a comma, a semicolon and the end of the text.
+  /// </summary>
+  [Test]
+  public async Task AQuoteHeavyStatement_IsRewrittenReferenceByReferenceAsync() {
+    _off(null, "wh_per_t");
+    _off("a\"b", "wh_per_q");
+    var quotes = new string('"', 4_001);
+    await using var command = _command(
+      $"SELECT 'FROM {quotes}x' FROM \"a\"\"b\".wh_per_q, (SELECT 1 FROM wh_per_t) s JOIN wh_per_t ON true; SELECT 1 FROM wh_per_t");
+
+    SharedVectorCommandInterceptor.Rewrite(command);
+
+    await Assert.That(command.CommandText).IsEqualTo(
+      $"SELECT 'FROM {quotes}x' FROM \"a\"\"b\".\"wh_per_q__read\", (SELECT 1 FROM \"wh_per_t__read\") s JOIN \"wh_per_t__read\" ON true; "
+      + "SELECT 1 FROM \"wh_per_t__read\"");
+  }
+
   [Test]
   public async Task AWrite_ACommentAlone_AndACommandWithoutAConnection_AreLeftAsTheyAreAsync() {
     _off(null, "wh_per_t");

@@ -157,4 +157,19 @@ public class GeneratedRestLensEndpointTests {
     await Assert.That(response.Page).IsEqualTo(1);
     await Assert.That(response.PageSize).IsEqualTo(5);
   }
+
+  [Test]
+  public async Task TheResponse_CarriesNoRowStorageKey_AndNoSentinel_OnlyTheModelsAsync() {
+    // #3319: the row's soft-delete key is a public property only so native AOT can map it; the endpoint projects the
+    // rows to their models, so neither the key nor the live record's sentinel reaches a REST caller.
+    var response = await _getAsync(new LensRequest { PageSize = 10 });
+
+    var json = System.Text.Json.JsonSerializer.Serialize(response, System.Text.Json.JsonSerializerOptions.Web);
+
+    await Assert.That(json).DoesNotContain(Whizbang.Core.Perspectives.PerspectiveLives.KEY_MEMBER, StringComparison.OrdinalIgnoreCase);
+    await Assert.That(json).DoesNotContain(Guid.Empty.ToString()).Because("the sentinel never surfaces");
+    await Assert.That(json).DoesNotContain("deletedId", StringComparison.OrdinalIgnoreCase)
+      .Because("the response carries the models, never the rows");
+    await Assert.That(response.Data.Count).IsEqualTo(5);
+  }
 }
