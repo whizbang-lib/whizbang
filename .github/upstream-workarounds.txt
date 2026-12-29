@@ -71,5 +71,14 @@ dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres/Perspectives/Perspective
 dotnet/efcore#40023 | src/Whizbang.Generators.Shared/Models/CollectionMemberDiscovery.cs | the class
 dotnet/efcore#40023 | src/Whizbang.Generators/PerspectiveModelCollectionSetterAnalyzer.cs | the analyzer and WHIZ206 (retire the ID in diagnostic-ids.txt and DiagnosticDescriptors.RETIRED_IDS)
 
+# The .NET 11.0.0 and 11.0.1 JIT can lose a local across an await in a runtime-async method compiled quickly (#3391). Fixed
+# on release/11.0 by dotnet/runtime#138991, after 11.0.1. Each entry goes only when no .NET 11 runtime Whizbang supports
+# lacks the fix, not when the issue closes: the build and the warning already stand down on a fixed runtime.
+dotnet/runtime#137356 | src/Whizbang.Core/buildTransitive/ | the build targets that set TieredCompilationQuickJit=false, and the check that every buildTransitive file is packed only if no other package has one
+dotnet/runtime#137356 | src/Whizbang.Core/Whizbang.Core.csproj | the import and packing of the targets, and QuickJitFixedRuntimeVersion in GenerateVersionInfo
+dotnet/runtime#137356 | src/Whizbang.Core/Diagnostics/RuntimeAsyncJitFault.cs | the class, JitRuntime beside it, and their tests (retire WHIZ713 in diagnostic-ids.txt and DiagnosticDescriptors.RETIRED_IDS)
+dotnet/runtime#137356 | src/Whizbang.Core/Observability/WhizbangStartupLog.cs | the Runtime property and the warning, and the factory in AddWhizbang that sets it
+dotnet/runtime#137356 | .github/scripts/tests/QuickJitRuntimeGuard.Tests.ps1 | the tests of the build targets
+
 # The Azure Service Bus emulator, in the ECommerce sample's integration tests.
 Azure/azure-service-bus-emulator-installer#51 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the conversion of the Testcontainers AMQP connection string to the Service Bus form
