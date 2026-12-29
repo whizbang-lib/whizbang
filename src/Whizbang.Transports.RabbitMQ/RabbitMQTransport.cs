@@ -666,7 +666,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       return Task.CompletedTask; // Non-blocking — lets ConsumerDispatchConcurrency=1 dispatch next immediately
     };
 
-    var consumerTag = await _consumeAsync(channel, queueName, consumer, cancellationToken);
+    var consumerTag = await _startConsumingOrReleaseAsync(channel, queueName, consumer, cancellationToken);
 
     // A pause cancels this consumer and a resume starts another on the same channel (#2406).
     subscription = new RabbitMQSubscription(channel, queueName, consumerTag, _logger) {
@@ -892,7 +892,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     consumer.ReceivedAsync += (_, args) =>
       _onMessageReceivedAsync(channel, args, handler, subscription, queueName, cancellationToken);
 
-    var consumerTag = await _consumeAsync(channel, queueName, consumer, cancellationToken);
+    var consumerTag = await _startConsumingOrReleaseAsync(channel, queueName, consumer, cancellationToken);
 
     // A pause cancels this consumer and a resume starts another on the same channel (#2406).
     subscription = new RabbitMQSubscription(channel, queueName, consumerTag, _logger) {
@@ -1192,8 +1192,16 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     // Delegates to RabbitMQEntityProvisioning — the ONE code path shared with the
     // manifest-driven DARK provisioning (phase 5) so exchange/queue arguments and binding
     // shapes can never drift between subscribe-time and boot-time provisioning.
-    var live = await RabbitMQEntityProvisioning.DeclareSubscriptionInfrastructureAsync(
-      channel, _openConsumerChannelAsync, _options, exchangeName, queueName, routingPatterns, _logger, cancellationToken);
+    IChannel live;
+    try {
+      live = await RabbitMQEntityProvisioning.DeclareSubscriptionInfrastructureAsync(
+        channel, _openConsumerChannelAsync, _options, exchangeName, queueName, routingPatterns, _logger, cancellationToken);
+    } catch {
+      // #3404: the consumer worker subscribes again after a failure, so a channel each failed attempt kept open would
+      // pile up on the connection for as long as the broker stays slow.
+      _releaseFailedAttemptChannel(channel, queueName);
+      throw;
+    }
     if (!ReferenceEquals(live, channel)) {
       // #2421: the broker closed the first channel when it refused a queue an earlier version declared; the queue was
       // declared again on a fresh consumer channel, which this subscription consumes on.
@@ -1214,13 +1222,46 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   /// <summary>A consumer channel: opened on the connection with this transport's prefetch.</summary>
   private async Task<IChannel> _openConsumerChannelAsync(CancellationToken cancellationToken) {
     var channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
-    await channel.BasicQosAsync(
-      prefetchSize: 0,
-      prefetchCount: _options.PrefetchCount,
-      global: false,
-      cancellationToken: cancellationToken
-    );
+    try {
+      await channel.BasicQosAsync(
+        prefetchSize: 0,
+        prefetchCount: _options.PrefetchCount,
+        global: false,
+        cancellationToken: cancellationToken
+      );
+    } catch {
+      // #3404: the channel is open; a failed prefetch must not leave it open on the connection.
+      _releaseFailedAttemptChannel(channel, queueName: null);
+      throw;
+    }
     return channel;
+  }
+
+  /// <summary>
+  /// Starts consuming on a channel a subscribe attempt opened, releasing the channel when the consume fails (#3404).
+  /// </summary>
+  private async Task<string> _startConsumingOrReleaseAsync(
+      IChannel channel, string queueName, AsyncEventingBasicConsumer consumer, CancellationToken cancellationToken) {
+    try {
+      return await _consumeAsync(channel, queueName, consumer, cancellationToken);
+    } catch {
+      _releaseFailedAttemptChannel(channel, queueName);
+      throw;
+    }
+  }
+
+  /// <summary>
+  /// Releases the channel of a subscribe attempt that failed (#3404). The attempt's own failure is what the caller must
+  /// see, so a channel that cannot be released is logged by queue and the attempt's failure is rethrown by the caller.
+  /// </summary>
+  private void _releaseFailedAttemptChannel(IChannel channel, string? queueName) {
+    try {
+      channel.Dispose();
+    } catch (Exception ex) {
+      _logger?.LogWarning(ex,
+        "Could not release the channel of a failed subscribe attempt for queue {QueueName}; the subscribe failure is reported instead",
+        queueName ?? "(not yet named)");
+    }
   }
 
   /// <summary>
