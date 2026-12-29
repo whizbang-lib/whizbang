@@ -621,7 +621,7 @@ public sealed partial class IntegrityAuditWorker(
       // Last (#3382): the comparison only sends its asks and needs nothing the walk finds, while the walk may take its whole
       // budget, or fail on a slow store, and neither may hold the seals back. In a finally, so an origin that cannot be
       // asked does not cost this service its own coverage audit either.
-      // Both the query and the report loop are bounded by MaxCoverageGapReportsPerAudit — a
+      // Both the query and the report loop are bounded by MaxCoverageGapReportsPerAudit: a
       // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
       // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
       // remainder re-audits next cycle as repairs shrink it.
