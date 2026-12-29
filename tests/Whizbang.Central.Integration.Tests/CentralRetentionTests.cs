@@ -153,7 +153,7 @@ internal sealed class CentralHost : IAsyncDisposable {
       ["Whizbang:Central:Client:Service"] = service,
       ["Whizbang:Central:Client:CredentialId"] = credential.CredentialId.ToString(),
       ["Whizbang:Central:Client:PrivateKey"] = key.ExportPkcs8PrivateKeyPem(),
-      ["Whizbang:Central:Client:Timeout"] = "00:00:05",
+      ["Whizbang:Central:Client:Timeout"] = CentralTestClient.TIMEOUT,
     }).Build());
     services.AddSingleton<TimeProvider>(Clock);
     more?.Invoke(services);
