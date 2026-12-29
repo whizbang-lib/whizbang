@@ -967,7 +967,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       + $"(SQLSTATE {TransportBatchCollectorLog.SqlStateOf(root) ?? "none"}): {root.Message}";
     var message = refusal.Message;
     return new UnstorableMessage(
-      message.MessageId, message.EnvelopeType, _custodyBody(message.Envelope, message.EnvelopeType, description),
+      message.MessageId, message.EnvelopeType, _custodyBody(message.Envelope, receivedPayload: null, message.EnvelopeType, description),
       MessageFailureReason.InboxStoreFailed, description) { Cause = refusal.Error };
   }
 
@@ -1026,9 +1026,10 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// cannot serialize it, a minimal descriptor keeps the record identifiable (id, type, reason).
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:SerializationFails_PayloadNoContextKnows_DeadLetteredWithDescriptorAsync</tests>
-  private static string _custodyBody(IMessageEnvelope envelope, string? envelopeType, string? description) {
+  private static string _custodyBody(IMessageEnvelope envelope, JsonElement? receivedPayload, string? envelopeType, string? description) {
     try {
       var options = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
+      envelope = ReceivedInboxMessageBuilder.AsSent(envelope, receivedPayload) ?? envelope;
       return JsonSerializer.Serialize(envelope, options.GetTypeInfo(envelope.GetType()));
     } catch (Exception ex) when (Serialization.SerializationFailure.IsSerializationFailure(ex)) {
       using var buffer = new MemoryStream();
@@ -1157,6 +1158,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       TransportMessage msg, string? discardedOnReceive, IServiceProvider scopedProvider, CancellationToken cancellationToken) {
     var envelopeType = msg.EnvelopeType;
     var envelope = msg.Envelope;
+    var receivedPayload = msg.ReceivedPayload;
     var messageType = envelopeType is not null ? TypeNameFormatter.GetSimpleName(envelopeType) : "Unknown";
     var messageTypeTag = new KeyValuePair<string, object?>("message_type", messageType);
     _metrics?.InboxMessagesReceived.Add(1, messageTypeTag);
@@ -1192,10 +1194,13 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
         // which still locates the body in its store.
         return (null, null, new UnstorableMessage(
           envelope.MessageId.Value, envelopeType,
-          rehydrate.RawBody ?? _custodyBody(envelope, envelopeType, rehydrate.FailureDescription),
+          rehydrate.RawBody ?? _custodyBody(envelope, receivedPayload, envelopeType, rehydrate.FailureDescription),
           rehydrate.FailureReason, rehydrate.FailureDescription));
       }
       envelope = rehydrate.Envelope!;
+      if (rehydrate.WasRehydrated) {
+        receivedPayload = rehydrate.ReceivedPayload;
+      }
       envelopeType = rehydrate.EnvelopeType;
       cleanupClaim = rehydrate.PendingCleanupClaim;
       // Refresh the message-type tag now that we know the rehydrated identity.
@@ -1208,7 +1213,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     var inboxActivity = StartInboxActivity(envelope, messageType);
     try {
       _populateDeliveredAtTimestamp(envelope, envelopeType);
-      var inboxMessage = _serializeToNewInboxMessage(envelope, envelopeType, scopedProvider);
+      var inboxMessage = _serializeToNewInboxMessage(envelope, receivedPayload, envelopeType, scopedProvider);
       inboxActivity?.SetStatus(ActivityStatusCode.Ok);
       if (discardedOnReceive is not null) {
         LogStoredSettledOnReceive(_logger, envelope.MessageId.Value, messageType, discardedOnReceive);
@@ -1225,7 +1230,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       _metrics?.InboxMessagesFailed.Add(1, messageTypeTag);
       inboxActivity?.SetStatus(ActivityStatusCode.Error, ex.Message);
       return (null, null, new UnstorableMessage(
-        envelope.MessageId.Value, envelopeType, _custodyBody(envelope, envelopeType, description),
+        envelope.MessageId.Value, envelopeType, _custodyBody(envelope, receivedPayload, envelopeType, description),
         MessageFailureReason.SerializationError, description) { Cause = cause });
     } finally {
       inboxActivity?.Dispose();
@@ -1527,6 +1532,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// </summary>
   private InboxMessage _serializeToNewInboxMessage(
     IMessageEnvelope envelope,
+    JsonElement? receivedPayload,
     string? envelopeTypeFromTransport,
     IServiceProvider scopeServiceProvider
   ) {
@@ -1549,8 +1555,11 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     } else if (payloadType == typeof(JsonElement)) {
       throw new InvalidOperationException(
         $"Envelope has JsonElement payload but envelope type is {TypeNameFormatter.ForLog(envelope.GetType())}. MessageId: {envelope.MessageId}");
+    } else if (ReceivedInboxMessageBuilder.AsSent(envelope, receivedPayload) is { } asSent) {
+      // #3389: the payload its sender wrote, not this build's reading of it.
+      jsonEnvelope = asSent;
     } else {
-      // Strongly-typed envelope - serialize it
+      // Strongly-typed envelope with no sent payload to keep - serialize it
       // Required: an unregistered serializer throws InvalidOperationException naming the type.
       var serializer = scopeServiceProvider.GetRequiredService<IEnvelopeSerializer>();
 

@@ -84,8 +84,19 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
       payloadJson = JsonSerializer.SerializeToElement(payload, payloadTypeInfo);
     }
 
-    // Create the JsonElement envelope with proper property structure
-    var jsonEnvelope = new MessageEnvelope<JsonElement> {
+    return new SerializedEnvelope(
+      JsonEnvelope: ToStorageForm(envelope, payloadJson),
+      EnvelopeType: envelopeTypeName,
+      MessageType: messageTypeName
+    );
+  }
+
+  /// <summary>
+  /// <paramref name="envelope"/> in the form it is stored in, with <paramref name="payloadJson"/> as its payload: the
+  /// payload just serialized, or the one its sender wrote (#3389). Everything else is copied, in this one place.
+  /// </summary>
+  internal static MessageEnvelope<JsonElement> ToStorageForm(IMessageEnvelope envelope, JsonElement payloadJson) =>
+    new() {
       MessageId = envelope.MessageId,
       Payload = payloadJson,
       Hops = envelope.CopyHops(),
@@ -116,19 +127,12 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
       // #2832: what the id was derived from: the envelope's own (a received envelope stored again), else the derivation
       // the dispatcher recorded for this payload under this id. Every stored and sent envelope is made here or in the
       // dispatcher's runtime-typed serialization, so no dispatch path has to remember it.
-      DerivationFingerprint = envelope.DerivationFingerprint ?? DerivationFingerprints.Of(payload, envelope.MessageId.Value),
+      DerivationFingerprint = envelope.DerivationFingerprint ?? DerivationFingerprints.Of(envelope.Payload, envelope.MessageId.Value),
       // #3216: an ordinary composite's child positions survive the conversion, or a typed receive stores every child
       // unpositioned.
       InnerSourceCommitSequences = envelope.InnerSourceCommitSequences.AsPositionList(),
       InnerSourceStreamVersions = envelope.InnerSourceStreamVersions.AsPositionList(),
     };
-
-    return new SerializedEnvelope(
-      JsonEnvelope: jsonEnvelope,
-      EnvelopeType: envelopeTypeName,
-      MessageType: messageTypeName
-    );
-  }
 
   /// <inheritdoc />
   public object DeserializeMessage(MessageEnvelope<JsonElement> jsonEnvelope, string messageTypeName) {

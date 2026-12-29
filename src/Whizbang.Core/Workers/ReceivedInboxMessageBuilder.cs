@@ -26,6 +26,21 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerSourceIdentityTests.cs</tests>
 internal static class ReceivedInboxMessageBuilder {
   /// <summary>
+  /// The storage form of a typed envelope read from a transport, holding the payload its sender wrote: re-serializing the
+  /// typed payload would drop every field this build does not know (#3389). <see langword="null"/> when there is no sent
+  /// payload to keep, and for a type with protected members, which the caller serializes: that is what seals a member an
+  /// older sender sent unsealed.
+  /// </summary>
+  /// <param name="envelope">The typed envelope.</param>
+  /// <param name="receivedPayload">Its payload as sent (<see cref="Transports.TransportMessage.ReceivedPayload"/>).</param>
+  /// <returns>The storage form, or <see langword="null"/> when the caller must serialize the typed payload.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:Message_WithAFieldThisBuildDoesNotHave_IsStoredAsSentAsync</tests>
+  internal static MessageEnvelope<JsonElement>? AsSent(IMessageEnvelope envelope, JsonElement? receivedPayload) =>
+    receivedPayload is { } sent && envelope.Payload is { } payload && !DataProtection.ProtectedTypes.IsProtected(payload.GetType())
+      ? EnvelopeSerializer.ToStorageForm(envelope, sent)
+      : null;
+
+  /// <summary>
   /// Classifies a received message's priority through the receive hooks registered in <paramref name="scope"/>
   /// (priority step 1); without a chain the declared number's effective value is used, so a row is never stored
   /// as zero.

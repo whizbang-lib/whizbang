@@ -185,6 +185,8 @@ public static partial class CompositeInboxFanout {
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
     // #3216: an ordinary composite's envelope carries each child's origin position by ordinal.
     var (carriedSequences, carriedVersions) = _carriedPositions(identityComposite, source);
+    // #3389: each child as its sender wrote it. A directive's replacement set was never sent.
+    var sentInners = replacementInner is null ? _sentInners(composite, source) : null;
     var children = new List<InboxMessage>();
     var count = 0;
     var droppedCount = 0;
@@ -248,7 +250,7 @@ public static partial class CompositeInboxFanout {
         // its position in the kept set, so two consumers of one composite derive the same id for one child
         // whatever each of them drops.
         var child = _buildChildInbox(
-          inner, composite, source, childHops, identityIds?[count - 1], count - 1, originOverride,
+          inner, sentInners?[count - 1], composite, source, childHops, identityIds?[count - 1], count - 1, originOverride,
           identitySequences?[count - 1] ?? _carried(carriedSequences, count - 1), _carried(carriedVersions, count - 1),
           serializer, eventTypeProvider, eventMarkerResolver, ephemeralModeResolver, streamIdExtractor);
         if (hasConsumer is not null && !hasConsumer(child.MessageType)) {
@@ -484,6 +486,34 @@ public static partial class CompositeInboxFanout {
   }
 
   /// <summary>
+  /// The composite's children as its sender wrote them, by ordinal, or <see langword="null"/> when the source envelope
+  /// does not hold them: a composite expanded where it was made, or one whose children are not the
+  /// <see cref="CompositeEventBase.Inner"/> list its JSON carries.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:Composite_ChildWithAFieldThisBuildDoesNotHave_KeepsItThroughFanoutAsync</tests>
+  private static List<JsonElement>? _sentInners(ICompositeEvent composite, IMessageEnvelope source) =>
+    composite is CompositeEventBase typed
+      && source is IMessageEnvelope<JsonElement> { Payload: { ValueKind: JsonValueKind.Object } payload }
+      && payload.TryGetProperty(nameof(CompositeEventBase.Inner), out var inner)
+      && inner.ValueKind == JsonValueKind.Array
+      && inner.GetArrayLength() == typed.Inner.Count
+        ? [.. inner.EnumerateArray()]
+        : null;
+
+  /// <summary>A child as it is stored on its own: without the discriminator that named its type inside the composite.</summary>
+  private static JsonElement _withoutDiscriminator(JsonElement inner) {
+    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+    using (var writer = new Utf8JsonWriter(buffer)) {
+      writer.WriteStartObject();
+      foreach (var member in inner.EnumerateObject().Where(static member => !member.NameEquals("$type"u8))) {
+        member.WriteTo(writer);
+      }
+      writer.WriteEndObject();
+    }
+    return JsonElement.Parse(buffer.WrittenSpan);
+  }
+
+  /// <summary>
   /// Builds one child inbox message from an inner event, inheriting the composite's identity context.
   /// AOT-clean: the child envelope is a concrete <see cref="MessageEnvelope{T}"/> of
   /// <see cref="IMessage"/>; <see cref="IEnvelopeSerializer.SerializeEnvelope{TMessage}"/> derives the
@@ -492,6 +522,7 @@ public static partial class CompositeInboxFanout {
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Writes one inbox row for a fan-out child. Every argument is a column of that row or the resolver its value comes from, so a parameter object would be the row itself, assembled a step earlier and handed back in.")]
   private static InboxMessage _buildChildInbox(
       IMessage inner,
+      JsonElement? sentInner,
       ICompositeEvent composite,
       IMessageEnvelope source,
       List<MessageHop> childHops,
@@ -549,6 +580,11 @@ public static partial class CompositeInboxFanout {
     };
 
     var serialized = serializer.SerializeEnvelope(childEnvelope);
+    if (sentInner is { } sent && !DataProtection.ProtectedTypes.IsProtected(innerType)) {
+      // #3389: the child its sender wrote, with the fields this build does not know. A protected type keeps the payload
+      // just serialized, which is what seals a member an older sender sent unsealed.
+      serialized.JsonEnvelope.Payload = _withoutDiscriminator(sent);
+    }
     serialized.JsonEnvelope.Priority = source.Priority;   // the storage form carries it whatever the serializer copied
     var messageTypeName = serialized.MessageType;
 

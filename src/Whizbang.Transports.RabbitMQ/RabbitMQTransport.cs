@@ -751,12 +751,12 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
 
     foreach (var pending in pendingMessages) {
       try {
-        var envelope = _deserializeMessageFromBody(pending.Args, pending.BodyCopy, out var envelopeTypeName);
+        var envelope = _deserializeMessageFromBody(pending.Args, pending.BodyCopy, out var envelopeTypeName, out var receivedPayload);
         if (envelope == null) {
           await NackDeserializationFailureAsync(pending.Channel, pending.Args, pending.QueueName);
           continue;
         }
-        deserialized.Add(new TransportMessage(envelope, envelopeTypeName));
+        deserialized.Add(new TransportMessage(envelope, envelopeTypeName) { ReceivedPayload = receivedPayload });
         successfulPending.Add(pending);
       } catch (Exception ex) when (RabbitMQChannelClosure.IsChannelGone(ex)) {
         _logger?.LogWarning(ex,
@@ -1283,8 +1283,10 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   /// <summary>
   /// Deserializes from a copied body (batch path — original buffer may have been recycled).
   /// </summary>
-  private IMessageEnvelope? _deserializeMessageFromBody(BasicDeliverEventArgs args, byte[] body, out string? envelopeTypeName) {
+  private IMessageEnvelope? _deserializeMessageFromBody(
+      BasicDeliverEventArgs args, byte[] body, out string? envelopeTypeName, out JsonElement? receivedPayload) {
     envelopeTypeName = null;
+    receivedPayload = null;
 
     if (body.Length == 0) {
       _logger?.LogError("Message {MessageId} has an empty body; skipping",
@@ -1329,7 +1331,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       return _readAsReceived(json, args.BasicProperties.MessageId, envelopeTypeName);
     }
 
-    return _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName);
+    return _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName, out receivedPayload);
   }
 
   /// <summary>
@@ -1340,13 +1342,9 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   /// every neighbor in its batch were flushed again on every sliding window and never settled.
   /// </summary>
   /// <returns>The envelope, or <see langword="null"/> when the body is not a readable envelope.</returns>
-  private IMessageEnvelope? _readTypedOrAsReceived(string json, JsonTypeInfo typeInfo, string? messageId, string envelopeTypeName) {
-    IMessageEnvelope? envelope = null;
-    try {
-      envelope = JsonSerializer.Deserialize(json, typeInfo) as IMessageEnvelope;
-    } catch (Exception ex) when (ex is JsonException or ArgumentException) {
-      // the typed read rejects the body; it is read as received below
-    }
+  private IMessageEnvelope? _readTypedOrAsReceived(
+      string json, JsonTypeInfo typeInfo, string? messageId, string envelopeTypeName, out JsonElement? receivedPayload) {
+    var envelope = ReceivedEnvelopeReader.TryReadTyped(json, typeInfo, out receivedPayload);
     if (envelope is null) {
       _logger?.LogError("Failed to deserialize message {MessageId} as {EnvelopeType}", messageId, envelopeTypeName);
       return _readAsReceived(json, messageId, envelopeTypeName);
@@ -1425,7 +1423,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       );
     }
 
-    var envelope = _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName);
+    var envelope = _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName, out _);
     if (envelope is null) {
       return null;
     }
