@@ -284,18 +284,19 @@ public sealed class MaintenanceMetrics {
   private IEnumerable<Measurement<long>> _observeCutsAwaitingSeal() {
     foreach (var (task, rows) in Volatile.Read(ref _cutsAwaitingSeal).Tasks) {
       yield return new Measurement<long>(
-        rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>("capped", rows.Capped));
+        rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>(CAPPED_TAG, rows.Capped));
     }
   }
 
   private IEnumerable<Measurement<long>> _observeCutsHeldByOrigin() {
     foreach (var (origin, rows) in Volatile.Read(ref _cutsAwaitingSeal).Origins) {
       yield return new Measurement<long>(rows.Rows,
-        new KeyValuePair<string, object?>("origin_service_id", origin.ToString()), new KeyValuePair<string, object?>("capped", rows.Capped));
+        new KeyValuePair<string, object?>("origin_service_id", origin.ToString()), new KeyValuePair<string, object?>(CAPPED_TAG, rows.Capped));
     }
   }
 
   private const string CATEGORY_TAG = "category";
+  private const string CAPPED_TAG = "capped";
 
   /// <summary>Records the rows one retention batch removed from a category's table (#2354).</summary>
   /// <param name="category">The table's category.</param>
@@ -333,7 +334,7 @@ public sealed class MaintenanceMetrics {
   private IEnumerable<Measurement<long>> _observePendingRows() {
     foreach (var (task, rows) in Volatile.Read(ref _pending).Tasks) {
       yield return new Measurement<long>(
-        rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>("capped", rows.Capped));
+        rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>(CAPPED_TAG, rows.Capped));
     }
   }
 
@@ -379,13 +380,13 @@ public sealed class MaintenanceMetrics {
 
   private IEnumerable<Measurement<long>> _observeWaitingStreams() {
     if (Volatile.Read(ref _dispositionBacklog) is { Reading.Waiting: var waiting }) {
-      yield return new Measurement<long>(waiting.Rows, new KeyValuePair<string, object?>("capped", waiting.Capped));
+      yield return new Measurement<long>(waiting.Rows, new KeyValuePair<string, object?>(CAPPED_TAG, waiting.Capped));
     }
   }
 
   private IEnumerable<Measurement<double>> _observeOldestWaitingStream() {
     if (Volatile.Read(ref _dispositionBacklog) is { Reading: { OldestDueAt: { } due, Waiting: var waiting }, TakenAt: var takenAt }) {
-      yield return new Measurement<double>((takenAt - due).TotalSeconds, new KeyValuePair<string, object?>("capped", waiting.Capped));
+      yield return new Measurement<double>((takenAt - due).TotalSeconds, new KeyValuePair<string, object?>(CAPPED_TAG, waiting.Capped));
     }
   }
 

@@ -22,7 +22,7 @@ namespace Whizbang.Core.Archival;
 /// </remarks>
 /// <docs>fundamentals/events/stream-end-of-life#several-streams-at-once</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ObjectArchiveUploadAheadTests.cs</tests>
-/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionConcurrencyTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Lifecycle/StreamDispositionConcurrencyTests.cs</tests>
 public interface IArchiveUploadAhead : IArchiveStore {
   /// <summary>Reads what a whole-stream archive of <paramref name="streamId"/> would send to storage, and changes nothing.</summary>
   /// <param name="streamId">The stream.</param>

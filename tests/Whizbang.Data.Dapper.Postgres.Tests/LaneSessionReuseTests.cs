@@ -68,11 +68,11 @@ public class LaneSessionReuseTests : PostgresTestBase {
       _ = await ledger.GetCursorsAsync(Guid.CreateVersion7(), cancellationToken);
       second = await _callAsync(database, cancellationToken);
     }
-    var after = await _callAsync(database, cancellationToken);
+    var (afterPid, _) = await _callAsync(database, cancellationToken);
 
     await Assert.That(second.Pid).IsEqualTo(first.Pid).Because("a session per call pays its handshake and compiles its functions again each time");
     await Assert.That(first.Name).IsEqualTo(slot);
-    await Assert.That(after.Pid).IsNotEqualTo(first.Pid);
+    await Assert.That(afterPid).IsNotEqualTo(first.Pid);
     // Ends only when the kept session was closed: the wait is on the backend itself.
     await _waitUntilGoneAsync(first.Pid, cancellationToken);
   }
@@ -85,13 +85,13 @@ public class LaneSessionReuseTests : PostgresTestBase {
     await using var heavy = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, cancellationToken);
 
     await using var outer = ledger.KeepConnectionOpen();
-    var before = await _callAsync(database, cancellationToken);
+    var (beforePid, _) = await _callAsync(database, cancellationToken);
     await using (ledger.KeepConnectionOpen()) {
       // Opens nothing.
     }
-    var after = await _callAsync(database, cancellationToken);
+    var (afterPid, _) = await _callAsync(database, cancellationToken);
 
-    await Assert.That(after.Pid).IsEqualTo(before.Pid);
+    await Assert.That(afterPid).IsEqualTo(beforePid);
   }
 
   /// <summary>
@@ -113,10 +113,10 @@ public class LaneSessionReuseTests : PostgresTestBase {
       second = await _callAsync(database, cancellationToken);
     }
     await _waitUntilGoneAsync(second.Pid, cancellationToken);
-    var after = await _callAsync(database, cancellationToken);
+    var (afterPid, _) = await _callAsync(database, cancellationToken);
 
     await Assert.That(second.Pid).IsNotEqualTo(first);
-    await Assert.That(after.Pid).IsEqualTo(first);
+    await Assert.That(afterPid).IsEqualTo(first);
   }
 
   [Test]
@@ -128,10 +128,10 @@ public class LaneSessionReuseTests : PostgresTestBase {
 
     await using var kept = ledger.KeepConnectionOpen();
     await Assert.That(async () => await database.Open(new CancellationToken(canceled: true))).Throws<OperationCanceledException>();
-    var first = await _callAsync(database, cancellationToken);
-    var second = await _callAsync(database, cancellationToken);
+    var (firstPid, _) = await _callAsync(database, cancellationToken);
+    var (secondPid, _) = await _callAsync(database, cancellationToken);
 
-    await Assert.That(second.Pid).IsEqualTo(first.Pid);
+    await Assert.That(secondPid).IsEqualTo(firstPid);
   }
 
   /// <summary>

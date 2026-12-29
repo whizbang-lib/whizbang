@@ -49,8 +49,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveUploadAhead {
       return null;
     }
     List<AheadObject> objects = [.. lines.Chunk(_maxEventsPerChunk).Select(chunk => {
-      var encoded = _encode(streamId, chunk);
-      return new AheadObject(encoded.Name, encoded.Bytes, encoded.Sha256);
+      var (name, bytes, sha256) = _encode(streamId, chunk);
+      return new AheadObject(name, bytes, sha256);
     })];
     return await _anyQueuedForDeletionAsync(connection, objects, cancellationToken).ConfigureAwait(false)
       ? null

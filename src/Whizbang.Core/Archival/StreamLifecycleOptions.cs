@@ -46,7 +46,7 @@ public sealed class StreamLifecycleOptions {
   /// </summary>
   /// <docs>fundamentals/events/stream-end-of-life#several-streams-at-once</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/StreamLifecycleOptionsBinderTests.cs:MaxStreamsInFlight_DefaultsToEight_AndBindsAWholeNumberOfOneOrMoreAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionConcurrencyTests.cs:Uploads_OverlapUpToTheLimit_AndTheNextStreamStartsOnlyWhenOneEndsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Lifecycle/StreamDispositionConcurrencyTests.cs:Uploads_OverlapUpToTheLimit_AndTheNextStreamStartsOnlyWhenOneEndsAsync</tests>
   public int MaxStreamsInFlight { get; set; } = DEFAULT_MAX_STREAMS_IN_FLIGHT;
 
   /// <summary>
