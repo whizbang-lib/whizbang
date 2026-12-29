@@ -1331,8 +1331,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// <summary>
   /// Fire a Pre/PostOutbox lifecycle stage pair (Detached fire-and-forget + Inline awaited).
   /// Mirrors <see cref="InboxDispatchWorker.InvokeInboxLifecycleStageAsync"/>. Wrapped in
-  /// try/catch so a misbehaving receptor cannot block publish or completion.
+  /// try/catch so a misbehaving receptor cannot block publish or completion. A destination-less schedule occurrence's
+  /// PreOutboxInline hand-off is its one delivery, so it also runs the receptors that hold the default registration
+  /// (#3398, <see cref="OutboxLifecycleReach.ReachesDefaultReceptors"/>).
   /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs</tests>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback inline so the receptor-isolation try/catch stays at one site.")]
   internal async Task<bool> InvokeOutboxLifecycleStageAsync(
       OutboxWork work,
@@ -1357,7 +1361,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       || RuntimeHasReceptors(runtimeMessageType, detachedStage);
     var hasInline = !_isGatedOutboxStage(inlineStage)
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, inlineStage);
+      || RuntimeHasReceptors(runtimeMessageType, inlineStage)
+      // #3398: an occurrence's one delivery also reaches a receptor that has no [FireAt]
+      || OutboxLifecycleReach.ReachesDefaultReceptors(work, inlineStage, _runtimeReceptorRegistry, runtimeMessageType);
     if (!hasDetached && !hasInline) {
       return true;
     }
@@ -1369,7 +1375,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         StreamId = work.StreamId,
         LastProcessedEventId = null,
         MessageSource = MessageSource.Outbox,
-        AttemptNumber = work.Attempts
+        AttemptNumber = work.Attempts,
+        // #3398: the invoker runs the default-registration receptors too, each once, at PreOutboxInline only
+        IsOccurrenceDelivery = OutboxLifecycleReach.IsLocalOccurrence(work),
       };
 
       if (hasDetached) {

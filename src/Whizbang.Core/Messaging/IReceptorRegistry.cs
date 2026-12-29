@@ -20,6 +20,11 @@ namespace Whizbang.Core.Messaging;
 /// <item><description>Receptors WITHOUT [FireAt] are registered at LocalImmediateInline and PostInboxDetached, never at an outbox stage</description></item>
 /// </list>
 /// <para>
+/// A schedule occurrence with no destination is the one message a receptor WITHOUT [FireAt] receives from the outbox
+/// drain: the drain's hand-off is that occurrence's only delivery, so it runs the receptors registered at both default
+/// stages as well as those at PreOutboxInline, each once (#3398).
+/// </para>
+/// <para>
 /// Runtime registration via <see cref="Register{TMessage}(IReceptor{TMessage}, LifecycleStage)"/> wires the
 /// framework's own receptors for its own message types, which the generator cannot see, and lets
 /// integration tests register receptors after hosts start. A runtime registration at

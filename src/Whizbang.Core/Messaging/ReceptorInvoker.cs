@@ -305,7 +305,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     await _endLocksAsync(stage, message, envelope, cancellationToken).ConfigureAwait(false);
 
     // Registry already has categorized receptors at compile time
-    var receptors = _registry.GetReceptorsFor(messageType, stage);
+    var receptors = _receptorsFor(messageType, stage, context);
 
     // #2273: a repaired event this service never handled runs only the receptors declared [RunOnRepair]; for every other
     // receptor it is state only. Nothing else runs for it either, tag hooks included, since they react like receptors.
@@ -361,6 +361,19 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     // Process message tags after all receptors complete at the current lifecycle stage
     await _processTagsAsync(message, messageType, stage, scopeForTags, context, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
   }
+
+  /// <summary>
+  /// The receptors this invocation runs: the stage's own, and for a schedule occurrence's one delivery (the outbox
+  /// drain's hand-off at PreOutboxInline, #3398) also the receptors that hold the default registration, each once.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs:AnOccurrenceDelivery_RunsTheReceptorRegisteredAtBothDefaultStages_OnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs:ADeliveryThatIsNotAnOccurrencesPreOutboxInline_RunsOnlyItsStagesOwnReceptorsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs:WithNoLifecycleContext_OrAnotherContextType_TheStagesOwnReceptorsRunAsync</tests>
+  private IReadOnlyList<ReceptorInfo> _receptorsFor(Type messageType, LifecycleStage stage, ILifecycleContext? context) =>
+    stage == LifecycleStage.PreOutboxInline && context is LifecycleExecutionContext { IsOccurrenceDelivery: true }
+      ? OccurrenceReceptors.For(_registry, messageType)
+      : _registry.GetReceptorsFor(messageType, stage);
 
   /// <summary>At an event's PostLifecycle, releases the locks it ends (7.2); nothing at any other stage.</summary>
   private async ValueTask _endLocksAsync(LifecycleStage stage, object message, IMessageEnvelope envelope, CancellationToken cancellationToken) {

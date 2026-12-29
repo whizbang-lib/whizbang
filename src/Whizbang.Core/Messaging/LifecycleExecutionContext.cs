@@ -53,6 +53,16 @@ public sealed record LifecycleExecutionContext : ILifecycleContext {
   public bool IsRepair { get; init; }
 
   /// <summary>
+  /// Set by the outbox drain when the invocation is a schedule occurrence's one delivery in this service (#3398): at
+  /// <see cref="LifecycleStage.PreOutboxInline"/> the invoker then also runs the receptors that hold the default
+  /// registration (<see cref="OccurrenceReceptors"/>). False for every other invocation, which runs its stage's own
+  /// receptors as always.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs</tests>
+  internal bool IsOccurrenceDelivery { get; init; }
+
+  /// <summary>
   /// The fields the message changed, when the stage knows them better than the message does: a collective event's
   /// applied specs (#1045). Tag hooks receive it as <see cref="Tags.TagContext{TAttribute}.Changes"/>.
   /// </summary>
