@@ -118,7 +118,13 @@ public static class ServiceCollectionExtensions {
 
     // Register startup logger (logs Whizbang version via ILogger on first call only)
     if (!services.Any(s => s.ServiceType == typeof(WhizbangCoreOptions))) {
-      services.AddSingleton<IHostedService, WhizbangStartupLogger>();
+      // It warns about the .NET runtime the process runs on (#3391); a registered JitRuntime stands in for it in a test.
+      services.AddSingleton<IHostedService, WhizbangStartupLogger>(sp => new WhizbangStartupLogger(
+        sp.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+        sp.GetRequiredService<Observability.IServiceInstanceProvider>(),
+        sp.GetRequiredService<WhizbangCoreOptions>()) {
+        Runtime = sp.GetService<Diagnostics.JitRuntime>() ?? Diagnostics.JitRuntime.Current,
+      });
     }
 
     // Create and configure options

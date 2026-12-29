@@ -20,6 +20,15 @@
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)/.whizbang/cache</CompilerGeneratedFilesOutputPath>
   </PropertyGroup>
+  <!-- upstream-workaround: dotnet/runtime#137356
+       Every application that uses Whizbang gets Whizbang.Core, so it ships the build targets that turn the JIT's quick
+       first compile off on an affected .NET 11 runtime (#3391): buildTransitive is imported for a direct and a
+       transitive reference alike. The import gives this project the first fixed version, which GenerateVersionInfo
+       stamps into the library for the startup warning, so the two cannot disagree. -->
+  <Import Project="buildTransitive/SoftwareExtravaganza.Whizbang.Core.targets" />
+  <ItemGroup>
+    <None Include="buildTransitive\SoftwareExtravaganza.Whizbang.Core.targets" Pack="true" PackagePath="buildTransitive\SoftwareExtravaganza.Whizbang.Core.targets" CopyToOutputDirectory="Never" />
+  </ItemGroup>
   <!-- Generate compile-time version constant from MSBuild $(Version) — no reflection needed -->
   <Target Name="GenerateVersionInfo" BeforeTargets="CoreCompile">
     <PropertyGroup>
@@ -32,6 +41,9 @@ namespace Whizbang.Core.Diagnostics%3B
 internal static class WhizbangVersionInfo
 {
     internal const string Version = &quot;$(Version)&quot;%3B
+
+    /// &lt;summary&gt;The first .NET runtime with the fix for dotnet/runtime#137356 (#3391).&lt;/summary&gt;
+    internal const string QuickJitFixedRuntimeVersion = &quot;$(_WhizbangQuickJitFixedRuntimeVersion)&quot;%3B
 }" />
     <ItemGroup>
       <Compile Include="$(_VersionInfoFile)" />
