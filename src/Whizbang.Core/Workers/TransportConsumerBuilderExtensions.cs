@@ -476,7 +476,8 @@ public static class TransportConsumerBuilderExtensions {
 
     // Get event subscription discovery (may be null if not registered)
     var discovery = sp.GetService<EventSubscriptionDiscovery>()
-        ?? new EventSubscriptionDiscovery(routingOptions, sp.GetRequiredService<IEventNamespaceRegistry>());
+        ?? new EventSubscriptionDiscovery(routingOptions, sp.GetRequiredService<IEventNamespaceRegistry>(), [],
+          sp.GetService<IConsumerRegistry>(), sp.GetService<IMessageTypeCatalog>());
 
     // Get service name from provider or use fallback
     var serviceName = _getServiceName(sp);

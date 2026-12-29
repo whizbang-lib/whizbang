@@ -109,18 +109,22 @@ internal static class KeepSetEnumerator {
     candidates.UnionWith(Whizbang.Core.Tags.MessageTagRegistry.GetAllTags().Select(t => TypeNameFormatter.Format(t.MessageType)));
     candidates.UnionWith(subscribed);
 
+    // A sender not yet released since a rename publishes the former name, and sends only to who advertises it.
+    var formerNames = Whizbang.Core.Perspectives.RenamedTypeAssociations.From(sources.Catalog)
+      .ToDictionary(r => r.CurrentName, r => r.FormerNames, StringComparer.Ordinal);
+
     var types = new List<string>();
     foreach (var candidate in candidates.Select(EventTypeMatchingHelper.NormalizeTypeName)) {
       if (ReceiveConsumerGate.IsFrameworkMessage(EnvelopeTypeNameHelper.Format(candidate))) {
         continue;
       }
-      if (NamespaceOf(candidate) is { } ns && absorbed.Contains(ns)) {
+      if (!subscribed.Contains(candidate)
+          && !ReceiveConsumerGate.Keeps(candidate, sources.Registry, sources.RuntimeRegistry, sources.MarkerResolver, sources.DiscardPolicy)) {
         continue;
       }
-      if (subscribed.Contains(candidate)
-          || ReceiveConsumerGate.Keeps(candidate, sources.Registry, sources.RuntimeRegistry, sources.MarkerResolver, sources.DiscardPolicy)) {
-        types.Add(candidate);
-      }
+      // A type in an absorbed namespace is advertised by its namespace. Each name is judged by its own.
+      types.AddRange(formerNames.GetValueOrDefault(candidate, []).Append(candidate)
+        .Where(name => NamespaceOf(name) is not { } ns || !absorbed.Contains(ns)));
     }
     return KeepSet.Create(types, absorbed);
   }

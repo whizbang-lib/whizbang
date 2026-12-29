@@ -3,6 +3,8 @@
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Core.Routing;
 
@@ -27,6 +29,8 @@ public sealed class EventSubscriptionDiscovery {
   private readonly IEventNamespaceRegistry _registry;
   private readonly RoutingOptions _routingOptions;
   private readonly IRuntimeEventSubscription[] _runtimeSubscriptions;
+  private readonly IConsumerRegistry? _consumers;
+  private readonly IMessageTypeCatalog? _catalog;
 
   /// <summary>
   /// Creates a new event subscription discovery service with no events consumed through receptors
@@ -41,9 +45,8 @@ public sealed class EventSubscriptionDiscovery {
   }
 
   /// <summary>
-  /// Creates a new event subscription discovery service. This is the constructor the container
-  /// uses, so every <see cref="IRuntimeEventSubscription"/> a host or library registered is
-  /// subscribed alongside the compile-time discoveries.
+  /// Creates a new event subscription discovery service that knows no former names: a consumed type's topic is its
+  /// current namespace's alone.
   /// </summary>
   /// <param name="routingOptions">Routing options containing manual subscriptions.</param>
   /// <param name="registry">The compile-time event namespace registry.</param>
@@ -54,12 +57,35 @@ public sealed class EventSubscriptionDiscovery {
   public EventSubscriptionDiscovery(
       IOptions<RoutingOptions> routingOptions,
       IEventNamespaceRegistry registry,
-      IEnumerable<IRuntimeEventSubscription> runtimeSubscriptions) {
+      IEnumerable<IRuntimeEventSubscription> runtimeSubscriptions)
+    : this(routingOptions, registry, runtimeSubscriptions, consumers: null, catalog: null) {
+  }
+
+  /// <summary>
+  /// Creates a new event subscription discovery service. This is the constructor the container uses, so every
+  /// <see cref="IRuntimeEventSubscription"/> a host or library registered is subscribed alongside the compile-time
+  /// discoveries, and so is the former namespace of each consumed event a rename moved.
+  /// </summary>
+  /// <param name="routingOptions">Routing options containing manual subscriptions.</param>
+  /// <param name="registry">The compile-time event namespace registry.</param>
+  /// <param name="runtimeSubscriptions">Events consumed through receptors registered at startup.</param>
+  /// <param name="consumers">What this service consumes, or null.</param>
+  /// <param name="catalog">The application's message types with their former names, or null.</param>
+  /// <docs>fundamentals/identity/pinned-type-ledger#what-a-rename-keeps</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/EventSubscriptionFormerNamespaceTests.cs</tests>
+  public EventSubscriptionDiscovery(
+      IOptions<RoutingOptions> routingOptions,
+      IEventNamespaceRegistry registry,
+      IEnumerable<IRuntimeEventSubscription> runtimeSubscriptions,
+      IConsumerRegistry? consumers,
+      IMessageTypeCatalog? catalog) {
     ArgumentNullException.ThrowIfNull(routingOptions);
     ArgumentNullException.ThrowIfNull(runtimeSubscriptions);
     _routingOptions = routingOptions.Value;
     _registry = registry;
     _runtimeSubscriptions = [.. runtimeSubscriptions];
+    _consumers = consumers;
+    _catalog = catalog;
   }
 
   /// <summary>
@@ -99,6 +125,9 @@ public sealed class EventSubscriptionDiscovery {
       namespaces.Add(NamespaceRoutingStrategy.DefaultTypeToTopic(subscription.EventType));
     }
 
+    // A sender not yet released since a rename moved the type publishes to the former namespace's topic.
+    namespaces.UnionWith(_formerNamespacesOfConsumedEvents());
+
     // Add manual subscriptions from RoutingOptions
     foreach (var ns in _routingOptions.SubscribedNamespaces) {
       namespaces.Add(ns);
@@ -118,6 +147,20 @@ public sealed class EventSubscriptionDiscovery {
     }
 
     return namespaces;
+  }
+
+  private IEnumerable<string> _formerNamespacesOfConsumedEvents() {
+    var renamed = RenamedTypeAssociations.From(_catalog);
+    if (renamed.Count == 0) {
+      return [];
+    }
+    var consumed = new HashSet<string>(_consumers?.GetConsumedEventTypes() ?? [], StringComparer.Ordinal);
+    consumed.UnionWith(RuntimeEventTypes.Select(TypeNameFormatter.Format));
+    return renamed.Where(type => consumed.Contains(type.CurrentName))
+      .SelectMany(type => type.FormerNames)
+      .Select(TypeNameFormatter.GetNamespace)
+      .OfType<string>()
+      .Select(ns => ns.ToLowerInvariant());
   }
 
   /// <summary>The events consumed through receptors registered at startup (<see cref="IRuntimeEventSubscription"/>):
