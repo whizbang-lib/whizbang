@@ -72,8 +72,8 @@ public sealed record IndependentDeployExchange(string Sender, string Reader, str
       $"{VERSIONS}: the receptor gets ShipTo.Unit as null, though ShipTo.Suite was sent"),
     _whole(E, L, "DerivedTypeAdded", CARD),
     _whole(E, L, "CommandOptionalFieldAdded"),
-    _discarded(E, L, "MessageBeforeRename",
-      $"{VERSIONS}: discarded under its former name, though the reader has the pin and the committed former name"),
+    // The reader's ledger records the former name, so the message is its own type's under the name it was sent with.
+    _whole(E, L, "MessageBeforeRename"),
 
     // A service that was deployed sends to one that was not.
     _whole(L, E, "Unchanged", """{"Customer":"Ada"}"""),
