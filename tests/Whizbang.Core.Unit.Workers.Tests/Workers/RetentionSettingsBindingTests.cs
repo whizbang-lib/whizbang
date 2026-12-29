@@ -97,12 +97,14 @@ public class RetentionSettingsBindingTests {
       ["Whizbang__Ephemeral__PointerPrune__Enabled"] = "true",
       ["Whizbang__Ephemeral__PointerPrune__RetentionDays"] = "32",
       ["Whizbang__Ephemeral__PointerPrune__IntervalDays"] = "33",
+      ["Whizbang__Ephemeral__ScheduledTimeToLiveStart"] = "WhenStored",
     }, p => p.GetRequiredService<IOptions<EphemeralOptions>>().Value);
 
     await Assert.That(ephemeral.RewindGraceSeconds).IsEqualTo(31);
     await Assert.That(ephemeral.PointerPrune.Enabled).IsTrue();
     await Assert.That(ephemeral.PointerPrune.RetentionDays).IsEqualTo(32);
     await Assert.That(ephemeral.PointerPrune.IntervalDays).IsEqualTo(33);
+    await Assert.That(ephemeral.ScheduledTimeToLiveStart).IsEqualTo(ScheduledTimeToLiveStart.WhenStored);
   }
 
   [Test]

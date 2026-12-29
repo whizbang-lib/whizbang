@@ -42,7 +42,7 @@ public class RetentionSettingsBridgeTests {
     "stuck_inbox_purge_batch_size",
     "ephemeral_rewind_grace_seconds", "ephemeral_deep_maintenance_enabled",
     "ephemeral_pointer_retention_days", "ephemeral_pointer_prune_interval_days", "ephemeral_pointer_prune_batch_size",
-    "ephemeral_reap_scan_batch_size", "partition_maintenance_enabled",
+    "ephemeral_reap_scan_batch_size", "ephemeral_ttl_starts_when_stored", "partition_maintenance_enabled",
   ];
 
   private static MaintenanceRetentionOptions _allRetentionSet() => new() {
@@ -71,6 +71,7 @@ public class RetentionSettingsBridgeTests {
   private static EphemeralOptions _allEphemeralSet() => new() {
     RewindGraceSeconds = 18,
     ReapScanBatchSize = 34,
+    ScheduledTimeToLiveStart = ScheduledTimeToLiveStart.WhenStored,
     PointerPrune = new EphemeralPointerPruneOptions {
       Enabled = true,
       RetentionDays = 19,
@@ -132,6 +133,28 @@ public class RetentionSettingsBridgeTests {
     await Assert.That(settings["ephemeral_deep_maintenance_enabled"].ValueType).IsEqualTo("boolean");
     await Assert.That(settings["ephemeral_deep_maintenance_enabled"].Source)
       .IsEqualTo("Whizbang:Ephemeral:PointerPrune:Enabled");
+  }
+
+  [Test]
+  [Arguments(ScheduledTimeToLiveStart.WhenDue, "false")]
+  [Arguments(ScheduledTimeToLiveStart.WhenStored, "true")]
+  public async Task ScheduledTimeToLiveStart_PublishesWhetherTheClockStartsWhenStoredAsync(ScheduledTimeToLiveStart start, string literal) {
+    var ephemeral = new EphemeralOptions { ScheduledTimeToLiveStart = start };
+    var settings = _byKey(RetentionSettingsBridge.SettingsFor(false, new MaintenanceRetentionOptions(), ephemeral));
+
+    await Assert.That(settings["ephemeral_ttl_starts_when_stored"].Value).IsEqualTo(literal)
+      .Because("the emit chain casts the text with ::BOOLEAN, and the default must propagate as surely as the other choice (#3407)");
+    await Assert.That(settings["ephemeral_ttl_starts_when_stored"].ValueType).IsEqualTo("boolean");
+    await Assert.That(settings["ephemeral_ttl_starts_when_stored"].Source)
+      .IsEqualTo("Whizbang:Ephemeral:ScheduledTimeToLiveStart");
+  }
+
+  [Test]
+  public async Task ScheduledTimeToLiveStart_DefaultsToWhenDue_AndIsUnsetUntilConfiguredAsync() {
+    await Assert.That(new EphemeralOptions().ScheduledTimeToLiveStart).IsNull()
+      .Because("unset leaves the stored value alone, and the database reads an absent row as the due time");
+    await Assert.That((int)ScheduledTimeToLiveStart.WhenDue).IsEqualTo(0);
+    await Assert.That((int)ScheduledTimeToLiveStart.WhenStored).IsEqualTo(1);
   }
 
   [Test]
