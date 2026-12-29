@@ -76,6 +76,8 @@ dotnet/efcore#40023 | src/Whizbang.Generators/PerspectiveModelCollectionSetterAn
 # lacks the fix, not when the issue closes: the build and the warning already stand down on a fixed runtime.
 dotnet/runtime#137356 | src/Whizbang.Core/buildTransitive/ | the build targets that set TieredCompilationQuickJit=false, and the check that every buildTransitive file is packed only if no other package has one
 dotnet/runtime#137356 | src/Whizbang.Core/Whizbang.Core.csproj | the import and packing of the targets, and QuickJitFixedRuntimeVersion in GenerateVersionInfo
+dotnet/runtime#137356 | src/Whizbang.Core/Diagnostics/RuntimeAsyncJitFault.cs | the class, JitRuntime beside it, and their tests (retire WHIZ713 in diagnostic-ids.txt and DiagnosticDescriptors.RETIRED_IDS)
+dotnet/runtime#137356 | src/Whizbang.Core/Observability/WhizbangStartupLog.cs | the Runtime property and the warning, and the factory in AddWhizbang that sets it
 dotnet/runtime#137356 | .github/scripts/tests/QuickJitRuntimeGuard.Tests.ps1 | the tests of the build targets
 
 # The Azure Service Bus emulator, in the ECommerce sample's integration tests.
