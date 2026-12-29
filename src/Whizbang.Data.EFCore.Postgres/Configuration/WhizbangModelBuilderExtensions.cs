@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Messaging;
@@ -39,6 +40,9 @@ public static class WhizbangModelBuilderExtensions {
       WhizbangInfrastructureModel.ConfigureMessageDeduplication(modelBuilder);
       WhizbangInfrastructureModel.ConfigureMessageAssociations(modelBuilder);
       WhizbangInfrastructureModel.ConfigurePerspectiveCursors(modelBuilder);
+      // upstream-workaround: dotnet/efcore#40026. The table functions a perspective row's converted scope is queried
+      // through (#3297).
+      Perspectives.PerspectiveScopeTables.Map(modelBuilder);
       return modelBuilder;
     }
   }
@@ -49,6 +53,15 @@ static file class WhizbangInfrastructureModel {
   private const string COLUMN_TYPE_JSONB = "jsonb";
   private const string COLUMN_NAME_METADATA = "metadata";
   private const string COLUMN_NAME_STREAM_ID = "stream_id";
+
+  // upstream-workaround: npgsql/efcore.pg#4213. A compiled model writes a property's sentinel as a code literal, which the Npgsql provider renders for a
+  // JsonElement as JsonDocument.Parse(element.ToString()) (NpgsqlJsonTypeMapping.GenerateCodeLiteral, providers 10.0.0
+  // and 11.0.0). The default sentinel of a required JsonElement, default(JsonElement), renders as JsonDocument.Parse(""),
+  // which throws while the compiled model initializes and ends the process (#3327). JSON null renders the same way,
+  // because JsonElement.ToString() is empty for null too; an empty object renders as JsonDocument.Parse("{}") and
+  // parses. A sentinel only marks a value as unset for value generation and store defaults, which this property has
+  // neither of, so what is stored and read is unchanged.
+  private static readonly JsonElement _requiredJsonElementSentinel = JsonElement.Parse("{}");
 
   internal static void ConfigureInbox(ModelBuilder modelBuilder) {
     modelBuilder.Entity<InboxRecord>(entity => {
@@ -166,7 +179,8 @@ static file class WhizbangInfrastructureModel {
       entity.HasKey(e => e.EventId);
 
       entity.Property(e => e.EventId).HasColumnName("event_id");
-      entity.Property(e => e.EventData).HasColumnName("event_data").HasColumnType(COLUMN_TYPE_JSONB).IsRequired();
+      entity.Property(e => e.EventData).HasColumnName("event_data").HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
+        .HasSentinel(_requiredJsonElementSentinel);
       entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
         .HasConversion(InfrastructureDocumentSerialization.ConverterFor<EnvelopeMetadata>());
     });

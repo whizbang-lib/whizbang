@@ -61,9 +61,9 @@ dotnet/efcore#39428 | ai-docs/efcore-aot-support.md | the rule against branching
 
 # EF Core's query precompiler under native AOT (#3176): the generated configuration has Entity Framework reach the generic
 # row's members and the document's collections through their properties, where the precompiler's accessors are not used.
-dotnet/efcore#40022 | src/Whizbang.Core/Lenses/PerspectiveRow.cs | nothing required: the members may stay settable, but the reason in the class remarks goes
+dotnet/efcore#40022 | src/Whizbang.Core/Lenses/PerspectiveRow.cs | nothing required: the members may stay settable, but the reason in the class remarks goes, and StorageOnlyLifeKey may become a private field again (#3319)
 dotnet/efcore#40022 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Snippets/EFCoreSnippets.cs | the UsePropertyAccessMode calls on the row's members (Id, Data, Metadata, Scope, CreatedAt, UpdatedAt, Version) in both perspective snippets
-dotnet/efcore#40022 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCorePerspectiveConfigurationGenerator.cs | the UsePropertyAccessMode call on DeletedAt in the key configuration
+dotnet/efcore#40022 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCorePerspectiveConfigurationGenerator.cs | the UsePropertyAccessMode calls on DeletedAt and StorageOnlyLifeKey in the key configuration
 dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Snippets/EFCoreSnippets.cs | the PerspectivePropertyAccess.UseProperties calls on the scope and the data document, and the DATA_PROPERTY_ACCESS placeholder
 dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCorePerspectiveConfigurationGenerator.cs | the PropertyAccessPaths discovery and the UseProperties statement it emits
 dotnet/efcore#40023 | src/Whizbang.Data.EFCore.Postgres.Generators/PerspectiveInfo.cs | the PropertyAccessPaths members
@@ -82,3 +82,26 @@ dotnet/runtime#137356 | .github/scripts/tests/QuickJitRuntimeGuard.Tests.ps1 | t
 
 # The Azure Service Bus emulator, in the ECommerce sample's integration tests.
 Azure/azure-service-bus-emulator-installer#51 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the conversion of the Testcontainers AMQP connection string to the Service Bus form
+
+# EF Core cannot read a JSON complex collection under native AOT (fixed for EF Core 12): a perspective row's scope, whose
+# extensions are one, is mapped as one converted value on every build and line, one shape for native and JIT (#3297).
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectiveScopeMapping.cs | nothing on its own: once every supported line reads complex collections natively, re-evaluate mapping the scope as a complex property again (the stored document is identical, so it is a mapping change, not a data change)
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectiveScopeStorage.cs | the class (the converter and comparer of the converted scope)
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Perspectives/PerspectiveScopeTables.cs | nothing while the scope is converted: the table functions its collection queries read; with a complex scope again, the class and its mapping call
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs | the PerspectiveScopeTables.Map call, with the class
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/ConvertedScopeMembers.cs | the class (the markers for the converted scope's collections)
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/ConvertedScopeQueryRewriter.cs | the rewriter and its interceptor
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/JsonbContainmentTranslatorPlugin.cs | the ConvertedScopeMembers emitters and the interceptor registration
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/JsonbContainment.cs | ConvertedScopeContainment and the branch in Emit that calls it
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/JsonbContainmentRewriter.cs | _isConvertedScopeText and its call in _isValueConverted
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/QueryTranslation/Containment/ContainmentSqlRewriter.cs | the converted-scope branch of _asContainment
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres/BaseUpsertStrategy.cs | the converted-scope branch that leaves the scope out of an UPDATE
+dotnet/efcore#40026 | src/Whizbang.Data.EFCore.Postgres.Generators/Templates/Snippets/EFCoreSnippets.cs | the PerspectiveScopeMapping.Map call: map the scope as a complex property again
+dotnet/efcore#40026 | ai-docs/efcore-aot-support.md | the converted scope section and its limitation
+dotnet/efcore#40026 | tests/Whizbang.Generators.Tests/PerspectivePropertyAccessGenerationTests.cs | TheRowsScope_IsMappedByTheLibraryAsOneConvertedValueAsync: expect the complex scope mapping again
+dotnet/efcore#40026 | tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/PerspectivePropertyAccessTests.cs | EveryMemberOfTheRow_UsesItsPropertyAsync: the scope is a complex property again, with its collections
+
+# The Npgsql provider renders the code literal of a JsonElement as JsonDocument.Parse(element.ToString()), which throws
+# for default(JsonElement), the default sentinel of a required JsonElement, so a compiled model crashes while it
+# initializes (#3327).
+npgsql/efcore.pg#4213 | src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs | the HasSentinel call on EventBodyRecord.EventData and _requiredJsonElementSentinel; keep the CompiledModelCompilationTests sentinel test, which should then pass with the default sentinel

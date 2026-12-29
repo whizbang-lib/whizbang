@@ -230,7 +230,7 @@ internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault, Pr
       if (values.Type != typeof(string) && _indexed(item) is { } member && _isClientValue(values)) {
         return Expression.Call(_contains,
           Expression.Call(_hashAll, Expression.Constant(member.Member.DataClass), Expression.Constant(member.Member.Purpose, typeof(string)),
-            Expression.Convert(_enumerable(values), typeof(IEnumerable)), Expression.Constant(member.Access.Type, typeof(Type))),
+            Expression.Convert(SpanContains.Candidates(values), typeof(IEnumerable)), Expression.Constant(member.Access.Type, typeof(Type))),
           _storedOf(member));
       }
       return base.VisitMethodCall(node);
@@ -238,10 +238,6 @@ internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault, Pr
 
     // A value the client evaluates: it reads nothing of the row, so its hash is a query parameter.
     private static bool _isClientValue(Expression value) => !new ParameterFinder().Finds(value);
-
-    // An array searched as a span (C# 14 binds array.Contains to MemoryExtensions over an implicit span) is the array.
-    private static Expression _enumerable(Expression values) =>
-      values is MethodCallExpression { Method.Name: "op_Implicit", Arguments: [var source] } ? source : values;
 
     private Sealed? _indexed(Expression expression) =>
       owner.SealedOf(_unconvert(expression)) is { Member.Indexed: true } found ? found : null;

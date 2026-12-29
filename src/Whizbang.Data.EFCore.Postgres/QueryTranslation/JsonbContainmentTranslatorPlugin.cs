@@ -10,6 +10,8 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
+using Whizbang.Core;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
@@ -46,34 +48,70 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
   private static readonly FrozenDictionary<MethodInfo, Func<IReadOnlyList<SqlExpression>, SqlExpression>> _emitters =
     _buildEmitters();
 
+  /// <summary>
+  /// The markers whose translation builds the containment operator, which needs the provider's expression factory: its
+  /// public <see cref="NpgsqlSqlExpressionFactory.Contains"/> is what builds <c>@&gt;</c> (#3317).
+  /// </summary>
+  private static readonly FrozenSet<MethodInfo> _containmentMarkers = JsonbContainment.Overloads.ToFrozenSet();
+
+  /// <summary>
+  /// upstream-workaround: dotnet/efcore#40026. The markers of a perspective row's converted scope (#3297) whose
+  /// translation builds an operator through the provider's public factory (#3317), so they read it as the containment
+  /// markers do.
+  /// </summary>
+  private static readonly FrozenDictionary<MethodInfo, Func<NpgsqlSqlExpressionFactory, IReadOnlyList<SqlExpression>, SqlExpression>>
+    _factoryEmitters = new Dictionary<MethodInfo, Func<NpgsqlSqlExpressionFactory, IReadOnlyList<SqlExpression>, SqlExpression>> {
+      [ConvertedScopeMembers.AnyAllowedPrincipalMethod] = ConvertedScopeMembers.EmitAnyAllowedPrincipal,
+      [ConvertedScopeMembers.HasAllowedPrincipalMethod] = ConvertedScopeMembers.EmitHasAllowedPrincipal,
+      [ConvertedScopeMembers.HasExtensionKeyMethod] = ConvertedScopeMembers.EmitHasExtensionKey,
+      [ConvertedScopeMembers.HasExtensionValueMethod] = ConvertedScopeMembers.EmitHasExtensionValue,
+      [ConvertedScopeMembers.HasExtensionMethod] = ConvertedScopeMembers.EmitHasExtension,
+    }.ToFrozenDictionary();
+
   /// <summary>Whether a method is one of the markers this translator answers for.</summary>
   /// <param name="method">The method.</param>
   /// <returns>True for a marker.</returns>
-  internal static bool IsMarker(MethodInfo method) => _emitters.ContainsKey(method);
+  internal static bool IsMarker(MethodInfo method) =>
+    _emitters.ContainsKey(method) || _containmentMarkers.Contains(method) || _factoryEmitters.ContainsKey(method);
+
+  /// <summary>The factory as the Npgsql provider's own, which builds the containment operator.</summary>
+  /// <param name="sqlExpressionFactory">The context's SQL expression factory.</param>
+  /// <returns>The same factory.</returns>
+  /// <exception cref="InvalidOperationException">The factory is not the Npgsql provider's.</exception>
+  internal static NpgsqlSqlExpressionFactory AsNpgsql(ISqlExpressionFactory sqlExpressionFactory) =>
+    sqlExpressionFactory as NpgsqlSqlExpressionFactory
+      ?? throw new InvalidOperationException(
+        "The jsonb containment translation runs on the Npgsql provider, whose SQL expression factory builds the containment "
+        + $"operator; this context's factory is {TypeNameFormatter.ForLog(sqlExpressionFactory.GetType())}.");
 
   public SqlExpression? Translate(
       SqlExpression? instance,
       MethodInfo method,
       IReadOnlyList<SqlExpression> arguments,
       IDiagnosticsLogger<DbLoggerCategory.Query> logger) {
-    if (!_emitters.TryGetValue(method, out var emit)) {
-      return null;
+    if (_containmentMarkers.Contains(method)) {
+      return JsonbContainment.Emit(AsNpgsql(sqlExpressionFactory), _typed(arguments));
     }
 
+    if (_factoryEmitters.TryGetValue(method, out var emitWithFactory)) {
+      return emitWithFactory(AsNpgsql(sqlExpressionFactory), _typed(arguments));
+    }
+
+    return _emitters.TryGetValue(method, out var emit) ? emit(_typed(arguments)) : null;
+  }
+
+  /// <summary>Each argument with its default type mapping, as Entity Framework gives a function with a custom translation.</summary>
+  private SqlExpression[] _typed(IReadOnlyList<SqlExpression> arguments) {
     var typed = new SqlExpression[arguments.Count];
     for (var i = 0; i < typed.Length; i++) {
       typed[i] = sqlExpressionFactory.ApplyDefaultTypeMapping(arguments[i]);
     }
 
-    return emit(typed);
+    return typed;
   }
 
   private static FrozenDictionary<MethodInfo, Func<IReadOnlyList<SqlExpression>, SqlExpression>> _buildEmitters() {
     var emitters = new Dictionary<MethodInfo, Func<IReadOnlyList<SqlExpression>, SqlExpression>>();
-
-    foreach (var overload in JsonbContainment.Overloads) {
-      emitters[overload] = JsonbContainment.Emit;
-    }
 
     foreach (var overload in JsonbContainment.SetOverloads) {
       emitters[overload] = JsonbContainment.EmitSet;
@@ -89,6 +127,11 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
 
     // A member of the event store's converted scope column (#3105), for the filterable event store query.
     emitters[StoredScopeMember.TextMethod] = StoredScopeMember.EmitText;
+
+    // upstream-workaround: dotnet/efcore#40026. The collections of a perspective row's converted scope (#3297).
+    // Its operator markers are in _factoryEmitters.
+    emitters[ConvertedScopeMembers.CountMethod] = ConvertedScopeMembers.EmitCount;
+    emitters[ConvertedScopeMembers.ColumnMethod] = ConvertedScopeMembers.EmitColumn;
 
     return emitters.ToFrozenDictionary();
   }
@@ -125,6 +168,8 @@ internal sealed class JsonbContainmentOptionsExtension : IDbContextOptionsExtens
     // Scoped, like the provider's own translators: the SQL expression factory it is built over is scoped.
     services.AddScoped<IMethodCallTranslatorPlugin, JsonbContainmentTranslatorPlugin>();
     services.AddSingleton<IEvaluatableExpressionFilterPlugin, JsonbMarkerEvaluatableExpressionFilterPlugin>();
+    // upstream-workaround: dotnet/efcore#40026. The collection queries of a converted perspective scope (#3297).
+    services.AddScoped<IInterceptor, ConvertedScopeQueryInterceptor>();
   }
 
   public void Validate(IDbContextOptions options) {

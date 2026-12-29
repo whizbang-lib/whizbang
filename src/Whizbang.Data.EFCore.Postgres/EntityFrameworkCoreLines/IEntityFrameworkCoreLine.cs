@@ -36,4 +36,5 @@ internal interface IEntityFrameworkCoreLine {
 
   /// <summary>The first Npgsql provider version the rewrite has NOT been verified against on this line.</summary>
   Version ValidatedNpgsqlExclusiveMaximum { get; }
+
 }

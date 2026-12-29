@@ -43,6 +43,8 @@ public class PerspectiveRowSettableMembersTests {
     nameof(PerspectiveRow<>.Version),
     nameof(PerspectiveRow<>.DeletedId),
     nameof(PerspectiveRow<>.DeletedAt),
+    // The soft-delete key (#3319): a property, so the generated configuration reaches it through its setter too.
+    Whizbang.Core.Perspectives.PerspectiveLives.KEY_MEMBER,
   ];
 
   [Test]

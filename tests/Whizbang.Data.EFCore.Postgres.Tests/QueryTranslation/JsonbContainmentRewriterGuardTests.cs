@@ -45,6 +45,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 public class JsonbContainmentRewriterGuardTests {
   private const string UNUSED_CONNECTION = "Host=localhost;Database=guards;Username=u;Password=p";
 
+  /// <summary>Candidates in an array, whose Contains C# 14 binds over an implicit span.</summary>
+  private static readonly string[] _codes = ["a", "b"];
+
   /// <summary>A static member, whose expression chain ends at nothing rather than at a row.</summary>
   private static string Elsewhere => "x";
 
@@ -113,6 +116,12 @@ public class JsonbContainmentRewriterGuardTests {
     public string Code { get; init; } = string.Empty;
   }
 
+  /// <summary>A model whose row maps no scope at all.</summary>
+  [SuppressIndexAdvisory("compile-only fixture, never run")]
+  public class ScopelessModel {
+    public string Code { get; init; } = string.Empty;
+  }
+
   private sealed class GuardDbContext(DbContextOptions<GuardDbContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
       modelBuilder.Entity<PerspectiveRow<GuardModel>>(entity => {
@@ -146,6 +155,19 @@ public class JsonbContainmentRewriterGuardTests {
         entity.Property(e => e.Data).HasColumnName("data").HasColumnType("jsonb");
         entity.Property(e => e.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
         entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType("jsonb");
+        entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
+        entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
+        entity.Property(e => e.Version).HasColumnName("version").IsRequired();
+      });
+
+      // A row with no scope: nothing says how a scope member would be stored.
+      modelBuilder.Entity<PerspectiveRow<ScopelessModel>>(entity => {
+        entity.ToTable("wh_per_scopeless");
+        entity.HasKey(e => e.Id);
+        entity.Property(e => e.Id).HasColumnName("id");
+        entity.ComplexProperty(e => e.Data, d => d.ToJson("data"));
+        entity.ComplexProperty(e => e.Metadata, m => m.ToJson("metadata"));
+        entity.Ignore(e => e.Scope);
         entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
         entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
         entity.Property(e => e.Version).HasColumnName("version").IsRequired();
@@ -453,4 +475,64 @@ public class JsonbContainmentRewriterGuardTests {
   public async Task AnOpaquelyStoredModelIsDeclinedAsync() =>
     await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Data.Code == "v")).IsFalse()
       .Because("the document is one value, so there is no mapped property behind this member at all");
+
+  /// <summary>
+  /// A text member of a scope stored as one value (dotnet/efcore#40026, #3297) is containment, as it was on the complex
+  /// mapping: the string is stored as a JSON string, its natural form.
+  /// </summary>
+  [Test]
+  public async Task ATextMemberOfAScopeStoredAsOneValueIsRewrittenAsync() =>
+    await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Scope.TenantId == "t")).IsTrue()
+      .Because("the scope is a mapped property and TenantId one of its four text members");
+
+  /// <summary>Each of the converted scope's four text members is containment, not only TenantId.</summary>
+  [Test]
+  [Arguments("UserId")]
+  [Arguments("OrganizationId")]
+  [Arguments("CustomerId")]
+  public async Task EveryTextMemberOfAScopeStoredAsOneValueIsRewrittenAsync(string member) {
+    Expression<Func<PerspectiveRow<OpaqueModel>, bool>> predicate = member switch {
+      "UserId" => r => r.Scope.UserId == "u",
+      "OrganizationId" => r => r.Scope.OrganizationId == "o",
+      _ => r => r.Scope.CustomerId == "c",
+    };
+
+    await Assert.That(_plantsAMarkerFor(predicate)).IsTrue()
+      .Because($"{member} is one of the scope's four text members, stored as a JSON string");
+  }
+
+  /// <summary>
+  /// A member of the row's metadata stored as one value is declined: only the scope's text members are known to be
+  /// stored in their natural form, and the metadata is a different document.
+  /// </summary>
+  [Test]
+  public async Task AMemberOfOtherDocumentStoredAsOneValueIsDeclinedAsync() =>
+    await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Metadata!.EventType == "e")).IsFalse()
+      .Because("the metadata is not the scope, so nothing says how its members are stored");
+
+  /// <summary>A member of a scope text member (a path two deep) is declined: it is not one of the four text members.</summary>
+  [Test]
+  public async Task AMemberOfAScopeTextMemberIsDeclinedAsync() =>
+    await Assert.That(_plantsAMarkerFor<OpaqueModel>(r => r.Scope.TenantId!.Length == 1)).IsFalse()
+      .Because("the path names a member of the text, not the text itself");
+
+  /// <summary>A scope member of a row that maps no scope is declined: nothing says how it is stored.</summary>
+  [Test]
+  public async Task AScopeMemberOfARowWithoutAScopeIsDeclinedAsync() =>
+    await Assert.That(_plantsAMarkerFor<ScopelessModel>(r => r.Scope.TenantId == "t")).IsFalse()
+      .Because("the row has neither a complex scope nor a scope property");
+
+  /// <summary>
+  /// An array's Contains, which C# 14 binds to <c>MemoryExtensions.Contains</c> over an implicit span, is set membership
+  /// as the explicit <c>Enumerable.Contains</c> is: the array is what Npgsql binds.
+  /// </summary>
+  [Test]
+  public async Task AnArrayContainsBoundOverASpanIsRewrittenAsync() {
+    Expression<Func<PerspectiveRow<GuardModel>, bool>> predicate = r => _codes.Contains(r.Data.Code);
+
+    await Assert.That(((MethodCallExpression)predicate.Body).Method.DeclaringType).IsEqualTo(typeof(MemoryExtensions))
+      .Because("precondition: the compiler bound the array's Contains to the span overload");
+    await Assert.That(_plantsAMarkerFor(predicate)).IsTrue()
+      .Because("the candidates are an array, which the set-membership marker takes as it stands");
+  }
 }

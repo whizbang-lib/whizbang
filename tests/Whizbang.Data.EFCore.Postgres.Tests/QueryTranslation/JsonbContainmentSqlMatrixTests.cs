@@ -158,6 +158,9 @@ public class JsonbContainmentSqlMatrixTests {
     }
   }
 
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   // Built once. A fresh DbContextOptions per case would ask Entity Framework for a new internal
   // service provider each time, and past twenty of those it raises ManyServiceProvidersCreatedWarning
   // as an error. Nothing here mutates, so one options instance serves the whole matrix.
@@ -166,6 +169,7 @@ public class JsonbContainmentSqlMatrixTests {
       .UseNpgsql(UNUSED_CONNECTION)
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
       .Options;
 
   /// <summary>
@@ -183,6 +187,7 @@ public class JsonbContainmentSqlMatrixTests {
       .UseWhizbangPhysicalFields()
       .UseWhizbangContainmentReshape()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
       .Options;
 
   /// <summary>
@@ -808,4 +813,15 @@ public class JsonbContainmentSqlMatrixTests {
 
     await File.WriteAllTextAsync(target, sink.ToString());
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(_compilations, mode => {
+      using var db = _newContext(mode);
+      return db.Set<PerspectiveRow<MatrixModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString();
+    }, [ContainmentMode.ExpressionTree, ContainmentMode.TranslatedTree]);
 }
