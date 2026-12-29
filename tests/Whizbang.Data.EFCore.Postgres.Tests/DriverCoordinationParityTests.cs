@@ -89,10 +89,15 @@ public class DriverCoordinationParityTests {
   /// apart (a hosted service's wrapper names its worker).
   /// </summary>
   private static string _builtSignature(ServiceDescriptor d) {
-    var implementation = d.ImplementationType?.FullName
-      ?? d.ImplementationInstance?.GetType().FullName
-      ?? d.ImplementationFactory!.GetType().GenericTypeArguments[1].FullName;
-    return $"{d.ServiceType.FullName} <- {implementation} ({d.Lifetime})";
+    // A keyed registration keeps its type, instance and factory in the keyed members; the plain ones throw for it.
+    var implementation = d.IsKeyedService
+      ? d.KeyedImplementationType?.FullName
+        ?? d.KeyedImplementationInstance?.GetType().FullName
+        ?? d.KeyedImplementationFactory!.GetType().GenericTypeArguments[^1].FullName
+      : d.ImplementationType?.FullName
+        ?? d.ImplementationInstance?.GetType().FullName
+        ?? d.ImplementationFactory!.GetType().GenericTypeArguments[^1].FullName;
+    return $"{d.ServiceType.FullName} [{(d.IsKeyedService ? d.ServiceKey : null)}] <- {implementation} ({d.Lifetime})";
   }
 
   /// <summary>
@@ -121,10 +126,10 @@ public class DriverCoordinationParityTests {
     var missing = pieces.Where(piece => !remaining.Remove(piece)).ToList();
 
     await Assert.That(pieces).Contains(
-        $"{typeof(IHostedService).FullName} <- {typeof(StartupStageGatedService<Whizbang.Core.Temporal.ScheduleWorker>).FullName} (Singleton)")
+        $"{typeof(IHostedService).FullName} [] <- {typeof(StartupStageGatedService<Whizbang.Core.Temporal.ScheduleWorker>).FullName} (Singleton)")
       .Because("a positive control: the notifications host the schedule worker");
     await Assert.That(pieces).Contains(
-        $"{typeof(Whizbang.Core.Temporal.IScheduleManager).FullName} <- {typeof(PgScheduleManager).FullName} (Singleton)")
+        $"{typeof(Whizbang.Core.Temporal.IScheduleManager).FullName} [] <- {typeof(PgScheduleManager).FullName} (Singleton)")
       .Because("a positive control: the notifications register the schedule manager");
     await Assert.That(missing).IsEmpty().Because("the Dapper driver registers the Postgres notifications, as the EF Core driver does");
     await Assert.That(dapper.Select(d => d.ServiceType)).Contains(typeof(Whizbang.Core.MultiStream.IMultiStreamCommandStore))

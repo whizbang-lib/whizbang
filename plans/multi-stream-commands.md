@@ -66,6 +66,6 @@ services.AddMultiStreamCommandHandler<ReindexOrders, ReindexOrdersHandler>();
 
 ## Left for later
 
-- Dapper driver: the Dapper registration does not call `AddWhizbangPostgresNotifications`, so it gets no store and the
-  intake refuses multi-stream commands there. Same gap as the partition assigner.
+- Dapper driver: done. The Dapper registration has its own store and worker (#1358), and since #3399 it calls
+  `AddWhizbangPostgresNotifications`, so the worker is also woken by new-run notices.
 - #1357 adopts this for selected-streams and in-place rebuilds, in its own PR.

@@ -109,19 +109,28 @@ duty elector failed SASL inside the startup pipeline.
 Precedence in `AddWhizbangPostgresNotifications` auto-discovery, first hit wins:
 
 1. Explicit `Whizbang:Database` (`DirectConnectionString`, `ConnectionStringKey`) — dedicated pool.
-2. First credential-bearing `ConnectionStrings:*` entry — dedicated pool.
-3. `INotificationDataSourceFallback.GetDataSource()` — the DbContext's own data source, surfaced by
+2. The connection string a driver was registered with in code (the Dapper driver's
+   `DriverConnectionStringFallback`, #3399) — dedicated pool. The driver named its database, so a lane never
+   guesses another one from configuration. An EF Core context's string is not asked: it may be redacted.
+3. First credential-bearing `ConnectionStrings:*` entry — dedicated pool.
+4. `INotificationDataSourceFallback.GetDataSource()` — the DbContext's own data source, surfaced by
    the EF Core driver (`DbContextNotificationConnectionStringFallback` reads
    `NpgsqlOptionsExtension.DataSource`, EF1001 suppressed as the existing translator does). Borrowed.
-4. A DI-registered `NpgsqlDataSource`. Borrowed.
-5. Nothing: `DataSource = null`, string path, existing operator diagnostic.
+5. A DI-registered `NpgsqlDataSource`. Borrowed.
+6. Nothing: `DataSource = null`, string path, existing operator diagnostic.
 
 Borrowed means `ownsDataSource: false` (never disposed by the notification stack) and used as-is: no
 dedicated pool sizing, application-name stamping, keepalive tuning, or `search_path` application.
 Logged once at Information. Multi-schema consumers that rely on a `search_path` should configure a
 dedicated source. Tests: `NotificationDataSourceAutoDiscoveryTests`,
 `DbContextNotificationConnectionStringFallbackTests`, `DutyElectionByoDataSourceE2ETests` (real
-container, SCRAM-SHA-256).
+container, SCRAM-SHA-256), `DapperTemporalEngineRegistrationTests` (the driver's string, step 2).
+
+Both drivers call `AddWhizbangPostgresNotifications` (#3399). The Dapper driver calls it last in each full
+`AddWhizbangPostgres` overload, after what it registers over its own connection string, so those stay. A driver that
+stops calling it fails `DriverCoordinationParityTests.EveryPieceOfThePostgresNotifications_IsRegisteredByTheDapperDriverAsync`,
+which reads the pieces from the registration itself; `DapperHostedScheduleOccurrenceTests` fires a schedule on a
+driver-only Dapper host.
 
 ## 7. A gate transition wakes the claim loop from either wait
 
