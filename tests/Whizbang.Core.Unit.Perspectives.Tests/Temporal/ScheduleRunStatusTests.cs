@@ -15,7 +15,7 @@ namespace Whizbang.Core.Tests.Temporal;
 /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
 [Category("Unit")]
 public class ScheduleRunStatusTests {
-  private static readonly string[] _stored = ["Fired=0", "Failed=1", "Skipped=2", "TriggeredEarly=3", "Canceled=6"];
+  private static readonly string[] _stored = ["Fired=0", "Failed=1", "Skipped=2", "TriggeredEarly=3", "Succeeded=4", "DeadLettered=5", "Canceled=6"];
 
   [Test]
   public async Task EachStatus_KeepsTheNumberTheDatabaseWritesAsync() {

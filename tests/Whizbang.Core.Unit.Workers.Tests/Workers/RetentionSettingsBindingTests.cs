@@ -73,6 +73,7 @@ public class RetentionSettingsBindingTests {
       ["Whizbang__Workers__Maintenance__Retention__CompletedPerspectiveEventPurgeBatchSize"] = "30",
       ["Whizbang__Workers__Maintenance__Retention__DeduplicationPurgeBatchSize"] = "31",
       ["Whizbang__Workers__Maintenance__Retention__StuckInboxPurgeBatchSize"] = "32",
+      ["Whizbang__Workers__Maintenance__Retention__ScheduleRunHistory"] = "FailuresOnly",
     }, p => p.GetRequiredService<IOptions<MaintenanceWorkerOptions>>().Value.Retention);
 
     await Assert.That(retention.DeduplicationDays).IsEqualTo(21)
@@ -88,6 +89,7 @@ public class RetentionSettingsBindingTests {
     await Assert.That(retention.CompletedPerspectiveEventPurgeBatchSize).IsEqualTo(30);
     await Assert.That(retention.DeduplicationPurgeBatchSize).IsEqualTo(31);
     await Assert.That(retention.StuckInboxPurgeBatchSize).IsEqualTo(32);
+    await Assert.That(retention.ScheduleRunHistory).IsEqualTo(Whizbang.Core.Temporal.ScheduleRunHistory.FailuresOnly);
   }
 
   [Test]

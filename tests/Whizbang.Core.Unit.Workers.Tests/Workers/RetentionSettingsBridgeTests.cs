@@ -36,7 +36,7 @@ public class RetentionSettingsBridgeTests {
     "debug_mode",
     "dedup_retention_days", "stuck_inbox_retention_days", "dead_letter_retention_days", "abandoned_stream_hours",
     "instance_eviction_retention_hours", "orphan_perspective_grace_hours", "collective_ordering_head_retention_days",
-    "log_retention_days", "schedule_run_retention_days", "stream_purge_audit_retention_days", "integrity_ledger_max_entries",
+    "log_retention_days", "schedule_run_retention_days", "schedule_run_history", "stream_purge_audit_retention_days", "integrity_ledger_max_entries",
     "collective_apply_progress_retention_days",
     "trace_retention_days", "route_idle_days", "instance_exit_retention_days", "completed_inbox_purge_batch_size",
     "completed_outbox_purge_batch_size", "completed_perspective_event_purge_batch_size", "deduplication_purge_batch_size",
@@ -56,6 +56,7 @@ public class RetentionSettingsBridgeTests {
     CollectiveOrderingHeadDays = 17,
     LogDays = 21,
     ScheduleRunDays = 22,
+    ScheduleRunHistory = Whizbang.Core.Temporal.ScheduleRunHistory.FailuresOnly,
     StreamPurgeAuditDays = 23,
     IntegrityLedgerMaxEntries = 24,
     CollectiveApplyProgressDays = 25,
@@ -94,6 +95,7 @@ public class RetentionSettingsBridgeTests {
   [Arguments("collective_ordering_head_retention_days", "17", "Whizbang:Workers:Maintenance:Retention:CollectiveOrderingHeadDays")]
   [Arguments("log_retention_days", "21", "Whizbang:Workers:Maintenance:Retention:LogDays")]
   [Arguments("schedule_run_retention_days", "22", "Whizbang:Workers:Maintenance:Retention:ScheduleRunDays")]
+  [Arguments("schedule_run_history", "1", "Whizbang:Workers:Maintenance:Retention:ScheduleRunHistory")]
   [Arguments("stream_purge_audit_retention_days", "23", "Whizbang:Workers:Maintenance:Retention:StreamPurgeAuditDays")]
   [Arguments("integrity_ledger_max_entries", "24", "Whizbang:Workers:Maintenance:Retention:IntegrityLedgerMaxEntries")]
   [Arguments("collective_apply_progress_retention_days", "25", "Whizbang:Workers:Maintenance:Retention:CollectiveApplyProgressDays")]
@@ -157,6 +159,21 @@ public class RetentionSettingsBridgeTests {
     await Assert.That(Enum.GetValues<ScheduledTimeToLiveStart>().Select(v => (int)v).ToArray()).IsEquivalentTo(_whenDueThenWhenStored)
       .Because("the due time is the zero value, so an option bound from nothing that is then set to its default says the due time");
     await Assert.That(Enum.GetValues<ScheduledTimeToLiveStart>()[0]).IsEqualTo(ScheduledTimeToLiveStart.WhenDue);
+  }
+
+  [Test]
+  [Arguments(Whizbang.Core.Temporal.ScheduleRunHistory.All, "0")]
+  [Arguments(Whizbang.Core.Temporal.ScheduleRunHistory.FailuresOnly, "1")]
+  [Arguments(Whizbang.Core.Temporal.ScheduleRunHistory.None, "2")]
+  public async Task ScheduleRunHistory_PublishesItsNumberAsync(Whizbang.Core.Temporal.ScheduleRunHistory history, string literal) {
+    var retention = new MaintenanceRetentionOptions { ScheduleRunHistory = history };
+    var settings = _byKey(RetentionSettingsBridge.SettingsFor(false, retention, new EphemeralOptions()));
+
+    await Assert.That(settings["schedule_run_history"].Value).IsEqualTo(literal)
+      .Because("_wh_schedule_run_kept casts the text with ::INTEGER: 0 every run, 1 failures only, 2 none (#3406)");
+    await Assert.That(settings["schedule_run_history"].ValueType).IsEqualTo("integer");
+    await Assert.That(new MaintenanceRetentionOptions().ScheduleRunHistory).IsNull()
+      .Because("unset leaves the stored value alone, and the database reads an absent row as every run");
   }
 
   [Test]
