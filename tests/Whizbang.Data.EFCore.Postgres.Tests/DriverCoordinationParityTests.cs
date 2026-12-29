@@ -24,7 +24,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// the duty holder loop, its owed-work store) and the elected partition assigner (its store, the claimers' cached
 /// assignment, its subscription and its worker). The pieces are read from the shared registration itself, so a piece
 /// added there is checked on both drivers without editing this test, and a driver that stops calling it fails here.
-/// Composition only: nothing starts and nothing connects.
+/// Composition only: nothing starts and nothing connects. The behavior side of the same guard, the messaging data plane
+/// run on both drivers' coordinators against a database and compared step for step (#3399), is
+/// <see cref="DriverDataPlaneParityTests"/>.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PostgresCoordinationRegistration.cs</code-under-test>
 [Category("Shard3")]
