@@ -112,6 +112,11 @@ public record MessagePublishResult {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MessagePublishStrategyTests.cs:MessagePublishResult_Failure_ShouldHaveErrorMessageAsync</tests>
   public string? Error { get; init; }
 
+  /// <summary>The stack trace of the exception behind a failed publish, when the strategy caught one (#3406).</summary>
+  /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MessagePublishStrategyTests.cs:ToFailure_CarriesTheResultAsync</tests>
+  public string? StackTrace { get; init; }
+
   /// <summary>
   /// Classified reason for the failure.
   /// Enables typed filtering and handling of different failure scenarios.
@@ -139,6 +144,7 @@ public record MessagePublishResult {
     CompletedStatus = CompletedStatus,
     Error = ErrorText,
     Reason = Reason,
+    StackTrace = StackTrace,
   };
 }
 

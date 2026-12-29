@@ -220,6 +220,9 @@ public static class PostgresNotificationsServiceCollectionExtensions {
     // occurrence executes. Inert unless the developer registers an IScheduleFireHook — with none, the gate
     // proceeds for everything and publishing is byte-for-byte unchanged.
     services.TryAddSingleton<Whizbang.Core.Temporal.IScheduleOccurrenceStore, PgScheduleOccurrenceStore>();
+    // #3406: what this instance knows of the occurrences it is delivering; the gate writes it and the completion and
+    // failure flushes read it to record each occurrence's outcome in the statement that completes or fails its row.
+    services.TryAddSingleton(static sp => new Whizbang.Core.Temporal.OccurrenceRunLedger(sp.GetService<TimeProvider>()));
     services.TryAddSingletonOverNullDefault<Whizbang.Core.Workers.IOccurrencePublishGate,
       Whizbang.Core.Temporal.ScheduleOccurrencePublishGate>();
 

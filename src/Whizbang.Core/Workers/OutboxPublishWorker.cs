@@ -233,6 +233,7 @@ public sealed partial class OutboxPublishWorker(
             MessageId = work.MessageId,
             CompletedStatus = work.Status,
             Error = ex.Message,
+            StackTrace = ex.StackTrace,
             Reason = MessageFailureReason.Unknown
           }, stoppingToken);
         }
@@ -349,6 +350,7 @@ public sealed partial class OutboxPublishWorker(
             MessageId = w.MessageId,
             CompletedStatus = w.Status,
             Error = ex.Message,
+            StackTrace = ex.StackTrace,
             Reason = MessageFailureReason.Unknown
           }, stoppingToken);
         }

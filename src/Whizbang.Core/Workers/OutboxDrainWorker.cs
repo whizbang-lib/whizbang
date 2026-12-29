@@ -888,6 +888,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
             MessageId = row.MessageId,
             CompletedStatus = (MessageProcessingStatus)row.Status,
             Error = ex.Message,
+            StackTrace = ex.StackTrace,
             Reason = MessageFailureReason.Unknown,
           }, ct);
           continue;
@@ -998,6 +999,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
             MessageId = messageId,
             CompletedStatus = (MessageProcessingStatus)row.Status,
             Error = ex.Message,
+            StackTrace = ex.StackTrace,
             Reason = MessageFailureReason.Unknown,
           }, ct);
         }
@@ -1049,6 +1051,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = row.MessageId,
         CompletedStatus = (MessageProcessingStatus)row.Status,
         Error = ex.Message,
+        StackTrace = ex.StackTrace,
         Reason = MessageFailureReason.Unknown,
       }, ct);
       return false;
@@ -1126,6 +1129,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = row.MessageId,
         CompletedStatus = (MessageProcessingStatus)row.Status,
         Error = ex.Message,
+        StackTrace = ex.StackTrace,
         Reason = MessageFailureReason.Unknown,
       }, ct);
       return false;
@@ -1400,6 +1404,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
               MessageId = work.MessageId,
               CompletedStatus = work.Status,
               Error = $"Lifecycle stage {stageName}Detached failed: {ex}",
+              StackTrace = ex.StackTrace,
               Reason = MessageFailureReason.Unknown,
             }, detachedCt);
           }
@@ -1427,6 +1432,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = work.MessageId,
         CompletedStatus = work.Status,
         Error = $"Lifecycle stage {stageName} failed: {ex}",
+        // A schedule occurrence with no destination is delivered here, so this is where its receptor's failure is seen.
+        StackTrace = ex.StackTrace,
         Reason = MessageFailureReason.Unknown,
       }, ct);
       return false;

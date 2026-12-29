@@ -23,6 +23,12 @@ public enum ScheduleRunStatus : short {
   /// <summary>A manual trigger fired the occurrence ahead of its cadence and it is queued in the outbox.</summary>
   TriggeredEarly = 3,
 
+  /// <summary>The occurrence was delivered (#3406): its outbox row completed after a successful publish.</summary>
+  Succeeded = 4,
+
+  /// <summary>The occurrence was moved to the dead letters after its attempts ran out (#3406).</summary>
+  DeadLettered = 5,
+
   /// <summary>
   /// The occurrence did not run because its schedule was canceled before it was delivered (#3410), or a pre-fire hook
   /// canceled the schedule on it.

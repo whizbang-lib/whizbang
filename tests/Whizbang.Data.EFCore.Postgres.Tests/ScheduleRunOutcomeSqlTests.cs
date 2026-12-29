@@ -45,7 +45,8 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     await Assert.That(run.Id).IsEqualTo(fired.Id).Because("the outcome is recorded on the row the fire wrote");
     await Assert.That(run.Status).IsEqualTo(_n(ScheduleRunStatus.Succeeded));
     await Assert.That(run.Duration).IsEqualTo(37);
-    await Assert.That(run.Attempts).IsEqualTo(attempts);
+    await Assert.That(run.Attempts).IsEqualTo(attempts + 1).Because("the first attempt, which the lease it was stored under does not count");
+    await Assert.That(run.Attempts).IsEqualTo(1);
     await Assert.That(run.Instance).IsEqualTo(instance);
     await Assert.That(run.Error).IsNull();
     await Assert.That(await OutboxRowsAsync(occurrence)).IsEqualTo(0L);
@@ -91,8 +92,9 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     await Assert.That(failed.Status).IsEqualTo(_n(ScheduleRunStatus.Failed));
     await Assert.That(run.Id).IsEqualTo(failed.Id);
     await Assert.That(run.Status).IsEqualTo(_n(ScheduleRunStatus.Succeeded)).Because("a retry that succeeds is the occurrence's outcome");
-    await Assert.That(run.Attempts).IsEqualTo(attempts);
-    await Assert.That(attempts).IsGreaterThan(failed.Attempts!.Value);
+    await Assert.That(failed.Attempts).IsEqualTo(1);
+    await Assert.That(run.Attempts).IsEqualTo(attempts + 1);
+    await Assert.That(run.Attempts).IsEqualTo(2).Because("it succeeded at the second attempt");
     await Assert.That(run.Error).IsEqualTo("first attempt failed").Because("the last failure stays readable beside the attempts");
   }
 
@@ -135,7 +137,7 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     await Assert.That(run.Error).IsEqualTo("the receptor threw");
     await Assert.That(run.Stack).IsEqualTo(STACK);
     await Assert.That(run.Duration).IsEqualTo(250);
-    await Assert.That(run.Attempts).IsEqualTo(attempts);
+    await Assert.That(run.Attempts).IsEqualTo(attempts + 1);
     await Assert.That(run.Instance).IsEqualTo(instance).Because("the instance that held it when it failed");
     await Assert.That(await ScalarAsync<bool>("SELECT scheduled_for > NOW() FROM wh_outbox WHERE message_id = @id", ("id", occurrence))).IsTrue()
       .Because("an at-least-once occurrence is retried");

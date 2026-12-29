@@ -1452,9 +1452,18 @@ public partial class DapperWorkCoordinator(
     CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition: null, debugMode, cancellationToken);
 
   /// <inheritdoc />
-  public async Task<int> CompleteOutboxPublishedAsync(
+  public Task<int> CompleteOutboxPublishedAsync(
     IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition, bool debugMode,
+    CancellationToken cancellationToken = default) =>
+    CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition, occurrenceOutcomes: null, debugMode, cancellationToken);
+
+  /// <inheritdoc />
+#pragma warning disable S107 // the interface's overload: one more optional list beside the two the completion already carries
+  public async Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition,
+    IReadOnlyList<Whizbang.Core.Temporal.OccurrenceOutcome>? occurrenceOutcomes, bool debugMode,
     CancellationToken cancellationToken = default) {
+#pragma warning restore S107
     ArgumentNullException.ThrowIfNull(ids);
     if (ids.Count == 0) {
       return 0;
@@ -1471,8 +1480,15 @@ public partial class DapperWorkCoordinator(
       affected = await connection.ExecuteScalarAsync<int>(
         // complete_outbox_published keeps its two parameters; the fenced mark is its own function.
         // 909 (#2825): the events that left without their commit sequence, recorded by the same statement.
-        $"SELECT {prefix}wh_complete_outbox_published_as_sent(@Ids, @DebugMode, @Epochs, @SentWithoutPosition)",
-        new { Ids = idArray, DebugMode = debugMode, Epochs = _epochs(TenureFill.Epochs(_tenures, ids, epochs)), SentWithoutPosition = sent },
+        // 1833 (#3406): what became of each schedule occurrence among the ids, recorded by the same statement.
+        $"SELECT {prefix}wh_complete_outbox_published_as_sent(@Ids, @DebugMode, @Epochs, @SentWithoutPosition, @Outcomes::jsonb)",
+        new {
+          Ids = idArray,
+          DebugMode = debugMode,
+          Epochs = _epochs(TenureFill.Epochs(_tenures, ids, epochs)),
+          SentWithoutPosition = sent,
+          Outcomes = Whizbang.Data.Postgres.OccurrenceOutcomeJson.Build(occurrenceOutcomes),
+        },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     }
     TenureFill.Forget(_tenures, ids);

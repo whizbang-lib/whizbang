@@ -16,7 +16,10 @@ public interface IScheduleOccurrenceStore {
   /// </summary>
   Task DeferAsync(Guid occurrenceId, DateTimeOffset until, CancellationToken cancellationToken = default);
 
-  /// <summary>Append a row to the run log (status: 0 Success, 1 Failed, 2 Skipped, 3 TriggeredEarly).</summary>
+  /// <summary>
+  /// Record an outcome on the occurrence's run row (<paramref name="status"/> is a <see cref="ScheduleRunStatus"/>). The
+  /// row written when the schedule fired is updated; a row is added only when there is none (#3406).
+  /// </summary>
   Task LogRunAsync(Guid scheduleId, Guid occurrenceId, short status, string? note, CancellationToken cancellationToken = default);
 
   /// <summary>

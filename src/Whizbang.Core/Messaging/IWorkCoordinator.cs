@@ -528,6 +528,32 @@ public interface IWorkCoordinator {
     => CompleteOutboxPublishedAsync(ids, epochs, debugMode, cancellationToken);
 
   /// <summary>
+  /// Marks outbox rows complete after a successful publish, as the overload above does, and records what became of each
+  /// schedule occurrence among them on its run row, in the same statement (#3406). Only the occurrences are named, so a
+  /// batch with none costs nothing more. A store that keeps no run history completes the rows alone.
+  /// </summary>
+  /// <param name="ids">Outbox message ids whose transport publish succeeded.</param>
+  /// <param name="epochs">The epoch each id was claimed under, by position; null (or a null entry) names none.</param>
+  /// <param name="sentWithoutPosition">The published events whose envelope carried no commit sequence; null or empty names none.</param>
+  /// <param name="occurrenceOutcomes">The outcome of each schedule occurrence among <paramref name="ids"/>; null or empty names none.</param>
+  /// <param name="debugMode">From <see cref="IWorkCoordinatorStrategy.DebugMode"/> at the call site.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Number of rows actually affected.</returns>
+  /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:TheCoordinator_CompletesWithTheOutcomes_AndReportsAFailureWithItsStackTraceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OccurrenceOutcomeFlushTests.cs:ACoordinatorThatKeepsNoRunHistory_CompletesTheRowsAloneAsync</tests>
+#pragma warning disable S107 // one more optional list beside the two the completion already carries; a parameter object would change every implementation
+  Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids,
+    IReadOnlyList<long?>? epochs,
+    IReadOnlyList<Guid>? sentWithoutPosition,
+    IReadOnlyList<Whizbang.Core.Temporal.OccurrenceOutcome>? occurrenceOutcomes,
+    bool debugMode,
+    CancellationToken cancellationToken = default)
+    => CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition, debugMode, cancellationToken);
+#pragma warning restore S107
+
+  /// <summary>
   /// Advances perspective cursors and deletes processed perspective_event rows in one round-trip.
   /// Coalesced flush from the C# PerspectiveCompletionFlushWorker.
   /// Phase B of work-pump decomposition.
@@ -6779,6 +6805,22 @@ public record MessageFailure {
   /// <inheritdoc cref="PartitionNumber"/>
   /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
   public long? PartitionEpoch { get; init; }
+
+  /// <summary>
+  /// The stack trace of the exception behind the failure, when the worker caught one (#3406). The outbox failure path
+  /// records it on a schedule occurrence's run row; for any other message it is not stored.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MessagePublishStrategyTests.cs:ToFailure_CarriesTheResultAsync</tests>
+  public string? StackTrace { get; init; }
+
+  /// <summary>
+  /// How long the failed attempt took, for a schedule occurrence (#3406). The failure flush fills it from what the
+  /// pre-fire gate timed; it is <see langword="null"/> for every other message.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OccurrenceOutcomeFlushTests.cs:AFailedOccurrence_IsReportedWithHowLongItsAttemptTookAsync</tests>
+  public int? DurationMilliseconds { get; init; }
 }
 
 /// <summary>

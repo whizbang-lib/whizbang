@@ -629,9 +629,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
     CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition: null, debugMode, cancellationToken);
 
   /// <inheritdoc />
-  public async Task<int> CompleteOutboxPublishedAsync(
+  public Task<int> CompleteOutboxPublishedAsync(
     IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition, bool debugMode,
+    CancellationToken cancellationToken = default) =>
+    CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition, occurrenceOutcomes: null, debugMode, cancellationToken);
+
+  /// <inheritdoc />
+#pragma warning disable S107 // the interface's overload: one more optional list beside the two the completion already carries
+  public async Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition,
+    IReadOnlyList<Whizbang.Core.Temporal.OccurrenceOutcome>? occurrenceOutcomes, bool debugMode,
     CancellationToken cancellationToken = default) {
+#pragma warning restore S107
     ArgumentNullException.ThrowIfNull(ids);
     if (ids.Count == 0) {
       return 0;
@@ -649,7 +658,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
     await using var cmd = conn.CreateCoordinatorCommand();
-    cmd.CommandText = $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs, @p_sent_without_position)";
+    cmd.CommandText = $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs, @p_sent_without_position, @p_occurrence_outcomes)";
     cmd.Parameters.Add(new NpgsqlParameter(P_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = idArray });
     cmd.Parameters.Add(new NpgsqlParameter("p_debug_mode", NpgsqlTypes.NpgsqlDbType.Boolean) { Value = debugMode });
     // 570 (#2556): the epoch each id was claimed under; a completion under one that moved on is fenced and reported.
@@ -657,6 +666,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // 909 (#2825): the events that left without their commit sequence, recorded by the same statement.
     cmd.Parameters.Add(new NpgsqlParameter("p_sent_without_position", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
       Value = AsArray(sentWithoutPosition ?? []),
+    });
+    // 1833 (#3406): what became of each schedule occurrence among the ids, recorded by the same statement. Null names none.
+    cmd.Parameters.Add(new NpgsqlParameter("p_occurrence_outcomes", NpgsqlTypes.NpgsqlDbType.Jsonb) {
+      Value = (object?)Whizbang.Data.Postgres.OccurrenceOutcomeJson.Build(occurrenceOutcomes) ?? DBNull.Value,
     });
     object? result;
     using (Whizbang.Data.Postgres.CoordinatorOwnershipNotices.WatchFencedWrites(conn, _metrics, _logger, nameof(CompleteOutboxPublishedAsync))) {

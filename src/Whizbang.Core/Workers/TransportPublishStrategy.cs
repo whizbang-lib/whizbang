@@ -283,6 +283,7 @@ public partial class TransportPublishStrategy(
           Success = false,
           CompletedStatus = work.Status, // Already stored, publish failed
           Error = $"{TypeNameFormatter.ForLog(ex.GetType())}: {ex.Message}",
+          StackTrace = ex.StackTrace,
           Reason = reason,
         };
       }
@@ -452,6 +453,7 @@ public partial class TransportPublishStrategy(
               Success = false,
               CompletedStatus = work.Status,
               Error = $"{TypeNameFormatter.ForLog(caught.GetType())}: {caught.Message}",
+              StackTrace = caught.StackTrace,
               Reason = reason,
             });
           }
