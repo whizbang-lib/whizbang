@@ -127,6 +127,37 @@ public class CompositeUnresolvedInnerMessageTests {
       .Because("skipping an inner event is never silent: the count is logged per composite");
   }
 
+  /// <summary>
+  /// An inner event named by the name its type had before a rename is this consumer's event, not an unknown one. It is
+  /// stored under the name its sender used: the child's id is derived from that name, so every consumer of the composite,
+  /// released before the rename or after it, gives the child the same id.
+  /// </summary>
+  [Test]
+  public async Task TryExpand_AnInnerEventUnderItsFormerName_IsExpandedUnderThatNameAsync() {
+    const string formerFullName = "Legacy.Contracts.InnerEventBeforeTheRename";
+    var former = TypeNameFormatter.FormatFormerName(typeof(OtherInnerEvent), formerFullName);
+    JsonContextRegistry.RegisterTypeName(
+      former, typeof(OtherInnerEvent), JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var json = _compositeJsonWithOneUnresolvableInner(options, out var streamId)
+      .Replace(UNKNOWN_DISCRIMINATOR, formerFullName, StringComparison.Ordinal);
+    var composite = (UnresolvedInnerProbeComposite)JsonSerializer.Deserialize(
+      json, options.GetTypeInfo(typeof(UnresolvedInnerProbeComposite)))!;
+    await using var sp = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(options)).AddLogging().BuildServiceProvider();
+
+    var result = CompositeInboxFanout.TryExpand(composite, _sourceEnvelope(streamId, JsonElement.Parse(json)), sp);
+
+    await Assert.That(result.Outcome).IsEqualTo(CompositeInboxFanout.FanoutOutcome.Expanded);
+    await Assert.That(result.Children.Select(c => c.MessageType)).IsEquivalentTo(
+      [TypeNameFormatter.Format(typeof(HandledInnerEvent)), former]);
+    await Assert.That(result.UnsubscribedChildren).IsEqualTo(0);
+    var payload = result.Children.Single(c => c.MessageType == former).Envelope.Payload;
+    await Assert.That(payload.GetProperty("Note").GetString()).IsEqualTo("unknown here");
+    await Assert.That(payload.TryGetProperty("$type", out _)).IsFalse()
+      .Because("a child is stored as it would be had it been sent on its own");
+  }
+
   // ------------------------------------------------------------------------------------------
 
   private static string _compositeJsonWithOneUnresolvableInner(JsonSerializerOptions options, out Guid streamId) {
@@ -143,10 +174,10 @@ public class CompositeUnresolvedInnerMessageTests {
     return json.Replace(otherDiscriminator, UNKNOWN_DISCRIMINATOR, StringComparison.Ordinal);
   }
 
-  private static MessageEnvelope<JsonElement> _sourceEnvelope(Guid streamId) => new() {
+  private static MessageEnvelope<JsonElement> _sourceEnvelope(Guid streamId, JsonElement? payload = null) => new() {
     DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
     MessageId = MessageId.New(),
-    Payload = JsonSerializer.SerializeToElement(new { }),
+    Payload = payload ?? JsonSerializer.SerializeToElement(new { }),
     Hops = [new MessageHop {
       Type = HopType.Current,
       Timestamp = DateTimeOffset.UtcNow,
