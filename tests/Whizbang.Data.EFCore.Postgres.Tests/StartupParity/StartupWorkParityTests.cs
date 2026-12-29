@@ -29,7 +29,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task TheFirstStart_RecordsItsSharedWorkDone_ARestartOfTheBuildSkipsIt_AndNoPermitStaysHeldAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
@@ -57,7 +57,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task PastTheCap_AStartWaitsInConvergeForAPermit_AndGoesOnOnceOneIsFreeAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);

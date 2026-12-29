@@ -104,6 +104,17 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// nothing new: it is the stream coming back once its drain ended, not work a doorbell should have announced.
   /// </summary>
   private ClaimInFlightStreams _emptyClaimInFlight;
+
+  /// <summary>
+  /// The drain lanes' in-flight streams the last claim was told of, the inbox work channel's dispatches left out (#3314):
+  /// a doorbell's claim owes each of them a claim once its drain ends. A dispatch in flight ends in a completion, which
+  /// already wakes the loop.
+  /// </summary>
+  private ClaimInFlightStreams _lastClaimDrainsInFlight;
+
+  private readonly StreamsOwedAClaim _owedOutbox;
+  private readonly StreamsOwedAClaim _owedInbox;
+  private readonly StreamsOwedAClaim _owedPerspective;
   private ISignalSubscription? _outboxSignalSub;
   private ISignalSubscription? _inboxSignalSub;
   private ISignalSubscription? _perspectiveSignalSub;
@@ -226,6 +237,13 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     _perspectiveDrainChannel = perspectiveDrainChannel;
     _outboxDrainChannel = outboxDrainChannel;
     _inboxDrainChannel = inboxDrainChannel;
+    // #3314: a doorbell whose claim found its stream in flight is answered when that stream's drain ends.
+    _owedOutbox = new StreamsOwedAClaim(outboxDrainChannel.IsInFlight, _wakeForDrainEnd);
+    _owedInbox = new StreamsOwedAClaim(inboxDrainChannel.IsInFlight, _wakeForDrainEnd);
+    _owedPerspective = new StreamsOwedAClaim(perspectiveDrainChannel.IsInFlight, _wakeForDrainEnd);
+    outboxDrainChannel.StreamDrained += _owedOutbox.Answer;
+    inboxDrainChannel.StreamDrained += _owedInbox.Answer;
+    perspectiveDrainChannel.StreamDrained += _owedPerspective.Answer;
     _pinnedPool = pinnedPool;
     _signalBus = signalBus;
     _busLiveness = busLiveness;
@@ -416,6 +434,20 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     }
   }
 
+  /// <summary>How many times a drain's end woke the loop for a doorbell whose claim passed its stream over (#3314).</summary>
+  internal int DrainEndWakes => Volatile.Read(ref _drainEndWakes);
+
+  private int _drainEndWakes;
+
+  /// <summary>
+  /// Wakes the loop for a doorbell whose claim passed a stream over while its drain was in flight, now that the drain has
+  /// ended (#3314). The doorbell announced new work, so the wake reaches a spacing nap as a doorbell does.
+  /// </summary>
+  private void _wakeForDrainEnd() {
+    Interlocked.Increment(ref _drainEndWakes);
+    _wakeNow();
+  }
+
   /// <summary>External wake — call from notification listener or local channel writer.</summary>
   public void RequestImmediatePoll() {
     if (_wake.CurrentCount == 0) {
@@ -563,6 +595,14 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // resets the streak. Startup catch-up never counts: it requires a previously-observed
         // empty claim, and _lastClaimWasEmpty starts false.
         var doorbellRang = Interlocked.Exchange(ref _doorbellSinceLastClaim, 0) == 1;
+        // #3314: the doorbell that brought this claim may be for a stream the claim passed over because its drain is in
+        // flight, and that drain may have read the stream before the doorbell's work was visible. Each such stream is owed
+        // a claim when its drain ends; nothing else would run one.
+        if (doorbellRang) {
+          _owedOutbox.Owe(_lastClaimDrainsInFlight.Outbox);
+          _owedInbox.Owe(_lastClaimDrainsInFlight.Inbox);
+          _owedPerspective.Owe(_lastClaimDrainsInFlight.Perspective);
+        }
         var rangDuringClaim = Volatile.Read(ref _doorbellsRung) != doorbellsBeforeClaim;
         // A doorbell that lands DURING an empty claim raced past the claim it was meant to cause:
         // an empty batch cannot have served it. Consuming it here would both charge the NEXT
@@ -1131,9 +1171,11 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     _reportInboxAcquisition(acquireInbox);
 
     var inFlightOutbox = _collectInFlightStreams(_outboxDrainChannel.InFlightStreams);
-    var inFlightInbox = _collectInFlightStreams(_inboxDrainChannel.InFlightStreams, _inboxChannel.InFlightStreams);
+    var drainsInFlightInbox = _collectInFlightStreams(_inboxDrainChannel.InFlightStreams);
+    var inFlightInbox = _collectInFlightStreams(drainsInFlightInbox ?? [], _inboxChannel.InFlightStreams);
     var inFlightPerspective = _collectInFlightStreams(_perspectiveDrainChannel.InFlightStreams);
     _lastClaimInFlight = new ClaimInFlightStreams(inFlightOutbox, inFlightInbox, inFlightPerspective);
+    _lastClaimDrainsInFlight = new ClaimInFlightStreams(inFlightOutbox, drainsInFlightInbox, inFlightPerspective);
 
     var claimStarted = _time.GetTimestamp();
     var batch = await coordinator.ClaimWorkAsync(new ClaimWorkRequest(
@@ -1592,6 +1634,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
   /// <inheritdoc />
   public override void Dispose() {
+    _outboxDrainChannel.StreamDrained -= _owedOutbox.Answer;
+    _inboxDrainChannel.StreamDrained -= _owedInbox.Answer;
+    _perspectiveDrainChannel.StreamDrained -= _owedPerspective.Answer;
     _outboxSignalSub?.Dispose();
     _inboxSignalSub?.Dispose();
     _perspectiveSignalSub?.Dispose();

@@ -110,6 +110,47 @@ public class BaseUpsertStrategyCoverageTests {
     }
   }
 
+  /// <summary>Records whether each saved perspective row's scope was marked modified.</summary>
+  private sealed class ScopeModifiedRecorder : SaveChangesInterceptor {
+    public List<bool> ScopeModified { get; } = [];
+
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+        DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) {
+      foreach (var entry in eventData.Context!.ChangeTracker.Entries<PerspectiveRow<HookableModel>>()) {
+        if (entry.State == EntityState.Modified) {
+          ScopeModified.Add(entry.Property(e => e.Scope).IsModified);
+        }
+      }
+      return base.SavingChangesAsync(eventData, result, cancellationToken);
+    }
+  }
+
+  // The Entity Framework path (the fallback when the atomic statement cannot run) leaves a converted scope out of an
+  // UPDATE, as it always left the complex one out (dotnet/efcore#40026, #3297): writing back the scope it read would
+  // undo a rescoping committed in between.
+  [Test]
+  public async Task Upsert_UpdateOfARowWithAConvertedScope_LeavesTheScopeUnmodifiedUnlessForcedAsync() {
+    var recorder = new ScopeModifiedRecorder();
+    var options = new DbContextOptionsBuilder<HookableDbContext>()
+      .UseInMemoryDatabase($"hookable-{TrackedGuid.New()}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(recorder)
+      .Options;
+    var strategy = new InMemoryUpsertStrategy();
+    Guid testId = TrackedGuid.New();
+    var metadata = new PerspectiveMetadata { EventType = "Test", EventId = TrackedGuid.New().ToString(), Timestamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+
+    foreach (var (status, force) in new[] { ("Created", false), ("Updated", false), ("Rescoped", true) }) {
+      await using var context = new HookableDbContext(options);
+      await strategy.UpsertPerspectiveRowAsync(
+        context, "wh_per_hookable_model", testId, new HookableModel { Status = status }, metadata,
+        new PerspectiveScope { TenantId = "tenant-" + status }, forceUpdateScope: force);
+    }
+
+    await Assert.That(recorder.ScopeModified).IsEquivalentTo([false, true])
+      .Because("an ordinary update leaves the scope alone and a rescoping update writes it");
+  }
+
   private sealed class RecordingSetPropertyHook(Action<IApplyHookBuilder<HookableModel>, ApplyHookContext> body)
       : IApplyHook<HookableModel> {
     public void Configure(IApplyHookBuilder<HookableModel> builder, ApplyHookContext context) => body(builder, context);

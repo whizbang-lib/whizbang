@@ -47,11 +47,13 @@ public class PerspectivePropertyAccessTests {
     await using var context = _newContext();
     var row = _row(context);
 
-    foreach (var name in new[] { "Id", "CreatedAt", "UpdatedAt", "Version", "DeletedAt" }) {
+    // upstream-workaround: dotnet/efcore#40026. The scope is one converted value on EF Core 10 and 11 (#3297), so it is
+    // a property of the row here rather than a complex property.
+    foreach (var name in new[] { "Id", "CreatedAt", "UpdatedAt", "Version", "DeletedAt", "Scope" }) {
       await Assert.That(row.FindProperty(name)!.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property)
         .Because($"{name} is a member of the generic row");
     }
-    foreach (var name in new[] { "Data", "Metadata", "Scope" }) {
+    foreach (var name in new[] { "Data", "Metadata" }) {
       await Assert.That(_complex(row, name).GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property)
         .Because($"{name} is a member of the generic row");
     }
@@ -61,7 +63,6 @@ public class PerspectivePropertyAccessTests {
   public async Task EveryCollectionWithASetter_UsesItsProperty_AtAnyDepthAsync() {
     await using var context = _newContext();
     var data = _complex(_row(context), "Data").ComplexType;
-    var scope = _complex(_row(context), "Scope").ComplexType;
 
     await Assert.That(data.FindProperty("Tags")!.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property);
     await Assert.That(_complex(data, "Ship").ComplexType.FindProperty("Lines")!.GetPropertyAccessMode())
@@ -69,8 +70,6 @@ public class PerspectivePropertyAccessTests {
     var items = _complex(data, "Items");
     await Assert.That(items.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property);
     await Assert.That(items.ComplexType.FindProperty("Notes")!.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property);
-    await Assert.That(scope.FindProperty("AllowedPrincipals")!.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property);
-    await Assert.That(_complex(scope, "Extensions").GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property);
   }
 
   [Test]
@@ -104,6 +103,17 @@ public class PerspectivePropertyAccessTests {
   }
 
   /// <summary>A hand-configured context whose document leaves a member out, naming paths it does not map.</summary>
+  [Test]
+  public async Task TheSoftDeleteKey_IsAPropertyOfTheRow_ReachedThroughItsAccessor_AsTheDeletedIdColumnAsync() {
+    // #3319: the key was a private field, which a member access mode cannot mask, so a native publish failed on it.
+    await using var context = _newContext();
+    var key = _row(context).FindProperty(Whizbang.Core.Perspectives.PerspectiveLives.KEY_MEMBER)!;
+
+    await Assert.That(key.PropertyInfo).IsNotNull().Because("a CLR property, which the precompiler reaches without a field accessor");
+    await Assert.That(key.GetPropertyAccessMode()).IsEqualTo(PropertyAccessMode.Property);
+    await Assert.That(key.GetColumnName()).IsEqualTo(Whizbang.Core.Perspectives.PerspectiveLives.KEY_COLUMN);
+  }
+
   private sealed class UnmappedPathContext(DbContextOptions<UnmappedPathContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
       modelBuilder.Entity<PerspectiveRow<ManifestView>>(entity => {

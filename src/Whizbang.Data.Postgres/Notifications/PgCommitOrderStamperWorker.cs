@@ -96,6 +96,8 @@ public sealed partial class PgCommitOrderStamperWorker(
   private readonly SemaphoreSlim _vacancy = new(initialCount: 0, maxCount: 1);
   private bool _isLeader;
   private int _totalStamped;
+  // #3314: a fenced drain still under way when a tenure ended; the next tenure on this instance carries it on.
+  private bool _fencedDrainUnfinished;
 
   /// <summary>True while this instance holds the stamper's role (i.e. is the active stamper).</summary>
   public bool IsLeader => _isLeader;
@@ -222,8 +224,13 @@ public sealed partial class PgCommitOrderStamperWorker(
   /// verification is what renews the lease.
   /// </summary>
   private async Task _stampWhileLeaderAsync(NpgsqlConnection conn, IDutyGrant grant, CancellationToken stoppingToken) {
-    var skipWakeWait = false;
-    var fencedDrain = false;
+    // #3314: a tenure begins by looking for pending work instead of waiting for a wake. Only the first tenure has a wake
+    // waiting for it; a later one (the role was lost, or an iteration failed) would otherwise leave rows the last tenure
+    // found fenced unstamped until the next commit wake or the poll. Nothing pending costs one probe of the unstamped
+    // partial index. A fenced drain the last tenure left unfinished goes on: its rows' commit-time doorbells were spent
+    // before they were visible, so this tenure's stamps of them ring the owners as the last one's would have.
+    var skipWakeWait = true;
+    var fencedDrain = _fencedDrainUnfinished;
     while (!stoppingToken.IsCancellationRequested) {
       if (!await _stillLeadsAsync(grant, stoppingToken)) {
         return;
@@ -235,6 +242,7 @@ public sealed partial class PgCommitOrderStamperWorker(
         // Returning to wake-waiting ends any fenced-drain episode: subsequent stamps
         // are steady-state again and must not ring the make-up doorbell.
         fencedDrain = false;
+        _fencedDrainUnfinished = false;
         await _waitForWakeAsync(stoppingToken);
       }
       skipWakeWait = false;
@@ -278,6 +286,7 @@ public sealed partial class PgCommitOrderStamperWorker(
         // the owners' make-up doorbell (the commit-time doorbell was consumed by a
         // pre-visibility claim; nothing else re-wakes the appliers).
         fencedDrain = true;
+        _fencedDrainUnfinished = true;
         await Task.Delay(_stamperOptions.FencedRetryInterval, stoppingToken);
         skipWakeWait = true;
       }

@@ -182,8 +182,8 @@
     <!-- Language Server Protocol -->
     <PackageVersion Include="OmniSharp.Extensions.LanguageServer" Version="0.19.9" />
     <!-- Full-text search -->
-    <PackageVersion Include="Lucene.Net" Version="4.8.0-beta00017" />
-    <PackageVersion Include="Lucene.Net.Analysis.Common" Version="4.8.0-beta00017" />
-    <PackageVersion Include="Lucene.Net.QueryParser" Version="4.8.0-beta00017" />
+    <PackageVersion Include="Lucene.Net" Version="4.8.0-beta00018" />
+    <PackageVersion Include="Lucene.Net.Analysis.Common" Version="4.8.0-beta00018" />
+    <PackageVersion Include="Lucene.Net.QueryParser" Version="4.8.0-beta00018" />
   </ItemGroup>
 </Project>

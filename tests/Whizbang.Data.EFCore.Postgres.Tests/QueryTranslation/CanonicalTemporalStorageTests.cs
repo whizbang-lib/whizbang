@@ -3,6 +3,7 @@
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -102,6 +103,9 @@ public class CanonicalTemporalStorageTests {
 
   private string _databaseName = null!;
   private string _connectionString = null!;
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private TemporalDbContext? _context;
 
   [Before(Test)]
@@ -135,6 +139,8 @@ public class CanonicalTemporalStorageTests {
       .UseNpgsql(_connectionString, npgsql => npgsql.UseWhizbangFunctions())
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options);
 
     // Three rows an hour apart, so a range has something to include and something to exclude.
@@ -607,4 +613,13 @@ public class CanonicalTemporalStorageTests {
       .Because($"a {cast} cast is immutable, so its keys cannot go stale and PostgreSQL will index "
         + "it; the text-to-timestamp cast the rendering needed is stable and was refused outright");
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(
+      _compilations, _ => _context!.Set<PerspectiveRow<TemporalModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString(), [ContainmentMode.ExpressionTree, ContainmentMode.TranslatedTree]);
 }

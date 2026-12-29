@@ -33,7 +33,9 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// value turns out to be null.</item>
 /// <item>Anything but equality. Ranges, ordering and pattern matching cannot be expressed as
 /// containment at all.</item>
-/// <item>Members reached through a collection, where containment means subset rather than equality.</item>
+/// <item>Members reached through a collection, where containment means subset rather than equality. A list member's own
+/// membership test, <c>r.Data.Tags.Contains(tag)</c>, is reshaped after translation instead, where the provider has built
+/// it with the element's mapping (<see cref="Containment.ContainmentSqlRewriter"/>, #3318).</item>
 /// <item>A comparison anywhere but a filter. In a projection or an ordering the comparison's own
 /// value is surfaced, and an absent key reads as null from an extraction and as false from a
 /// containment test; inside a filter both exclude the row, so the difference cannot be observed.</item>
@@ -300,7 +302,8 @@ public sealed class JsonbContainmentRewriter(IModel? model) : ExpressionVisitor 
       collection = node.Object;
       member = node.Arguments[0];
     } else if (node.Object is null && node.Arguments.Count == 2) {
-      collection = node.Arguments[0];
+      // An array's Contains under C# 14 is over a span of the array: the array is the candidates.
+      collection = SpanContains.Candidates(node.Arguments[0]);
       member = node.Arguments[1];
     } else {
       return false;
@@ -592,7 +595,9 @@ public sealed class JsonbContainmentRewriter(IModel? model) : ExpressionVisitor 
       : _findMappedEntityType(_model, rowType);
     var complex = row?.FindComplexProperty(document)?.ComplexType;
     if (complex is null) {
-      return true;
+      // upstream-workaround: dotnet/efcore#40026. A text member of a converted scope is stored as a JSON string, its
+      // natural form, so containment answers it as it did on the complex mapping (#3297).
+      return !_isConvertedScopeText(row, document, names);
     }
 
     for (var i = 0; i < names.Count - 1; i++) {
@@ -613,6 +618,18 @@ public sealed class JsonbContainmentRewriter(IModel? model) : ExpressionVisitor 
     var converter = leaf.GetValueConverter() ?? leaf.GetTypeMapping().Converter;
     return !JsonbContainment.StoredFormIsNatural(converter, leaf.ClrType);
   }
+
+  /// <summary>
+  /// Whether the member is a text member read straight off a perspective row's scope mapped as one converted value
+  /// (dotnet/efcore#40026, #3297): <c>row.Scope.TenantId</c>, <c>UserId</c>, <c>OrganizationId</c> or <c>CustomerId</c>.
+  /// </summary>
+  /// <remarks>upstream-workaround: dotnet/efcore#40026. Remove with the converted scope.</remarks>
+  private static bool _isConvertedScopeText(IEntityType? row, string? document, List<string> names) =>
+    row is not null
+      && string.Equals(document, nameof(PerspectiveRow<>.Scope), StringComparison.Ordinal)
+      && row.FindProperty(nameof(PerspectiveRow<>.Scope)) is not null
+      && names is [nameof(PerspectiveScope.TenantId) or nameof(PerspectiveScope.UserId)
+        or nameof(PerspectiveScope.OrganizationId) or nameof(PerspectiveScope.CustomerId)];
 
   /// <summary>
   /// Whether the expression is a member read out of a perspective's model document, rather than a

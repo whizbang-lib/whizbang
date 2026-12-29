@@ -21,4 +21,5 @@ internal sealed class EntityFrameworkCore10Line : IEntityFrameworkCoreLine {
 
   /// <inheritdoc />
   public Version ValidatedNpgsqlExclusiveMaximum { get; } = new(11, 0, 0);
+
 }
