@@ -25,8 +25,12 @@ namespace Whizbang.Core.Tests.Packaging;
 /// <docs>operations/performance/profiling#runtime-async</docs>
 [Category("Core")]
 public class RuntimeAsyncGuardTests {
-  /// <summary><c>MethodImplAttributes.Async</c>, which the net10.0 reference assemblies do not name.</summary>
+  /// <summary>The flag the compiler sets on a runtime-async method; the net10.0 reference assemblies do not name it.</summary>
+#if NET11_0_OR_GREATER
+  private const MethodImplAttributes RUNTIME_ASYNC = MethodImplAttributes.Async;
+#else
   private const MethodImplAttributes RUNTIME_ASYNC = (MethodImplAttributes)0x2000;
+#endif
 
   /// <summary>An assembly's async methods, by how they were compiled.</summary>
   private sealed record AsyncMethods(List<string> Runtime, int StateMachines);
