@@ -285,9 +285,9 @@ public partial class OutboxDrainWorkerCoverageTests {
 
     await Assert.That(gate.Asked).IsEquivalentTo([dropped, deferred, proceeds]);
     await Assert.That(receptor.Received).IsEquivalentTo([proceeds]).Because("a dropped or deferred occurrence reaches no receptor at any stage");
-    var scope = receptor.Scopes.Single();
-    await Assert.That(scope.UserId).IsEqualTo(principal.ToString()).Because("the receptor runs as the principal its schedule names");
-    await Assert.That(scope.TenantId).IsEqualTo("tenant-7");
+    var (userId, tenantId) = receptor.Scopes.Single();
+    await Assert.That(userId).IsEqualTo(principal.ToString()).Because("the receptor runs as the principal its schedule names");
+    await Assert.That(tenantId).IsEqualTo("tenant-7");
   }
 
   /// <summary>What one registered receptor was handed.</summary>

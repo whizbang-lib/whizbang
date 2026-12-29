@@ -211,7 +211,7 @@ public class HostedScheduleOccurrenceTests {
 /// </summary>
 public static class ScheduledByAConsumer {
   /// <summary>The scheduled message.</summary>
-  public sealed record DigestDue(Guid DigestId) : IEvent;
+  public sealed record DigestDue([property: StreamId] Guid DigestId) : IEvent;
 
   /// <summary>The receptor, with no <c>[FireAt]</c>: the source generator registers it at the default stages.</summary>
   public sealed class DigestDueReceptor : IReceptor<DigestDue> {
