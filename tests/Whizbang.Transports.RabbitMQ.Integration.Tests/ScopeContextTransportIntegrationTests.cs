@@ -92,7 +92,7 @@ public sealed class ScopeContextTransportIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task Publish_WithUserScope_ReceivePreservesScope_RabbitMQAsync(
     CancellationToken cancellationToken
   ) {
@@ -117,7 +117,7 @@ public sealed class ScopeContextTransportIntegrationTests {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
 
       // Assert
-      var received = await awaiter.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+      var received = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
       await Assert.That(received.MessageId).IsEqualTo(envelope.MessageId);
 
       var scope = received.GetCurrentScope();
@@ -131,7 +131,7 @@ public sealed class ScopeContextTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task Publish_WithSystemScope_ReceivePreservesScope_RabbitMQAsync(
     CancellationToken cancellationToken
   ) {
@@ -161,7 +161,7 @@ public sealed class ScopeContextTransportIntegrationTests {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
 
       // Assert
-      var received = await awaiter.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+      var received = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
       await Assert.That(received.MessageId).IsEqualTo(envelope.MessageId);
       var scope = received.GetCurrentScope();
       await Assert.That(scope).IsNotNull()
@@ -174,7 +174,7 @@ public sealed class ScopeContextTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task Publish_WithNoScope_ReceiveHasNoScope_RabbitMQAsync(
     CancellationToken cancellationToken
   ) {
@@ -215,7 +215,7 @@ public sealed class ScopeContextTransportIntegrationTests {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
 
       // Assert
-      var received = await awaiter.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+      var received = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
       await Assert.That(received.MessageId).IsEqualTo(envelope.MessageId);
       var scope = received.GetCurrentScope();
       await Assert.That(scope).IsNull()
@@ -236,7 +236,7 @@ public sealed class ScopeContextTransportIntegrationTests {
   /// </summary>
   /// <remarks>The subscription is consuming once SubscribeAsync returns: it awaits the bind and the consume.</remarks>
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   [Arguments(DispatchModes.Both, false)]
   [Arguments(DispatchModes.Outbox, true)]
   [Arguments(DispatchModes.Outbox, false)]
@@ -256,7 +256,7 @@ public sealed class ScopeContextTransportIntegrationTests {
     try {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
 
-      var received = await awaiter.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+      var received = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
       await Assert.That(received.MessageId).IsEqualTo(envelope.MessageId);
       await Assert.That(received.DispatchContext.Mode).IsEqualTo(mode)
         .Because("whether the sender already handled the copy must survive the broker");

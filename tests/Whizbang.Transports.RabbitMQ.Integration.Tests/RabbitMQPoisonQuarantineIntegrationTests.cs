@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -72,7 +73,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task Subscribe_AgedMessage_IsDeliveredNotDeadLetteredAsync(CancellationToken cancellationToken) {
     // Issue #1663: AgeThreshold = zero makes the just-published message aged, the shape of a backlog.
     // The receive gate never quarantines on age, so the message reaches the handler (which stores it
@@ -92,7 +93,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
       await transport.PublishAsync(
         envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
 
-      var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+      var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
 
       await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString())
         .Because("an aged message is accepted at receive; the gate never quarantines on age");
@@ -102,7 +103,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task Subscribe_QuarantineVerdict_LandsInTheDeadLetterQueueAsync(CancellationToken cancellationToken) {
     // Arrange — a real exchange/queue pair with the transport's own dead-letter exchange wiring.
     // Since #1663 the default detector never quarantines at receive, so a detector that does (a
@@ -140,7 +141,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task Subscribe_FreshMessage_IsDeliveredNotQuarantinedAsync(CancellationToken cancellationToken) {
     // The negative half: with a realistic threshold a fresh message flows through untouched.
     var exchange = $"poison-fresh-{Guid.CreateVersion7():N}";
@@ -160,7 +161,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
       await transport.PublishAsync(
         envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
 
-      var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+      var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
 
       await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString())
         .Because("a fresh message must never be quarantined");
@@ -170,7 +171,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task Subscribe_MessageWithoutPublisherTimestamp_DegradesLoudlyAndDeliversAsync(
       CancellationToken cancellationToken) {
     // Capability honesty at broker tier. A foreign publisher (here: a raw BasicPublish with no
@@ -194,7 +195,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
     try {
       await _publishWithoutTimestampAsync(exchange, envelope, cancellationToken);
 
-      var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+      var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
 
       await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString())
         .Because("no timestamp means the gate cannot judge age, and age never quarantines anyway");
@@ -251,24 +252,30 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
   }
 
   /// <summary>
-  /// Polls the dead-letter queue with the broker's own blocking get until the expected message id
-  /// appears or the attempt budget is spent. BasicGet is the completion signal — no Task.Delay.
+  /// Consumes the dead-letter queue until the expected message id is delivered from it. The delivery is the completion
+  /// signal, under the shared hang guard: a fixed number of polls decided the outcome by how fast a loaded broker
+  /// dead-lettered the message (#3401). Any other message on the queue is put back.
   /// </summary>
   private async Task<bool> _drainDeadLetterQueueAsync(
       string dlqName, string expectedMessageId, CancellationToken cancellationToken) {
     var channel = await _connection!.CreateChannelAsync(cancellationToken: cancellationToken);
     await using (channel) {
-      for (var attempt = 0; attempt < 60; attempt++) {
-        var result = await channel.BasicGetAsync(dlqName, autoAck: true, cancellationToken);
-        if (result is null) {
-          await Task.Yield();
-          continue;
+      var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+      var consumer = new AsyncEventingBasicConsumer(channel);
+      consumer.ReceivedAsync += async (_, args) => {
+        if (args.BasicProperties.MessageId == expectedMessageId) {
+          await channel.BasicAckAsync(args.DeliveryTag, multiple: false, cancellationToken);
+          arrived.TrySetResult(true);
+          return;
         }
-        if (result.BasicProperties.MessageId == expectedMessageId) {
-          return true;
-        }
+        await channel.BasicNackAsync(args.DeliveryTag, multiple: false, requeue: true, cancellationToken);
+      };
+      var consumerTag = await channel.BasicConsumeAsync(dlqName, autoAck: false, consumer, cancellationToken);
+      try {
+        return await arrived.Task.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
+      } finally {
+        await channel.BasicCancelAsync(consumerTag, cancellationToken: cancellationToken);
       }
-      return false;
     }
   }
 

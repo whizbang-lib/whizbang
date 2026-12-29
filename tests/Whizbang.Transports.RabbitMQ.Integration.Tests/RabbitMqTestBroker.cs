@@ -18,6 +18,22 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 /// to the test's output, so a test that does reach its limit says what the broker last answered.
 /// </summary>
 internal static class RabbitMqTestBroker {
+  /// <summary>
+  /// The longest a test waits for a message the broker delivers: a hang guard, not a deadline. A loaded machine can make a
+  /// delivery take seconds; only a delivery that never comes reaches this, so the wait's outcome is decided by the
+  /// delivery signal and never by how fast the machine is.
+  /// </summary>
+  internal const int DELIVERY_HANG_GUARD_MILLISECONDS = 120_000;
+
+  /// <summary>
+  /// The test limit of a test that waits on a delivery: above <see cref="DELIVERY_HANG_GUARD_MILLISECONDS"/>, so a delivery
+  /// that never comes fails with the wait's own message rather than the test's limit.
+  /// </summary>
+  internal const int TEST_HANG_GUARD_MILLISECONDS = DELIVERY_HANG_GUARD_MILLISECONDS + 60_000;
+
+  /// <summary><see cref="DELIVERY_HANG_GUARD_MILLISECONDS"/> as a span, for the waits that take one.</summary>
+  internal static TimeSpan DeliveryHangGuard { get; } = TimeSpan.FromMilliseconds(DELIVERY_HANG_GUARD_MILLISECONDS);
+
   /// <summary>A connection to the shared broker, retried as <see cref="RabbitMQConnectionRetry"/> retries it.</summary>
   public static Task<IConnection> ConnectAsync(CancellationToken cancellationToken = default) =>
     ConnectAsync(SharedRabbitMqContainer.ConnectionString, cancellationToken);
@@ -59,7 +75,7 @@ internal static class RabbitMqTestBroker {
       } catch (InvalidOperationException ex) when (ex.InnerException is OperationCanceledException) {
         // The transport's timeout: the broker did not answer a declare or a bind in time. A canceled test stops here.
         report($"[RabbitMqTestBroker] Subscribe attempt {attempt} failed, retrying in {delay.TotalMilliseconds}ms: {ex.Message}");
-        await Task.Delay(delay, cancellationToken);
+        await Task.Delay(delay, cancellationToken); // review-checks:allow the consumer worker's own backoff between subscribe attempts
         delay = SubscriptionRetryHelper.CalculateNextDelay(delay, options);
       }
     }

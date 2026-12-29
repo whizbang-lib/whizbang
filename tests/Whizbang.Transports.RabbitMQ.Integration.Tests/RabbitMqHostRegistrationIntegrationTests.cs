@@ -46,7 +46,7 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 public sealed class RabbitMqHostRegistrationIntegrationTests {
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task AddRabbitMQTransport_WithNoPreRegisteredConnection_OpensARealBrokerConnectionAsync(
       CancellationToken cancellationToken) {
     await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
@@ -73,7 +73,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   }
 
   [Test]
-  [Timeout(120000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DrainDeadLetterQueue_WithACoordinatorRegistered_ImportsThroughTheSeamAndAcksTheBrokerCopyAsync(
       CancellationToken cancellationToken) {
     await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
@@ -130,7 +130,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   }
 
   [Test]
-  [Timeout(120000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DrainDeadLetterQueue_WithNoCoordinatorRegistered_LeavesTheMessageOnTheBrokerDlqAsync(
       CancellationToken cancellationToken) {
     await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
@@ -236,7 +236,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
       };
       var consumerTag = await channel.BasicConsumeAsync(dlqName, autoAck: false, consumer, ct);
       try {
-        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
+        await arrived.Task.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
       } finally {
         await channel.BasicCancelAsync(consumerTag, cancellationToken: ct);
       }

@@ -161,7 +161,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   // ---------- §routing & delivery ----------
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task CommandType_InboxEntityDerivesFromContractNamespace_PublisherAndSubscriberAgreeAsync(CancellationToken ct) {
     _ = ct; // strategy-level test — no broker I/O to cancel
     var routingOptions = new RoutingOptions().RouteCommandNamespaceToInbox("WbTopo.Orders.Commands");
@@ -186,7 +186,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task FlippedCommand_SingleHandler_ExactlyTheHandlingServiceReceives_NonHandlerQueueStaysEmptyAsync(CancellationToken ct) {
     var transport = await _createTransportAsync();
     var handlerService = _uniqueService("svc-orders");
@@ -211,7 +211,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       var result = await publish.PublishAsync(work, ct);
       await Assert.That(result.Success).IsTrue();
 
-      var received = await handlerAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      var received = await handlerAwaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
       await Assert.That(received).IsEqualTo(work.MessageId.ToString());
 
       // Zero broker operations for the non-handler: its queue never saw the message.
@@ -225,7 +225,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task FlippedCommand_MultiHandlerNamespace_AllHandlingServicesReceiveAsync(CancellationToken ct) {
     var transport = await _createTransportAsync();
     var work = _commandWork(new WbTopo.Billing.Commands.ChargeCard($"multi-{Guid.CreateVersion7():N}"));
@@ -241,8 +241,8 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       var publish = _flipPublishStrategy(transport);
       await publish.PublishAsync(work, ct);
 
-      await Assert.That(await awaiterA.WaitAsync(TimeSpan.FromSeconds(15), ct)).IsEqualTo(work.MessageId.ToString());
-      await Assert.That(await awaiterB.WaitAsync(TimeSpan.FromSeconds(15), ct)).IsEqualTo(work.MessageId.ToString())
+      await Assert.That(await awaiterA.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct)).IsEqualTo(work.MessageId.ToString());
+      await Assert.That(await awaiterB.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct)).IsEqualTo(work.MessageId.ToString())
         .Because("legitimate multi-handler fan-out is preserved: every handling service receives");
     } finally {
       subscriptionA.Dispose();
@@ -251,7 +251,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task UnroutableFlippedCommand_NoExchangeProvisioned_LoudTypedFailureAtPublishAsync(CancellationToken ct) {
     // A namespace nobody EVER provisioned (unique per run — never declared on this broker).
     var transport = await _createTransportAsync();
@@ -282,7 +282,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task MisdeliveredMessage_OnFlippedEntity_IsStoredSettledByTheConsumer_NeverWork_NoDlqAsync(CancellationToken ct) {
     // #1720 replaces discard-at-the-receive-boundary with store-then-skip. A deliverable, deserializable message whose
     // type this service does NOT consume (a ChargeCard mis-delivered onto the orders exchange) is no longer acked unstored
@@ -323,7 +323,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
     await worker.StartAsync(ct);
 
     try {
-      await worker.SubscriptionsReady.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      await worker.SubscriptionsReady.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
       var publish = _flipPublishStrategy(transport);
 
       // Mis-delivered FIRST: a ChargeCard envelope straight onto the ORDERS exchange.
@@ -336,7 +336,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       // message's fate is final.
       var sentinelWork = _commandWork(new WbTopo.Orders.Commands.PlaceOrder($"sentinel-{Guid.CreateVersion7():N}"));
       await publish.PublishAsync(sentinelWork, ct);
-      var stored = await inbox.WaitForInboxAsync(2, TimeSpan.FromSeconds(15));
+      var stored = await inbox.WaitForInboxAsync(2, RabbitMqTestBroker.DeliveryHangGuard);
 
       await Assert.That(stored.Single(r => r.MessageId == misdelivered.MessageId).DiscardedOnReceive)
         .IsEqualTo(InboxReceiveDiscard.NO_LOCAL_CONSUMER)
@@ -363,7 +363,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   // ---------- §ordering ----------
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SameStreamSameNamespace_StrictWireOrderPreservedAsync(CancellationToken ct) {
     const int count = 20;
     var streamId = Guid.CreateVersion7();
@@ -394,7 +394,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
         await Assert.That(result.Success).IsTrue();
       }
 
-      await allReceived.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+      await allReceived.Task.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
       List<int> snapshot;
       lock (receivedSequences) {
         snapshot = [.. receivedSequences];
@@ -409,7 +409,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SameStreamAcrossTwoNamespaces_InterleavedPublish_AllArrive_PerNamespaceOrderPreservedAsync(CancellationToken ct) {
     // THE DELIBERATE SEMANTIC CHANGE: one stream's commands in two namespaces ride two
     // exchanges and may interleave IN WIRE ORDER across them. The lock: nothing is lost
@@ -458,7 +458,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
         await publish.PublishAsync(_commandWork(new WbTopo.Fifo2.Commands.Fifo2Step(marker, i), streamId), ct);
       }
 
-      await allReceived.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+      await allReceived.Task.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
       List<int> fifoSnapshot;
       List<int> fifo2Snapshot;
       lock (gate) {
@@ -481,7 +481,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   // ---------- §shared-inbox retirement (phase 7) ----------
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task Retirement_FullFlip_CommandRidesNamespaceInbox_SystemBroadcasts_SharedExchangeStaysSilentAsync(CancellationToken ct) {
     // THE PHASE-7 RETIREMENT SHAPE against a real broker: full flip + retirement. The legacy
     // shared exchange still EXISTS broker-side (retirement removes traffic; the operator
@@ -525,10 +525,10 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       await Assert.That(commandResult.Success).IsTrue();
       await Assert.That(systemResult.Success).IsTrue();
 
-      await Assert.That(await commandAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct))
+      await Assert.That(await commandAwaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct))
         .IsEqualTo(commandWork.MessageId.ToString())
         .Because("under retirement a domain command rides its per-namespace inbox");
-      await Assert.That(await systemAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct))
+      await Assert.That(await systemAwaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct))
         .IsEqualTo(systemWork.MessageId.ToString())
         .Because("a framework-reserved system command broadcasts on inbox.whizbang — the sole carve-out");
 
@@ -553,7 +553,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   // ---------- §DLQ & recovery ----------
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task FlippedNamespaceFailures_LandInThatNamespacesDlq_AndReplayFromTheNewEntityAsync(CancellationToken ct) {
     // Failures on a flipped namespace land in THE FLIPPED QUEUE's DLQ ({queue}.dlq via
     // {exchange}.dlx.direct on the DLQ's own key (#2421), per contract area), and dead-letter recovery replays from the new
@@ -600,7 +600,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       };
       await dlqChannel.BasicConsumeAsync(dlqQueue, autoAck: false, consumer: dlqConsumer, cancellationToken: ct);
 
-      var (DeliveryTag, Properties, Body) = await deadLetteredTcs.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+      var (DeliveryTag, Properties, Body) = await deadLetteredTcs.Task.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
 
       // It is OUR command sitting on THIS namespace's DLQ, not an unrelated arrival on a shared
       // broker: the dead-lettered copy carries the published message id.
@@ -624,7 +624,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
         basicProperties: replayProperties, body: Body, cancellationToken: ct);
       await dlqChannel.BasicAckAsync(DeliveryTag, multiple: false, ct);
 
-      await replayAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      await replayAwaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
 
       // Recovery republishes the dead-lettered body through the flipped exchange, so what comes
       // back is the ORIGINAL command, not a newly minted one -- an id change here would break

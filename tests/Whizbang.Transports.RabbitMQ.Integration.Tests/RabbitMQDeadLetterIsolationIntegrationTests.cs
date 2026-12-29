@@ -39,7 +39,7 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 [NotInParallel("RabbitMQ")]
 public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
   [Test]
-  [Timeout(120000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PoisonFromOneSubscriber_LandsOnlyInItsOwnDeadLetterQueueAndStoreAsync(
       CancellationToken cancellationToken) {
     await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
@@ -144,7 +144,7 @@ public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
       };
       var consumerTag = await channel.BasicConsumeAsync(dlqName, autoAck: false, consumer, ct);
       try {
-        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
+        await arrived.Task.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
       } finally {
         await channel.BasicCancelAsync(consumerTag, cancellationToken: ct);
       }

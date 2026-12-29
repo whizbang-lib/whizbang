@@ -55,7 +55,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task EmptyQueueFromEarlierVersion_IsRedeclaredWithItsOwnDeadLetterRouteAsync(CancellationToken ct) {
     var (exchange, subscriber, queue, dlq) = _names("upgrade-empty");
     await _declareEarlierVersionTopologyAsync(exchange, queue, dlq, ct);
@@ -77,14 +77,14 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
 
       // The subscription consumes: the re-declare happened on channels of its own, not on a closed one.
       await transport.PublishAsync(envelope, new TransportDestination(exchange, "#"), cancellationToken: ct);
-      await Assert.That(await awaiter.WaitAsync(TimeSpan.FromSeconds(30), ct)).IsEqualTo(envelope.MessageId.ToString());
+      await Assert.That(await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct)).IsEqualTo(envelope.MessageId.ToString());
     } finally {
       subscription.Dispose();
     }
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task QueueFromEarlierVersionHoldingMessages_IsRefusedByNameAndKeepsThemAsync(CancellationToken ct) {
     var (exchange, subscriber, queue, dlq) = _names("upgrade-held");
     await _declareEarlierVersionTopologyAsync(exchange, queue, dlq, ct);
@@ -109,7 +109,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task QueueFromEarlierVersionWithAConsumer_IsRefusedByNameAsync(CancellationToken ct) {
     var (exchange, subscriber, queue, dlq) = _names("upgrade-consumed");
     await _declareEarlierVersionTopologyAsync(exchange, queue, dlq, ct);
@@ -131,7 +131,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task EarlierFanout_StaysWhileAnotherServicesDeadLetterQueueIsStillBoundAsync(CancellationToken ct) {
     // A rolling upgrade: this service upgrades while another service on the same exchange is still on the earlier
     // version. The other service's queue dead-letters into the fanout, so the fanout and its binding must stay.
@@ -158,7 +158,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task EmptyQueueWithOtherArgumentsAndNoEarlierFanout_IsRedeclaredAsync(CancellationToken ct) {
     // A queue whose arguments differ for another reason (declared with none), with no earlier fanout on the broker:
     // retiring a fanout that does not exist must not fail the subscribe.
