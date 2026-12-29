@@ -80,6 +80,8 @@ From a read-only sweep at `73956a5ff`; recheck before editing. There is no singl
 - Likely existing bug: renamed types may be skipped when reading for a rebuild, because the event store lookup has no former names. Prove it with a failing test first.
 
 ## Phases (all in one PR, released together; failing tests first)
+Red then green for every behavior, analyzers, build option, CLI and CI check included: the test is run and seen to fail for the expected reason before the code exists, and committed first, so the history shows both. A guard test, which passes from the start, is proven by breaking what it guards.
+
 0. **Prove what blocks independent deploys today.** Run two services on different Contracts builds and change a message. Most W! matching already ignores the assembly version, so find the real blockers: W!, the app's build and deploy pipeline, or both.
    - **1a. Keep what was sent (#3389), before phase 1:** the inbox row, offloaded bodies, composite children and dead letter bodies hold the sender's payload, not this build's reading of it. Types with protected members are still serialized, which encrypts them.
 1. **Shared resolver:** move all six lookups behind it with no behavior change except the rename fix. Add a guard test that fails when new code bypasses it, and record the in-memory path's timings and allocations first as the baseline.
