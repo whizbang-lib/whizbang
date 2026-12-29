@@ -3,10 +3,10 @@
 
 using Microsoft.Extensions.Logging;
 
-namespace Whizbang.Data.EFCore.Postgres;
+namespace Whizbang.Data.Postgres;
 
 /// <summary>
-/// Turns the <c>List&lt;WorkBatchRow&gt;</c> projected by the <c>claim_work</c> SQL
+/// Turns the <c>List&lt;ClaimedWorkRow&gt;</c> projected by the <c>claim_work</c> SQL
 /// function into the three stream_id lists (<c>perspective</c>, <c>outbox</c>,
 /// <c>inbox</c>) consumed by the drain channels.
 /// </summary>
@@ -40,7 +40,7 @@ internal static partial class StreamIdCoalescer {
     List<Guid> Perspective,
     List<Guid> Outbox,
     List<Guid> Inbox
-  ) Coalesce(List<WorkBatchRow> rows, ILogger? logger) {
+  ) Coalesce(List<ClaimedWorkRow> rows, ILogger? logger) {
     var perspective = new List<Guid>();
     var outbox = new List<Guid>();
     var inbox = new List<Guid>();
@@ -70,7 +70,7 @@ internal static partial class StreamIdCoalescer {
     );
   }
 
-  private static bool _tryResolve(WorkBatchRow r, string source, ILogger? logger, out Guid streamId) {
+  private static bool _tryResolve(ClaimedWorkRow r, string source, ILogger? logger, out Guid streamId) {
     if (r.StreamId is { } sid && sid != Guid.Empty) {
       streamId = sid;
       return true;

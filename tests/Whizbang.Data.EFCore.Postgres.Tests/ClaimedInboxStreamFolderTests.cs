@@ -6,6 +6,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Priority;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -16,19 +17,19 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// without the columns returns folds to the standard band.
 /// </summary>
 /// <docs>fundamentals/messaging/message-priority#hooks</docs>
-/// <code-under-test>src/Whizbang.Data.EFCore.Postgres/ClaimedInboxStreamFolder.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/ClaimedInboxStreamFolder.cs</code-under-test>
 [Category("Shard2")]
 public class ClaimedInboxStreamFolderTests {
   private static readonly DateTimeOffset _t0 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-  private static WorkBatchRow _row(string source, Guid? streamId, int? priority, DateTimeOffset? receivedAt) =>
+  private static ClaimedWorkRow _row(string source, Guid? streamId, int? priority, DateTimeOffset? receivedAt) =>
     new() { Source = source, StreamId = streamId, Priority = priority, ReceivedAt = receivedAt };
 
   [Test]
   public async Task Fold_GroupsInboxRowsByStream_InFirstAppearanceOrderAsync() {
     var a = (Guid)TrackedGuid.New();
     var b = (Guid)TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       _row("inbox", a, WorkPriority.STANDARD, _t0.AddMinutes(-2)),
       _row("inbox", b, WorkPriority.BACKGROUND, _t0.AddMinutes(-9)),
       _row("inbox", a, WorkPriority.INTERACTIVE, _t0.AddMinutes(-7)),
@@ -54,7 +55,7 @@ public class ClaimedInboxStreamFolderTests {
   [Test]
   public async Task Fold_SkipsOtherSources_AndInboxRowsWithoutAStreamAsync() {
     var a = (Guid)TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       _row("outbox", a, WorkPriority.INTERACTIVE, _t0),
       _row("perspective", a, null, null),
       _row("inbox", null, WorkPriority.INTERACTIVE, _t0),
@@ -75,7 +76,7 @@ public class ClaimedInboxStreamFolderTests {
   public async Task Fold_RowsWithoutANumberOrAnArrival_FoldToTheStandardBandAsync() {
     // What a claim_work that predates migration 150 returns: the rows without the two columns.
     var a = (Guid)TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       _row("inbox", a, null, null),
       _row("inbox", a, null, null),
     };
@@ -92,7 +93,7 @@ public class ClaimedInboxStreamFolderTests {
   [Test]
   public async Task Fold_AnUnknownArrival_NeverDisplacesAKnownOldestAsync() {
     var a = (Guid)TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       _row("inbox", a, WorkPriority.STANDARD, null),
       _row("inbox", a, WorkPriority.STANDARD, _t0),
       _row("inbox", a, WorkPriority.STANDARD, null),
