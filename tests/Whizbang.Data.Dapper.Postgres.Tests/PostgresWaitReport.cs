@@ -47,7 +47,7 @@ internal sealed class PostgresWaitReport : IAsyncDisposable {
 
   /// <summary>Starts a report on <paramref name="connectionString"/>'s database, written to <paramref name="test"/>'s output.</summary>
   public static PostgresWaitReport Start(string connectionString, TestContext? test, CancellationToken testToken = default) =>
-    Start(connectionString, line => test?.Output.StandardOutput.WriteLine(line), TimeProvider.System, DEFAULT_EVERY, testToken);
+    Start(connectionString, line => test?.Output.StandardOutput.WriteLine(line), TimeProvider.System, DEFAULT_EVERY, testToken); // review-checks:allow diagnostic sampling only: the report never decides an outcome, and tests drive it on a FakeTimeProvider
 
   /// <summary>Starts a report written to <paramref name="write"/>, read every <paramref name="every"/> on <paramref name="clock"/>.</summary>
   internal static PostgresWaitReport Start(string connectionString, Action<string> write, TimeProvider clock, TimeSpan every,
