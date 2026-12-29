@@ -1191,3 +1191,7 @@ analyzers must sit in exactly the two versioned folders, with the same files in 
 Roslyn its folder names. Move the latest with the SDK in `global.json`; move the baseline only when the packages stop
 supporting the SDK it serves.
 
+Each pack step is followed by `.github/scripts/Test-BuildTransitivePackageLayout.ps1` (#3391): every file a project keeps
+in `buildTransitive` must be in its package, with one named `<package id>.targets` or `.props`, the only names NuGet
+imports. It reads `src/`, so it runs where the packages are packed and not in `verify-packages`.
+

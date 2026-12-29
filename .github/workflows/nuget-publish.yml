@@ -137,6 +137,11 @@ jobs:
             exit 1
           fi
 
+      # Every file a project keeps in buildTransitive is in its package under the name NuGet imports (#3391): one that is
+      # not reaches no application, and no build here notices. Test-BuildTransitivePackageLayout.Tests.ps1 locks this step.
+      - name: Verify the build files in each package
+        run: pwsh -NoProfile -File ./.github/scripts/Test-BuildTransitivePackageLayout.ps1 -Path ./packages
+
       # Package validation, run as its own step (#2605). The pack above runs with it off, so a pack error fails
       # there on its own; this packs again into a throwaway directory with it on and reports every break against
       # the published baseline as an annotation and a row of the step summary. API_BREAKS_BLOCK is 'true': the breaks
