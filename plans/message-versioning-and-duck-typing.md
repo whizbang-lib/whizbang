@@ -1,6 +1,6 @@
 # Plan: message versioning and duck typing
 
-**Status:** phase 0 done 2026-12-28 (findings below); 1a (#3389) in progress; phases 1 to 6 not started. Issues: #3370 (phase 0), #3389 (1a), #3371, #3372, #3373, #3374, #3375, #3376 (phase 6); #2837 is answered by phase 4.
+**Status:** phase 0 done 2026-12-28 (findings below); 1a (#3389, PR #3390) waiting on its full suite; phase 1 in progress since 2026-12-29 on `feat/message-versioning` (rename faults first, then the shared resolver); phases 2 to 6 not started. Issues: #3370 (phase 0), #3389 (1a), #3371, #3372, #3373, #3374, #3375, #3376 (phase 6); #2837 is answered by phase 4.
 
 **Outcome that matters most:** services that share one Contracts assembly can each deploy only when their own logic changes. One service can change a message while older services keep running and still understand it.
 
@@ -89,7 +89,11 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
 3. **Duck typing, reading:** the attribute, compatibility check, conflict errors, and a metric and log for each refusal.
 4. **Duck typing, delivery:** gate, subscriptions, SQL associations, rebuild and rewind.
 5. **Independent deploys and rolling upgrades:** publish each service's contracts, write payloads older services can read, base the keep-serving decision on contracts, and hold only messages nobody can bridge. Also tell the application's pipeline which services a message change reaches, so it can stop releasing every service together. Done when the phase 0 test passes in both directions, old to new and new to old. Needs phase 2; also uses duck types once phases 3-4 land.
-6. **Docs and proof:** docs pages, mixed-version rolling deploy tests, and before/after timings on the claim, inbox and in-memory paths, with no extra writes.
+6. **Docs and proof:** the docs PR for this work, each page written as its feature turns green, each design rule linked to its test:
+   - New: message contract locking; message contract versions; migrating a message contract (what works between services on different versions, per kind of change); reading a message as a local type.
+   - Update: event upcasting; the pinned-type ledger (first: it says events stored under a former name still read, which was not true); the error reference.
+   - Mark superseded: the schema evolution proposal.
+   - Also mixed-version rolling deploy tests, and before/after timings on the claim, inbox and in-memory paths, with no extra writes.
 
 ## Decisions for Phil
 1. **Decided (2026-12-28):** all phases, duck typing included, are in 1.0.
@@ -107,7 +111,9 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
 11. **Decided (2026-12-29):** phases 1 to 6 ship in one PR. #3389 stays its own PR, because it fixes data loss that happens today.
 12. **Decided (2026-12-29):** the rename faults found while building phase 1 are fixed in this PR, not in ones of their own.
    - Fixed: event store reads and rebuilds skipped events stored under a former name.
-   - Found by reading, red test written: startup registers only an event's current name for each perspective, on both Postgres drivers. It removes the former name's association as an orphan, deletes the work still pending under it, and events that arrive under it later are never queued. Fix: register each event under every name the catalog records, and cover those names in the associations hash. An association whose handler was really removed is still cleaned up.
+   - Proven on both Postgres drivers, fix written: startup registered only an event's current name for each perspective. It removed the former name's association as an orphan and deleted the work still pending under it. `RenamedTypeAssociations` now registers each event under every name the catalog records, except a name that is another living type's now, and the associations hash covers them. An association whose handler was really removed is still cleaned up, and an application that renamed nothing registers what it did before.
+   - Being tested: an event received under a former name is stored as sent and queued for the same perspectives.
+   - Kept on exact names: legacy child ids and integrity checkpoints, which depend on the stored name.
    - To prove: the SQLite event store ignores the stored name and takes the first type that fits.
 
 ## Message keys, contract locks and reasons (2026-12-29)
