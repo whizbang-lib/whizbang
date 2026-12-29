@@ -3,11 +3,14 @@
 
 #pragma warning disable CA1707
 
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
+using Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -254,5 +257,60 @@ public class MessageAssociationsHashSyncTests : EFCoreTestBase {
       .Because("Pending (status=0) perspective_events rows for a removed association must be cleaned up");
     await Assert.That((object?)completed).IsNotNull()
       .Because("Non-pending (status!=0) perspective_events rows must be preserved as audit state");
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  // Rename: a type renamed through its ledger is not a removed one. Work queued
+  // under the former name is still this perspective's work, and an event that
+  // arrives under it (an older sender) must still be queued.
+  // ════════════════════════════════════════════════════════════════════════
+
+  [Test]
+  public async Task RenamedType_KeepsItsFormerNamesAssociation_AndTheWorkQueuedUnderItAsync() {
+    const string former = "Legacy.Contracts.ActionTestCreatedEvent";
+    var stored = TypeNameFormatter.FormatFormerName(typeof(ActionTestCreatedEvent), former);
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var perspective = await conn.QueryFirstAsync<string>(
+      "SELECT target_name FROM wh_message_associations WHERE association_type = 'perspective' "
+      + $"AND message_type LIKE '%ActionTestCreatedEvent%' AND service_name = '{ServiceName}' ORDER BY target_name LIMIT 1");
+    var stream = Guid.CreateVersion7();
+    var eventId = Guid.CreateVersion7();
+    var workId = Guid.CreateVersion7();
+    // The state the release before the rename leaves: its association, a stored event and its queued work.
+    await conn.ExecuteAsync($"DELETE FROM wh_schema_migrations WHERE file_name = '{HashFileName}'");
+    await conn.ExecuteAsync(
+      "INSERT INTO wh_message_associations (message_type, association_type, target_name, service_name, normalized_message_type, created_at, updated_at) "
+      + $"VALUES ('{stored}', 'perspective', '{perspective}', '{ServiceName}', '{stored}', NOW(), NOW())");
+    await conn.ExecuteAsync(
+      "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at) "
+      + $"VALUES ('{eventId}', '{stream}', '{stream}', 'TestAggregate', '{stored}', 1, NOW())");
+    await conn.ExecuteAsync(
+      "INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, status, attempts, created_at) "
+      + $"VALUES ('{workId}', '{stream}', '{perspective}', '{eventId}', 0, 0, NOW())");
+
+    await using var provider = new ServiceCollection()
+      .AddSingleton<IMessageTypeCatalog>(new RenamedCatalog(former)).BuildServiceProvider();
+    await using var dbContext = CreateDbContext();
+    await dbContext.EnsureWhizbangDatabaseInitializedAsync(serviceProvider: provider);
+
+    var work = await conn.QueryFirstAsync<long>($"SELECT COUNT(*) FROM wh_perspective_events WHERE event_work_id = '{workId}'");
+    var associations = await conn.QueryFirstAsync<long>(
+      $"SELECT COUNT(*) FROM wh_message_associations WHERE normalized_message_type = '{stored}' AND target_name = '{perspective}'");
+    using (Assert.Multiple()) {
+      await Assert.That(work).IsEqualTo(1L)
+        .Because("the event was waiting to be applied; a rename must not drop it from the read model");
+      await Assert.That(associations).IsEqualTo(1L)
+        .Because("an older sender still emits the former name, and events are queued by the association that names them");
+    }
+  }
+
+  private sealed class RenamedCatalog(string formerName) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [
+      new MessageTypeCatalogEntry(typeof(ActionTestCreatedEvent),
+        TypeNameFormatter.GetFullName(TypeNameFormatter.Format(typeof(ActionTestCreatedEvent))), "event", null) {
+        FormerNames = [formerName],
+      },
+    ];
   }
 }
