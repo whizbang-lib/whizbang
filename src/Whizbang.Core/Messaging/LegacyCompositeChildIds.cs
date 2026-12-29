@@ -65,7 +65,8 @@ internal static class LegacyCompositeChildIds {
   internal static Func<string, string?> LegacyTypeNames(IMessageTypeCatalog catalog) {
     ArgumentNullException.ThrowIfNull(catalog);
     var lookup = EventTypeMatchingHelper.BuildTypeLookup([.. catalog.GetAll().Select(e => e.Type)]);
-    return stored => EventTypeMatchingHelper.TryResolveType(lookup, stored, out var type) ? LegacyTypeName(type) : null;
+    // The id hashed the name of its day, so a former name has no rendering here: today's name would be a wrong one.
+    return stored => EventTypeMatchingHelper.TryResolveCurrentName(lookup, stored, out var type) ? LegacyTypeName(type) : null;
   }
 
   /// <summary>

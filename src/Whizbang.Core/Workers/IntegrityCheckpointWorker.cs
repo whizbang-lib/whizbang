@@ -287,7 +287,8 @@ public sealed partial class IntegrityCheckpointWorker(
     var lookup = EventTypeMatchingHelper.BuildTypeLookup(catalogEvents);
     var resolved = new List<Type>();
     foreach (var typeName in typeNames) {
-      if (EventTypeMatchingHelper.TryResolveType(lookup, typeName, out var eventType)) {
+      // Digests compare per stored name, so a former name does not stand for the type here.
+      if (EventTypeMatchingHelper.TryResolveCurrentName(lookup, typeName, out var eventType)) {
         resolved.Add(eventType);
       }
     }

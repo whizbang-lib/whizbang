@@ -58,6 +58,21 @@ public class LegacyCompositeChildIdsTests {
   }
 
   /// <summary>
+  /// A child id hashed the name its type had that day. Rendering a former name as today's type would recompute a
+  /// different id, so it has no rendering, although reads do resolve it.
+  /// </summary>
+  [Test]
+  public async Task LegacyTypeNames_AFormerName_HasNoRenderingAsync() {
+    const string former = "Whizbang.Core.Messaging.RedeliveryComposite, Whizbang.Core";
+    var type = typeof(Whizbang.Core.Minting.RedeliveryComposite);
+
+    var read = EventTypeMatchingHelper.TryResolveType(EventTypeMatchingHelper.BuildTypeLookup([type]), former, out _);
+
+    await Assert.That(read).IsTrue().Because("otherwise the name is unknown and this test proves nothing");
+    await Assert.That(LegacyCompositeChildIds.LegacyTypeNames(new Catalog(type))(former)).IsNull();
+  }
+
+  /// <summary>
   /// #2868: the asker sends its own rendering of the types it asks about, version and all, so a child it derived under
   /// another build of the contract assembly is recomputed with the name it actually hashed.
   /// </summary>

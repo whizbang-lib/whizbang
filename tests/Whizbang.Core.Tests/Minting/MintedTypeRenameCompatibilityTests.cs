@@ -92,6 +92,14 @@ public class MintedTypeRenameCompatibilityTests {
       .Because("a former name widens how a type is found, never which types a reader gets");
   }
 
+  [Test]
+  public async Task TryResolveCurrentName_OldName_DoesNotResolveAsync() {
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup([typeof(RedeliveryComposite)]);
+
+    await Assert.That(EventTypeMatchingHelper.TryResolveCurrentName(lookup, OLD_REDELIVERY, out _)).IsFalse()
+      .Because("ids and digests depend on the stored name, so a former name never stands for today's type there");
+  }
+
   // ── Old-name deserialization (the inbox-row seam: EnvelopeSerializer.DeserializeMessage) ──
 
   [Test]

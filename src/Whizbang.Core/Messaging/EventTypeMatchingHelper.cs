@@ -247,15 +247,46 @@ public static class EventTypeMatchingHelper {
 
   /// <summary>
   /// Resolves a stored <c>EventType</c> string against a lookup built by <see cref="BuildTypeLookup"/>.
-  /// Tries the raw stored string first, then its normalized (version-stripped) form. Returns
-  /// <c>false</c> when the type is not among the candidates — the caller skips the event, since a
-  /// perspective only materializes its own registered types.
+  /// Tries the type's current names first (<see cref="TryResolveCurrentName"/>), then a former name the type was
+  /// registered under, so an event stored before a rename is still read. Returns <c>false</c> when the type is not among
+  /// the candidates — the caller skips the event, since a perspective only materializes its own registered types.
   /// </summary>
   /// <param name="lookup">A lookup produced by <see cref="BuildTypeLookup"/>.</param>
   /// <param name="storedTypeName">The stored <c>EventType</c> string from the event row.</param>
   /// <param name="resolved">The resolved concrete type when this returns <c>true</c>.</param>
   /// <returns><c>true</c> if the stored type name maps to a candidate type; otherwise <c>false</c>.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/Minting/MintedTypeRenameCompatibilityTests.cs:TryResolveType_OldName_ResolvesToTheMovedTypeTheReaderAskedForAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Minting/MintedTypeRenameCompatibilityTests.cs:TryResolveType_OldNameOfATypeTheReaderDidNotAskFor_DoesNotResolveAsync</tests>
   public static bool TryResolveType(
+      Dictionary<string, Type> lookup,
+      string storedTypeName,
+      [NotNullWhen(true)] out Type? resolved) {
+    if (TryResolveCurrentName(lookup, storedTypeName, out resolved)) {
+      return true;
+    }
+
+    // A former name is registered against the type it became. The lookup still decides: a former name widens how a
+    // candidate is found, never which types are candidates.
+    if (Serialization.JsonContextRegistry.TryGetTypeByName(storedTypeName, out var renamed)
+        && lookup.TryGetValue(TypeNameFormatter.NamesOf(renamed).FullNameWithAssembly, out var candidate)
+        && candidate == renamed) {
+      resolved = candidate;
+      return true;
+    }
+    return false;
+  }
+
+  /// <summary>
+  /// <see cref="TryResolveType"/> by the names the type has now, ignoring former names. For a caller whose answer
+  /// depends on the stored name itself, such as an id or a digest computed from it, where today's type under an old
+  /// name would give a different result.
+  /// </summary>
+  /// <param name="lookup">A lookup produced by <see cref="BuildTypeLookup"/>.</param>
+  /// <param name="storedTypeName">The stored <c>EventType</c> string from the event row.</param>
+  /// <param name="resolved">The resolved concrete type when this returns <c>true</c>.</param>
+  /// <returns><c>true</c> if the stored name is a current name of a candidate type; otherwise <c>false</c>.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/Minting/MintedTypeRenameCompatibilityTests.cs:TryResolveCurrentName_OldName_DoesNotResolveAsync</tests>
+  internal static bool TryResolveCurrentName(
       Dictionary<string, Type> lookup,
       string storedTypeName,
       [NotNullWhen(true)] out Type? resolved) {
