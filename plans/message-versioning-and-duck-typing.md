@@ -121,6 +121,112 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
 - **Startup or build error:** a perspective that applies only an event type an upcaster replaces, because it would silently receive nothing.
 - **Between services:** a service built before a new version existed can't have its type or an upcaster for it. It reads the message as the newest version of that key it has, when compatible; otherwise phase 5's rules apply.
 
+## Scenario matrix for pinned contracts (2026-12-29)
+
+Every row is at least one test, red first, and names its test here once written. "Released" means on the shared branch. Git rows run against real temporary repositories, build rows against real projects, storage rows against real Postgres with rows written by an older build.
+
+**A. Changing a message**
+| # | Scenario | Expected |
+|---|---|---|
+| A1 | Released message: field added, removed, renamed, or retyped, with no version | Build error naming the field and both pin commands |
+| A2 | Same change, attributed but not pinned | A different error: pin needed |
+| A3 | Attributed and pinned | Builds |
+| A4 | Change in a nested type, a base type, or a type from another assembly | Same as a direct change, for every message that uses it |
+| A5 | JSON name, enum member, derived type, required, nullability, stream id, protected member or default value changed | Same as a field change |
+| A6 | Members reordered, comments, formatting, methods or computed members changed | No change reported |
+| A7 | Changed and then changed back before pinning | No change reported |
+| A8 | Several changes in several messages, one pin | One new version per changed message |
+| A9 | Version skipped (1 to 3), repeated or lowered | Build error |
+| A10 | Reason missing, blank or a placeholder | Build error when strict; off by setting |
+| A11 | Same shape, new meaning, version raised by hand | Pins a new version |
+| A12 | Recursive types, generics, records, structs, collections and dictionaries | Shape is finite and stable |
+
+**B. Update or new**
+| # | Scenario | Expected |
+|---|---|---|
+| B1 | Latest version unreleased, `update` | That file is rewritten |
+| B2 | Latest version unreleased, `new` | The next version is added; the old file is untouched |
+| B3 | Latest version released, `update` | Refused, naming `new`; nothing written |
+| B4 | One pin covers a released and an unreleased message, `update` | Refused as a whole; nothing half written |
+| B5 | Neither flag, no terminal | Fails and names both flags |
+| B6 | Pin with nothing changed | No file touched, byte for byte |
+| B7 | The same pin from the build and from the CLI, on Windows, macOS and Linux | Identical files |
+| B8 | Pin stopped part way, disk full, or read-only file | Old files intact, clear error |
+| B9 | Two pins at once, parallel project builds, several target frameworks | One consistent result |
+
+**C. Git conflicts and rewrites**
+| # | Scenario | Expected |
+|---|---|---|
+| C1 | Two branches change different messages | Merge cleanly; build passes |
+| C2 | Two branches both add v3 of one message | Git conflict; the second pins v4 after merging |
+| C3 | Both add v3 with the same content | Merges; build passes |
+| C4 | A C2 conflict resolved by keeping one file but both code changes | Build error: code does not match the pin |
+| C5 | Conflict markers left in a file, broken JSON, empty file | Build error naming the file, never treated as "no pin" |
+| C6 | Rebase, squash merge, cherry-pick or amended history | Same verdict as before, since content is compared, not commits |
+| C7 | A released file edited, deleted, renamed or moved | CI check fails |
+| C8 | A released file and its code changed together so the build passes | CI check still fails |
+| C9 | Shared branch force-pushed or a release reverted | CI check says which files disappeared; never passes silently |
+| C10 | Shallow clone, missing shared branch, detached HEAD or not a Git repository | CI check fails and says why; it never passes for lack of data |
+| C11 | Hotfix branch from an older release adds v3 while the main branch already has a v3 | Conflict on merge back, handled as C2 |
+| C12 | Line endings or a formatter change a released file | Not a change; content is compared in canonical form |
+| C13 | Two keys that differ only by case or by characters a file name can't hold | Distinct files on every operating system |
+
+**D. Identity**
+| # | Scenario | Expected |
+|---|---|---|
+| D1 | Class renamed or moved to another namespace or assembly | Key and history kept; no new version |
+| D2 | Renamed and changed together | Both recorded, in one pin |
+| D3 | String key and `typeof` for the same message | Same key |
+| D4 | Two types claim one key and version, in one assembly or two | Build error, or startup error |
+| D5 | A key changed on a released message, or `typeof` chains that form a loop | Build error |
+| D6 | Field versions reach a version that another class also claims | Build error |
+| D7 | A name swap: A renamed to B while B is renamed to A | Refused unless both are pinned, then each keeps its own history |
+| D8 | A new message reuses a deleted message's name | Build error |
+| D9 | An event class deleted | Build error unless a converter or its pinned shape can still read its history |
+| D10 | `[PinnedId]` changed, copied onto a second type, or missing | Build error |
+
+**E. Stored history and replay**
+| # | Scenario | Expected |
+|---|---|---|
+| E1 | Every pinned sample read through to the current version | Equals its approved result |
+| E2 | v1 to v4 through each step; one step missing | Works; build or startup error |
+| E3 | Converter loop, converter throws, or returns null | Startup error; the event is reported, never skipped |
+| E4 | Rows from before versions existed | Read as they do today |
+| E5 | Rows stored under a former name | Read, on every event store and every read path |
+| E6 | Live, replay, rebuild, rewind, snapshot and archive restore of the same history | The same state |
+| E7 | Perspective with an upcast event | Applied once, as the final event only |
+| E8 | Perspective that applies only the replaced type | Startup or build error |
+| E9 | Upcaster keeps, drops or picks per handler the original's handlers | Exactly the chosen handlers run, once each |
+| E10 | A handler that takes both types | One run for each type it was chosen to receive |
+| E11 | Retry, redelivery or a crash half way through an upcast message | No handler runs twice, no event is emitted twice |
+| E12 | Upcast changes the stream id | Same rules as today's re-key |
+| E13 | Protected or shredded members in an old version | Stay protected; erased stays erased |
+| E14 | Digests, repair and redelivery between services on different versions | Agree; stored name and payload unchanged |
+| E15 | A draft version changed after events were stored under it | Detected and reported by shape, not misread |
+
+**F. Between services and during a deploy**
+| # | Scenario | Expected |
+|---|---|---|
+| F1 | Old sender to new reader, new sender to old reader, every kind of change in A | Read, converted or held with an alert. Never lost, never silently missing data |
+| F2 | Two instances of one service on different versions | Each message handled once |
+| F3 | Deploy rolled back after new versions were stored | The old build reads them or holds them |
+| F4 | Reader several versions behind | As F1 |
+| F5 | F1 on Service Bus, RabbitMQ and in-memory delivery, for single, composite and offloaded messages | Same result on each |
+
+**G. Adoption and tools**
+| # | Scenario | Expected |
+|---|---|---|
+| G1 | Existing app upgrades with no pins | One error with the command; one pin records everything as v1 |
+| G2 | Existing ledger with former names | Carried over; no history lost |
+| G3 | Pinned files written by a newer library version | Clear error, no rewrite |
+| G4 | Pin while the build has other errors | Those errors are shown; nothing is written |
+| G5 | Ordinary build, CI build and editor build | Never write a pin |
+| G6 | Clean checkout, and a second build with no change | Same verdict; nothing recompiles |
+| G7 | Hundreds of messages | Build time measured against today's |
+| G8 | Native AOT host | Same results as JIT |
+
+Beyond the rows, a generated test makes random sequences of edits, pins, branches and merges, and holds three rules: a released file never changes, every stored event stays readable, and the build passes only when code and pins agree.
+
 ## Phase 0 findings (2026-12-28)
 
 Two processes, each built against its own build of one contracts assembly (`tests/Whizbang.IndependentDeploy.Fixtures`), reading deliveries as the Service Bus and RabbitMQ transports do. `IndependentDeployTests` (`tests/Whizbang.Core.Integration.Tests/Versioning`) holds every result below that was run; its known-gap cases name the issue that will change each one.
