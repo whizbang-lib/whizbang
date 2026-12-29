@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Security;
 
@@ -26,8 +26,6 @@ namespace Whizbang.Core.Tests.Security;
 [Category("Core")]
 [Category("Security")]
 public partial class HopScopeSourceGuardTests {
-  private static readonly string _repoRoot = _findRepoRoot();
-
   private const string HELPER = "src/Whizbang.Core/Security/HopScope.cs";
 
   /// <summary>
@@ -51,7 +49,7 @@ public partial class HopScopeSourceGuardTests {
   /// <summary>Only the helper serializes a hop scope; a second builder is how the extensions were dropped.</summary>
   [Test]
   public async Task HopScope_IsSerializedOnlyByTheHelperAsync() {
-    var sites = await _filesMatchingAsync(_hopSerialization());
+    var sites = _filesMatching(_hopSerialization());
 
     await Assert.That(sites).Contains(HELPER).Because("the scan must find the helper itself, or it is not reading the source tree");
     await Assert.That(sites).IsEquivalentTo([HELPER])
@@ -61,8 +59,8 @@ public partial class HopScopeSourceGuardTests {
   /// <summary>A hop scope of the tenant and user alone drops the extensions; only stored-row read-backs may build one.</summary>
   [Test]
   public async Task IdOnlyHopScopes_AreOnlyTheListedReadBacksAsync() {
-    var factory = await _filesMatchingAsync(_idOnlyFactoryName());
-    var sites = await _filesMatchingAsync(_idOnlyHopScope());
+    var factory = _filesMatching(_idOnlyFactoryName());
+    var sites = _filesMatching(_idOnlyHopScope());
 
     await Assert.That(factory).Contains(ID_ONLY_FACTORY)
       .Because("the scan must find the id-only factory's own declaration, or it is not reading the source tree");
@@ -71,31 +69,8 @@ public partial class HopScopeSourceGuardTests {
              + "through HopScope, or list a read-back here with why the ids are all it has");
   }
 
-  private static async Task<List<string>> _filesMatchingAsync(Regex pattern) {
-    var hits = new List<string>();
-    foreach (var path in Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)) {
-      var relative = Path.GetRelativePath(_repoRoot, path).Replace('\\', '/');
-      if (relative.Contains("/obj/", StringComparison.Ordinal) || relative.Contains("/bin/", StringComparison.Ordinal)
-          || relative.Contains("/.whizbang/", StringComparison.Ordinal)) {
-        continue;
-      }
-      var lines = await File.ReadAllLinesAsync(path);
-      if (lines.Any(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal) && pattern.IsMatch(l))) {
-        hits.Add(relative);
-      }
-    }
-    hits.Sort(StringComparer.Ordinal);
-    return hits;
-  }
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (dir is not null) {
-      if (Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-        return dir;
-      }
-      dir = Path.GetDirectoryName(dir);
-    }
-    throw new InvalidOperationException("Could not locate whizbang repo root from AppContext.BaseDirectory");
-  }
+  private static List<string> _filesMatching(Regex pattern) =>
+    [.. SourceTree.Repository.Read("src", "*.cs", path => !path.Contains("/.whizbang/", StringComparison.Ordinal))
+      .Where(f => f.Lines().Any(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal) && pattern.IsMatch(l)))
+      .Select(f => f.Path)];
 }

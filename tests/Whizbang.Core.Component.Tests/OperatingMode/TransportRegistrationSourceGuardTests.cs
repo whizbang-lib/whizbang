@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.OperatingMode;
 
@@ -36,15 +37,10 @@ public partial class TransportRegistrationSourceGuardTests {
   [Test]
   public async Task EveryTransportResolution_IsTheGuardedOne_SourceGuardAsync() {
     var offenders = new List<string>();
-    foreach (var path in Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)) {
-      var relative = Path.GetRelativePath(_repoRoot, path).Replace('\\', '/');
-      if (relative.Contains("/obj/", StringComparison.Ordinal) || relative.Contains("/bin/", StringComparison.Ordinal)
-          || _allowlist.ContainsKey(relative)) {
-        continue;
-      }
-      var code = _comments().Replace(await File.ReadAllTextAsync(path), string.Empty);
+    foreach (var file in SourceTree.Repository.Read("src", "*.cs", path => !_allowlist.ContainsKey(path))) {
+      var code = _comments().Replace(file.Text, string.Empty);
       if (_transportRegistration().IsMatch(code)) {
-        offenders.Add(relative);
+        offenders.Add(file.Path);
       }
     }
 

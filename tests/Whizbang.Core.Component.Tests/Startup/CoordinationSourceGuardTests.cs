@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Core.Tests.Startup;
@@ -36,8 +36,6 @@ public partial class CoordinationSourceGuardTests {
   private const string CONCURRENT_DROP = "the schema lock held at session level for the three statements of one DROP INDEX CONCURRENTLY, which "
     + "cannot run in a transaction, and only on a connection that reaches one backend: mutual exclusion with the schema "
     + "pass around one statement, not a duty (#2044)";
-
-  private static readonly string _repoRoot = _findRepoRoot();
 
   /// <summary>C# files that may name a notification channel.</summary>
   private static readonly Dictionary<string, string> _notifyAllowlist = new(StringComparer.Ordinal) {
@@ -546,15 +544,9 @@ public partial class CoordinationSourceGuardTests {
 
   /// <summary>Every C# source file under src, by repository-relative path, with comments removed.</summary>
   private static Dictionary<string, string> _csharpSources() =>
-    Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-               && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-               // Generated output a build caches beside the sources (.whizbang/cache) is not source.
-               && !f.Contains($"{Path.DirectorySeparatorChar}.whizbang{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-      .ToDictionary(
-        f => Path.GetRelativePath(_repoRoot, f).Replace('\\', '/'),
-        f => _csComment().Replace(File.ReadAllText(f), string.Empty),
-        StringComparer.Ordinal);
+    // Generated output a build caches beside the sources (.whizbang/cache) is not source.
+    SourceTree.Repository.Read("src", "*.cs", path => !path.Contains("/.whizbang/", StringComparison.Ordinal))
+      .ToDictionary(f => f.Path, f => _csComment().Replace(f.Text, string.Empty), StringComparer.Ordinal);
 
   /// <summary>
   /// Each SQL function's last definition in the migration corpus, by name, with comments removed. A function whose
@@ -562,9 +554,9 @@ public partial class CoordinationSourceGuardTests {
   /// </summary>
   private static Dictionary<string, string> _latestSqlFunctions() {
     var latest = new Dictionary<string, string>(StringComparer.Ordinal);
-    var migrations = Path.Combine(_repoRoot, "src", "Whizbang.Data.Postgres", "Migrations");
-    foreach (var file in Directory.EnumerateFiles(migrations, "*.sql").Order(MigrationFileOrder.Instance)) {
-      var sql = _sqlComment().Replace(File.ReadAllText(file), string.Empty);
+    foreach (var file in SourceTree.Repository.Read("src/Whizbang.Data.Postgres/Migrations", "*.sql")
+               .OrderBy(f => f.Path, MigrationFileOrder.Instance)) {
+      var sql = _sqlComment().Replace(file.Text, string.Empty);
       var definitions = _sqlFunction().Matches(sql).Select(m => (m.Index, Name: m.Groups[1].Value, Body: (string?)m.Groups[2].Value));
       var drops = _sqlFunctionDrop().Matches(sql)
         .Select(m => (m.Index, Name: m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value, Body: (string?)null));
@@ -577,16 +569,5 @@ public partial class CoordinationSourceGuardTests {
       }
     }
     return latest;
-  }
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (dir is not null) {
-      if (Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-        return dir;
-      }
-      dir = Path.GetDirectoryName(dir);
-    }
-    throw new InvalidOperationException("Could not locate whizbang repo root from AppContext.BaseDirectory");
   }
 }
