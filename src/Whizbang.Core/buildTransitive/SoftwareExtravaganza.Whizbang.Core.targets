@@ -1,0 +1,35 @@
+<Project>
+  <!-- Copyright (c) whizbang-lib contributors.
+       SPDX-License-Identifier: MIT -->
+  <!-- upstream-workaround: dotnet/runtime#137356
+       WORKAROUND, to be removed once no .NET 11 runtime Whizbang supports has the defect in
+       https://github.com/dotnet/runtime/issues/137356.
+
+       On .NET 11.0.0 and 11.0.1 the JIT's quick first compile can leave a local variable out of what a runtime-async
+       method saves when it suspends. The local is null or zero after the await and nothing throws. The Whizbang packages
+       do not use runtime async, but .NET's own shared frameworks do, and an application may turn it on for its code. So an
+       application that targets net11.0 and is built with an SDK that bundles an affected runtime gets
+       TieredCompilationQuickJit=false, which the SDK writes into runtimeconfig.json: every method compiled at run time is
+       then compiled fully optimized the first time. The cost is a slower start and no profile-guided optimization. It
+       stops by itself once the application is built with an SDK that bundles a fixed runtime.
+
+       A TieredCompilationQuickJit value the application sets always wins (one in runtimeconfig.template.json does not: the
+       SDK lets the property win over it). Set WhizbangDisableQuickJitOnAffectedRuntimes
+       to false in the project file or Directory.Build.props to leave the setting alone. A native AOT application has no
+       JIT and is never touched. The list of upstream workarounds, and the weekly check that says when one can go, is in
+       .github/upstream-workarounds.txt in the Whizbang repository. -->
+  <PropertyGroup>
+    <WhizbangDisableQuickJitOnAffectedRuntimes Condition="'$(WhizbangDisableQuickJitOnAffectedRuntimes)' == ''">true</WhizbangDisableQuickJitOnAffectedRuntimes>
+    <!-- The first runtime with the fix (dotnet/runtime#138991). The only place it is written: Whizbang.Core.csproj imports
+         this file and stamps the value into the library for the startup warning. -->
+    <_WhizbangQuickJitFixedRuntimeVersion>11.0.2</_WhizbangQuickJitFixedRuntimeVersion>
+  </PropertyGroup>
+
+  <!-- NuGet imports this after the SDK has set BundledNETCoreAppPackageVersion, the runtime version the SDK bundles.
+       VersionLessThan ignores a prerelease label, so 11.0.0-rc.3 is affected and 11.0.2-servicing is not. -->
+  <PropertyGroup Condition="'$(WhizbangDisableQuickJitOnAffectedRuntimes)' == 'true' and '$(TieredCompilationQuickJit)' == ''
+                            and '$(PublishAot)' != 'true' and '$(BundledNETCoreAppPackageVersion)' != ''
+                            and '$(TargetFrameworkIdentifier)' == '.NETCoreApp' and '$(TargetFrameworkVersion)' == 'v11.0'">
+    <TieredCompilationQuickJit Condition="$([MSBuild]::VersionLessThan('$(BundledNETCoreAppPackageVersion)', '$(_WhizbangQuickJitFixedRuntimeVersion)'))">false</TieredCompilationQuickJit>
+  </PropertyGroup>
+</Project>
