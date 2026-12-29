@@ -111,12 +111,75 @@ public partial class OutboxDrainWorkerCoverageTests {
     var occurrenceId = (Guid)TrackedGuid.New();
     var neighborId = (Guid)TrackedGuid.New();
 
-    await worker.PublishBulkAsync([_occurrenceRow(occurrenceId, streamId), _row(neighborId, streamId)], CancellationToken.None);
+    await worker.PublishBulkAsync([_occurrenceRow(occurrenceId, streamId), _row(neighborId, (Guid)TrackedGuid.New())], CancellationToken.None);
     await worker.DetachedWork.DrainAsync(CancellationToken.None);
 
     await Assert.That(bulk.BatchCalls.Single().Select(w => w.MessageId)).IsEquivalentTo([neighborId]);
     await Assert.That(completion.AllIds).IsEquivalentTo([neighborId]);
     await Assert.That(failure.All.Select(f => f.MessageId)).IsEquivalentTo([occurrenceId]);
+  }
+
+  /// <summary>
+  /// An occurrence whose only delivery failed stops its stream on the bulk path as it does on the single-row path
+  /// (#3394): the rows behind it on its stream are not published ahead of its retry, in this batch or a later one of
+  /// the same cycle, while a row of another stream in the batch goes out.
+  /// </summary>
+  [Test]
+  public async Task AnOccurrenceWhoseReceptorFails_HoldsTheRowsBehindItOnItsStream_WhileAnotherStreamIsPublished_OnTheBulkPathAsync() {
+    var failure = new FailureChannel();
+    var completion = new CompletionChannel();
+    var invoker = new ThrowingAtPreOutboxInvoker { OnlyForOccurrences = true };
+    var bulk = new BulkSuccessStrategy();
+    await using var sp = _servicesWith(invoker);
+    var worker = _buildDirectCallWorker(failure, completion, bulk, deserializer: new PassthroughDeserializer(), sp: sp);
+    var streamId = (Guid)TrackedGuid.New();
+    var occurrenceId = (Guid)TrackedGuid.New();
+    var behindId = (Guid)TrackedGuid.New();
+    var laterBatchId = (Guid)TrackedGuid.New();
+    var otherStreamId = (Guid)TrackedGuid.New();
+
+    await worker.PublishBulkAsync(
+      [_occurrenceRow(occurrenceId, streamId), _row(behindId, streamId), _row(otherStreamId, (Guid)TrackedGuid.New())], CancellationToken.None);
+    await worker.PublishBulkAsync([_row(laterBatchId, streamId)], CancellationToken.None);
+    await worker.DetachedWork.DrainAsync(CancellationToken.None);
+
+    await Assert.That(bulk.BatchCalls.SelectMany(b => b).Select(w => w.MessageId)).IsEquivalentTo([otherStreamId])
+      .Because("the rows behind the failed occurrence wait for its retry; the other stream is not held");
+    await Assert.That(completion.AllIds).IsEquivalentTo([otherStreamId]);
+    await Assert.That(failure.All.Select(f => f.MessageId)).IsEquivalentTo([occurrenceId]);
+    await Assert.That(invoker.Attempts).IsEqualTo(2).Because("a held row reaches no receptor: only the occurrence and the other stream's row did");
+  }
+
+  /// <summary>
+  /// The single-row path stops its own loop at such an occurrence; the stream is also recorded as stopped, so nothing
+  /// else of the cycle (a later batch, a continuation round) carries the stream past the row that is waiting (#3394).
+  /// </summary>
+  [Test]
+  public async Task AStreamStoppedOnTheSingleRowPath_ByAFailedOrDeferredOccurrence_StaysStoppedForTheRestOfTheCycleAsync() {
+    var completion = new CompletionChannel();
+    var bulk = new BulkSuccessStrategy();
+    await using var failing = _servicesWith(new ThrowingAtPreOutboxInvoker { OnlyForOccurrences = true });
+    await using var capturing = _servicesWith(new CapturingReceptorInvoker());
+    var failedWorker = _buildDirectCallWorker(new FailureChannel(), completion, bulk, deserializer: new PassthroughDeserializer(), sp: failing);
+    var deferredWorker = _gatedWorker(capturing, new ScriptedGate(OccurrencePublishDecision.Deferred), completion, bulk);
+    var failedStream = (Guid)TrackedGuid.New();
+    var deferredStream = (Guid)TrackedGuid.New();
+    var behindFailed = (Guid)TrackedGuid.New();
+    var behindDeferred = (Guid)TrackedGuid.New();
+    var otherOnFailed = (Guid)TrackedGuid.New();
+    var otherOnDeferred = (Guid)TrackedGuid.New();
+
+    var failedPublished = await failedWorker.PublishOneAsync(_occurrenceRow((Guid)TrackedGuid.New(), failedStream), CancellationToken.None);
+    var deferredPublished = await deferredWorker.PublishOneAsync(_occurrenceRow((Guid)TrackedGuid.New(), deferredStream), CancellationToken.None);
+    await failedWorker.PublishBulkAsync([_row(behindFailed, failedStream), _row(otherOnFailed, (Guid)TrackedGuid.New())], CancellationToken.None);
+    await deferredWorker.PublishBulkAsync([_row(behindDeferred, deferredStream), _row(otherOnDeferred, (Guid)TrackedGuid.New())], CancellationToken.None);
+    await failedWorker.DetachedWork.DrainAsync(CancellationToken.None);
+    await deferredWorker.DetachedWork.DrainAsync(CancellationToken.None);
+
+    await Assert.That(failedPublished || deferredPublished).IsFalse();
+    await Assert.That(bulk.BatchCalls.SelectMany(b => b).Select(w => w.MessageId)).IsEquivalentTo([otherOnFailed, otherOnDeferred])
+      .Because("each stream stays stopped behind its waiting occurrence, and the other streams go out");
+    await Assert.That(completion.AllIds).IsEquivalentTo([otherOnFailed, otherOnDeferred]);
   }
 
   /// <summary>
@@ -266,6 +329,62 @@ public partial class OutboxDrainWorkerCoverageTests {
     await Assert.That(bulk.BatchCalls.Single().Select(w => w.MessageId)).IsEquivalentTo([proceeds, ordinary]);
     await Assert.That(completion.AllIds).IsEquivalentTo([dropped, proceeds, ordinary])
       .Because("a dropped occurrence is completed without being delivered; a deferred one is left for its new time");
+  }
+
+  /// <summary>
+  /// A deferred occurrence stops its stream on the bulk path as it does on the single-row path (#3394): the rows behind
+  /// it on its stream wait for it, in this batch and in a later one of the same cycle, and a row of another stream in
+  /// the batch is published.
+  /// </summary>
+  [Test]
+  public async Task ADeferredOccurrence_HoldsTheRowsBehindItOnItsStream_WhileAnotherStreamIsPublished_OnTheBulkPathAsync() {
+    var completion = new CompletionChannel();
+    var invoker = new CapturingReceptorInvoker();
+    var gate = new ScriptedGate(OccurrencePublishDecision.Deferred);
+    var bulk = new BulkSuccessStrategy();
+    await using var sp = _servicesWith(invoker);
+    var worker = _gatedWorker(sp, gate, completion, bulk);
+    var streamId = (Guid)TrackedGuid.New();
+    var deferred = (Guid)TrackedGuid.New();
+    var behind = (Guid)TrackedGuid.New();
+    var laterBatch = (Guid)TrackedGuid.New();
+    var otherStream = (Guid)TrackedGuid.New();
+
+    await worker.PublishBulkAsync(
+      [_occurrenceRow(deferred, streamId), _row(behind, streamId), _row(otherStream, (Guid)TrackedGuid.New())], CancellationToken.None);
+    await worker.PublishBulkAsync([_row(laterBatch, streamId)], CancellationToken.None);
+    await worker.DetachedWork.DrainAsync(CancellationToken.None);
+
+    await Assert.That(gate.Asked).IsEquivalentTo([deferred]);
+    await Assert.That(bulk.BatchCalls.SelectMany(b => b).Select(w => w.MessageId)).IsEquivalentTo([otherStream])
+      .Because("the rows behind a deferred occurrence wait for its new time; the other stream is not held");
+    await Assert.That(completion.AllIds).IsEquivalentTo([otherStream]);
+  }
+
+  /// <summary>
+  /// A dropped occurrence is complete, so it holds nothing (#3394): the row behind it on its stream is published in the
+  /// same batch, as on the single-row path, where a drop does not stop the stream's loop.
+  /// </summary>
+  [Test]
+  public async Task ADroppedOccurrence_HoldsNothing_AndTheRowBehindItOnItsStreamIsPublished_OnTheBulkPathAsync() {
+    var completion = new CompletionChannel();
+    var gate = new ScriptedGate(OccurrencePublishDecision.Drop);
+    var bulk = new BulkSuccessStrategy();
+    await using var sp = _servicesWith(new CapturingReceptorInvoker());
+    var worker = _gatedWorker(sp, gate, completion, bulk);
+    var streamId = (Guid)TrackedGuid.New();
+    var dropped = (Guid)TrackedGuid.New();
+    var behind = (Guid)TrackedGuid.New();
+    var otherStream = (Guid)TrackedGuid.New();
+
+    await worker.PublishBulkAsync(
+      [_occurrenceRow(dropped, streamId), _row(behind, streamId), _row(otherStream, (Guid)TrackedGuid.New())], CancellationToken.None);
+    await worker.DetachedWork.DrainAsync(CancellationToken.None);
+
+    await Assert.That(gate.Asked).IsEquivalentTo([dropped]);
+    await Assert.That(bulk.BatchCalls.Single().Select(w => w.MessageId)).IsEquivalentTo([behind, otherStream]);
+    await Assert.That(completion.AllIds).IsEquivalentTo([dropped, behind, otherStream])
+      .Because("the dropped occurrence is completed without being delivered, and nothing waits behind it");
   }
 
   [Test]
