@@ -79,7 +79,7 @@ From a read-only sweep at `73956a5ff`; recheck before editing. There is no singl
 - `InboxDispatchWorker` recognizes an unresolved type by its error text.
 - Likely existing bug: renamed types may be skipped when reading for a rebuild, because the event store lookup has no former names. Prove it with a failing test first.
 
-## Phases (one PR each, failing tests first)
+## Phases (all in one PR, released together; failing tests first)
 0. **Prove what blocks independent deploys today.** Run two services on different Contracts builds and change a message. Most W! matching already ignores the assembly version, so find the real blockers: W!, the app's build and deploy pipeline, or both.
    - **1a. Keep what was sent (#3389), before phase 1:** the inbox row, offloaded bodies, composite children and dead letter bodies hold the sender's payload, not this build's reading of it. Types with protected members are still serialized, which encrypts them.
 1. **Shared resolver:** move all six lookups behind it with no behavior change except the rename fix. Add a guard test that fails when new code bypasses it, and record the in-memory path's timings and allocations first as the baseline.
@@ -92,12 +92,31 @@ From a read-only sweep at `73956a5ff`; recheck before editing. There is no singl
 ## Decisions for Phil
 1. **Decided (2026-12-28):** all phases, duck typing included, are in 1.0.
 2. **Decided (2026-12-28):** senders don't have to opt in, because the reader names the exact message. A sender can opt out.
-3. **Decided (2026-12-28):** only breaking changes need a version bump. A compatible change, such as an added optional field, gets a new hash and definition under the same version.
+3. **Replaced by decision 8 (2026-12-29).** Was: only breaking changes need a version bump. A compatible change, such as an added optional field, gets a new hash and definition under the same version.
 4. **Decided (2026-12-28):** a reader that has never seen a shape checks required fields on the first message per hash. Phase 5 adds services publishing their shapes ahead of time. In-memory mediation must not be affected (design point 12).
 
 5. **Decided (2026-12-28):** the stripped fields are fixed on their own, before phase 1 (#3389).
 6. **Decided (2026-12-28):** a message without a required field is refused only when it is read as a duck type. For a real type, adding a required field is a breaking change that needs a version bump and a converter, so stored events never start failing on replay.
 7. **Decided (2026-12-28):** phase 1 starts with these changes, once the sessions it overlaps with have been asked. They have: the RabbitMQ receive path waits for #3347; `NormalizeTypeName`'s output must not change (digests compare per type name, and SQL has the same rule); new migrations are numbered above 1835; names resolve only through generated, registered tables, and an unresolved name fails loudly.
+
+8. **Decided (2026-12-29):** every shape change to a released message gets a new version, an added optional field included. Several changes made together share one new version. While a pinned version is unreleased, the developer chooses to update it or to pin a new one.
+9. **Decided (2026-12-29):** each handler gets its exact message type. Only an upcaster changes that, and it chooses whether the original type's handlers still fire, per handler if possible. A perspective only ever sees the final event of an upcast, never the original as well.
+10. **Decided (2026-12-29):** strict is on by default, for existing applications too. Their first build fails until they pin once, which records every message as version 1.
+11. **Decided (2026-12-29):** phases 1 to 6 ship in one PR. #3389 stays its own PR, because it fixes data loss that happens today.
+
+## Message keys, pinned contracts and reasons (2026-12-29)
+
+- **Keys:** `[SchemaVersion("Domain.Events.CartCreated", 2)]` or `[SchemaVersion(typeof(CartCreated), 2)]` makes a differently named class a version of a message. A plain name works too: `[SchemaVersion("my-message", 1)]`. Without one, the key is the type's full name when first pinned, frozen from then on. Two types claiming one key and version is a build error, or a startup error across assemblies.
+- `[PinnedId]` still identifies each class; the key groups the versions of one message. `[RepresentsMessage]` stays for read-only types in other services.
+- **Reason:** a property on `[SchemaVersion]` and `[InVersions]`. Required for anything after version 1 by default, blank text refused, relaxed by an MSBuild property, and copied into the pinned file.
+- **Pinned files, proposed:** one committed file per message version, `.whizbang/contracts/<key>/v<n>.json`, holding the full nested shape and the reason. A released file never changes. The existing `pinned-type-ledger.json` stays as the index of pins, names and former names.
+- The shape covers nested types, JSON names, enum members, derived types, required members, stream id, protected members and declared defaults (a changed default changes what old events replay as).
+- **Writing:** only an explicit pin writes these files. An ordinary build stops adding to the ledger.
+- **Released** means the file is on the shared branch. A CI check compares with that branch and refuses a changed or removed released file.
+- **Replay proof:** a committed sample of each event version, with a test that reads it through to the current one.
+- **Upcasters run only on event store reads today**, so a receptor handling a received message never sees the upcast event, and the live drain does not widen to an upcaster's source types. Decision 9 needs both covered. Prove each with a failing test first.
+- **Startup or build error:** a perspective that applies only an event type an upcaster replaces, because it would silently receive nothing.
+- **Between services:** a service built before a new version existed can't have its type or an upcaster for it. It reads the message as the newest version of that key it has, when compatible; otherwise phase 5's rules apply.
 
 ## Phase 0 findings (2026-12-28)
 
