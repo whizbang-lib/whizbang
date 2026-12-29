@@ -97,6 +97,55 @@ public class HostedScheduleOccurrenceTests {
     }
   }
 
+  /// <summary>
+  /// #3398: a consumer's own scheduled message reaches the receptor the consumer wrote for it with no <c>[FireAt]</c>.
+  /// The receptor is discovered by the source generator, which registers it at the default stages and at no outbox
+  /// stage; the outbox drain hands the fired occurrence to it all the same. The schedule's first fire is long past, so
+  /// it is due on the database's clock the moment it is stored, and the test waits on the receptor being called.
+  /// </summary>
+  [Test]
+  [Timeout(300_000)]
+  public async Task AConsumersScheduledMessage_ReachesItsReceptorThatHasNoFireAt_OnceAsync(CancellationToken testToken) {
+    using var hang = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    hang.CancelAfter(TimeSpan.FromSeconds(200)); // review-checks:allow: a hang detector only, as in the test above
+    var cancellationToken = hang.Token;
+    var step = new Step { Name = "creating the database" };
+    await SharedPostgresContainer.InitializeAsync(cancellationToken);
+    var database = await PerTestDatabaseFactory.CreateAsync("hostedoccdefault", cancellationToken: cancellationToken);
+    try {
+      step.Name = "starting the host";
+      using var host = _buildHost(database.ConnectionString, new RecordingTruncator(), new RecordingSweepRunner());
+      await host.StartAsync(cancellationToken);
+      await host.Services.GetRequiredService<IStartupReadySignal>().WaitForReadyAsync(cancellationToken);
+      var schedules = host.Services.GetRequiredService<IScheduleManager>();
+      var digest = (Guid)TrackedGuid.New();
+      var received = ScheduledByAConsumer.DigestProbe.Expect(digest);
+
+      step.Name = "scheduling the consumer's message and waiting for its receptor to be called";
+      await schedules.CreateAsync(new ScheduleDefinition {
+        Key = "hosted-digest-" + digest.ToString("N"),
+        StreamId = (Guid)TrackedGuid.New(),
+        Kind = RecurrenceKind.OneShot,
+        StartAt = _alreadyDue,
+        EventType = TypeNameFormatter.Format(typeof(ScheduledByAConsumer.DigestDue)),
+        EventDataJson = JsonSerializer.Serialize(new ScheduledByAConsumer.DigestDue(digest),
+          JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(ScheduledByAConsumer.DigestDue))),
+        AuthorityPrincipalId = (Guid)TrackedGuid.New(),
+      }, cancellationToken);
+      await received.Task.WaitAsync(cancellationToken);
+
+      step.Name = "stopping the host";
+      await host.StopAsync(cancellationToken);
+      await Assert.That(ScheduledByAConsumer.DigestProbe.CountFor(digest)).IsEqualTo(1)
+        .Because("the occurrence reaches the attribute-free receptor, and once: it is registered at two stages and is one receptor");
+    } catch (OperationCanceledException) when (hang.IsCancellationRequested && !testToken.IsCancellationRequested) {
+      throw new TimeoutException($"The test hung while {step.Name}.");
+    } finally {
+      Npgsql.NpgsqlConnection.ClearAllPools();
+      await PerTestDatabaseFactory.DropAsync(database.Name, cancellationToken: CancellationToken.None);
+    }
+  }
+
   private static IHost _buildHost(string connectionString, IStreamPrefixTruncator truncator, IIntegritySweepRunner runner) {
     // Production, as a deployed service runs, whatever DOTNET_ENVIRONMENT the machine running the test has.
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
@@ -154,5 +203,41 @@ public class HostedScheduleOccurrenceTests {
       }
       return Task.CompletedTask;
     }
+  }
+}
+
+/// <summary>
+/// What a consumer writes to act on a schedule of its own (#3398): a message and a receptor for it, with no attribute.
+/// </summary>
+public static class ScheduledByAConsumer {
+  /// <summary>The scheduled message.</summary>
+  public sealed record DigestDue(Guid DigestId) : IEvent;
+
+  /// <summary>The receptor, with no <c>[FireAt]</c>: the source generator registers it at the default stages.</summary>
+  public sealed class DigestDueReceptor : IReceptor<DigestDue> {
+    /// <inheritdoc />
+    public ValueTask HandleAsync(DigestDue message, CancellationToken cancellationToken = default) {
+      DigestProbe.Handled(message.DigestId);
+      return ValueTask.CompletedTask;
+    }
+  }
+
+  /// <summary>The signal and the count of the receptor's calls, per digest.</summary>
+  public static class DigestProbe {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource> _signals = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _counts = new();
+
+    /// <summary>The signal completed when the receptor is called for <paramref name="digestId"/>.</summary>
+    public static TaskCompletionSource Expect(Guid digestId) =>
+      _signals.GetOrAdd(digestId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+    /// <summary>Records one call.</summary>
+    public static void Handled(Guid digestId) {
+      _counts.AddOrUpdate(digestId, 1, static (_, n) => n + 1);
+      Expect(digestId).TrySetResult();
+    }
+
+    /// <summary>How many times the receptor was called for <paramref name="digestId"/>.</summary>
+    public static int CountFor(Guid digestId) => _counts.TryGetValue(digestId, out var n) ? n : 0;
   }
 }
