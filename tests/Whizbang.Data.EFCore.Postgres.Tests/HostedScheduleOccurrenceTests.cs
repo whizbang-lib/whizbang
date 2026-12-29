@@ -39,6 +39,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/ScheduledPrefixTruncateReceptor.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/IntegritySweepScheduler.cs</code-under-test>
 /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
+/// <docs>fundamentals/temporal/temporal-engine#a-host-with-no-transport</docs>
 [Category("Integration")]
 [Category("Shard4")]
 public class HostedScheduleOccurrenceTests {
@@ -146,21 +147,77 @@ public class HostedScheduleOccurrenceTests {
     }
   }
 
-  private static IHost _buildHost(string connectionString, IStreamPrefixTruncator truncator, IIntegritySweepRunner runner) {
+  /// <summary>
+  /// #3408: a host with no transport delivers its schedule occurrences. This host registers no transport package and no
+  /// stand-in for one, so it gets the publish strategy that reports itself unconfigured, as a single service or a
+  /// worker-only process does. Its schedule fires into the outbox, and the outbox drain, which is the occurrence's only
+  /// delivery, hands it to the consumer's receptor all the same. The test waits on the receptor being called.
+  /// </summary>
+  [Test]
+  [Timeout(300_000)]
+  public async Task AHostWithNoTransport_DeliversItsScheduledMessageToItsReceptor_OnceAsync(CancellationToken testToken) {
+    using var hang = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    hang.CancelAfter(TimeSpan.FromSeconds(200)); // review-checks:allow: a hang detector only, as in the tests above
+    var cancellationToken = hang.Token;
+    var step = new Step { Name = "creating the database" };
+    await SharedPostgresContainer.InitializeAsync(cancellationToken);
+    var database = await PerTestDatabaseFactory.CreateAsync("hostedoccnotx", cancellationToken: cancellationToken);
+    try {
+      step.Name = "starting the host";
+      using var host = _buildHost(database.ConnectionString, new RecordingTruncator(), new RecordingSweepRunner(), withTransport: false);
+      await host.StartAsync(cancellationToken);
+      await host.Services.GetRequiredService<IStartupReadySignal>().WaitForReadyAsync(cancellationToken);
+      await Assert.That(host.Services.GetRequiredService<IMessagePublishStrategy>().IsConfigured).IsFalse()
+        .Because("the host under test has no transport: nothing registered a publish strategy over one");
+      var schedules = host.Services.GetRequiredService<IScheduleManager>();
+      var digest = (Guid)TrackedGuid.New();
+      var received = ScheduledByAConsumer.DigestProbe.Expect(digest);
+
+      step.Name = "scheduling the consumer's message and waiting for its receptor to be called";
+      await schedules.CreateAsync(new ScheduleDefinition {
+        Key = "hosted-digest-" + digest.ToString("N"),
+        StreamId = (Guid)TrackedGuid.New(),
+        Kind = RecurrenceKind.OneShot,
+        StartAt = _alreadyDue,
+        EventType = TypeNameFormatter.Format(typeof(ScheduledByAConsumer.DigestDue)),
+        EventDataJson = JsonSerializer.Serialize(new ScheduledByAConsumer.DigestDue(digest),
+          JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(ScheduledByAConsumer.DigestDue))),
+        AuthorityPrincipalId = (Guid)TrackedGuid.New(),
+      }, cancellationToken);
+      await received.Task.WaitAsync(cancellationToken);
+
+      step.Name = "stopping the host";
+      await host.StopAsync(cancellationToken);
+      await Assert.That(ScheduledByAConsumer.DigestProbe.CountFor(digest)).IsEqualTo(1)
+        .Because("the occurrence needs no transport, and reaches its receptor once");
+    } catch (OperationCanceledException) when (hang.IsCancellationRequested && !testToken.IsCancellationRequested) {
+      throw new TimeoutException($"The test hung while {step.Name}.");
+    } finally {
+      Npgsql.NpgsqlConnection.ClearAllPools();
+      await PerTestDatabaseFactory.DropAsync(database.Name, cancellationToken: CancellationToken.None);
+    }
+  }
+
+  private static IHost _buildHost(
+      string connectionString, IStreamPrefixTruncator truncator, IIntegritySweepRunner runner, bool withTransport = true) {
     // Production, as a deployed service runs, whatever DOTNET_ENVIRONMENT the machine running the test has.
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:db"] = connectionString });
     builder.Logging.ClearProviders();
     builder.Services.Configure<SchemaInitializationOptions>(o => o.NonBlockingSchemaInit = false);
-    // Without a publish strategy a host's outbox drain is disabled; this is what a transport package registers.
-    builder.Services.AddDrainingInMemoryOutbox();
-    _ = builder.Services.AddWhizbang()
+    if (withTransport) {
+      // What a transport package registers. Without it the host's outbox drain sends nothing (#3408).
+      builder.Services.AddDrainingInMemoryOutbox();
+    }
+    var whizbang = builder.Services.AddWhizbang()
       .WithRouting(static r => {
         r.Inbox.UseSharedTopic("inbox");
         r.Outbox.UseSharedTopic("inbox");
       })
-      .WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres
-      .AddTransportConsumer();
+      .WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
+    if (withTransport) {
+      _ = whizbang.AddTransportConsumer();
+    }
     // The occurrences carry no caller's token: allowed, as a test host with no authentication allows it.
     builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
     // What the built-in receptors call, recorded: the truncate and the checks themselves are tested where they live.
