@@ -1,11 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
-using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
@@ -65,6 +64,10 @@ public static class JsonbContainmentSql {
   /// <c>&lt;column&gt; @&gt; jsonb_build_object('Key', &lt;value&gt;)</c>, nested one object per path
   /// segment so a member at any depth compares against the right place.
   /// </summary>
+  /// <param name="sql">
+  /// The provider's expression factory: its public <see cref="NpgsqlSqlExpressionFactory.Contains"/> builds the
+  /// operator, the call the provider's own <c>EF.Functions.JsonContains</c> translation makes (#3317).
+  /// </param>
   /// <param name="member">The translated JSON member, which carries both the column and the path.</param>
   /// <param name="value">The value to compare against, already translated.</param>
   /// <returns>
@@ -76,13 +79,8 @@ public static class JsonbContainmentSql {
   /// response is the same: leave the comparison alone. An array index is the case that arises, since
   /// it is a position rather than a key and containment has no way to say so.
   /// </remarks>
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's only seam for an arbitrary operator, " +
-      "and containment is the one operator a GIN index answers. There is no public equivalent: " +
-      "SqlBinaryExpression has no containment member, and the function form jsonb_contains() is not " +
-      "matched to the index by the planner. ProviderCapabilities pins the versions this was validated " +
-      "against, so a bump fails a test rather than quietly degrading every perspective query.")]
-  public static SqlExpression? TryBuild(JsonScalarExpression member, SqlExpression value) {
+  public static SqlExpression? TryBuild(NpgsqlSqlExpressionFactory sql, JsonScalarExpression member, SqlExpression value) {
+    ArgumentNullException.ThrowIfNull(sql);
     ArgumentNullException.ThrowIfNull(member);
     ArgumentNullException.ThrowIfNull(value);
 
@@ -90,7 +88,7 @@ public static class JsonbContainmentSql {
       return null;
     }
 
-    var contains = new PgUnknownBinaryExpression(member.Json, document, "@>", typeof(bool), BoolTypeMapping.Default);
+    var contains = sql.Contains(member.Json, document);
     if (member.TypeMapping is not WhizbangIdTypeMapping) {
       return contains;
     }
@@ -102,10 +100,30 @@ public static class JsonbContainmentSql {
     return new SqlBinaryExpression(
       ExpressionType.OrElse,
       contains,
-      new PgUnknownBinaryExpression(member.Json, asObject, "@>", typeof(bool), BoolTypeMapping.Default),
+      sql.Contains(member.Json, asObject),
       typeof(bool),
       BoolTypeMapping.Default);
   }
+
+  /// <summary>
+  /// <c>&lt;column&gt; @&gt; jsonb_build_object('Key', jsonb_build_array(&lt;element&gt;))</c>: the root document holds the list
+  /// with the one element (#3318), nested one object per path segment, so the GIN index on the column answers it.
+  /// </summary>
+  /// <param name="sql">The provider's expression factory, whose public containment builder makes the test.</param>
+  /// <param name="list">The translated list member, which carries both the column and the path.</param>
+  /// <param name="element">The element as the provider built it for its own test, <c>to_jsonb(value)</c>.</param>
+  /// <returns>The containment test, or null when a segment of the path is a position rather than a key.</returns>
+  internal static SqlExpression? TryBuildListMembership(NpgsqlSqlExpressionFactory sql, JsonScalarExpression list, SqlExpression element) {
+    var jsonb = list.Json.TypeMapping!;
+    var array = new SqlFunctionExpression(
+      "jsonb_build_array", [element], nullable: true, argumentsPropagateNullability: _elementPropagatesNullability,
+      typeof(string), jsonb);
+
+    return _document(list, array, jsonb) is { } document ? sql.Contains(list.Json, document) : null;
+  }
+
+  /// <summary>The element of a built array does not make the array null on its own.</summary>
+  private static readonly bool[] _elementPropagatesNullability = [false];
 
   /// <summary>The member an id's object form keeps its value under.</summary>
   private const string STRONG_ID_VALUE = "Value";

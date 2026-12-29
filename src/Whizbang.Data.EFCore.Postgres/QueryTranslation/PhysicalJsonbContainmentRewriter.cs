@@ -147,7 +147,7 @@ public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : Expression
 
     var (source, value) = node.Object is not null
       ? (node.Object, node.Arguments[0])
-      : (_unwrapSpan(node.Arguments[0]), node.Arguments[1]);
+      : (SpanContains.Candidates(node.Arguments[0]), node.Arguments[1]);
 
     if (!_columnPath(source, out var column, out var steps) || !_valueDocument(value.Type, value, out var element)) {
       return false;
@@ -403,13 +403,6 @@ public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : Expression
   /// </remarks>
   private IEntityType? _entityType(Type rowType) =>
     _model!.GetEntityTypes().FirstOrDefault(entityType => entityType.ClrType == rowType);
-
-  /// <summary>
-  /// The array under C# 14's span conversion: <c>array.Contains(v)</c> in an expression tree binds to
-  /// <c>MemoryExtensions.Contains(op_Implicit(array), v)</c>.
-  /// </summary>
-  private static Expression _unwrapSpan(Expression source) =>
-    source is MethodCallExpression { Method.Name: "op_Implicit", Arguments: [var inner] } ? inner : source;
 
   /// <summary>
   /// Whether the subtree reads any parameter, which makes it something other than a value.

@@ -2,14 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Design;
-using Microsoft.EntityFrameworkCore.Design.Internal;
-using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Microsoft.EntityFrameworkCore.Scaffolding;
-using Microsoft.Extensions.DependencyInjection;
-using Npgsql.EntityFrameworkCore.PostgreSQL.Design.Internal;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -37,40 +30,11 @@ namespace Whizbang.Data.EFCore.Postgres.CompiledModel.Tests;
 /// </remarks>
 /// <docs>operations/deployment/native-aot</docs>
 public class CompiledModelGenerationTests {
-  private const string UNUSED_CONNECTION = "Host=localhost;Database=compiled-model;Username=u;Password=p";
-
-  private static CompiledModelDbContext _newContext() =>
-    new(new DbContextOptionsBuilder<CompiledModelDbContext>()
-      .UseNpgsql(UNUSED_CONNECTION, npgsql => npgsql.UseWhizbangFunctions())
-      .UseWhizbangPhysicalFields()
-      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
-      .Options);
-
-#pragma warning disable EF1001 // Internal EF Core API usage: the design-time services are what `dbcontext optimize` uses
-  private static IReadOnlyCollection<ScaffoldedFile> _generateCompiledModel(DbContext context) {
-    var services = new ServiceCollection()
-      .AddEntityFrameworkDesignTimeServices()
-      .AddDbContextDesignTimeServices(context);
-    new NpgsqlDesignTimeServices().ConfigureDesignTimeServices(services);
-
-    using var provider = services.BuildServiceProvider();
-    var options = new CompiledModelCodeGenerationOptions {
-      ContextType = context.GetType(),
-      ModelNamespace = "Whizbang.Data.EFCore.Postgres.CompiledModel.Tests.Model",
-      Language = "C#",
-    };
-
-    return provider.GetRequiredService<ICompiledModelCodeGeneratorSelector>()
-      .Select(options)
-      .GenerateModel(context.GetService<IDesignTimeModel>().Model, options);
-  }
-#pragma warning restore EF1001
-
   [Test]
   public async Task GeneratedContext_CompiledModel_GeneratesAsync() {
-    await using var context = _newContext();
+    await using var context = CompiledModelHarness.NewContext();
 
-    var files = _generateCompiledModel(context);
+    var files = CompiledModelHarness.Generate(context);
 
     await Assert.That(files.Count).IsGreaterThan(0)
       .Because("dotnet ef dbcontext optimize has to be able to produce a compiled model for a generated context");
@@ -78,9 +42,9 @@ public class CompiledModelGenerationTests {
 
   [Test]
   public async Task GeneratedContext_CompiledModel_KeepsTheContainmentOptInAsync() {
-    await using var context = _newContext();
+    await using var context = CompiledModelHarness.NewContext();
 
-    var source = string.Concat(_generateCompiledModel(context).Select(f => f.Code));
+    var source = string.Concat(CompiledModelHarness.Generate(context).Select(f => f.Code));
 
     // The rewriter reads the opt-in from the model. A compiled model that dropped it would stand the rewrite down
     // silently, and every perspective filter would lose its index without failing anything.
@@ -89,7 +53,7 @@ public class CompiledModelGenerationTests {
 
   [Test]
   public async Task GeneratedContext_Model_RegistersNoContainmentFunctionAsync() {
-    await using var context = _newContext();
+    await using var context = CompiledModelHarness.NewContext();
 
     var markers = context.Model.GetDbFunctions()
       .Where(f => f.MethodInfo?.DeclaringType == typeof(JsonbContainment)

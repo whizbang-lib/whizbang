@@ -332,7 +332,9 @@ public class PgCommitOrderStamperWorkerIntegrationTests : EFCoreTestBase {
     // inserted after this point. Kept open only for the bounded assert window below, then
     // rolled back, so concurrently-running tests see at most a few seconds of horizon hold
     // (none at all once the fence is datname-scoped).
-    var blockerCsb = new NpgsqlConnectionStringBuilder(ConnectionString) { Database = "postgres" };
+    // The connect timeout is a hang guard only: opening this session is setup, and the 15 s default failed it on a
+    // loaded server while the session was still reading the server's types.
+    var blockerCsb = new NpgsqlConnectionStringBuilder(ConnectionString) { Database = "postgres", Timeout = 120 };
     await using var blockerConn = new NpgsqlConnection(blockerCsb.ConnectionString);
     await blockerConn.OpenAsync();
     await using var blockerTx = await blockerConn.BeginTransactionAsync();
@@ -629,6 +631,75 @@ public class PgCommitOrderStamperWorkerIntegrationTests : EFCoreTestBase {
     private long _ticks;
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() => Interlocked.Add(ref _ticks, TimeSpan.TicksPerSecond * 10);
+  }
+
+  /// <summary>
+  /// #3314: a tenure that begins with fenced rows pending stamps them once the fence clears, with no wake. The stamper's
+  /// first tenure has a wake waiting for it; a later tenure on the same instance (after the role was lost, or an iteration
+  /// failed) has none, and waited for the next commit wake or the poll (30 s with NOTIFY healthy) while its fenced rows sat
+  /// unstamped, unseen by perspectives and held by the outbox.
+  /// </summary>
+  [Test]
+  [Timeout(60000)]
+  public async Task Worker_ATenureThatBeginsWithFencedRowsPending_StampsThemWhenTheFenceClears_WithoutAWakeAsync(
+      CancellationToken testToken) {
+    await using var blockerConn = new NpgsqlConnection(ConnectionString);
+    await blockerConn.OpenAsync(testToken);
+    await using var blockerTx = await blockerConn.BeginTransactionAsync(testToken);
+    await using (var blockerCmd = blockerConn.CreateCommand()) {
+      blockerCmd.Transaction = blockerTx;
+      blockerCmd.CommandText =
+        "CREATE TEMP TABLE wh_fence_blocker(x int) ON COMMIT DROP; INSERT INTO wh_fence_blocker VALUES (1)";
+      _ = await blockerCmd.ExecuteNonQueryAsync(testToken);
+    }
+    var eventId = (Guid)TrackedGuid.New();
+    await _insertEventStoreRowAsync((Guid)TrackedGuid.New(), eventId, version: 1);
+
+    // An hour's poll: a stamp after the first tenure's fenced one comes from the stamper's own handling of pending work.
+    var elector = new FirstTenureEndsElector();
+    var worker = _newWorker(ConnectionString, pollingInterval: TimeSpan.FromHours(1), elector: elector);
+    var stamped = _whenStampCount(worker, minStamped: 1);
+    // The first tenure's wake meets the fence and stamps nothing; the tenure then ends.
+    worker.OnStampCompleted += count => {
+      if (count == 0) {
+        elector.EndFirstTenure();
+      }
+    };
+    await worker.StartAsync(testToken);
+    await elector.SecondTenure.WaitAsync(testToken);
+
+    await blockerTx.RollbackAsync(testToken);
+    await stamped.Task.WaitAsync(testToken);
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That((await _readCommitSequenceAsync(eventId)).HasValue).IsTrue()
+      .Because("the second tenure began with the row pending, so it stamps it once the fence clears, without a wake");
+  }
+
+  /// <summary>Grants every vote; the first grant stops being held once the test ends it, so a second tenure begins.</summary>
+  private sealed class FirstTenureEndsElector : IDutyElector {
+    private readonly TaskCompletionSource _secondTenure = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _grants;
+    private volatile bool _firstEnded;
+
+    public Task SecondTenure => _secondTenure.Task;
+
+    public void EndFirstTenure() => _firstEnded = true;
+
+    public Task<DutyAttempt> TryAcquireAsync(string duty, CancellationToken cancellationToken) {
+      var grant = Interlocked.Increment(ref _grants);
+      if (grant == 2) {
+        _secondTenure.TrySetResult();
+      }
+      return Task.FromResult(DutyAttempt.Granted(new Grant(duty, () => grant > 1 || !_firstEnded)));
+    }
+
+    private sealed class Grant(string duty, Func<bool> held) : IDutyGrant {
+      public string Duty => duty;
+      public DateTimeOffset AcquiredAt => DateTimeOffset.UnixEpoch;
+      public Task<bool> VerifyStillHeldAsync(CancellationToken cancellationToken) => Task.FromResult(held());
+      public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
   }
 
   private async Task _insertEventStoreRowAsync(Guid streamId, Guid eventId, int version) {

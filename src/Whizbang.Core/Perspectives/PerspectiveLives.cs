@@ -29,10 +29,10 @@ public static class PerspectiveLives {
   public const string KEY_COLUMN = "deleted_id";
 
   /// <summary>
-  /// The <c>PerspectiveRow</c> member the generated configuration maps as the <c>deleted_id</c> key column: a field, so
-  /// the sentinel never surfaces on the public row.
+  /// The <c>PerspectiveRow</c> member the generated configuration maps as the <c>deleted_id</c> key column: a hidden,
+  /// storage-only property that native AOT can reach through its accessor (#3319), never serialized or offered to GraphQL.
   /// </summary>
-  public const string KEY_MEMBER = "_deletedId";
+  public const string KEY_MEMBER = nameof(global::Whizbang.Core.Lenses.PerspectiveRow<>.StorageOnlyLifeKey);
 
   /// <summary>The column that holds when a deleted record was deleted; null on the live record.</summary>
   public const string DELETED_AT_COLUMN = "deleted_at";
