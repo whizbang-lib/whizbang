@@ -29,4 +29,18 @@
     <PackageReference Include="Bogus" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
   </ItemGroup>
+  <!-- The service processes IndependentDeployTests runs (#3370), one per build of the contracts assembly. The build that
+       makes the tests makes them, and places each whole output beside the tests, in independent-deploy/<earlier|later>:
+       the project reference says where the host was built, so nothing guesses a configuration or a framework, and the
+       hosts travel with this project's output, which is all a CI suite downloads. -->
+  <ItemGroup>
+    <ProjectReference Include="../Whizbang.IndependentDeploy.Fixtures/Host.Earlier/Whizbang.IndependentDeploy.Host.Earlier.csproj" ReferenceOutputAssembly="false" OutputItemType="IndependentDeployHost" DeployedBuild="earlier" />
+    <ProjectReference Include="../Whizbang.IndependentDeploy.Fixtures/Host.Later/Whizbang.IndependentDeploy.Host.Later.csproj" ReferenceOutputAssembly="false" OutputItemType="IndependentDeployHost" DeployedBuild="later" />
+  </ItemGroup>
+  <Target Name="PlaceIndependentDeployHosts" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_IndependentDeployHostFile Include="%(IndependentDeployHost.RootDir)%(IndependentDeployHost.Directory)**/*" Exclude="%(IndependentDeployHost.RootDir)%(IndependentDeployHost.Directory)**/*.xml" DeployedBuild="%(IndependentDeployHost.DeployedBuild)" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_IndependentDeployHostFile)" DestinationFolder="$(OutDir)independent-deploy/%(_IndependentDeployHostFile.DeployedBuild)/%(_IndependentDeployHostFile.RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
