@@ -105,6 +105,10 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
 9. **Decided (2026-12-29):** each handler gets its exact message type. Only an upcaster changes that, and it chooses whether the original type's handlers still fire, per handler if possible. A perspective only ever sees the final event of an upcast, never the original as well.
 10. **Decided (2026-12-29):** strict is on by default, for existing applications too. Their first build fails until they lock once, which records every message as version 1.
 11. **Decided (2026-12-29):** phases 1 to 6 ship in one PR. #3389 stays its own PR, because it fixes data loss that happens today.
+12. **Decided (2026-12-29):** the rename faults found while building phase 1 are fixed in this PR, not in ones of their own.
+   - Fixed: event store reads and rebuilds skipped events stored under a former name.
+   - Found by reading, red test written: startup registers only an event's current name for each perspective, on both Postgres drivers. It removes the former name's association as an orphan, deletes the work still pending under it, and events that arrive under it later are never queued. Fix: register each event under every name the catalog records, and cover those names in the associations hash. An association whose handler was really removed is still cleaned up.
+   - To prove: the SQLite event store ignores the stored name and takes the first type that fits.
 
 ## Message keys, contract locks and reasons (2026-12-29)
 
