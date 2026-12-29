@@ -4,6 +4,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -73,6 +74,9 @@ public class OrdinalEqualsRewriterTests {
     }
   }
 
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private static readonly DbContextOptions<OrdinalDbContext> _options =
     new DbContextOptionsBuilder<OrdinalDbContext>()
       .UseNpgsql(UNUSED_CONNECTION)
@@ -83,6 +87,8 @@ public class OrdinalEqualsRewriterTests {
       .UseWhizbangPhysicalFields()
       .UseWhizbangContainmentReshape()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options;
 
   [Before(Test)]
@@ -227,4 +233,15 @@ public class OrdinalEqualsRewriterTests {
       .Because("normalizing a shape Entity Framework refuses is a separate service from indexing it, "
         + "so turning the indexing off must not take the translation with it");
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(_compilations, _ => {
+      using var db = new OrdinalDbContext(_options);
+      return db.Set<PerspectiveRow<OrdinalModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString();
+    }, [ContainmentMode.TranslatedTree, ContainmentMode.Off]);
 }

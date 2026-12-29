@@ -4,12 +4,14 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
+using Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 
@@ -84,11 +86,16 @@ public sealed class JsonbContainmentNamingTests {
     }
   }
 
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private static readonly DbContextOptions<NamingDbContext> _options =
     new DbContextOptionsBuilder<NamingDbContext>()
       .UseNpgsql(UNUSED_CONNECTION)
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options;
 
   // One context per test: a DbContext is not thread-safe, and the tests of this class run in parallel (#2069).
@@ -215,4 +222,15 @@ public sealed class JsonbContainmentNamingTests {
     JsonbContainmentSwitch.Reset();
     _db.Dispose();
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(_compilations, _ => {
+      using var db = new NamingDbContext(_options);
+      return db.Set<PerspectiveRow<RenamedModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString();
+    }, [ContainmentMode.ExpressionTree, ContainmentMode.Off]);
 }

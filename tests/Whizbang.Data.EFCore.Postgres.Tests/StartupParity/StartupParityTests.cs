@@ -56,7 +56,7 @@ public partial class StartupParityTests {
       StartupDriver driver, bool blocking = true, ISchemaInitializationObserver? observer = null,
       string? connectionString = null, Action<IServiceCollection>? configure = null, params (string Key, string Value)[] config) {
     var services = new ServiceCollection();
-    services.AddLogging();
+    services.AddLogging(b => b.AddProvider(new TestOutputLog(TestContext.Current)));
     // #2126: an exit in a test keeps the test process's own exit code.
     services.AddSingleton<Whizbang.Core.RunControl.IProcessExitCode>(new DiscardedExitCode());
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
@@ -261,7 +261,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task AFreshStart_EntersMigrate_AndLogsEveryStep_OnEitherDriverAsync(string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
     var stages = new StageLog();
@@ -573,7 +573,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task ARestartOnACurrentSchema_TakesNoSchemaLock_AndSkipsElectAndMigrateAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
@@ -606,7 +606,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task ANewerSchema_StandsDown_AppliesNothing_AndKeepsTheGateClosed_WhileVisibleAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
@@ -636,7 +636,7 @@ public partial class StartupParityTests {
   }
 
   [Test]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task TheTurnkeyCall_OnAStoodDownInstance_IsRefused_AndAppliesNothingAsync(CancellationToken cancellationToken) {
     var driver = StartupDriver.For("efcore");
     await _startAsync(driver);
@@ -684,7 +684,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task AnApplicationStandDown_LetsTheWMigrationsRunFirst_ThenStandsDown_LeavingTheApplicationSchemaAsItIsAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
@@ -714,7 +714,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task AWStandDown_RunsNothing_NotEvenTheApplicationSchema_AndNamesItsSideAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
@@ -739,7 +739,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task TheApplicationsOwnOverride_ServesItAsItIs_WhileTheWMigrationsStillRun_AndRecordsItAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
@@ -794,7 +794,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task TheIncompatibilityOverride_StartsWhatTheGateRefuses_LogsIt_RecordsIt_AndAppliesNothingAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
@@ -826,7 +826,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task TheIncompatibilityOverride_OnACompatibleInstance_LogsNothing_AndRecordsNothingAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);
@@ -844,7 +844,7 @@ public partial class StartupParityTests {
   [Test]
   [Arguments("efcore")]
   [Arguments("dapper")]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task TheIncompatibilityOverride_DoesNotOverrideANewerVersionOnlineAsync(
       string driverName, CancellationToken cancellationToken) {
     var driver = StartupDriver.For(driverName);

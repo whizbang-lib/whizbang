@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -34,11 +35,16 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 public class PhysicalJsonbContainmentSqlTests {
   private const string UNUSED_CONNECTION = "Host=localhost;Database=jsonbcols;Username=u;Password=p";
 
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private static readonly DbContextOptions<JsonbColumnsDbContext> _options =
     new DbContextOptionsBuilder<JsonbColumnsDbContext>()
       .UseNpgsql(UNUSED_CONNECTION)
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options;
 
   private static JsonbColumnsDbContext _context() {
@@ -51,6 +57,18 @@ public class PhysicalJsonbContainmentSqlTests {
     using var context = _context();
     return shape(context.Set<PerspectiveRow<JsonbColumnsModel>>()).ToQueryString();
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(_compilations, _ => {
+      JsonbColumnsModel.Register();
+      using var db = new JsonbColumnsDbContext(_options);
+      return db.Set<PerspectiveRow<JsonbColumnsModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString();
+    }, [ContainmentMode.ExpressionTree, ContainmentMode.Off]);
 
   // ------------------------------------------------------------------
   // Dictionary of collections: a key's values contain a value

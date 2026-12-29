@@ -155,15 +155,20 @@ public class PostgresConnectionRetryTests {
         InitialRetryDelay = TimeSpan.FromMilliseconds(50),
         RetryIndefinitely = false
       };
-      var retry = new PostgresConnectionRetry(options, NullLogger<PostgresConnectionRetry>.Instance);
-
-      using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+      // The wait is canceled once it has reported the schema missing twice: a second report proves it waited and
+      // checked again, which a fixed deadline did not (on a loaded server the first check alone could outlast it).
+      // The hang guard fires only if the wait never reports.
+      using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // review-checks:allow a hang guard only; the test cancels on the second report
+      var notReady = new NotReadyReports(cts, cancelAfter: 2);
+      var retry = new PostgresConnectionRetry(options, notReady);
 
       // Act & Assert - Should keep retrying until canceled (schema never appears)
       // Note: TaskCanceledException inherits from OperationCanceledException
       await Assert.That(async () => await retry.WaitForSchemaReadyAsync(connectionString, cts.Token))
         .Throws<OperationCanceledException>()
         .Because("Should retry until canceled when schema is missing");
+      await Assert.That(notReady.Count).IsGreaterThanOrEqualTo(2)
+        .Because("the wait found the schema missing, waited, and checked again before it was canceled");
     } finally {
       // Ends the test's sessions and drops its database under the setup guard, never failing the test (#3174).
       await PerTestDatabaseFactory.DropAsync(testDbName);
@@ -405,4 +410,23 @@ public class PostgresConnectionRetryTests {
   }
 
   #endregion
+
+  /// <summary>Counts the wait's "schema not ready" reports and cancels the wait at the given count.</summary>
+  private sealed class NotReadyReports(CancellationTokenSource cancel, int cancelAfter) : Microsoft.Extensions.Logging.ILogger<PostgresConnectionRetry> {
+    private int _count;
+
+    public int Count => Volatile.Read(ref _count);
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+        Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (formatter(state, exception).Contains("schema not ready", StringComparison.Ordinal)
+          && Interlocked.Increment(ref _count) == cancelAfter) {
+        cancel.Cancel();
+      }
+    }
+  }
 }
