@@ -18,3 +18,7 @@ dotnet_diagnostic.WHIZ612.severity = none
 # WHIZ614 (#3019) guards the Postgres drivers: every statement they send runs as the framework's command. Tests, tools,
 # samples and benchmarks hand Dapper their own connections.
 dotnet_diagnostic.WHIZ614.severity = none
+
+# WHIZ617 guards the library: a stored type name becomes a type only in StoredTypeResolver. Tests ask the registry
+# directly, because its lookups are what they test.
+dotnet_diagnostic.WHIZ617.severity = none

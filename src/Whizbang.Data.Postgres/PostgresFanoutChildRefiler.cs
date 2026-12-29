@@ -147,7 +147,7 @@ public sealed partial class PostgresFanoutChildRefiler(
   /// nowhere else), null when this service cannot read it.
   /// </summary>
   private Guid? _streamNamedBy(string eventType, string body) {
-    if (JsonContextRegistry.GetTypeInfoByName(eventType, _jsonOptions) is not { } typeInfo) {
+    if (global::Whizbang.Core.Messaging.StoredTypeResolver.TypeInfoOf(eventType, _jsonOptions) is not { } typeInfo) {
       return null;
     }
     object? payload;

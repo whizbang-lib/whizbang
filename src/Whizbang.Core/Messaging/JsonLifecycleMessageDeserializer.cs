@@ -112,7 +112,7 @@ public sealed class JsonLifecycleMessageDeserializer(
     // Use JsonContextRegistry for AOT-safe type resolution (zero reflection), against the complete chain:
     // a stored row reads the way the transport read it inline, whatever the host registered, and a
     // discriminator a jsonb column moved out of first position is accepted (#938).
-    var jsonTypeInfo = JsonContextRegistry.GetTypeInfoByName(messageTypeName, JsonContextRegistry.WithCompleteChain(_hostOptions))
+    var jsonTypeInfo = StoredTypeResolver.TypeInfoOf(messageTypeName, JsonContextRegistry.WithCompleteChain(_hostOptions))
       ?? throw new InvalidOperationException(
         $"Failed to resolve message type '{messageTypeName}'. " +
         "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."

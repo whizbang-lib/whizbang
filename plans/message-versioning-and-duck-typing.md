@@ -59,6 +59,7 @@ Examples of every approach: [message-contract-versioning-examples.md](message-co
 From a read-only sweep at `73956a5ff`; recheck before editing. There is no single lookup today.
 
 **Lookups to move behind the shared resolver**
+Done 2026-12-29: `StoredTypeResolver`, held by WHIZ617, which fails the library's build when the JSON registry's name lookups are used anywhere else. The first three below go through it. It takes names only; the message key and version join it in phase 2, with their first failing test. Left: the `$type` map, SQLite, typed `ReadAsync<T>`.
 - `JsonContextRegistry` name map: transports, inbox, outbox, offloaded bodies
 - `EventTypeMatchingHelper`: event store reads, tags, audit, integrity
 - `MultiPassMessageTypeBinder`: Service Bus only; RabbitMQ has no equivalent

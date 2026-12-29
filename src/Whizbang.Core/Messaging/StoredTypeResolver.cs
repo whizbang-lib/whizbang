@@ -1,0 +1,64 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using Whizbang.Core.Serialization;
+
+namespace Whizbang.Core.Messaging;
+
+/// <summary>
+/// The one place a stored or received type name becomes the type it is read as: transports, inbox, outbox, event store
+/// and offloaded bodies all ask here (WHIZ617). It answers for the names a type has now and the names it had before a
+/// rename, from generated registrations only, with no reflection and no assembly scan.
+/// </summary>
+/// <remarks>
+/// A message handled in the process that made it already has its type and never asks. The stored name itself is never
+/// changed by an answer here: ids, digests, routing and redelivery keep the name the sender used.
+/// </remarks>
+/// <docs>fundamentals/identity/type-matching</docs>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StoredTypeResolverTests.cs</tests>
+[TypeNameAuthority]
+public static class StoredTypeResolver {
+  /// <summary>The JSON type info <paramref name="storedName"/> is read with, or null when no type is registered for it.</summary>
+  /// <param name="storedName">The name as stored or sent: of a message, or of its envelope.</param>
+  /// <param name="options">The options to build the type info against.</param>
+  /// <returns>The type info, or null.</returns>
+  public static JsonTypeInfo? TypeInfoOf(string storedName, JsonSerializerOptions options) =>
+    JsonContextRegistry.GetTypeInfoByName(storedName, options);
+
+  /// <summary>The JSON type info a message of <paramref name="type"/> is written with, or null when it is not registered.</summary>
+  /// <param name="type">The message's own type.</param>
+  /// <param name="options">The options to build the type info against.</param>
+  /// <returns>The type info, or null.</returns>
+  public static JsonTypeInfo? TypeInfoOf(Type type, JsonSerializerOptions options) =>
+    TypeInfoOf(TypeNameFormatter.Format(type), options);
+
+  /// <summary>The type <paramref name="storedName"/> is read as.</summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <param name="type">The type, when this returns true.</param>
+  /// <returns>True when a type is registered under the name.</returns>
+  internal static bool TryResolve(string storedName, [NotNullWhen(true)] out Type? type) =>
+    JsonContextRegistry.TryGetTypeByName(storedName, out type);
+
+  /// <summary>The one type registered under <paramref name="fullName"/> in any assembly, for a sender whose assembly was renamed.</summary>
+  /// <param name="fullName">The full name, without an assembly.</param>
+  /// <param name="type">The type, when this returns true.</param>
+  /// <returns>True when exactly one type has the name.</returns>
+  internal static bool TryResolveInAnyAssembly(string fullName, [NotNullWhen(true)] out Type? type) =>
+    JsonContextRegistry.TryGetTypeByFullName(fullName, out type);
+
+  /// <summary>
+  /// The name a type has now, for a name it was registered under before it was renamed: how to ask again where something
+  /// is listed by current names.
+  /// </summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <param name="currentName">The current name, when this returns true.</param>
+  /// <returns>True when the name is a former one; false for a current name and for a name nothing is registered under.</returns>
+  internal static bool TryGetCurrentName(string storedName, [NotNullWhen(true)] out string? currentName) {
+    currentName = TryResolve(storedName, out var type) ? TypeNameFormatter.Format(type) : null;
+    return currentName is not null
+      && !string.Equals(currentName, EventTypeMatchingHelper.NormalizeTypeName(storedName), StringComparison.Ordinal);
+  }
+}

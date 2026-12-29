@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 
 namespace Whizbang.Core.Messaging;
 
@@ -11,8 +10,12 @@ namespace Whizbang.Core.Messaging;
 /// <c>Whizbang.Core.Generated.WhizbangReceptorRegistryQuery</c> static class. AOT-safe;
 /// no reflection.
 /// </summary>
-/// <remarks>Registered as a singleton by
-/// <c>WorkerPipelineExtensions.AddWhizbangWorkers</c>.</remarks>
+/// <remarks>
+/// Consumers are listed by current names. A name that finds nothing is asked again by the name its type has now, because
+/// a service not yet released since a rename still sends the former one. Only the workers that read stored or received
+/// names ask this adapter; a message handled in process never does. Registered as a singleton by
+/// <c>WorkerPipelineExtensions.AddWhizbangWorkers</c>.
+/// </remarks>
 /// <docs>extending/internals/receptor-registry-query</docs>
 /// <param name="runtimeRegistry">The runtime receptor registry; when supplied, runtime-registered
 /// receptors (the control-plane surface) count as consumers at the discard gates.</param>
@@ -30,7 +33,7 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryFormerNameTests.cs</tests>
   public bool HasReceptors(LifecycleStage stage, string messageType)
-    => _hasReceptors(stage, messageType) || (_tryGetCurrentName(messageType, out var current) && _hasReceptors(stage, current));
+    => _hasReceptors(stage, messageType) || (StoredTypeResolver.TryGetCurrentName(messageType, out var current) && _hasReceptors(stage, current));
 
   private bool _hasReceptors(LifecycleStage stage, string messageType)
     => _scoped?.HasReceptors(stage, messageType) ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.HasReceptors(stage, messageType);
@@ -38,7 +41,7 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryFormerNameTests.cs</tests>
   public bool HasInboxHandler(string messageType)
-    => _hasInboxHandler(messageType) || (_tryGetCurrentName(messageType, out var current) && _hasInboxHandler(current));
+    => _hasInboxHandler(messageType) || (StoredTypeResolver.TryGetCurrentName(messageType, out var current) && _hasInboxHandler(current));
 
   private bool _hasInboxHandler(string messageType)
     => _scoped?.HasInboxHandler(messageType) ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.HasInboxHandler(messageType);
@@ -54,25 +57,12 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WhizbangReceptorRegistryQueryAdapterTests.cs:HasAnyConsumer_EnvelopeWrappedName_OfARuntimeConsumedPayload_CountsAsConsumerAsync</tests>
   public bool HasAnyConsumer(string messageType) {
     var payloadType = EventTypeMatchingHelper.ExtractInnerPayloadTypeName(messageType);
-    return _hasAnyConsumer(payloadType) || (_tryGetCurrentName(payloadType, out var current) && _hasAnyConsumer(current));
+    return _hasAnyConsumer(payloadType) || (StoredTypeResolver.TryGetCurrentName(payloadType, out var current) && _hasAnyConsumer(current));
   }
 
   private bool _hasAnyConsumer(string payloadType)
     => (_scoped?.HasAnyConsumer(payloadType) ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.HasAnyConsumer(payloadType))
        || runtimeRegistry.HasRuntimeConsumerFor(payloadType);
-
-  /// <summary>
-  /// The name a message type has now, for a name it was registered under before it was renamed. A service not yet
-  /// released since the rename still sends the former name, and consumers are listed by the current one.
-  /// </summary>
-  /// <remarks>
-  /// Asked only after a name found nothing, so a name that is consumed here costs what it did. Only the workers that read
-  /// stored or received names ask this adapter; a message handled in process never does.
-  /// </remarks>
-  private static bool _tryGetCurrentName(string messageType, [NotNullWhen(true)] out string? current) {
-    current = Whizbang.Core.Serialization.JsonContextRegistry.TryGetTypeByName(messageType, out var type) ? TypeNameFormatter.Format(type) : null;
-    return current is not null && !string.Equals(current, EventTypeMatchingHelper.NormalizeTypeName(messageType), StringComparison.Ordinal);
-  }
 
   /// <inheritdoc />
   /// <remarks>Runtime-registered receptors (the control-plane surface) are NOT enumerated
@@ -90,7 +80,7 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryConsumedMessagesTests.cs:Adapter_FindConsumedMessage_ReadsTheGeneratedRegistryAsync</tests>
   public ConsumedMessageInfo? FindConsumedMessage(string messageType)
-    => _findConsumedMessage(messageType) ?? (_tryGetCurrentName(messageType, out var current) ? _findConsumedMessage(current) : null);
+    => _findConsumedMessage(messageType) ?? (StoredTypeResolver.TryGetCurrentName(messageType, out var current) ? _findConsumedMessage(current) : null);
 
   private ConsumedMessageInfo? _findConsumedMessage(string messageType)
     => _scoped is null ? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.FindConsumedMessage(messageType) : _scoped.FindConsumedMessage(messageType);

@@ -5314,9 +5314,8 @@ public abstract partial class Dispatcher(
   /// Serializes event data to a JsonElement envelope using the runtime type's JSON type info.
   /// </summary>
   private static MessageEnvelope<JsonElement> _serializeToJsonEnvelope(IMessage eventData, Type eventType, MessageId messageId, MessageDispatchContext dispatchContext) {
-    var typeNameForLookup = TypeNameFormatter.Format(eventType);   // the registry looks names up in the wire form (#2267)
     var combinedOptions = Serialization.JsonContextRegistry.CreateCombinedOptions();
-    var jsonTypeInfo = Serialization.JsonContextRegistry.GetTypeInfoByName(typeNameForLookup, combinedOptions)
+    var jsonTypeInfo = Messaging.StoredTypeResolver.TypeInfoOf(eventType, combinedOptions)
       ?? throw new InvalidOperationException(
         $"No JSON type info found for {TypeNameFormatter.DisplayName(eventType)}. Ensure the type is registered in a JsonSerializerContext.");
 

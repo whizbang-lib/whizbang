@@ -56,7 +56,7 @@ public static class BodyClaimWireHelper {
       return jsonOptions.GetTypeInfo(typeof(MessageEnvelope<BodyClaimEnvelopePayload>));
     }
 
-    var resolver = typeInfoByName ?? Whizbang.Core.Serialization.JsonContextRegistry.GetTypeInfoByName;
+    var resolver = typeInfoByName ?? Whizbang.Core.Messaging.StoredTypeResolver.TypeInfoOf;
     return resolver(envelopeTypeHeaderValue, jsonOptions);
   }
 

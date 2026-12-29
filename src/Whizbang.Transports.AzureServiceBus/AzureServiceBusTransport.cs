@@ -2121,7 +2121,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     var decision = DecisionMaker.Decide(
       args.Message.ApplicationProperties,
       json,
-      Whizbang.Core.Serialization.JsonContextRegistry.GetTypeInfoByName,
+      Whizbang.Core.Messaging.StoredTypeResolver.TypeInfoOf,
       _jsonOptions,
       rawReceptorRegistry: _rawReceptorRegistry,
       typeBinder: _typeBinder,
@@ -2176,7 +2176,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     var decision = DecisionMaker.Decide(
       args.Message.ApplicationProperties,
       json,
-      Whizbang.Core.Serialization.JsonContextRegistry.GetTypeInfoByName,
+      Whizbang.Core.Messaging.StoredTypeResolver.TypeInfoOf,
       _jsonOptions,
       rawReceptorRegistry: _rawReceptorRegistry,
       typeBinder: _typeBinder,

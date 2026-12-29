@@ -267,7 +267,7 @@ public static class EventTypeMatchingHelper {
 
     // A former name is registered against the type it became. The lookup still decides: a former name widens how a
     // candidate is found, never which types are candidates.
-    if (Serialization.JsonContextRegistry.TryGetTypeByName(storedTypeName, out var renamed)
+    if (StoredTypeResolver.TryResolve(storedTypeName, out var renamed)
         && lookup.TryGetValue(TypeNameFormatter.NamesOf(renamed).FullNameWithAssembly, out var candidate)
         && candidate == renamed) {
       resolved = candidate;

@@ -134,7 +134,7 @@ public static class BodyClaimRehydrator {
     // its generated facade's four fixed contexts could otherwise not name a polymorphic member whose derived
     // type lives in a contracts assembly's context, and the offloaded message dead-lettered while its
     // inline twins were delivered (#939).
-    var typeInfo = Whizbang.Core.Serialization.JsonContextRegistry.GetTypeInfoByName(
+    var typeInfo = Whizbang.Core.Messaging.StoredTypeResolver.TypeInfoOf(
       claimPayload.OriginalTypeName, Whizbang.Core.Serialization.JsonContextRegistry.WithCompleteChain(jsonOptions));
     if (typeInfo is null) {
       return RehydrateResult.DeadLetter(

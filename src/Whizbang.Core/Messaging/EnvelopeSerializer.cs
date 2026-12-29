@@ -143,8 +143,8 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
 
     var jsonElement = jsonEnvelope.Payload;
 
-    // Use JsonContextRegistry for AOT-safe type resolution (zero reflection)
-    var jsonTypeInfo = Serialization.JsonContextRegistry.GetTypeInfoByName(messageTypeName, _jsonOptions())
+    // AOT-safe type resolution (zero reflection)
+    var jsonTypeInfo = StoredTypeResolver.TypeInfoOf(messageTypeName, _jsonOptions())
       ?? throw new InvalidOperationException(
         $"Failed to resolve message type '{messageTypeName}'. " +
         "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."
