@@ -20,6 +20,8 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AConsumersScheduledMessage_ReachesItsReceptorThatHasNoFireAt_OnceAsync</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AHostWithNoTransport_DeliversItsScheduledMessageToItsReceptor_OnceAsync</tests>
 internal static class OutboxLifecycleReach {
   private const string SCHEDULE_ID_KEY = "\"scheduleId\"";
 
@@ -37,6 +39,16 @@ internal static class OutboxLifecycleReach {
   /// <param name="work">The outbox row.</param>
   /// <returns>Whether it is a destination-less schedule occurrence.</returns>
   internal static bool IsLocalOccurrence(OutboxWork work) => string.IsNullOrEmpty(work.Destination) && IsOccurrence(work);
+
+  /// <summary>
+  /// <see cref="IsLocalOccurrence(OutboxWork)"/>, answered from the row as the drain fetched it, before its envelope is
+  /// read. It is what a host with no transport asks of every row (#3408): this is the one kind it delivers.
+  /// </summary>
+  /// <param name="row">The outbox row.</param>
+  /// <returns>Whether it is a destination-less schedule occurrence.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowThatNeedsATransport_IsLeftExactlyAsItWas_HoweverOftenItIsOfferedAsync</tests>
+  internal static bool IsLocalOccurrence(OutboxBatchRow row) =>
+    string.IsNullOrEmpty(row.Destination) && _isOccurrence(row.Metadata, row.MessageId, row.MessageType);
 
   /// <summary>
   /// Whether the drain's hand-off of <paramref name="work"/> at <paramref name="inlineStage"/> has a receptor that holds
@@ -60,8 +72,10 @@ internal static class OutboxLifecycleReach {
   /// </summary>
   /// <param name="work">The outbox row.</param>
   /// <returns>Whether the temporal engine fired it.</returns>
-  internal static bool IsOccurrence(OutboxWork work) =>
+  internal static bool IsOccurrence(OutboxWork work) => _isOccurrence(work.MetadataJson, work.MessageId, work.MessageType);
+
+  private static bool _isOccurrence(string? metadataJson, Guid messageId, string messageType) =>
     // The text check first: nearly every row is an ordinary message, and its metadata is not parsed.
-    work.MetadataJson is { } metadata && metadata.Contains(SCHEDULE_ID_KEY, StringComparison.Ordinal)
-    && ScheduleOccurrencePublishGate.TryReadOccurrence(metadata, work.MessageId, work.MessageType, out _);
+    metadataJson is { } metadata && metadata.Contains(SCHEDULE_ID_KEY, StringComparison.Ordinal)
+    && ScheduleOccurrencePublishGate.TryReadOccurrence(metadata, messageId, messageType, out _);
 }
