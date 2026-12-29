@@ -100,4 +100,30 @@ public class KeepSetTests {
     await Assert.That(set.Types).IsEquivalentTo([Wire<AddressedOrderShipped>()]);
     await Assert.That(() => KeepSetEnumerator.Enumerate(null!)).Throws<ArgumentNullException>();
   }
+
+  /// <summary>
+  /// A sender not yet released since a rename still publishes the former name. Addressed delivery sends a message only
+  /// to the services that advertise its name, so a name left out here is a message never sent.
+  /// </summary>
+  [Test]
+  public async Task Enumerate_ARenamedTypeTheGateKeeps_IsAdvertisedUnderItsFormerNamesTooAsync() {
+    var kept = TypeNameFormatter.FormatFormerName(typeof(AddressedOrderPlaced), "Legacy.Orders.OrderPlaced");
+    var catalog = new RenamedCatalog(
+      new MessageTypeCatalogEntry(typeof(AddressedOrderPlaced), TypeNameFormatter.GetFullName(Wire<AddressedOrderPlaced>()), "event", null) {
+        FormerNames = ["Legacy.Orders.OrderPlaced"],
+      },
+      new MessageTypeCatalogEntry(typeof(AddressedOrderShipped), TypeNameFormatter.GetFullName(Wire<AddressedOrderShipped>()), "event", null) {
+        FormerNames = ["Legacy.Orders.OrderShipped"],
+      });
+
+    var set = KeepSetEnumerator.Enumerate(new KeepSetSources(catalog, new FixedConsumerRegistry(Wire<AddressedOrderPlaced>()),
+      new RuntimeRegistry(), null, null, new HashSet<string>(), []));
+
+    await Assert.That(set.Types).IsEquivalentTo([Wire<AddressedOrderPlaced>(), kept])
+      .Because("the kept type is wanted under every name it is sent by; a type nothing here consumes is wanted under none");
+  }
+
+  private sealed class RenamedCatalog(params MessageTypeCatalogEntry[] entries) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => entries;
+  }
 }
