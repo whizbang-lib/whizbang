@@ -92,7 +92,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
     var dlq = $"{subscriber}-{exchange}.dlq";
 
     var transport = _asRabbitMqTransport(provider);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), cancellationToken);
     try {
       var envelope = _createTestEnvelope();
@@ -145,7 +145,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
     var dlq = $"{subscriber}-{exchange}.dlq";
 
     var transport = _asRabbitMqTransport(provider);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), cancellationToken);
     try {
       var envelope = _createTestEnvelope();

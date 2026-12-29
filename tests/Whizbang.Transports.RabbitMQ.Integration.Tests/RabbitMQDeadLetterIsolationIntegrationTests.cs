@@ -63,9 +63,9 @@ public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
 
     var ownerTransport = _transport(owner);
     var bystanderTransport = _transport(bystander);
-    var ownerSubscription = await ownerTransport.SubscribeAsync(
+    var ownerSubscription = await ownerTransport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, ownerSubscriber), cancellationToken);
-    var bystanderSubscription = await bystanderTransport.SubscribeAsync(
+    var bystanderSubscription = await bystanderTransport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, bystanderSubscriber), cancellationToken);
     try {
       // Act

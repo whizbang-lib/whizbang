@@ -36,15 +36,11 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   private RabbitMQTransport? _transport;
 
   [Before(Test)]
-  public async Task SetupAsync() {
+  public async Task SetupAsync(CancellationToken cancellationToken) {
     // Initialize shared container once for all tests
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
+    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
 
-    // Create connection for this test
-    var factory = new ConnectionFactory {
-      Uri = new Uri(SharedRabbitMqContainer.ConnectionString)
-    };
-    _connection = await factory.CreateConnectionAsync();
+    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
 
     // Use JsonContextRegistry to get combined options with all registered types
@@ -60,7 +56,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
       logger: null
     );
 
-    await _transport.InitializeAsync();
+    await _transport.InitializeAsync(cancellationToken);
   }
 
   [After(Test)]
@@ -118,7 +114,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -162,7 +158,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -209,7 +205,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -255,7 +251,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -309,7 +305,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     try {
       // Set up a consumer for each topic
       foreach (var (topic, awaiter) in awaiters) {
-        var subscription = await _transport!.SubscribeAsync(
+        var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
           awaiter.Handler,
           _createTestDestination(topic),
           cancellationToken
@@ -362,7 +358,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken

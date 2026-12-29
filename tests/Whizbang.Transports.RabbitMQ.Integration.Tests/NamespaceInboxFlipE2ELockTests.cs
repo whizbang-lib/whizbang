@@ -57,10 +57,9 @@ public sealed class NamespaceInboxFlipE2ELockTests {
   private readonly List<IAsyncDisposable> _disposables = [];
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
-    _connection = await factory.CreateConnectionAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
   }
 
   [After(Test)]
@@ -196,7 +195,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
     // The handling service subscribes (dark-provisions its exchange+queue+binding).
     var work = _commandWork(new WbTopo.Orders.Commands.PlaceOrder($"single-{Guid.CreateVersion7():N}"));
     var handlerAwaiter = new Whizbang.Testing.Transport.MessageIdAwaiter(work.MessageId.ToString());
-    var handlerSubscription = await transport.SubscribeAsync(
+    var handlerSubscription = await transport.SubscribeRetryingTimeoutsAsync(
       handlerAwaiter.Handler, _subscribeDestination(ORDERS_ENTITY, handlerService), ct);
 
     // A NON-handling service provisioned-but-idle on ITS OWN namespace: exchange + queue +
@@ -233,9 +232,9 @@ public sealed class NamespaceInboxFlipE2ELockTests {
 
     var awaiterA = new Whizbang.Testing.Transport.MessageIdAwaiter(work.MessageId.ToString());
     var awaiterB = new Whizbang.Testing.Transport.MessageIdAwaiter(work.MessageId.ToString());
-    var subscriptionA = await transport.SubscribeAsync(
+    var subscriptionA = await transport.SubscribeRetryingTimeoutsAsync(
       awaiterA.Handler, _subscribeDestination(BILLING_ENTITY, _uniqueService("svc-billing-a")), ct);
-    var subscriptionB = await transport.SubscribeAsync(
+    var subscriptionB = await transport.SubscribeRetryingTimeoutsAsync(
       awaiterB.Handler, _subscribeDestination(BILLING_ENTITY, _uniqueService("svc-billing-b")), ct);
 
     try {
@@ -373,7 +372,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
 
     var receivedSequences = new List<int>();
     var allReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (envelope, _, _) => {
         if (envelope is MessageEnvelope<WbTopo.Fifo.Commands.FifoStep> step && step.Payload.Marker == marker) {
           lock (receivedSequences) {
@@ -435,7 +434,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       }
     }
 
-    var subscriptionA = await transport.SubscribeAsync(
+    var subscriptionA = await transport.SubscribeRetryingTimeoutsAsync(
       (envelope, _, _) => {
         if (envelope is MessageEnvelope<WbTopo.Fifo.Commands.FifoStep> step && step.Payload.Marker == marker) {
           _record(fifoSequences, step.Payload.Sequence);
@@ -443,7 +442,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
         return Task.CompletedTask;
       },
       _subscribeDestination(FIFO_ENTITY, _uniqueService("svc-fifo")), ct);
-    var subscriptionB = await transport.SubscribeAsync(
+    var subscriptionB = await transport.SubscribeRetryingTimeoutsAsync(
       (envelope, _, _) => {
         if (envelope is MessageEnvelope<WbTopo.Fifo2.Commands.Fifo2Step> step && step.Payload.Marker == marker) {
           _record(fifo2Sequences, step.Payload.Sequence);
@@ -508,9 +507,9 @@ public sealed class NamespaceInboxFlipE2ELockTests {
 
     var commandAwaiter = new Whizbang.Testing.Transport.MessageIdAwaiter(commandWork.MessageId.ToString());
     var systemAwaiter = new Whizbang.Testing.Transport.MessageIdAwaiter(systemWork.MessageId.ToString());
-    var handlerSubscription = await transport.SubscribeAsync(
+    var handlerSubscription = await transport.SubscribeRetryingTimeoutsAsync(
       commandAwaiter.Handler, _subscribeDestination(ORDERS_ENTITY, handlerService), ct);
-    var broadcastSubscription = await transport.SubscribeAsync(
+    var broadcastSubscription = await transport.SubscribeRetryingTimeoutsAsync(
       systemAwaiter.Handler,
       _subscribeDestination(CommandInboxNaming.SystemBroadcastTopic, broadcastService), ct);
 
@@ -567,7 +566,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
     var replayAwaiter = new Whizbang.Testing.Transport.SignalAwaiter();
     var deliveriesBeforeCure = 0;
     var replayedMessageId = Guid.Empty;
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (envelope, _, _) => {
         if (envelope is MessageEnvelope<WbTopo.Orders.Commands.PlaceOrder> order
             && order.Payload.Marker == failureMarker) {

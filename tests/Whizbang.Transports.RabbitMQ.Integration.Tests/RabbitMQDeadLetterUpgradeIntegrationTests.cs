@@ -37,10 +37,9 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   private RabbitMQChannelPool? _channelPool;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
-    _connection = await factory.CreateConnectionAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
   }
 
@@ -64,7 +63,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     await using var transport = await _transportAsync(ct);
     var envelope = _envelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await transport.SubscribeAsync(awaiter.Handler, _destination(exchange, subscriber), ct);
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(awaiter.Handler, _destination(exchange, subscriber), ct);
     try {
       var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(queue, ct);
       await Assert.That(arguments!["x-dead-letter-exchange"]).IsEqualTo($"{exchange}.dlx.direct");
@@ -93,7 +92,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
 
     await using var transport = await _transportAsync(ct);
     var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-      await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
+      await transport.SubscribeRetryingTimeoutsAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
 
     var refusal = thrown!.InnerException!.Message;
     await Assert.That(refusal).Contains($"'{queue}'").And.Contains("1 ready message")
@@ -122,7 +121,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
 
       await using var transport = await _transportAsync(ct);
       var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-        await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
+        await transport.SubscribeRetryingTimeoutsAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
 
       await Assert.That(thrown!.InnerException!.Message).Contains($"'{queue}'").And.Contains("1 consumer");
       var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(queue, ct);
@@ -143,7 +142,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     await _declareEarlierVersionTopologyAsync(exchange, otherQueue, otherDlq, ct);
 
     await using var transport = await _transportAsync(ct);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct);
     try {
       await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync($"{exchange}.dlx", ct)).IsEqualTo("fanout")
@@ -171,7 +170,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     }
 
     await using var transport = await _transportAsync(ct);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct);
     try {
       var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(queue, ct);

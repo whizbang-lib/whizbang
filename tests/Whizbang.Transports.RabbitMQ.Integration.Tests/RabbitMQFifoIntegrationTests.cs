@@ -33,13 +33,10 @@ public class RabbitMQFifoIntegrationTests {
   private RabbitMQTransport? _transport;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
 
-    var factory = new ConnectionFactory {
-      Uri = new Uri(SharedRabbitMqContainer.ConnectionString)
-    };
-    _connection = await factory.CreateConnectionAsync();
+    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
 
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
@@ -55,7 +52,7 @@ public class RabbitMQFifoIntegrationTests {
       logger: null
     );
 
-    await _transport.InitializeAsync();
+    await _transport.InitializeAsync(cancellationToken);
   }
 
   [After(Test)]
@@ -101,7 +98,7 @@ public class RabbitMQFifoIntegrationTests {
     var receivedChannel = Channel.CreateUnbounded<Guid>();
     var expectedIds = new List<Guid>(50);
 
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       async (envelope, _, ct) => await receivedChannel.Writer.WriteAsync(envelope.MessageId.Value, ct),
       subscribeDestination,
       cancellationToken
@@ -147,7 +144,7 @@ public class RabbitMQFifoIntegrationTests {
 
     var receivedChannel = Channel.CreateUnbounded<Guid>();
 
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       async (envelope, _, ct) => await receivedChannel.Writer.WriteAsync(envelope.MessageId.Value, ct),
       subscribeDestination,
       cancellationToken

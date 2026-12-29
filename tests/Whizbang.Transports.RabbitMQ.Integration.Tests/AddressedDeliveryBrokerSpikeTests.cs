@@ -23,8 +23,7 @@ public sealed class AddressedDeliveryBrokerSpikeTests {
   [Timeout(120000)]
   public async Task HeadersExchangeBoundToTheTopicExchange_DeliversOnlyAddressedOrBroadcastMessagesAsync(CancellationToken cancellationToken) {
     await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
-    await using var connection = await factory.CreateConnectionAsync(cancellationToken);
+    await using var connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
     await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
     var suffix = Guid.CreateVersion7().ToString("N");
     var topic = "spike.addressed." + suffix;

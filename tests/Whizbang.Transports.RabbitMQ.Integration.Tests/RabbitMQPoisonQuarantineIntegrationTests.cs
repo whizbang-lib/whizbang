@@ -43,10 +43,9 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
   private RabbitMQChannelPool? _channelPool;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
-    _connection = await factory.CreateConnectionAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
   }
 
@@ -86,7 +85,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
 
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler, _destination(exchange, subscriber), cancellationToken);
 
     try {
@@ -115,7 +114,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
     await transport.InitializeAsync(cancellationToken);
 
     var handlerInvoked = 0;
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => { Interlocked.Increment(ref handlerInvoked); return Task.CompletedTask; },
       _destination(exchange, subscriber),
       cancellationToken);
@@ -154,7 +153,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
     // that something arrived.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler, _destination(exchange, subscriber), cancellationToken);
 
     try {
@@ -189,7 +188,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests {
     // that something arrived.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler, _destination(exchange, subscriber), cancellationToken);
 
     try {

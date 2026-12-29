@@ -39,13 +39,10 @@ public sealed class ScopeContextTransportIntegrationTests {
   private RabbitMQTransport? _transport;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
 
-    var factory = new ConnectionFactory {
-      Uri = new Uri(SharedRabbitMqContainer.ConnectionString)
-    };
-    _connection = await factory.CreateConnectionAsync();
+    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
 
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
@@ -59,7 +56,7 @@ public sealed class ScopeContextTransportIntegrationTests {
       logger: null
     );
 
-    await _transport.InitializeAsync();
+    await _transport.InitializeAsync(cancellationToken);
   }
 
   [After(Test)]
@@ -106,7 +103,7 @@ public sealed class ScopeContextTransportIntegrationTests {
     // Accept ONLY the envelope this test published, so a stray message cannot satisfy the wait.
     var awaiter = new MessageAwaiter<IMessageEnvelope>(
       e => e, filter: e => e.MessageId == envelope.MessageId);
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       destination,
       cancellationToken
@@ -150,7 +147,7 @@ public sealed class ScopeContextTransportIntegrationTests {
     // contamination. Matching on MessageId makes the test independent of channel state.
     var awaiter = new MessageAwaiter<IMessageEnvelope>(
       e => e, filter: e => e.MessageId == envelope.MessageId);
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       destination,
       cancellationToken
@@ -204,7 +201,7 @@ public sealed class ScopeContextTransportIntegrationTests {
     // contamination. Matching on MessageId makes the test independent of channel state.
     var awaiter = new MessageAwaiter<IMessageEnvelope>(
       e => e, filter: e => e.MessageId == envelope.MessageId);
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       destination,
       cancellationToken
@@ -254,7 +251,7 @@ public sealed class ScopeContextTransportIntegrationTests {
     };
     var destination = _createUniqueDestination();
     var awaiter = new MessageAwaiter<IMessageEnvelope>(e => e, filter: e => e.MessageId == envelope.MessageId);
-    var subscription = await _transport!.SubscribeAsync(awaiter.Handler, destination, cancellationToken);
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(awaiter.Handler, destination, cancellationToken);
 
     try {
       await _transport.PublishAsync(envelope, _toPublishDestination(destination), cancellationToken: cancellationToken);
