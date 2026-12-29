@@ -80,6 +80,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// Per drain cycle (#917): the drain keys of streams on which a row failed to publish. A stream in
   /// here publishes nothing more this cycle and is never continued: the rows behind the failure stay
   /// where they are, and the failure's report releases them to be retried after it, in order.
+  /// A schedule occurrence that is waiting stops its stream the same way (#3394): one whose only delivery
+  /// failed, and one the pre-fire gate deferred to a later time. Nothing reads this set but the three
+  /// places that stop a stream (a batch being built, a stream's drain loop, the continuation), so a
+  /// deferral recorded here reports no failure.
   /// </summary>
   private readonly ConcurrentDictionary<Guid, byte> _failedStreams = new();
   private readonly JsonSerializerOptions _jsonOptions;
@@ -890,6 +894,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         }
 
         if (await _gateOccurrenceAsync(work, row, ct) is not OccurrencePublishDecision.Proceed) {
+          // A dropped occurrence is done. A deferred one stopped its stream in the gate (#3394), so the rows behind it
+          // are passed over at the top of this loop.
           continue;
         }
 
@@ -917,7 +923,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         LogPreOutboxLifecycleEnd(_logger, row.MessageId);
         if (!delivered && OutboxLifecycleReach.IsLocalOccurrence(work)) {
           // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is
-          // not completed, so it is tried again.
+          // not completed, so it is tried again. #3394: the rows behind it on its stream wait for that.
+          _markStreamFailed(row);
           continue;
         }
 
@@ -1074,7 +1081,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       "PreOutbox", ct);
     if (!delivered && OutboxLifecycleReach.IsLocalOccurrence(work)) {
       // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is not
-      // completed, so it is tried again.
+      // completed, so it is tried again. #3394: the stream is stopped for the cycle, not only for this loop.
+      _markStreamFailed(row);
       return false;
     }
 
@@ -1148,7 +1156,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     return false;
   }
 
-  /// <summary>Records that a row of this stream failed this cycle (#917); see <see cref="_failedStreams"/>.</summary>
+  /// <summary>
+  /// Records that this stream is stopped for the cycle: a row of it failed (#917) or is a schedule occurrence that is
+  /// waiting (#3394); see <see cref="_failedStreams"/>.
+  /// </summary>
   private void _markStreamFailed(OutboxBatchRow row) => _failedStreams[_drainKey(row)] = 0;
 
   /// <summary>
@@ -1289,9 +1300,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// <summary>
   /// What becomes of a row before anything of it runs (#3018). A schedule occurrence is put to the pre-fire hook's gate
   /// (<see cref="IScheduleFireHook"/>): dropped, it is completed without being delivered; deferred, the gate has already
-  /// rescheduled it and it is left alone; otherwise it proceeds under the principal its schedule names
-  /// (<see cref="OccurrenceRunAs"/>). Every other row proceeds untouched, and its metadata is not parsed.
+  /// rescheduled it and it is left alone, with its stream stopped for the cycle so the rows behind it wait (#3394);
+  /// otherwise it proceeds under the principal its schedule names (<see cref="OccurrenceRunAs"/>). Every other row
+  /// proceeds untouched, and its metadata is not parsed.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs:ADeferredOccurrence_HoldsTheRowsBehindItOnItsStream_WhileAnotherStreamIsPublished_OnTheBulkPathAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs:ADroppedOccurrence_HoldsNothing_AndTheRowBehindItOnItsStreamIsPublished_OnTheBulkPathAsync</tests>
   private async ValueTask<OccurrencePublishDecision> _gateOccurrenceAsync(OutboxWork work, OutboxBatchRow row, CancellationToken ct) {
     if (!OutboxLifecycleReach.IsOccurrence(work)) {
       return OccurrencePublishDecision.Proceed;
@@ -1306,6 +1320,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       await _completionChannel.EnqueueAsync(work.MessageId, ct);
     } else if (decision is OccurrencePublishDecision.Proceed) {
       OccurrenceRunAs.Apply(work, row.Scope);
+    } else {
+      // Deferred: the row stays for its new time, and on either publish path nothing behind it on its stream goes
+      // out ahead of it this cycle.
+      _markStreamFailed(row);
     }
     return decision;
   }

@@ -143,7 +143,7 @@ public partial class OutboxDrainWorkerCoverageTests {
     await worker.PublishBulkAsync([_row(laterBatchId, streamId)], CancellationToken.None);
     await worker.DetachedWork.DrainAsync(CancellationToken.None);
 
-    await Assert.That(bulk.BatchCalls.Single().Select(w => w.MessageId)).IsEquivalentTo([otherStreamId])
+    await Assert.That(bulk.BatchCalls.SelectMany(b => b).Select(w => w.MessageId)).IsEquivalentTo([otherStreamId])
       .Because("the rows behind the failed occurrence wait for its retry; the other stream is not held");
     await Assert.That(completion.AllIds).IsEquivalentTo([otherStreamId]);
     await Assert.That(failure.All.Select(f => f.MessageId)).IsEquivalentTo([occurrenceId]);
@@ -356,7 +356,7 @@ public partial class OutboxDrainWorkerCoverageTests {
     await worker.DetachedWork.DrainAsync(CancellationToken.None);
 
     await Assert.That(gate.Asked).IsEquivalentTo([deferred]);
-    await Assert.That(bulk.BatchCalls.Single().Select(w => w.MessageId)).IsEquivalentTo([otherStream])
+    await Assert.That(bulk.BatchCalls.SelectMany(b => b).Select(w => w.MessageId)).IsEquivalentTo([otherStream])
       .Because("the rows behind a deferred occurrence wait for its new time; the other stream is not held");
     await Assert.That(completion.AllIds).IsEquivalentTo([otherStream]);
   }
