@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A service process built against the Later contracts (#3370). Not a test project: a test runs it as its own process. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <!-- Whizbang.Testing brings TUnit, which would have "dotnet test" on the solution run this as a test application. -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+    <AssemblyName>Whizbang.IndependentDeploy.Host</AssemblyName>
+    <PackageId>$(MSBuildProjectName)</PackageId>
+    <GenerateTestingPlatformEntryPoint>false</GenerateTestingPlatformEntryPoint>
+    <RootNamespace>Whizbang.IndependentDeploy.Host</RootNamespace>
+    <DefineConstants>$(DefineConstants);LATER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="$(MSBuildThisFileDirectory)../../TestRunnerDefaults.cs" />
+    <Compile Remove="$(MSBuildThisFileDirectory)../../KeyedNotInParallelRunsApart.cs" />
+    <Compile Remove="$(MSBuildThisFileDirectory)../../StalledTestReport.cs" />
+    <Compile Include="../Host/**/*.cs" />
+    <!-- Also by way of Whizbang.Testing, and no use to a host: 45 MB of native files for every platform. -->
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" ExcludeAssets="all" PrivateAssets="all" />
+    <ProjectReference Include="../Contracts.Later/Whizbang.IndependentDeploy.Contracts.Later.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Testing/Whizbang.Testing.csproj" />
+    <ProjectReference Include="../../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>
