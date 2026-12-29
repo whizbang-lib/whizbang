@@ -30,7 +30,10 @@ public enum FireAction {
   /// <summary>Drop <em>this</em> occurrence only; the schedule keeps its cadence.</summary>
   Skip = 1,
 
-  /// <summary>Drop this occurrence <em>and</em> void the schedule (no future fires).</summary>
+  /// <summary>
+  /// Drop this occurrence <em>and</em> void the schedule: no future fires, and its other occurrences not delivered yet
+  /// are canceled with it (#3410).
+  /// </summary>
   Cancel = 2,
 
   /// <summary>Don't run it now — retry the same occurrence at <see cref="FireDecision.DeferUntil"/>.</summary>

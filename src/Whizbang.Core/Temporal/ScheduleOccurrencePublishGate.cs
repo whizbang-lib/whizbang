@@ -26,7 +26,8 @@ namespace Whizbang.Core.Temporal;
 /// <docs>fundamentals/temporal/pre-fire-hook</docs>
 /// <remarks>Constructor.</remarks>
 public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory scopeFactory, ILogger<ScheduleOccurrencePublishGate> logger) : IOccurrencePublishGate {
-  private const short RUN_SKIPPED = 2;
+  private const short RUN_SKIPPED = (short)ScheduleRunStatus.Skipped;
+  private const short RUN_CANCELED = (short)ScheduleRunStatus.Canceled;
 
   private readonly IServiceScopeFactory _scopeFactory = ArgumentGuard.NotNull(scopeFactory);
   private readonly ILogger<ScheduleOccurrencePublishGate> _logger = ArgumentGuard.NotNull(logger);
@@ -74,7 +75,8 @@ public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory s
             .ConfigureAwait(false);
         }
         if (store is not null) {
-          await store.LogRunAsync(context.ScheduleId, context.OccurrenceId, RUN_SKIPPED,
+          // #3410: this occurrence is recorded as canceled, as the undelivered ones the cancel above cascaded to are.
+          await store.LogRunAsync(context.ScheduleId, context.OccurrenceId, RUN_CANCELED,
             "schedule canceled by pre-fire hook", cancellationToken).ConfigureAwait(false);
         }
         LogCanceled(_logger, context.ScheduleId, context.OccurrenceId);
