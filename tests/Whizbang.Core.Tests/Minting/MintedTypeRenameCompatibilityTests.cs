@@ -65,6 +65,33 @@ public class MintedTypeRenameCompatibilityTests {
     await Assert.That(typeInfo!.Type).IsEqualTo(movedEnvelopeType);
   }
 
+  // ── Old-name resolution on event store reads (the lookup built from the types a reader asks for) ──
+
+  [Test]
+  [Arguments(OLD_REDELIVERY, typeof(RedeliveryComposite))]
+  [Arguments(OLD_REDELIVERY + ", Version=1.0.0.0, Culture=neutral, PublicKeyToken=null", typeof(RedeliveryComposite))]
+  [Arguments(OLD_COALESCED, typeof(CoalescedEventsComposite))]
+  [Arguments(OLD_AUDIT, typeof(AuditEventsComposite))]
+  public async Task TryResolveType_OldName_ResolvesToTheMovedTypeTheReaderAskedForAsync(string oldName, Type movedType) {
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup([movedType]);
+
+    var found = EventTypeMatchingHelper.TryResolveType(lookup, oldName, out var resolved);
+
+    await Assert.That(found).IsTrue()
+      .Because("an event stored before the rename must still be read; a name that does not resolve is skipped");
+    await Assert.That(resolved).IsEqualTo(movedType);
+  }
+
+  [Test]
+  public async Task TryResolveType_OldNameOfATypeTheReaderDidNotAskFor_DoesNotResolveAsync() {
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup([typeof(CoalescedEventsComposite)]);
+
+    var found = EventTypeMatchingHelper.TryResolveType(lookup, OLD_REDELIVERY, out _);
+
+    await Assert.That(found).IsFalse()
+      .Because("a former name widens how a type is found, never which types a reader gets");
+  }
+
   // ── Old-name deserialization (the inbox-row seam: EnvelopeSerializer.DeserializeMessage) ──
 
   [Test]
