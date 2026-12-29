@@ -1,0 +1,116 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text.Json;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Perspectives;
+
+namespace Whizbang.Core.Tests.Perspectives;
+
+/// <summary>The former names a start registers beside each renamed type's current one.</summary>
+/// <code-under-test>src/Whizbang.Core/Perspectives/RenamedTypeAssociations.cs</code-under-test>
+public class RenamedTypeAssociationsTests {
+  private sealed class First;
+  private sealed class Second;
+
+  private static readonly string _first = TypeNameFormatter.Format(typeof(First));
+  private static readonly string _second = TypeNameFormatter.Format(typeof(Second));
+
+  private static string _former(string name) => TypeNameFormatter.FormatFormerName(typeof(First), name);
+
+  private static MessageTypeCatalogEntry _entry(Type type, string kind, params string[] formerNames) =>
+    new(type, TypeNameFormatter.GetFullName(TypeNameFormatter.Format(type)), kind, null) { FormerNames = formerNames };
+
+  private static string _json(params (string Message, string Kind, string Target)[] entries) =>
+    "[" + string.Join(",", entries.Select(e =>
+      $"{{\"MessageType\":\"{JsonEncodedText.Encode(e.Message)}\",\"AssociationType\":\"{e.Kind}\",\"TargetName\":\"{e.Target}\",\"ServiceName\":\"App\"}}")) + "]\n";
+
+  private static List<(string, string, string)> _read(string json) {
+    using var document = JsonDocument.Parse(json);
+    return [.. document.RootElement.EnumerateArray().Select(e => (
+      e.GetProperty("MessageType").GetString()!, e.GetProperty("AssociationType").GetString()!, e.GetProperty("TargetName").GetString()!))];
+  }
+
+  [Test]
+  public async Task From_ListsEachRenamedMessage_WithItsFormerStoredNamesAsync() {
+    var renamed = RenamedTypeAssociations.From(new Catalog(
+      _entry(typeof(First), "event", "Old.B", "Old.A", " ", "Old.A", "Old.C, Old.Assembly"),
+      _entry(typeof(Second), "event")));
+
+    await Assert.That(renamed.Count).IsEqualTo(1);
+    await Assert.That(renamed[0].CurrentName).IsEqualTo(_first);
+    await Assert.That(renamed[0].FormerNames).IsEquivalentTo([_former("Old.A"), _former("Old.B"), "Old.C, Old.Assembly"]);
+  }
+
+  [Test]
+  public async Task From_LeavesOutAFormerNameThatIsALivingTypesNameAsync() {
+    var renamed = RenamedTypeAssociations.From(new Catalog(
+      _entry(typeof(First), "event", _second), _entry(typeof(Second), "event", _first)));
+
+    await Assert.That(renamed).IsEmpty()
+      .Because("messages under a living type's name are that type's; two types that swapped names must not get each other's");
+  }
+
+  [Test]
+  public async Task From_NoCatalog_AnUnavailableOne_OrOnlyARenamedPerspective_IsEmptyAsync() {
+    await Assert.That(RenamedTypeAssociations.From(null)).IsEmpty();
+    await Assert.That(RenamedTypeAssociations.From(new Catalog(_entry(typeof(First), "event", "Old.A")) { IsAvailable = false })).IsEmpty();
+    await Assert.That(RenamedTypeAssociations.From(new Catalog(_entry(typeof(First), "perspective", "Old.A")))).IsEmpty();
+  }
+
+  [Test]
+  public async Task WithFormerNames_CopiesEveryEntryOfTheRenamedType_AndNoOtherAsync() {
+    var json = _json((_first, "perspective", "P1"), (_first, "perspective", "P2"), (_second, "perspective", "P1"));
+
+    var registered = _read(RenamedTypeAssociations.WithFormerNames(json, [new(_first, [_former("Old.A"), _former("Old.B")])]));
+
+    await Assert.That(registered).IsEquivalentTo([
+      (_first, "perspective", "P1"), (_first, "perspective", "P2"), (_second, "perspective", "P1"),
+      (_former("Old.A"), "perspective", "P1"), (_former("Old.B"), "perspective", "P1"),
+      (_former("Old.A"), "perspective", "P2"), (_former("Old.B"), "perspective", "P2"),
+    ]);
+  }
+
+  [Test]
+  public async Task WithFormerNames_AnEntryAlreadyPresent_IsNotRepeatedAsync() {
+    var json = _json((_first, "perspective", "P1"), (_former("Old.A"), "perspective", "P1"));
+
+    var registered = RenamedTypeAssociations.WithFormerNames(json, [new(_first, [_former("Old.A")])]);
+
+    await Assert.That(registered).IsEqualTo(json)
+      .Because("the registration's upsert refuses the same row twice in one call, which would fail the start");
+  }
+
+  [Test]
+  public async Task WithFormerNames_NothingRenamed_IsTheSameTextAsync() {
+    var json = _json((_second, "perspective", "P1"));
+
+    await Assert.That(RenamedTypeAssociations.WithFormerNames(json, null)).IsEqualTo(json);
+    await Assert.That(RenamedTypeAssociations.WithFormerNames(json, [])).IsEqualTo(json);
+    await Assert.That(RenamedTypeAssociations.WithFormerNames(json, [new(_first, [_former("Old.A")])])).IsEqualTo(json);
+    await Assert.That(RenamedTypeAssociations.WithFormerNames("[]", [new(_first, [_former("Old.A")])])).IsEqualTo("[]");
+  }
+
+  [Test]
+  public async Task Hash_ChangesWhenAFormerNameIsRecorded_AndOnlyThenAsync() {
+    IReadOnlyList<RenamedMessageType> one = [new(_first, [_former("Old.A")])];
+    IReadOnlyList<RenamedMessageType> two = [new(_first, [_former("Old.A"), _former("Old.B")])];
+
+    await Assert.That(RenamedTypeAssociations.HashWithFormerNames("abc", null)).IsEqualTo("abc")
+      .Because("an application that renamed nothing must not register again on upgrade");
+    await Assert.That(RenamedTypeAssociations.HashWithFormerNames("abc", [])).IsEqualTo("abc");
+    await Assert.That(RenamedTypeAssociations.HashWithFormerNames("", one)).IsEqualTo("");
+    var first = RenamedTypeAssociations.HashWithFormerNames("abc", one);
+    await Assert.That(first).IsNotEqualTo("abc");
+    await Assert.That(first.Length).IsEqualTo(64).Because("the migration ledger holds a 64 character hash");
+    await Assert.That(RenamedTypeAssociations.HashWithFormerNames("abc", two)).IsNotEqualTo(first);
+    await Assert.That(RenamedTypeAssociations.HashWithFormerNames("abc", [new(_first, [_former("Old.A")])])).IsEqualTo(first);
+  }
+
+  private sealed class Catalog(params MessageTypeCatalogEntry[] entries) : IMessageTypeCatalog {
+    public bool IsAvailable { get; init; } = true;
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => entries;
+  }
+}

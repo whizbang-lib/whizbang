@@ -50,9 +50,10 @@ internal static class DapperPerspectiveAssociations {
       groups.Add((instance.ServiceName, []));
     }
 
+    var renamed = RenamedTypeAssociations.From((IMessageTypeCatalog?)services?.GetService(typeof(IMessageTypeCatalog)));
     var batches = new List<DapperAssociationBatch>(groups.Count);
     foreach (var (serviceName, servicePerspectives) in groups) {
-      batches.Add(_buildBatch(serviceName, servicePerspectives, handledCollective, fanOutEventTypes));
+      batches.Add(_buildBatch(serviceName, servicePerspectives, handledCollective, fanOutEventTypes, renamed));
     }
     return batches;
   }
@@ -61,7 +62,8 @@ internal static class DapperPerspectiveAssociations {
       string serviceName,
       IReadOnlyList<PerspectiveRegistrationInfo> perspectives,
       IReadOnlyList<string>? collectiveEventTypes,
-      IReadOnlyList<string> fanOutEventTypes) {
+      IReadOnlyList<string> fanOutEventTypes,
+      IReadOnlyList<RenamedMessageType> renamed) {
     var pairs = perspectives
       .SelectMany(p => p.EventTypes.Select(e => (MessageType: e, TargetName: p.ClrTypeName)))
       .Distinct()
@@ -86,7 +88,8 @@ internal static class DapperPerspectiveAssociations {
     }
 
     var perspectiveHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())));
-    var combinedHash = CollectiveRoutingAssociations.AssociationsHash(perspectiveHash, collectiveEventTypes, fanOutEventTypes);
+    var combinedHash = RenamedTypeAssociations.HashWithFormerNames(
+      CollectiveRoutingAssociations.AssociationsHash(perspectiveHash, collectiveEventTypes, fanOutEventTypes), renamed);
 
     var entries = new StringBuilder();
     var encodedService = JsonEncodedText.Encode(serviceName).ToString();
@@ -118,7 +121,7 @@ internal static class DapperPerspectiveAssociations {
       appendEntry(collectiveJson.AsSpan(1));
     }
 
-    var jsonPayload = $"[{entries}]";
+    var jsonPayload = RenamedTypeAssociations.WithFormerNames($"[{entries}]", renamed);
     return new DapperAssociationBatch(serviceName, $"associations:{serviceName}", combinedHash, jsonPayload);
   }
 }

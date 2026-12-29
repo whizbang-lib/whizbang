@@ -1,0 +1,116 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Whizbang.Core.Messaging;
+
+namespace Whizbang.Core.Perspectives;
+
+/// <summary>A message type and the names its messages were stored under before it was renamed.</summary>
+/// <param name="CurrentName">The type's stored name now (<c>Ns.Type, Assembly</c>).</param>
+/// <param name="FormerNames">Its former stored names, ordered.</param>
+/// <docs>fundamentals/identity/pinned-type-ledger</docs>
+public sealed record RenamedMessageType(string CurrentName, IReadOnlyList<string> FormerNames);
+
+/// <summary>
+/// Adds each renamed message type's former names to the associations a start registers, on every driver. An association
+/// names the type as it is stored, so without them a start after a rename removed the former name's association as an
+/// orphan, deleted the perspective work still queued under it, and left events an older sender emits under it unqueued.
+/// </summary>
+/// <docs>fundamentals/identity/pinned-type-ledger</docs>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RenamedTypeAssociationsTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MessageAssociationsHashSyncTests.cs:RenamedType_KeepsItsFormerNamesAssociation_AndTheWorkQueuedUnderItAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPerspectiveAssociationTests.cs:Initializer_WhenAnAppliedEventIsRenamed_KeepsItsFormerNameAndTheWorkQueuedUnderItAsync</tests>
+public static class RenamedTypeAssociations {
+  private const string PERSPECTIVE_KIND = "perspective";
+
+  /// <summary>
+  /// The renamed messages of <paramref name="catalog"/>. A former name that is a living type's name now is left out: its
+  /// messages are that type's, and associating it here would hand them to the wrong handler.
+  /// </summary>
+  /// <param name="catalog">The application's message types, or null.</param>
+  /// <returns>One entry per renamed type, ordered by name; empty when nothing was renamed.</returns>
+  public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog) {
+    if (catalog is not { IsAvailable: true }) {
+      return [];
+    }
+    var messages = catalog.GetAll().Where(e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal)).ToList();
+    if (messages.TrueForAll(e => e.FormerNames.Count == 0)) {
+      return [];
+    }
+    var living = messages.Select(e => TypeNameFormatter.Format(e.Type)).ToHashSet(StringComparer.Ordinal);
+    return [.. messages
+      .GroupBy(e => TypeNameFormatter.Format(e.Type), StringComparer.Ordinal)
+      .Select(g => new RenamedMessageType(g.Key, [.. g
+        .SelectMany(e => e.FormerNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => TypeNameFormatter.FormatFormerName(e.Type, n)))
+        .Where(n => !living.Contains(n))
+        .Distinct(StringComparer.Ordinal)
+        .Order(StringComparer.Ordinal)]))
+      .Where(r => r.FormerNames.Count > 0)
+      .OrderBy(r => r.CurrentName, StringComparer.Ordinal)];
+  }
+
+  /// <summary>
+  /// <paramref name="associationsJson"/> with a copy of each entry that names a renamed type, under each of its former
+  /// names. An entry already present is not repeated: the registration refuses the same row twice in one call.
+  /// </summary>
+  /// <param name="associationsJson">The JSON array a start registers.</param>
+  /// <param name="renamed">The renamed types (<see cref="From"/>), or null.</param>
+  /// <returns>The array to register; the same string when no entry names a renamed type.</returns>
+  public static string WithFormerNames(string associationsJson, IReadOnlyList<RenamedMessageType>? renamed) {
+    ArgumentNullException.ThrowIfNull(associationsJson);
+    if (renamed is not { Count: > 0 }) {
+      return associationsJson;
+    }
+    var formerNames = renamed.ToDictionary(r => r.CurrentName, r => r.FormerNames, StringComparer.Ordinal);
+    using var document = JsonDocument.Parse(associationsJson);
+    var entries = document.RootElement.EnumerateArray().Select(_read).ToList();
+    var present = entries.ToHashSet();
+    var added = new StringBuilder();
+    foreach (var entry in entries) {
+      if (!formerNames.TryGetValue(EventTypeMatchingHelper.NormalizeTypeName(entry.MessageType), out var names)) {
+        continue;
+      }
+      foreach (var former in names.Select(n => entry with { MessageType = n }).Where(present.Add)) {
+        _append(added, former);
+      }
+    }
+    return added.Length == 0 ? associationsJson : associationsJson.TrimEnd()[..^1] + added + "]";
+  }
+
+  /// <summary>
+  /// <paramref name="associationsHash"/> covering the renamed types, so a start whose ledger gained a former name
+  /// registers again. Unchanged when nothing was renamed, and empty when it is empty (no associations step).
+  /// </summary>
+  /// <param name="associationsHash">The hash of the associations as the build declares them.</param>
+  /// <param name="renamed">The renamed types (<see cref="From"/>), or null.</param>
+  /// <returns>The hash the step records and compares.</returns>
+  public static string HashWithFormerNames(string associationsHash, IReadOnlyList<RenamedMessageType>? renamed) {
+    ArgumentNullException.ThrowIfNull(associationsHash);
+    if (associationsHash.Length == 0 || renamed is not { Count: > 0 }) {
+      return associationsHash;
+    }
+    var canonical = new StringBuilder(associationsHash).Append("\nrenamed:");
+    foreach (var type in renamed) {
+      canonical.Append('\n').Append(type.CurrentName).Append('|').AppendJoin('|', type.FormerNames);
+    }
+    return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())));
+  }
+
+  private static Entry _read(JsonElement entry) => new(
+    entry.GetProperty("MessageType").GetString()!,
+    entry.GetProperty("AssociationType").GetString()!,
+    entry.GetProperty("TargetName").GetString()!,
+    entry.GetProperty("ServiceName").GetString()!);
+
+  // Each follows the entry it copies, so there is always one before it.
+  private static void _append(StringBuilder json, Entry entry) =>
+    json.Append(",{\"MessageType\":\"").Append(JsonEncodedText.Encode(entry.MessageType))
+      .Append("\",\"AssociationType\":\"").Append(JsonEncodedText.Encode(entry.AssociationType))
+      .Append("\",\"TargetName\":\"").Append(JsonEncodedText.Encode(entry.TargetName))
+      .Append("\",\"ServiceName\":\"").Append(JsonEncodedText.Encode(entry.ServiceName)).Append("\"}");
+
+  private sealed record Entry(string MessageType, string AssociationType, string TargetName, string ServiceName);
+}

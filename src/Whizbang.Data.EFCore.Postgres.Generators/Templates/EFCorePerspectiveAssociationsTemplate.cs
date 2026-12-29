@@ -39,6 +39,7 @@ public static class EFCorePerspectiveAssociationExtensions {
   /// consumer registry; null when they cannot be known, which writes no collective gate.</param>
   /// <param name="fanOutEventTypes">The event types this host's perspectives fan out (#2619), from its fan-out registry;
   /// each is written as a perspective association to the collective sink.</param>
+  /// <param name="renamedTypes">The message types renamed through their ledger; each is registered under its former names too.</param>
   public static async Task RegisterPerspectiveAssociationsAsync<TDbContext>(
     this TDbContext context,
     string schema,
@@ -46,7 +47,8 @@ public static class EFCorePerspectiveAssociationExtensions {
     ILogger? logger = null,
     CancellationToken cancellationToken = default,
     global::System.Collections.Generic.IReadOnlyList<string>? collectiveEventTypes = null,
-    global::System.Collections.Generic.IReadOnlyList<string>? fanOutEventTypes = null)
+    global::System.Collections.Generic.IReadOnlyList<string>? fanOutEventTypes = null,
+    global::System.Collections.Generic.IReadOnlyList<global::Whizbang.Core.Perspectives.RenamedMessageType>? renamedTypes = null)
     where TDbContext : DbContext {
 
     // Build JSON array of message associations
@@ -61,7 +63,7 @@ public static class EFCorePerspectiveAssociationExtensions {
     json.Append(global::Whizbang.Core.Perspectives.CollectiveRoutingAssociations.AssociationEntriesJson(collectiveEventTypes, serviceName, fanOutEventTypes));
     json.AppendLine("]");
 
-    var jsonString = json.ToString();
+    var jsonString = global::Whizbang.Core.Perspectives.RenamedTypeAssociations.WithFormerNames(json.ToString(), renamedTypes);
 
     logger?.LogInformation("Registering {Count} perspective message association(s) in schema '{Schema}'...", __ASSOCIATION_COUNT__, schema);
 
