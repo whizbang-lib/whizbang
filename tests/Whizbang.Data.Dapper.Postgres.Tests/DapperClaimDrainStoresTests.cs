@@ -43,8 +43,7 @@ public class DapperClaimDrainStoresTests : PostgresTestBase {
     var coordinator = new DapperWorkCoordinator(ConnectionString,
       new JsonSerializerOptions { TypeInfoResolver = InfrastructureJsonContext.Default });
 
-    // MaxStreams 0: the claim re-offers nothing, and the store pass is not bounded by the stream window. This coordinator
-    // claims perspective streams only and refuses an inbox row it would return, so the claim must return none.
+    // MaxStreams 0: the claim re-offers nothing, and the store pass is not bounded by the stream window.
     _ = await coordinator.ClaimWorkAsync(new ClaimWorkRequest(instance, "DrainSvc", "host", 1, MaxStreams: 0) { DrainStores = drainStores });
 
     var stored = await conn.ExecuteScalarAsync<bool>(

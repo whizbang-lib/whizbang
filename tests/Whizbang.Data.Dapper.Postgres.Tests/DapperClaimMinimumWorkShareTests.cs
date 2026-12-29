@@ -49,8 +49,7 @@ public class DapperClaimMinimumWorkShareTests : PostgresTestBase {
     var coordinator = new DapperWorkCoordinator(ConnectionString,
       new JsonSerializerOptions { TypeInfoResolver = InfrastructureJsonContext.Default });
 
-    // MaxStreams 0: the claim re-offers nothing (this coordinator refuses an inbox row it would return); the acquisition
-    // still leases up to MaxAcquireRows.
+    // MaxStreams 0: the claim re-offers nothing; the acquisition still leases up to MaxAcquireRows.
     _ = await coordinator.ClaimWorkAsync(new ClaimWorkRequest(instance, "ShareSvc", "host", 1, MaxStreams: 0, MaxAcquireRows: 20) {
       DrainStores = true,
       MinimumWorkShare = 0.5,
