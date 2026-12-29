@@ -116,7 +116,7 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
    - Proven on both Postgres drivers, fix written: startup registered only an event's current name for each perspective. It removed the former name's association as an orphan and deleted the work still pending under it. `RenamedTypeAssociations` now registers each event under every name the catalog records, except a name that is another living type's now, and the associations hash covers them. An association whose handler was really removed is still cleaned up, and an application that renamed nothing registers what it did before.
    - Being tested: an event received under a former name is stored as sent and queued for the same perspectives.
    - Kept on exact names: legacy child ids and integrity checkpoints, which depend on the stored name.
-   - To prove: the SQLite event store ignores the stored name and takes the first type that fits.
+   - To prove: the SQLite event store, which its own code describes as for testing only, stores no type name at all. A polymorphic read takes the first asked-for type that deserializes, so two events with similar fields can be confused, and no version or former name can be resolved there until it stores the name.
 
 ## Message keys, contract locks and reasons (2026-12-29)
 
