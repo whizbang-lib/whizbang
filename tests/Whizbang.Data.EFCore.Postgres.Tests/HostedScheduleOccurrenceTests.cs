@@ -111,7 +111,7 @@ public class HostedScheduleOccurrenceTests {
     var cancellationToken = hang.Token;
     var step = new Step { Name = "creating the database" };
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
-    var database = await PerTestDatabaseFactory.CreateAsync("hostedoccdefault", cancellationToken: cancellationToken);
+    var database = await PerTestDatabaseFactory.CreateAsync("hostedoccdef", cancellationToken: cancellationToken);
     try {
       step.Name = "starting the host";
       using var host = _buildHost(database.ConnectionString, new RecordingTruncator(), new RecordingSweepRunner());
