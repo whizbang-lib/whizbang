@@ -101,44 +101,45 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
 6. **Decided (2026-12-28):** a message without a required field is refused only when it is read as a duck type. For a real type, adding a required field is a breaking change that needs a version bump and a converter, so stored events never start failing on replay.
 7. **Decided (2026-12-28):** phase 1 starts with these changes, once the sessions it overlaps with have been asked. They have: the RabbitMQ receive path waits for #3347; `NormalizeTypeName`'s output must not change (digests compare per type name, and SQL has the same rule); new migrations are numbered above 1835; names resolve only through generated, registered tables, and an unresolved name fails loudly.
 
-8. **Decided (2026-12-29):** every shape change to a released message gets a new version, an added optional field included. Several changes made together share one new version. While a pinned version is unreleased, the developer chooses to update it or to pin a new one.
+8. **Decided (2026-12-29):** every shape change to a released message gets a new version, an added optional field included. Several changes made together share one new version. While a locked version is unreleased, the developer chooses to update it or to lock a new one.
 9. **Decided (2026-12-29):** each handler gets its exact message type. Only an upcaster changes that, and it chooses whether the original type's handlers still fire, per handler if possible. A perspective only ever sees the final event of an upcast, never the original as well.
-10. **Decided (2026-12-29):** strict is on by default, for existing applications too. Their first build fails until they pin once, which records every message as version 1.
+10. **Decided (2026-12-29):** strict is on by default, for existing applications too. Their first build fails until they lock once, which records every message as version 1.
 11. **Decided (2026-12-29):** phases 1 to 6 ship in one PR. #3389 stays its own PR, because it fixes data loss that happens today.
 
-## Message keys, pinned contracts and reasons (2026-12-29)
+## Message keys, contract locks and reasons (2026-12-29)
 
-- **Keys:** `[SchemaVersion("Domain.Events.CartCreated", 2)]` or `[SchemaVersion(typeof(CartCreated), 2)]` makes a differently named class a version of a message. A plain name works too: `[SchemaVersion("my-message", 1)]`. Without one, the key is the type's full name when first pinned, frozen from then on. Two types claiming one key and version is a build error, or a startup error across assemblies.
+- **Terms (decided 2026-12-29):** a *contract version* is one version of a message; its *contract lock* is the committed file recording its shape and reason; an *upcaster* turns an older version into a newer one; a *contract migration* is all of it together, and is a word for the docs, not a command. A version is unlocked, locked (can still be updated) or released (never changes). Say "contract lock", never just "lock", in docs and errors. `[PinnedId]` and `whizbang schema pin` keep their names.
+- **Keys:** `[SchemaVersion("Domain.Events.CartCreated", 2)]` or `[SchemaVersion(typeof(CartCreated), 2)]` makes a differently named class a version of a message. A plain name works too: `[SchemaVersion("my-message", 1)]`. Without one, the key is the type's full name when first locked, frozen from then on. Two types claiming one key and version is a build error, or a startup error across assemblies.
 - `[PinnedId]` still identifies each class; the key groups the versions of one message. `[RepresentsMessage]` stays for read-only types in other services.
-- **Reason:** a property on `[SchemaVersion]` and `[InVersions]`. Required for anything after version 1 by default, blank text refused, relaxed by an MSBuild property, and copied into the pinned file.
-- **Pinned files, proposed:** one committed file per message version, `.whizbang/contracts/<key>/v<n>.json`, holding the full nested shape and the reason. A released file never changes. The existing `pinned-type-ledger.json` stays as the index of pins, names and former names.
+- **Reason:** a property on `[SchemaVersion]` and `[InVersions]`. Required for anything after version 1 by default, blank text refused, relaxed by an MSBuild property, and copied into the lock.
+- **Contract locks:** one committed file per message version, `.whizbang/contracts/<key>/v<n>.json`, holding the full nested shape and the reason. A released file never changes. The existing `pinned-type-ledger.json` stays as the index of pins, names and former names.
 - The shape covers nested types, JSON names, enum members, derived types, required members, stream id, protected members and declared defaults (a changed default changes what old events replay as).
-- **Writing:** only an explicit pin writes these files. An ordinary build stops adding to the ledger.
-- **Two ways to pin, both required (decided 2026-12-29):** the build option `dotnet build -p:WhizbangPin=new|update`, which comes with the generators package and needs no install, and the CLI, `whizbang contracts pin [--new|--update]`, with `status` and `verify`. The CLI runs the same build step, so both write identical files, and a test holds that. With neither flag the CLI asks when an unreleased version could be updated; without a terminal it fails and names the two flags. Build errors print both commands.
+- **Writing:** only an explicit lock writes these files. An ordinary build stops adding to the ledger.
+- **Two ways to lock, both required (decided 2026-12-29):** the build option `dotnet build -p:WhizbangLockContracts=new|update`, which comes with the generators package and needs no install, and the CLI, `whizbang contracts lock [--new|--update]`, with `status` and `verify`. The CLI runs the same build step, so both write identical files, and a test holds that. With neither flag the CLI asks when an unreleased version could be updated; without a terminal it fails and names the two flags. Build errors print both commands.
 - **Released** means the file is on the shared branch. A CI check compares with that branch and refuses a changed or removed released file.
 - **Replay proof:** a committed sample of each event version, with a test that reads it through to the current one.
 - **Upcasters run only on event store reads today**, so a receptor handling a received message never sees the upcast event, and the live drain does not widen to an upcaster's source types. Decision 9 needs both covered. Prove each with a failing test first.
 - **Startup or build error:** a perspective that applies only an event type an upcaster replaces, because it would silently receive nothing.
 - **Between services:** a service built before a new version existed can't have its type or an upcaster for it. It reads the message as the newest version of that key it has, when compatible; otherwise phase 5's rules apply.
 
-## Scenario matrix for pinned contracts (2026-12-29)
+## Scenario matrix for contract locks (2026-12-29)
 
 Every row is at least one test, red first, and names its test here once written. "Released" means on the shared branch. Git rows run against real temporary repositories, build rows against real projects, storage rows against real Postgres with rows written by an older build.
 
 **A. Changing a message**
 | # | Scenario | Expected |
 |---|---|---|
-| A1 | Released message: field added, removed, renamed, or retyped, with no version | Build error naming the field and both pin commands |
-| A2 | Same change, attributed but not pinned | A different error: pin needed |
-| A3 | Attributed and pinned | Builds |
+| A1 | Released message: field added, removed, renamed, or retyped, with no version | Build error naming the field and both lock commands |
+| A2 | Same change, attributed but not locked | A different error: lock needed |
+| A3 | Attributed and locked | Builds |
 | A4 | Change in a nested type, a base type, or a type from another assembly | Same as a direct change, for every message that uses it |
 | A5 | JSON name, enum member, derived type, required, nullability, stream id, protected member or default value changed | Same as a field change |
 | A6 | Members reordered, comments, formatting, methods or computed members changed | No change reported |
-| A7 | Changed and then changed back before pinning | No change reported |
-| A8 | Several changes in several messages, one pin | One new version per changed message |
+| A7 | Changed and then changed back before locking | No change reported |
+| A8 | Several changes in several messages, one lock | One new version per changed message |
 | A9 | Version skipped (1 to 3), repeated or lowered | Build error |
 | A10 | Reason missing, blank or a placeholder | Build error when strict; off by setting |
-| A11 | Same shape, new meaning, version raised by hand | Pins a new version |
+| A11 | Same shape, new meaning, version raised by hand | Locks a new version |
 | A12 | Recursive types, generics, records, structs, collections and dictionaries | Shape is finite and stable |
 
 **B. Update or new**
@@ -147,21 +148,21 @@ Every row is at least one test, red first, and names its test here once written.
 | B1 | Latest version unreleased, `update` | That file is rewritten |
 | B2 | Latest version unreleased, `new` | The next version is added; the old file is untouched |
 | B3 | Latest version released, `update` | Refused, naming `new`; nothing written |
-| B4 | One pin covers a released and an unreleased message, `update` | Refused as a whole; nothing half written |
+| B4 | One lock covers a released and an unreleased message, `update` | Refused as a whole; nothing half written |
 | B5 | Neither flag, no terminal | Fails and names both flags |
-| B6 | Pin with nothing changed | No file touched, byte for byte |
-| B7 | The same pin from the build and from the CLI, on Windows, macOS and Linux | Identical files |
-| B8 | Pin stopped part way, disk full, or read-only file | Old files intact, clear error |
-| B9 | Two pins at once, parallel project builds, several target frameworks | One consistent result |
+| B6 | Lock with nothing changed | No file touched, byte for byte |
+| B7 | The same lock from the build and from the CLI, on Windows, macOS and Linux | Identical files |
+| B8 | Lock stopped part way, disk full, or read-only file | Old files intact, clear error |
+| B9 | Two locks at once, parallel project builds, several target frameworks | One consistent result |
 
 **C. Git conflicts and rewrites**
 | # | Scenario | Expected |
 |---|---|---|
 | C1 | Two branches change different messages | Merge cleanly; build passes |
-| C2 | Two branches both add v3 of one message | Git conflict; the second pins v4 after merging |
+| C2 | Two branches both add v3 of one message | Git conflict; the second locks v4 after merging |
 | C3 | Both add v3 with the same content | Merges; build passes |
-| C4 | A C2 conflict resolved by keeping one file but both code changes | Build error: code does not match the pin |
-| C5 | Conflict markers left in a file, broken JSON, empty file | Build error naming the file, never treated as "no pin" |
+| C4 | A C2 conflict resolved by keeping one file but both code changes | Build error: code does not match the lock |
+| C5 | Conflict markers left in a file, broken JSON, empty file | Build error naming the file, never treated as "no lock" |
 | C6 | Rebase, squash merge, cherry-pick or amended history | Same verdict as before, since content is compared, not commits |
 | C7 | A released file edited, deleted, renamed or moved | CI check fails |
 | C8 | A released file and its code changed together so the build passes | CI check still fails |
@@ -175,20 +176,20 @@ Every row is at least one test, red first, and names its test here once written.
 | # | Scenario | Expected |
 |---|---|---|
 | D1 | Class renamed or moved to another namespace or assembly | Key and history kept; no new version |
-| D2 | Renamed and changed together | Both recorded, in one pin |
+| D2 | Renamed and changed together | Both recorded, in one lock |
 | D3 | String key and `typeof` for the same message | Same key |
 | D4 | Two types claim one key and version, in one assembly or two | Build error, or startup error |
 | D5 | A key changed on a released message, or `typeof` chains that form a loop | Build error |
 | D6 | Field versions reach a version that another class also claims | Build error |
-| D7 | A name swap: A renamed to B while B is renamed to A | Refused unless both are pinned, then each keeps its own history |
+| D7 | A name swap: A renamed to B while B is renamed to A | Refused unless both are locked, then each keeps its own history |
 | D8 | A new message reuses a deleted message's name | Build error |
-| D9 | An event class deleted | Build error unless a converter or its pinned shape can still read its history |
+| D9 | An event class deleted | Build error unless a converter or its locked shape can still read its history |
 | D10 | `[PinnedId]` changed, copied onto a second type, or missing | Build error |
 
 **E. Stored history and replay**
 | # | Scenario | Expected |
 |---|---|---|
-| E1 | Every pinned sample read through to the current version | Equals its approved result |
+| E1 | Every locked sample read through to the current version | Equals its approved result |
 | E2 | v1 to v4 through each step; one step missing | Works; build or startup error |
 | E3 | Converter loop, converter throws, or returns null | Startup error; the event is reported, never skipped |
 | E4 | Rows from before versions existed | Read as they do today |
@@ -216,16 +217,16 @@ Every row is at least one test, red first, and names its test here once written.
 **G. Adoption and tools**
 | # | Scenario | Expected |
 |---|---|---|
-| G1 | Existing app upgrades with no pins | One error with the command; one pin records everything as v1 |
+| G1 | Existing app upgrades with no locks | One error with the command; one lock records everything as v1 |
 | G2 | Existing ledger with former names | Carried over; no history lost |
-| G3 | Pinned files written by a newer library version | Clear error, no rewrite |
-| G4 | Pin while the build has other errors | Those errors are shown; nothing is written |
-| G5 | Ordinary build, CI build and editor build | Never write a pin |
+| G3 | Contract locks written by a newer library version | Clear error, no rewrite |
+| G4 | Lock while the build has other errors | Those errors are shown; nothing is written |
+| G5 | Ordinary build, CI build and editor build | Never write a lock |
 | G6 | Clean checkout, and a second build with no change | Same verdict; nothing recompiles |
 | G7 | Hundreds of messages | Build time measured against today's |
 | G8 | Native AOT host | Same results as JIT |
 
-Beyond the rows, a generated test makes random sequences of edits, pins, branches and merges, and holds three rules: a released file never changes, every stored event stays readable, and the build passes only when code and pins agree.
+Beyond the rows, a generated test makes random sequences of edits, locks, branches and merges, and holds three rules: a released file never changes, every stored event stays readable, and the build passes only when code and locks agree.
 
 ## Phase 0 findings (2026-12-28)
 
