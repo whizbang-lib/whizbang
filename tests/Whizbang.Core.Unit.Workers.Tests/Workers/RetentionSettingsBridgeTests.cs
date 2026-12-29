@@ -29,6 +29,7 @@ namespace Whizbang.Core.Tests.Workers;
 public class RetentionSettingsBridgeTests {
 
   private static readonly string[] _debugOnly = ["debug_mode"];
+  private static readonly int[] _whenDueThenWhenStored = [0, 1];
   private static readonly string[] _debugStuckInboxAndInterval =
     ["debug_mode", "stuck_inbox_retention_days", "ephemeral_pointer_prune_interval_days"];
   private static readonly string[] _everyKey = [
@@ -153,8 +154,9 @@ public class RetentionSettingsBridgeTests {
   public async Task ScheduledTimeToLiveStart_DefaultsToWhenDue_AndIsUnsetUntilConfiguredAsync() {
     await Assert.That(new EphemeralOptions().ScheduledTimeToLiveStart).IsNull()
       .Because("unset leaves the stored value alone, and the database reads an absent row as the due time");
-    await Assert.That((int)ScheduledTimeToLiveStart.WhenDue).IsEqualTo(0);
-    await Assert.That((int)ScheduledTimeToLiveStart.WhenStored).IsEqualTo(1);
+    await Assert.That(Enum.GetValues<ScheduledTimeToLiveStart>().Select(v => (int)v).ToArray()).IsEquivalentTo(_whenDueThenWhenStored)
+      .Because("the due time is the zero value, so an option bound from nothing that is then set to its default says the due time");
+    await Assert.That(Enum.GetValues<ScheduledTimeToLiveStart>()[0]).IsEqualTo(ScheduledTimeToLiveStart.WhenDue);
   }
 
   [Test]

@@ -6,6 +6,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -21,11 +22,13 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </remarks>
 /// <docs>fundamentals/events/ephemeral-events#a-scheduled-events-time-to-live</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1831_AScheduledEphemeralEventsTimeToLiveStartsWhenItIsDue.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1831_AScheduledEphemeralEventsTimeToLiveStartsWhenItIsDue.down.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
 public class ScheduledEphemeralTtlSqlTests : EFCoreTestBase {
   private const int EPHEMERAL = 8;
   private const string TYPE = "Whizbang.Tests.ScheduledReminder";
+  private const string MIGRATION = "1831_AScheduledEphemeralEventsTimeToLiveStartsWhenItIsDue";
 
   [Test]
   public async Task AnEventScheduledBeyondItsTimeToLive_IsNotReapedBeforeItIsDueAsync() {
@@ -99,6 +102,33 @@ public class ScheduledEphemeralTtlSqlTests : EFCoreTestBase {
 
     await Assert.That(await _scalarAsync<bool>(conn,
       "SELECT metadata ? 'ephemeral_expires_at' FROM wh_event_body WHERE event_id = @id", eventId)).IsFalse();
+  }
+
+  [Test]
+  public async Task TheReverseScript_DatesAScheduledEventFromItsStoreTimeAgain_AndAppliedAgainFromItsDueTimeAsync() {
+    await using var conn = await _openAsync();
+    const string fromStoreTime = """
+      SELECT (b.metadata->>'ephemeral_expires_at')::timestamptz = s.created_at + INTERVAL '60 seconds'
+      FROM wh_event_body b JOIN wh_event_store s ON s.event_id = b.event_id WHERE b.event_id = @id
+      """;
+    var reversed = TrackedGuid.New().Value;
+    var appliedAgain = TrackedGuid.New().Value;
+
+    await _executeAsync(conn, _script("MigrationReversals." + MIGRATION + ".down.sql"));
+    await _storeAsync(conn, reversed, ttlSeconds: 60, storedAgo: "10 minutes", dueIn: "2 hours");
+    await _executeAsync(conn, _script("Migrations." + MIGRATION + ".sql"));
+    await _storeAsync(conn, appliedAgain, ttlSeconds: 60, storedAgo: "10 minutes", dueIn: "2 hours");
+
+    await Assert.That(await _scalarAsync<bool>(conn, fromStoreTime, reversed)).IsTrue()
+      .Because("the release before 1831 dates every expiry from the store time");
+    await Assert.That(await _scalarAsync<bool>(conn, fromStoreTime, appliedAgain)).IsFalse();
+  }
+
+  private static string _script(string resource) {
+    using var stream = typeof(PostgresMigrationProvider).Assembly.GetManifestResourceStream("Whizbang.Data.Postgres." + resource)
+      ?? throw new InvalidOperationException($"{resource} is embedded");
+    using var reader = new StreamReader(stream);
+    return MigrationConstants.Apply(reader.ReadToEnd().Replace("__SCHEMA__", "public", StringComparison.Ordinal));
   }
 
   private async Task<NpgsqlConnection> _openAsync() {

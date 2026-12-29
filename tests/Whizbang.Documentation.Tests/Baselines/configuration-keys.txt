@@ -263,6 +263,7 @@ Whizbang:Ephemeral:ReapScanBatchSize
 Whizbang:Ephemeral:ReconcileHistoricalOnStartup
 Whizbang:Ephemeral:ReleaseBlockers:*:*
 Whizbang:Ephemeral:RewindGraceSeconds
+Whizbang:Ephemeral:ScheduledTimeToLiveStart
 Whizbang:Ephemeral:SystemEvents:Ttl
 Whizbang:EventStore:Metadata:ConvertHistory
 Whizbang:EventStore:Metadata:FullFor:*
