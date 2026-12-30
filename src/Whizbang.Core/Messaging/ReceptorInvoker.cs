@@ -353,13 +353,34 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
 
     var invocationCtx = new ReceptorInvocationContext(message, messageType, envelope, stage, context, callerInfo, extractedStreamId, parentContext);
 
-    // As when a receptor's exception is thrown: tags are processed only once every receptor succeeded.
-    if (!await _invokeEachReceptorAsync(receptors, invocationCtx, failures, cancellationToken).ConfigureAwait(false)) {
-      return;
-    }
+    await _invokeClaimedStageAsync(receptors, invocationCtx, failures, scopeForTags, cancellationToken).ConfigureAwait(false);
+  }
 
-    // Process message tags after all receptors complete at the current lifecycle stage
-    await _processTagsAsync(message, messageType, stage, scopeForTags, context, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
+  /// <summary>
+  /// Runs a stage this invocation holds the claim of: its receptors, then the message's tags. A stage that throws has not
+  /// fired, so its claim is given back and the worker's retry of the message runs the stage again (#3364); a claim kept
+  /// made the retry skip the stage and complete a message whose receptor never succeeded.
+  /// </summary>
+  /// <docs>fundamentals/receptors/exactly-once-firing</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerStageRetryTests.cs</tests>
+  private async ValueTask _invokeClaimedStageAsync(
+      IReadOnlyList<ReceptorInfo> receptors,
+      ReceptorInvocationContext ctx,
+      IReceptorFailureSink? failures,
+      IScopeContext? scopeForTags,
+      CancellationToken cancellationToken) {
+    try {
+      // As when a receptor's exception is thrown: tags are processed only once every receptor succeeded.
+      if (!await _invokeEachReceptorAsync(receptors, ctx, failures, cancellationToken).ConfigureAwait(false)) {
+        return;
+      }
+
+      // Process message tags after all receptors complete at the current lifecycle stage
+      await _processTagsAsync(ctx.Message, ctx.MessageType, ctx.Stage, scopeForTags, ctx.LifecycleContext, (ctx.LifecycleContext as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
+    } catch (Exception) {
+      _stageTracker?.Release(ctx.Envelope.MessageId.Value, ctx.Stage, ctx.LifecycleContext?.PerspectiveType);
+      throw;
+    }
   }
 
   /// <summary>At an event's PostLifecycle, releases the locks it ends (7.2); nothing at any other stage.</summary>
