@@ -1289,6 +1289,33 @@ public class TransportPublishStrategyTests {
     await Assert.That(results.Count(r => r.Success)).IsEqualTo(4);
   }
 
+  /// <summary>One group now holds several streams, so each item must get its own outcome, not its group's (#3369).</summary>
+  [Test]
+  public async Task PublishBatchAsync_SeveralStreamsInOneBatch_EachItemGetsItsOwnOutcomeAsync() {
+    var refused = Guid.Empty;
+    var transport = new BulkPublishCapableTestTransport {
+      Capabilities = TransportCapabilities.BulkPublish | TransportCapabilities.MultiStreamBatch,
+      PublishBatchHandler = (items, _) => Task.FromResult<IReadOnlyList<BulkPublishItemResult>>([.. items.Reverse().Select(i =>
+        new BulkPublishItemResult {
+          MessageId = i.MessageId,
+          Success = i.MessageId != refused,
+          Error = i.MessageId != refused ? null : "refused",
+          Reason = i.MessageId != refused ? null : MessageFailureReason.TransportException,
+        })]),
+    };
+    var strategy = new TransportPublishStrategy(transport: transport, readinessCheck: new DefaultTransportReadinessCheck(), loggerFactory: NullLoggerFactory.Instance);
+    OutboxWork[] works = [.. Enumerable.Range(0, 4).Select(_ => _createEventOutboxWork("myapp.orders.events", "MyApp.Orders.Events.OrderCreatedEvent, MyApp"))];
+    refused = works[1].MessageId;
+
+    var results = (await strategy.PublishBatchAsync(works, CancellationToken.None)).ToDictionary(r => r.MessageId);
+
+    await Assert.That(results).Count().IsEqualTo(4);
+    await Assert.That(results.Values.Count(r => r.Success && r.CompletedStatus == MessageProcessingStatus.Published)).IsEqualTo(3);
+    await Assert.That(results[refused].Success).IsFalse();
+    await Assert.That(results[refused].CompletedStatus).IsEqualTo(works[1].Status);
+    await Assert.That(results[refused].Reason).IsEqualTo(MessageFailureReason.TransportException);
+  }
+
   [Test]
   public async Task PublishBatchAsync_SameAddressSameStream_KeepsInSingleBatchAsync() {
     // Arrange — 2 messages same address, same stream → 1 batch call

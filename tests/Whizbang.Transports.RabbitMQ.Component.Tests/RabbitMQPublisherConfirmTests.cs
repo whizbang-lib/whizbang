@@ -194,6 +194,127 @@ public class RabbitMQPublisherConfirmTests {
     await Assert.That(broker.Channel.DeclaredExchanges).Count().IsEqualTo(1);
   }
 
+  /// <summary>
+  /// A batch holds every stream of an exchange, so an item waiting on a slow queue must not fail the ones the broker is
+  /// still confirming: any confirm shows the broker is not silent, not only the one being waited for.
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_AConfirmOutOfOrder_StartsTheWaitAgainAsync(CancellationToken cancellationToken) {
+    var broker = new PendingConfirms();
+    var clock = new ArmingClock();
+    var transport = await _transportAsync(broker, clock);
+
+    var publish = transport.PublishBatchAsync(_items(3), _destination, cancellationToken);
+    await clock.WaitForArmedAsync(_limit, cancellationToken);
+    clock.Advance(TimeSpan.FromSeconds(20));
+    broker.Confirm(1);
+    await clock.WaitForArmedAsync(_limit, cancellationToken);
+    clock.Advance(TimeSpan.FromSeconds(20));
+    broker.Confirm(0);
+    broker.Confirm(2);
+
+    await Assert.That((await publish).All(r => r.Success)).IsTrue();
+  }
+
+  [Test]
+  public async Task PublishBatchAsync_AnItemThatCannotBeSerialized_FailsAloneAsync(CancellationToken cancellationToken) {
+    var channel = new RecordingChannel();
+    var transport = await RabbitTestWire.NewInitializedTransportAsync(new FakeConnection(() => Task.FromResult<IChannel>(channel)));
+    var items = _items(3);
+    var envelope = RabbitTestWire.NewEnvelope();
+    items[1] = items[1] with {
+      Envelope = new MessageEnvelope<NotRegistered> {
+        MessageId = envelope.MessageId,
+        Payload = new NotRegistered(),
+        Hops = envelope.Hops,
+        DispatchContext = envelope.DispatchContext,
+      },
+    };
+
+    var results = await transport.PublishBatchAsync(items, _destination, cancellationToken);
+
+    await Assert.That(results.Select(r => r.Success).SequenceEqual([true, false, true])).IsTrue();
+  }
+
+  /// <summary>A message reported as failed is sent again, so one the broker confirmed before the connection went is not.</summary>
+  [Test]
+  public async Task PublishBatchAsync_ConnectionLostHalfway_FailsOnlyWhatWasNotConfirmedAsync(CancellationToken cancellationToken) {
+    var broker = new PendingConfirms();
+    var connection = new FakeConnection(() => Task.FromResult<IChannel>(broker.Channel));
+    var transport = await RabbitTestWire.NewInitializedTransportAsync(connection);
+
+    var publish = transport.PublishBatchAsync(_items(4), _destination, cancellationToken);
+    broker.Confirm(0);
+    broker.Confirm(2);
+    connection.IsOpen = false;
+    broker.Refuse(1, _closed());
+    broker.Refuse(3, _closed());
+    var results = await publish;
+
+    await Assert.That(results.Select(r => r.Success).SequenceEqual([true, false, true, false])).IsTrue();
+    await Assert.That(broker.Channel.Published).Count().IsEqualTo(4).Because("nothing is sent on a connection that is gone");
+  }
+
+  /// <summary>
+  /// The broker refuses some messages by closing the channel, which leaves every other unconfirmed item of the batch
+  /// unanswered. Each of those is sent again by itself, so the one at fault is the only one that fails. The pool holds one
+  /// channel, so the batch's own must be back in it first.
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_AnItemThatClosesTheChannel_FailsAloneAsync(CancellationToken cancellationToken) {
+    var items = _items(4);
+    var bad = items[1].MessageId.ToString();
+    var sent = 0;
+    var channel = new RecordingChannel {
+      PublishConfirm = (id, _) => ++sent is 1 || (sent > items.Count && id != bad) ? Task.CompletedTask : Task.FromException(_closed()),
+    };
+    var connection = new FakeConnection(() => Task.FromResult<IChannel>(channel));
+    using var pool = new RabbitMQChannelPool(connection, maxChannels: 1);
+    await using var transport = new RabbitMQTransport(connection, RabbitTestWire.JsonOptions, pool, new RabbitMQOptions());
+    await transport.InitializeAsync(cancellationToken);
+
+    var results = await transport.PublishBatchAsync(items, _destination, cancellationToken);
+
+    await Assert.That(results.Select(r => r.Success).SequenceEqual([true, false, true, true])).IsTrue();
+    await Assert.That(results.Select(r => r.MessageId).SequenceEqual(items.Select(i => i.MessageId))).IsTrue();
+    await Assert.That(channel.Published.Skip(4).Select(p => p.Properties.MessageId)
+      .SequenceEqual(items.Skip(1).Select(i => i.MessageId.ToString()))).IsTrue()
+      .Because("what was confirmed is not sent again, and the rest keeps its order");
+  }
+
+  /// <summary>Sending item by item stops when the broker falls silent or the connection goes, or each item would wait out the limit.</summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task PublishBatchAsync_SendingItemByItem_StopsWhenTheBrokerIsGoneAsync(bool silent, CancellationToken cancellationToken) {
+    var clock = new ArmingClock();
+    var sent = 0;
+    FakeConnection connection = null!;
+    var channel = new RecordingChannel {
+      PublishConfirm = (_, token) => {
+        if (++sent <= 3) {
+          return Task.FromException(_closed());
+        }
+        connection.IsOpen = silent;
+        return silent ? Task.Delay(Timeout.InfiniteTimeSpan, token) : Task.FromException(_closed());
+      },
+    };
+    connection = new FakeConnection(() => Task.FromResult<IChannel>(channel));
+    var transport = await RabbitTestWire.NewInitializedTransportAsync(connection, timeProvider: clock);
+
+    var publish = transport.PublishBatchAsync(_items(3), _destination, cancellationToken);
+    clock.Advance(_limit);
+    var results = await publish;
+
+    await Assert.That(results.Count(r => !r.Success)).IsEqualTo(3);
+    await Assert.That(sent).IsEqualTo(4);
+  }
+
+  private static AlreadyClosedException _closed() => new(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED"));
+
+  /// <summary>A payload no JSON context knows.</summary>
+  private sealed record NotRegistered;
+
   /// <summary>Publishes one message on the single or the bulk path; whether it was reported as sent.</summary>
   private static async Task<bool> _publishAsync(RabbitMQTransport transport, bool batch, CancellationToken cancellationToken) {
     if (batch) {

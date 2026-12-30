@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using RabbitMQ.Client;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -43,17 +44,60 @@ public class RabbitMQPublisherConfirmIntegrationTests {
     await broker.Transport.PublishAsync(_envelope(), _to("any"), cancellationToken: cancellationToken);
   }
 
+  /// <summary>The channel closes under the batch, and sending each item by itself declares the exchange again.</summary>
   [Test]
-  public async Task PublishBatchAsync_ExchangeDeletedAfterItWasDeclared_FailsEveryItemThenRecoversAsync(CancellationToken cancellationToken) {
+  public async Task PublishBatchAsync_ExchangeDeletedAfterItWasDeclared_IsDeclaredAgainAndTheBatchSentAsync(CancellationToken cancellationToken) {
     await using var broker = await _connectAsync(cancellationToken);
     _ = await broker.Transport.PublishBatchAsync(_items("any"), _to("any"), cancellationToken);
     await broker.Admin.ExchangeDeleteAsync(EXCHANGE, cancellationToken: cancellationToken);
 
-    var refused = await broker.Transport.PublishBatchAsync(_items("any", "any", "any"), _to("any"), cancellationToken);
-    var retried = await broker.Transport.PublishBatchAsync(_items("any", "any", "any"), _to("any"), cancellationToken);
+    var results = await broker.Transport.PublishBatchAsync(_items("any", "any", "any"), _to("any"), cancellationToken);
 
-    await Assert.That(refused.Count(r => r.Success)).IsEqualTo(0);
-    await Assert.That(retried.Count(r => r.Success)).IsEqualTo(3);
+    await Assert.That(results.Count(r => r.Success)).IsEqualTo(3);
+    await broker.Admin.ExchangeDeclarePassiveAsync(EXCHANGE, cancellationToken);
+  }
+
+  /// <summary>
+  /// RabbitMQ answers a message whose CC header is not a list by closing the channel. Only that message fails; the others,
+  /// of its stream and of another, are stored.
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_AMessageTheBrokerClosesTheChannelFor_FailsAloneAsync(CancellationToken cancellationToken) {
+    await using var broker = await _connectAsync(cancellationToken);
+    await broker.QueueAsync("accepts", cancellationToken);
+    var items = _items("accepts", "accepts", "accepts", "accepts", "accepts");
+    items[2] = items[2] with { PerItemMetadata = new Dictionary<string, JsonElement> { ["CC"] = JsonElement.Parse("\"not a list\"") } };
+
+    var results = await broker.Transport.PublishBatchAsync(items, _to("any"), cancellationToken);
+
+    await Assert.That(results.Select(r => r.Success).SequenceEqual([true, true, false, true, true])).IsTrue();
+    var stored = await _storedAsync(broker, "accepts", cancellationToken);
+    await Assert.That(stored.Distinct().SequenceEqual(items.Where((_, i) => i != 2).Select(i => i.MessageId.ToString()))).IsTrue()
+      .Because("a message is stored twice when the channel closed before its confirm; the inbox drops the copy");
+  }
+
+  /// <summary>
+  /// A refused message fails alone. The rest of its own stream was sent with it and is stored, so its retry arrives after
+  /// them, as it does for any item of a batch that fails; another stream is whole and in order.
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_ARefusedMessage_LeavesOtherStreamsWholeAsync(CancellationToken cancellationToken) {
+    await using var broker = await _connectAsync(cancellationToken);
+    await broker.QueueAsync("a", cancellationToken);
+    await broker.QueueAsync("b", cancellationToken);
+    await broker.QueueAsync("refuses", cancellationToken, new Dictionary<string, object?> {
+      ["x-max-length"] = 0,
+      ["x-overflow"] = "reject-publish",
+    });
+    var items = _items("a", "b", "refuses", "b", "a", "b");
+
+    var results = await broker.Transport.PublishBatchAsync(items, _to("any"), cancellationToken);
+
+    await Assert.That(results.Select(r => r.Success).SequenceEqual([true, true, false, true, true, true])).IsTrue();
+    await Assert.That((await _storedAsync(broker, "b", cancellationToken))
+      .SequenceEqual([items[1].MessageId.ToString(), items[3].MessageId.ToString(), items[5].MessageId.ToString()])).IsTrue();
+    await Assert.That((await _storedAsync(broker, "a", cancellationToken))
+      .SequenceEqual([items[0].MessageId.ToString(), items[4].MessageId.ToString()])).IsTrue();
   }
 
   [Test]
@@ -114,10 +158,7 @@ public class RabbitMQPublisherConfirmIntegrationTests {
     var results = await broker.Transport.PublishBatchAsync(items, _to("any"), cancellationToken);
 
     await Assert.That(results.Count(r => r.Success)).IsEqualTo(600);
-    var stored = new List<string?>();
-    while (await broker.Admin.BasicGetAsync("large", autoAck: true, cancellationToken) is { } message) {
-      stored.Add(message.BasicProperties.MessageId);
-    }
+    var stored = await _storedAsync(broker, "large", cancellationToken);
     await Assert.That(stored.SequenceEqual(items.Select(i => i.MessageId.ToString()))).IsTrue();
   }
 
@@ -129,6 +170,15 @@ public class RabbitMQPublisherConfirmIntegrationTests {
     while (!(await broker.Transport.PublishBatchAsync(_items("any"), _to("any"), cancellationToken)).Single().Success) {
       cancellationToken.ThrowIfCancellationRequested();
     }
+  }
+
+  /// <summary>Takes everything off a queue; the message ids in the order the broker held them.</summary>
+  private static async Task<List<string?>> _storedAsync(Broker broker, string queue, CancellationToken cancellationToken) {
+    var stored = new List<string?>();
+    while (await broker.Admin.BasicGetAsync(queue, autoAck: true, cancellationToken) is { } message) {
+      stored.Add(message.BasicProperties.MessageId);
+    }
+    return stored;
   }
 
   private static TransportDestination _to(string routingKey) => new(EXCHANGE, routingKey);
