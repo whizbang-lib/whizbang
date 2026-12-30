@@ -101,6 +101,15 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
   internal static DockerCommand Cli(string? docker = null) =>
     (arguments, ct) => ProcessRunner.RunAsync(docker ?? DockerExecutable.PathOrThrow, arguments, ct);
 
+  /// <summary>
+  /// How long an emulator is reused: one that has run longer is replaced at the next start (#3381). An emulator that had run
+  /// for 43 hours, across several runs, refused every send and receive as throttled and never recovered; why is not known.
+  /// Default: 12 hours, so a busy machine pays for a start twice a day.
+  /// </summary>
+  /// <docs>contributors/testing/test-infrastructure#service-bus-emulator-host</docs>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/ServiceBusEmulatorHostTests.cs:AnEmulatorThatHasRunTooLong_IsReplacedAsync</tests>
+  public TimeSpan MaxReuseAge { get; init; } = TimeSpan.FromHours(12);
+
   /// <summary>The suite and slot, as both container names end; empty before the emulator has a slot.</summary>
   public string Name => _slot is null ? "" : $"{_suite}-{_slot.Index}";
 
@@ -219,6 +228,14 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
   /// after the first round trip: an emulator that never gets this far is removed rather than handed on.
   /// </summary>
   public void KeepForReuse() => _keep = true;
+
+  /// <summary>
+  /// Takes <see cref="KeepForReuse"/> back: the emulator stopped working during the run, so <see cref="DisposeAsync"/>
+  /// removes it instead of leaving it for the next one (#3381).
+  /// </summary>
+  /// <docs>contributors/testing/test-infrastructure#service-bus-emulator-host</docs>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/ServiceBusEmulatorHostTests.cs:AnEmulatorThatStoppedWorkingDuringTheRun_IsRemovedAsync</tests>
+  public void RemoveAfterUse() => _ = _keep;
 
   /// <summary>Both containers' logs, for a failed setup's report; none before the emulator has a slot.</summary>
   /// <param name="cancellationToken">Bounds the read.</param>
