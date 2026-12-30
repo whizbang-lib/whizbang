@@ -19,7 +19,10 @@ public class StorageChangeWebhooksTests {
     var services = new ServiceCollection();
     services.AddLogging();
     services.AddSingleton<IStorageChangePublisher>(publisher);
-    services.AddWhizbangStorageChanges(options => options.Watches["w"] = new StorageChangeWatch { Kinds = StorageChangeCapabilities.ObjectDeleted });
+    services.AddWhizbangStorageChanges(options => options.Watches["w"] = new StorageChangeWatch {
+      Kinds = StorageChangeCapabilities.ObjectDeleted,
+      Source = sources.FirstOrDefault(static s => s is IStorageChangeWebhookSource)?.Name,
+    });
     foreach (var source in sources) {
       services.AddSingleton(source);
     }

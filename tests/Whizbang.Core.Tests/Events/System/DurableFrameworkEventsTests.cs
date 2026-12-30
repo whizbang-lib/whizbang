@@ -27,6 +27,8 @@ public class DurableFrameworkEventsTests {
   private const string REPORT = "an integrity finding against another service, kept until an operator has acted on it; like the coverage gap report it is "
     + "in a stream of its own, so whether it should age out too is a decision still to be made";
 
+  private const string STORAGE = "what happened to an object of the application's storage: a fact its handlers and perspectives fold, on a stream of that object's own";
+
   private static readonly Dictionary<string, string> _durable = new(StringComparer.Ordinal) {
     ["Whizbang.Core.Addressing.AddressedDeliveryHello"] = WIRE,
     ["Whizbang.Core.Addressing.AddressedDeliveryHere"] = WIRE,
@@ -50,6 +52,14 @@ public class DurableFrameworkEventsTests {
     ["Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRequested"] = OPERATING_MODE,
     ["Whizbang.Core.OperatingMode.Fleet.OperatingModeChanged"] = OPERATING_MODE,
     ["Whizbang.Core.Perspectives.Compacted"] = "the origin a compacted stream now starts from: its state is rebuilt from it",
+    ["Whizbang.Core.StorageChanges.StorageContainerCreated"] = STORAGE,
+    ["Whizbang.Core.StorageChanges.StorageContainerDeleted"] = STORAGE,
+    ["Whizbang.Core.StorageChanges.StorageObjectContentUpdated"] = STORAGE,
+    ["Whizbang.Core.StorageChanges.StorageObjectCreated"] = STORAGE,
+    ["Whizbang.Core.StorageChanges.StorageObjectDeleted"] = STORAGE,
+    ["Whizbang.Core.StorageChanges.StorageObjectPropertiesChanged"] = STORAGE,
+    ["Whizbang.Core.StorageChanges.StorageObjectRenamed"] = STORAGE,
+    ["Whizbang.Core.StorageChanges.StorageObjectWritten"] = STORAGE,
     ["Whizbang.Core.SystemEvents.CommandAudited"] = AUDIT,
     ["Whizbang.Core.SystemEvents.EventAudited"] = AUDIT,
     ["Whizbang.Core.SystemEvents.PerspectiveIndexAdvised"] = "advice to the author of a perspective, at most one per finding, which a host routes",
