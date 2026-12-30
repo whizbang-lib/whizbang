@@ -86,6 +86,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// deferral recorded here reports no failure.
   /// </summary>
   private readonly ConcurrentDictionary<Guid, byte> _failedStreams = new();
+  // #3364: occurrences whose delivery failed here, so a fetch of the same attempt before its failure lands delivers nothing
+  private readonly FailedDeliveryMemo _failedDeliveries = new();
   private readonly JsonSerializerOptions _jsonOptions;
   private readonly ILogger<OutboxDrainWorker> _logger;
   private readonly DatabaseFailureEscalation _databaseFailures;
@@ -925,6 +927,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is
           // not completed, so it is tried again. #3394: the rows behind it on its stream wait for that.
           _markStreamFailed(row);
+          _failedDeliveries.Remember(work.MessageId, work.Attempts);
           continue;
         }
 
@@ -1083,6 +1086,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is not
       // completed, so it is tried again. #3394: the stream is stopped for the cycle, not only for this loop.
       _markStreamFailed(row);
+      _failedDeliveries.Remember(work.MessageId, work.Attempts);
       return false;
     }
 
@@ -1309,6 +1313,13 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private async ValueTask<OccurrencePublishDecision> _gateOccurrenceAsync(OutboxWork work, OutboxBatchRow row, CancellationToken ct) {
     if (!OutboxLifecycleReach.IsOccurrence(work)) {
       return OccurrencePublishDecision.Proceed;
+    }
+    if (_failedDeliveries.IsTheAttemptThatFailed(work.MessageId, work.Attempts)) {
+      // #3364: its delivery failed on this very attempt and the failure has not landed yet (#3421). Nothing of it runs
+      // again before the next claim: not its receptor, not the pre-fire hook. Its stream waits, as behind any failure.
+      LogOccurrenceAwaitsItsFailure(_logger, work.MessageId, work.Attempts);
+      _markStreamFailed(row);
+      return OccurrencePublishDecision.Deferred;
     }
     if (_occurrenceGate is null) {
       await using var services = _scopeFactory.CreateAsyncScope();
@@ -1694,6 +1705,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
     Message = "OutboxDrainWorker: lifecycle stage {Stage} failed for {MessageId}; publish path continues")]
   static partial void LogLifecycleStageError(ILogger logger, Guid messageId, string stage, Exception ex);
+
+  [LoggerMessage(EventId = 63, Level = LogLevel.Debug,
+    Message = "Occurrence {MessageId} was fetched again on attempt {Attempt}, whose delivery failed and whose failure has not landed; nothing of it runs until its next claim")]
+  static partial void LogOccurrenceAwaitsItsFailure(ILogger logger, Guid messageId, int attempt);
 
   [LoggerMessage(EventId = 61, Level = LogLevel.Information,
     Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
