@@ -533,3 +533,5 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__._emit_event_store_chain(UUID[], UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER) IS
   'Copies the given outbox events into the event store and queues their perspective work (the outbox emit chain). '
   '1143 (#2958): each work row records the owner of its partition as its intake owner in map mode.';
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_scheduled_ttl_start');

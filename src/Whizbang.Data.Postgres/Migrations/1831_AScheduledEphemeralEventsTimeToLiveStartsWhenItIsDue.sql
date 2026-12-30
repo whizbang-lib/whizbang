@@ -25,15 +25,45 @@
 --              Rolling deploys: the function is shared, so every instance stores with the new rule once it is applied;
 --              an earlier release's writes carry the same metadata and need nothing new.
 --
---              Cost: no new write and no new statement. The batch read returns one more column of the row it already
---              reads. The setting is one primary-key read of wh_settings, made at most once per call and only when the
---              batch holds a scheduled event with a time to live; every other call reads nothing new.
+--                _wh_scheduled_ttl_start   new. Reads the setting; called by the chain only for a scheduled event
+--                                 that carries a time to live, so a backend that stores none never compiles it and
+--                                 the chain's own plan grows by one comparison.
 --
--- Reversal: reversible (the down file restores 1143's definition; an expiry stamped meanwhile stays as stamped)
+--              Cost: no new write and no new statement. The batch read returns one more column of the row it already
+--              reads. The setting is one primary-key read of wh_settings per scheduled event with a time to live;
+--              every other event reads nothing new.
+--
+-- Reversal: reversible (the down file restores 1143's definition and drops the helper; an expiry stamped meanwhile stays
+--           as stamped)
 -- Dependencies: 1143 (_emit_event_store_chain), 080 (the expiry in the body's metadata), 081 (the reap's expiry floor)
--- Objects: _emit_event_store_chain
+-- Objects: _emit_event_store_chain, _wh_scheduled_ttl_start
 -- Constants: the double-underscore tokens in this file (for example __ENVELOPE_FIELD_MESSAGE_ID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
+
+-- ---------------------------------------------------------------------------------------------
+-- _wh_scheduled_ttl_start: where the time to live of an event scheduled for later starts.
+-- ---------------------------------------------------------------------------------------------
+SELECT __SCHEMA__.drop_all_overloads('_wh_scheduled_ttl_start');
+
+-- <docs>fundamentals/events/ephemeral-events#a-scheduled-events-time-to-live</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduledEphemeralTtlSqlTests.cs:AnEventScheduledBeyondItsTimeToLive_IsNotReapedBeforeItIsDueAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduledEphemeralTtlSqlTests.cs:WithTheStartSetToTheStoreTime_AScheduledEventExpiresFromWhenItWasStoredAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_scheduled_ttl_start(p_stored_at TIMESTAMPTZ, p_scheduled_for TIMESTAMPTZ)
+RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql STABLE
+AS $$
+BEGIN
+  IF COALESCE((SELECT st.setting_value::BOOLEAN FROM __SCHEMA__.wh_settings st
+               WHERE st.setting_key = 'ephemeral_ttl_starts_when_stored'), FALSE) THEN
+    RETURN p_stored_at;
+  END IF;
+  RETURN p_scheduled_for;
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_scheduled_ttl_start(TIMESTAMPTZ, TIMESTAMPTZ) IS
+  '1831 (#3407): where the time to live of an ephemeral event scheduled for later starts: when it is due, or, with '
+  'wh_settings.ephemeral_ttl_starts_when_stored true, when it was stored. Called by the outbox emit chain for such an event only.';
 
 -- ── _emit_event_store_chain: last word 1143, copied whole; 1831: a scheduled event's expiry is dated from its due time ──
 -- <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
@@ -210,12 +240,11 @@ BEGIN
         THEN jsonb_build_object('ephemeral_expires_at',
                -- 1831 (#3407): the time to live of an event scheduled for later starts when it is due: until then it
                -- does not exist for its consumers, so an expiry dated from the store time could pass first. An event
-               -- with no scheduled_for, or one already due, is dated from the store time as before. The setting puts
-               -- the start back at the store time; it is read only for a scheduled event that carries a time to live.
+               -- with no scheduled_for, or one already due, is dated from the store time as before. The helper, which
+               -- reads the setting that puts the start back at the store time, is called only for a scheduled event
+               -- that carries a time to live, so a backend that stores none never compiles it.
                CASE WHEN oe.scheduled_for > p_now
-                         AND NOT COALESCE((SELECT st.setting_value::BOOLEAN FROM __SCHEMA__.wh_settings st
-                                           WHERE st.setting_key = 'ephemeral_ttl_starts_when_stored'), FALSE)
-                    THEN oe.scheduled_for
+                    THEN __SCHEMA__._wh_scheduled_ttl_start(p_now, oe.scheduled_for)
                     ELSE p_now
                END + ((oe.metadata::jsonb ->> 'ett')::int * INTERVAL '1 second'))
         ELSE '{}'::jsonb
