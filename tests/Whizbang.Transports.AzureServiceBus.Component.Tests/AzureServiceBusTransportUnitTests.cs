@@ -327,6 +327,16 @@ public class AzureServiceBusTransportUnitTests {
   }
 
   [Test]
+  public async Task ReceiveLivenessStallConfirmation_DefaultsToTheLongestHoldAsync() {
+    var options = new AzureServiceBusOptions();
+
+    await Assert.That(options.ReceiveLivenessStallConfirmation.HasValue).IsFalse()
+      .Because("unset, it follows the lock settings, so raising those never makes a held message look stuck");
+    await Assert.That(ReceiveLivenessWatchdog.StallConfirmation(options)).IsEqualTo(TimeSpan.FromMinutes(10))
+      .Because("five minutes of renewal and the five minutes the last renewal lasts");
+  }
+
+  [Test]
   public async Task Capabilities_WithoutEnableSessions_ExcludesOrderedAsync() {
     // Arrange
     var options = new AzureServiceBusOptions { EnableSessions = false };

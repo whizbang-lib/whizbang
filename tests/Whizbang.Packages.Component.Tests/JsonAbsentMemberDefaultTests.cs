@@ -36,17 +36,6 @@ namespace Whizbang.Packages.Component.Tests;
 [Category("Component")]
 [Category("Serialization")]
 public sealed class JsonAbsentMemberDefaultTests {
-  // Lists in the answers of the integrity operator endpoints. No Whizbang code reads these answers from JSON, and every
-  // writer writes the list, so a default lost on read reaches only a consumer that deserializes one written without it.
-  // Take a member off this list when its accessor keeps its default.
-  private static readonly string[] _knownToLoseTheirDefault = [
-    "Whizbang.Core.Messaging.IntegrityExclusionResult.Outcomes",
-    "Whizbang.Core.Messaging.IntegrityExclusionSummary.Origins",
-    "Whizbang.Core.Messaging.LegacyCompositeChildReport.Counts",
-    "Whizbang.Core.Messaging.LegacyCompositeChildReport.TruncatedOrigins",
-    "Whizbang.Core.Messaging.LegacyDuplicateCleanupResult.Outcomes",
-  ];
-
   [Test]
   public async Task EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync() {
     var lost = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -61,11 +50,9 @@ public sealed class JsonAbsentMemberDefaultTests {
     }
 
     await Assert.That(checkedMembers).IsGreaterThan(100).Because("an enumeration that finds too few would pass");
-    await Assert.That(lost.Keys.Except(_knownToLoseTheirDefault)).IsEmpty()
+    await Assert.That(lost.Keys).IsEmpty()
       .Because("on net10.0 these members lose their declared default when the JSON leaves them out:\n"
         + string.Join("\n", lost.Select(l => $"{l.Key}: {l.Value}")));
-    await Assert.That(_knownToLoseTheirDefault.Except(lost.Keys)).IsEmpty()
-      .Because("a member that keeps its default now is taken off the list of known ones");
   }
 
   [Test]

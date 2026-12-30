@@ -41,7 +41,7 @@ public class WhizbangIdGraphQLTests {
 
   private static async Task<IRequestExecutor> _executorAsync() =>
     await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<StrongIdQuery>()
       .AddWhizbangIds()
       .BuildRequestExecutorAsync();

@@ -7,9 +7,10 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <WhizbangTestTags>Unit</WhizbangTestTags>
-    <!-- Unit: builds a model and generates its code in memory; no database, no host. -->
-    <WhizbangTestType>Unit</WhizbangTestType>
+    <WhizbangTestTags>Component</WhizbangTestTags>
+    <!-- Component: builds a model and generates its code in memory, with no database and no host, and one test
+         loads the compiled model in a child process of its own (#3327), which a unit test may not start. -->
+    <WhizbangTestType>Component</WhizbangTestType>
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)/.whizbang/cache</CompilerGeneratedFilesOutputPath>
     <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
@@ -18,6 +19,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../../src/Whizbang.Data.EFCore.Postgres/Whizbang.Data.EFCore.Postgres.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Testing/Whizbang.Testing.csproj" />
     <ProjectReference Include="../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../src/Whizbang.Data.EFCore.Postgres.Generators/Whizbang.Data.EFCore.Postgres.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>

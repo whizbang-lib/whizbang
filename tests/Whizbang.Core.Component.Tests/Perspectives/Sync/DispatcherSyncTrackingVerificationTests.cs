@@ -284,11 +284,11 @@ public class DispatcherSyncTrackingVerificationTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
       singletonTracker,
       eventId,
-      () => awaiter!.WaitForStreamAsync(
+      timeout => awaiter!.WaitForStreamAsync(
         typeof(VerificationTestPerspectiveC),
         streamId,
         eventTypes: [typeof(VerificationTestEventB)],
-        timeout: TimeSpan.FromSeconds(5)
+        timeout: timeout
       ),
       () => singletonTracker.MarkProcessedByPerspective([eventId], typeof(VerificationTestPerspectiveC).FullName!)
     );

@@ -118,7 +118,7 @@ public class HeldStreamBackoffSqlTests : EFCoreTestBase {
     }
     await _idleSinceAsync(conn, archivable[0], _t0.AddDays(-20));
     await _idleSinceAsync(conn, archivable[1], _t0.AddDays(-19));
-    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id <> ALL(@ids)",
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id <> ALL(@ids)",
       ("b", _t0), ("ids", held.Concat(archivable).ToArray()));
     var clock = new FakeTimeProvider(_t0);
     var services = _services(await _typeAsync(conn, held[0]), batch: 2);
@@ -153,7 +153,7 @@ public class HeldStreamBackoffSqlTests : EFCoreTestBase {
     await _auditAsync(conn, origin, sealedThrough: 0);
     await _idleSinceAsync(conn, released, _t0.AddDays(-30));
     await _idleSinceAsync(conn, stillHeld, _t0.AddDays(-29));
-    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id <> ALL(@ids)",
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id <> ALL(@ids)",
       ("b", _t0), ("ids", new[] { released, stillHeld }));
     var clock = new FakeTimeProvider(_t0);
     var services = _services(await _typeAsync(conn, released), batch: 10);
@@ -211,7 +211,7 @@ public class HeldStreamBackoffSqlTests : EFCoreTestBase {
   }
 
   private static Task _idleSinceAsync(NpgsqlConnection conn, Guid stream, DateTimeOffset bucket) =>
-    _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id = @s", ("b", bucket), ("s", stream));
+    _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s", ("b", bucket), ("s", stream));
 
   private static async Task<string> _typeAsync(NpgsqlConnection conn, Guid stream) {
     await using var cmd = conn.CreateCommand();

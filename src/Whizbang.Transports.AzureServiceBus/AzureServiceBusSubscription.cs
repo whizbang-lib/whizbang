@@ -62,7 +62,8 @@ public sealed class AzureServiceBusSubscription : ISubscription {
   /// The SDK's processor heals transient failures itself (lost connections, a busy or timed-out namespace), so those
   /// are not disconnects. This event is raised, at most once, when the processor hits a failure it will not get past
   /// by retrying: the topic or subscription is not found or is disabled, the identity is not authorized, or the
-  /// processor was disposed underneath this subscription. The caller replaces the subscription, which provisions a
+  /// processor was disposed underneath this subscription. It is also raised when the receive-liveness watchdog finds
+  /// that the processor has silently stopped receiving while messages wait. The caller replaces the subscription, which provisions a
   /// deleted entity again when provisioning is on.
   /// </para>
   /// <para>
@@ -76,6 +77,10 @@ public sealed class AzureServiceBusSubscription : ISubscription {
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusProcessorStopsReceivingTests.cs:ProcessorError_AFailureTheProcessorRecoversFrom_IsNotADisconnectAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusProcessorStopsReceivingTests.cs:ProcessorError_AfterTheApplicationPausedTheSubscription_IsNotADisconnectAsync</tests>
   public event EventHandler<SubscriptionDisconnectedEventArgs>? OnDisconnected;
+
+  /// <summary>True when a caller replaces this subscription on its disconnect, so reporting one is enough to recover it (#3331).</summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:StalledSubscription_WithADisconnectListener_IsTheOnlyOneReportedAsync</tests>
+  internal bool HasDisconnectListener => OnDisconnected is not null;
 
   /// <summary>
   /// Records and raises the subscription's unexpected disconnect. Called by the transport's processor error handler

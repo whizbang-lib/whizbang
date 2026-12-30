@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.RunControl;
 
 namespace Whizbang.Core.Observability;
 
@@ -60,10 +61,16 @@ public sealed class UnobservedExceptionDiagnosticsWarmUp(UnobservedExceptionDiag
 /// exception the runtime reports while it is alive, through its own logger, and disposing one host
 /// ends its own logging only.
 /// </para>
+/// <para>
+/// It is its host's one listener for unobserved tasks (#3337): the exit path (<see cref="WhizbangInstanceExit"/>), which
+/// says them in a host without this diagnostic, leaves them to it, so each is one entry per host. The entry carries
+/// <see cref="WhizbangInstanceExit.UnobservedTaskEventId"/> from either.
+/// </para>
 /// </remarks>
 /// <docs>operations/dead-letter-queue/internal-dlq</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Observability/UnobservedExceptionDiagnosticsTests.cs:UnobservedTaskException_WithTwoLiveHosts_IsLoggedByEachOnceAsync</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Observability/UnobservedExceptionDiagnosticsTests.cs:Dispose_OfTheFirstHost_LeavesTheOthersLoggingAsync</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/RunControl/UnobservedTaskReportedOnceTests.cs:AHostWithBothListeners_SaysAnUnobservedTaskOnceAsync</tests>
 public sealed class UnobservedExceptionDiagnostics : IDisposable {
   private readonly ILogger<UnobservedExceptionDiagnostics> _logger;
   private readonly UnobservedExceptionDiagnosticsOptions _options;
@@ -102,6 +109,7 @@ public sealed class UnobservedExceptionDiagnostics : IDisposable {
     try {
 #pragma warning disable CA1848  // LoggerMessage source-gen: diagnostic path, low frequency
       _logger.LogError(
+        WhizbangInstanceExit.UnobservedTaskEventId,
         args.Exception,
         "UnobservedTaskException captured: a fire-and-forget Task threw an exception that escaped its registered catch. Inspect the stack to identify the abandoned operation.");
 #pragma warning restore CA1848

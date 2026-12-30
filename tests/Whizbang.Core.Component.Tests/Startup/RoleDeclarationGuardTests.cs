@@ -1,13 +1,13 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Startup;
+using Whizbang.Core.Tests.SourceGuards;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Startup;
@@ -22,8 +22,6 @@ namespace Whizbang.Core.Tests.Startup;
 /// <docs>operations/startup/capabilities-and-duties#the-role-catalog</docs>
 [Category("Startup")]
 public partial class RoleDeclarationGuardTests {
-  private static readonly string _repoRoot = _findRepoRoot();
-
   /// <summary>The constants a call may name, with their values, so the test asks the catalog about the value itself.</summary>
   private static readonly Dictionary<string, string> _constants = new(StringComparer.Ordinal) {
     ["StartupDuties.MIGRATOR"] = StartupDuties.MIGRATOR,
@@ -112,25 +110,10 @@ public partial class RoleDeclarationGuardTests {
 
   private static List<(string File, string Argument)> _calls() {
     var calls = new List<(string, string)>();
-    foreach (var file in Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)
-               .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                        && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                        && !f.Contains($"{Path.DirectorySeparatorChar}.whizbang{Path.DirectorySeparatorChar}", StringComparison.Ordinal))) {
-      var relative = Path.GetRelativePath(_repoRoot, file).Replace('\\', '/');
-      var source = _csComment().Replace(File.ReadAllText(file), string.Empty);
-      calls.AddRange(_acquireCall().Matches(source).Select(m => (relative, m.Groups[1].Value)));
+    foreach (var file in SourceTree.Repository.Read("src", "*.cs", path => !path.Contains("/.whizbang/", StringComparison.Ordinal))) {
+      var source = _csComment().Replace(file.Text, string.Empty);
+      calls.AddRange(_acquireCall().Matches(source).Select(m => (file.Path, m.Groups[1].Value)));
     }
     return calls;
-  }
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (dir is not null) {
-      if (Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-        return dir;
-      }
-      dir = Path.GetDirectoryName(dir);
-    }
-    throw new InvalidOperationException("Could not locate whizbang repo root from AppContext.BaseDirectory");
   }
 }

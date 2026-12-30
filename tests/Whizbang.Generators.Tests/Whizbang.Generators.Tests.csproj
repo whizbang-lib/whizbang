@@ -94,4 +94,8 @@
     <!-- EF Core for DbContext testing -->
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../GraphQLTestHost.cs" Link="GraphQLTestHost.cs" />
+  </ItemGroup>
 </Project>

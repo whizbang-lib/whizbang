@@ -467,7 +467,7 @@ public class SyncEventTrackerTests {
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "PerspectiveB");
 
     // Start waiting for PerspectiveA specifically
-    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "PerspectiveA", TimeSpan.FromSeconds(5));
+    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "PerspectiveA", SyncWaitSignals.HangGuard);
 
     // Mark processed for PerspectiveA only
     tracker.MarkProcessedByPerspective([eventId], "PerspectiveA");
@@ -507,7 +507,7 @@ public class SyncEventTrackerTests {
     var tracker = new SyncEventTracker();
 
     // Event not tracked - should return immediately
-    var result = await tracker.WaitForPerspectiveEventsAsync([Guid.NewGuid()], "PerspectiveA", TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForPerspectiveEventsAsync([Guid.NewGuid()], "PerspectiveA", SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -527,7 +527,7 @@ public class SyncEventTrackerTests {
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "PerspectiveB");
 
     // Start waiting for ALL perspectives
-    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId], TimeSpan.FromSeconds(5));
+    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId], SyncWaitSignals.HangGuard);
 
     // Mark processed for PerspectiveA only - wait should NOT complete yet
     tracker.MarkProcessedByPerspective([eventId], "PerspectiveA");
@@ -567,7 +567,7 @@ public class SyncEventTrackerTests {
     var tracker = new SyncEventTracker();
 
     // Event not tracked - should return immediately
-    var result = await tracker.WaitForAllPerspectivesAsync([Guid.NewGuid()], TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForAllPerspectivesAsync([Guid.NewGuid()], SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -585,7 +585,7 @@ public class SyncEventTrackerTests {
     tracker.TrackEvent(typeof(TestEventA), eventId1, streamId, "PerspectiveB");
 
     // Start waiting for ALL perspectives on BOTH events
-    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId1, eventId2], TimeSpan.FromSeconds(5));
+    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId1, eventId2], SyncWaitSignals.HangGuard);
 
     // Mark eventId2 fully processed (only had PerspectiveA)
     tracker.MarkProcessedByPerspective([eventId2], "PerspectiveA");
@@ -616,7 +616,7 @@ public class SyncEventTrackerTests {
   public async Task WaitForEventsAsync_WithNullEventIds_ReturnsTrueImmediatelyAsync() {
     var tracker = new SyncEventTracker();
 
-    var result = await tracker.WaitForEventsAsync(null!, TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForEventsAsync(null!, SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -625,7 +625,7 @@ public class SyncEventTrackerTests {
   public async Task WaitForEventsAsync_WithEmptyEventIds_ReturnsTrueImmediatelyAsync() {
     var tracker = new SyncEventTracker();
 
-    var result = await tracker.WaitForEventsAsync([], TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForEventsAsync([], SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -636,7 +636,7 @@ public class SyncEventTrackerTests {
     var eventId = Guid.NewGuid();
 
     // Event not tracked = already processed
-    var result = await tracker.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -664,7 +664,7 @@ public class SyncEventTrackerTests {
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "TestPerspective");
 
     // Start waiting
-    var waitTask = tracker.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5));
+    var waitTask = tracker.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard);
 
     // Mark processed
     tracker.MarkProcessed([eventId]);
@@ -684,7 +684,7 @@ public class SyncEventTrackerTests {
     using var cts = new CancellationTokenSource();
 
     // Start waiting
-    var waitTask = tracker.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5), cancellationToken: cts.Token);
+    var waitTask = tracker.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard, cancellationToken: cts.Token);
 
     // Cancel
     await cts.CancelAsync();
@@ -701,7 +701,7 @@ public class SyncEventTrackerTests {
   public async Task WaitForPerspectiveEventsAsync_WithNullEventIds_ReturnsTrueImmediatelyAsync() {
     var tracker = new SyncEventTracker();
 
-    var result = await tracker.WaitForPerspectiveEventsAsync(null!, "TestPerspective", TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForPerspectiveEventsAsync(null!, "TestPerspective", SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -710,7 +710,7 @@ public class SyncEventTrackerTests {
   public async Task WaitForPerspectiveEventsAsync_WithEmptyEventIds_ReturnsTrueImmediatelyAsync() {
     var tracker = new SyncEventTracker();
 
-    var result = await tracker.WaitForPerspectiveEventsAsync([], "TestPerspective", TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForPerspectiveEventsAsync([], "TestPerspective", SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -740,7 +740,7 @@ public class SyncEventTrackerTests {
     using var cts = new CancellationTokenSource();
 
     // Start waiting
-    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "TestPerspective", TimeSpan.FromSeconds(5), cancellationToken: cts.Token);
+    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "TestPerspective", SyncWaitSignals.HangGuard, cancellationToken: cts.Token);
 
     // Cancel
     await cts.CancelAsync();
@@ -757,7 +757,7 @@ public class SyncEventTrackerTests {
   public async Task WaitForAllPerspectivesAsync_WithNullEventIds_ReturnsTrueImmediatelyAsync() {
     var tracker = new SyncEventTracker();
 
-    var result = await tracker.WaitForAllPerspectivesAsync(null!, TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForAllPerspectivesAsync(null!, SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -766,7 +766,7 @@ public class SyncEventTrackerTests {
   public async Task WaitForAllPerspectivesAsync_WithEmptyEventIds_ReturnsTrueImmediatelyAsync() {
     var tracker = new SyncEventTracker();
 
-    var result = await tracker.WaitForAllPerspectivesAsync([], TimeSpan.FromSeconds(5));
+    var result = await tracker.WaitForAllPerspectivesAsync([], SyncWaitSignals.HangGuard);
 
     await Assert.That(result).IsTrue();
   }
@@ -782,7 +782,7 @@ public class SyncEventTrackerTests {
     using var cts = new CancellationTokenSource();
 
     // Start waiting
-    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId], TimeSpan.FromSeconds(5), cancellationToken: cts.Token);
+    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId], SyncWaitSignals.HangGuard, cancellationToken: cts.Token);
 
     // Cancel
     await cts.CancelAsync();
@@ -810,7 +810,7 @@ public class SyncEventTrackerTests {
     });
 
     // Wait should handle the race correctly
-    var waitTask = tracker.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5));
+    var waitTask = tracker.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard);
 
     await markProcessedTask;
     var result = await waitTask;
@@ -833,7 +833,7 @@ public class SyncEventTrackerTests {
     });
 
     // Wait should handle the race correctly
-    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "TestPerspective", TimeSpan.FromSeconds(5));
+    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "TestPerspective", SyncWaitSignals.HangGuard);
 
     await markProcessedTask;
     var result = await waitTask;
@@ -856,7 +856,7 @@ public class SyncEventTrackerTests {
     });
 
     // Wait should handle the race correctly
-    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId], TimeSpan.FromSeconds(5));
+    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId], SyncWaitSignals.HangGuard);
 
     await markProcessedTask;
     var result = await waitTask;
@@ -984,7 +984,7 @@ public class SyncEventTrackerTests {
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "P1");
 
     var awaiterId = Guid.NewGuid();
-    var task = tracker.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5), awaiterId);
+    var task = tracker.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard, awaiterId);
 
     tracker.UnregisterAwaiter(awaiterId);
 
@@ -1000,7 +1000,7 @@ public class SyncEventTrackerTests {
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "P1");
 
     var awaiterId = Guid.NewGuid();
-    var task = tracker.WaitForAllPerspectivesAsync([eventId], TimeSpan.FromSeconds(5), awaiterId);
+    var task = tracker.WaitForAllPerspectivesAsync([eventId], SyncWaitSignals.HangGuard, awaiterId);
 
     tracker.UnregisterAwaiter(awaiterId);
 
@@ -1055,7 +1055,7 @@ public class SyncEventTrackerTests {
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "P1");
 
     // Start waiting on the event
-    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "P1", TimeSpan.FromSeconds(30));
+    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "P1", SyncWaitSignals.HangGuard);
 
     // Cleanup with zero TTL — should remove the entry AND signal the waiter
     tracker.CleanupStaleEntries(TimeSpan.Zero);
@@ -1119,7 +1119,7 @@ public class SyncEventTrackerTests {
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "P2");
 
     // Start waiting for all perspectives
-    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId], TimeSpan.FromSeconds(10));
+    var waitTask = tracker.WaitForAllPerspectivesAsync([eventId], SyncWaitSignals.HangGuard);
 
     // Mark both perspectives concurrently
     var barrier = new Barrier(2);
@@ -1175,7 +1175,7 @@ public class SyncEventTrackerTests {
     var eventId = Guid.NewGuid();
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "P");
 
-    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "P", TimeSpan.FromSeconds(5));
+    var waitTask = tracker.WaitForPerspectiveEventsAsync([eventId], "P", SyncWaitSignals.HangGuard);
 
     tracker.MarkPerspectiveStreamProcessed("P", streamId);
 

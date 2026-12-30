@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Azure.Messaging.ServiceBus;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using TUnit.Core;
@@ -25,6 +26,7 @@ public class AzureServiceBusTransportLivenessWiringTests {
   private static readonly JsonSerializerOptions _combinedOptions = JsonContextRegistry.CreateCombinedOptions();
   private static readonly TimeSpan _threshold = TimeSpan.FromMinutes(5);
   private static readonly TimeSpan _pastThreshold = TimeSpan.FromMinutes(6);
+  private static readonly TimeSpan _confirmation = TimeSpan.FromMinutes(10);
 
   // ===== Construction gating =====
 
@@ -76,7 +78,7 @@ public class AzureServiceBusTransportLivenessWiringTests {
 
     // No further receives: the next sweep past the threshold detects the stall.
     time.Advance(_pastThreshold);
-    await transport.LivenessWatchdog.ProbeAsync();
+    await _confirmStallAsync(transport, time);
     await Assert.That(recoveryCalls.Count).IsEqualTo(1)
       .Because("silent past the threshold with backlog present must invoke the transport's recovery handler");
   }
@@ -134,7 +136,7 @@ public class AzureServiceBusTransportLivenessWiringTests {
     await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination());
 
     time.Advance(_pastThreshold);
-    await transport.LivenessWatchdog!.ProbeAsync();
+    await _confirmStallAsync(transport, time);
 
     await Assert.That(recoveryCalls.Count).IsEqualTo(1)
       .Because("Track-on-subscribe is the baseline: a subscription that never receives while backlog exists is stalled from birth");
@@ -198,7 +200,7 @@ public class AzureServiceBusTransportLivenessWiringTests {
       .Because("the silence window starts again at the resume, not at the pause");
 
     time.Advance(_pastThreshold);
-    await transport.LivenessWatchdog.ProbeAsync();
+    await _confirmStallAsync(transport, time);
     await Assert.That(recoveryCalls.Count).IsEqualTo(1)
       .Because("once resumed the subscription is watched again");
   }
@@ -215,9 +217,94 @@ public class AzureServiceBusTransportLivenessWiringTests {
 
     await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination());
     time.Advance(_pastThreshold);
-    await transport.LivenessWatchdog!.ProbeAsync();
+    await _confirmStallAsync(transport, time);
 
     await Assert.That(recoveryCalls.Count).IsEqualTo(1);
+  }
+
+  // ===== Only the stalled subscription is recovered (#3331) =====
+
+  /// <summary>
+  /// A stalled subscription whose caller listens for its disconnect is reported as disconnected, which replaces that one
+  /// subscription; the recovery handler, which re-establishes every subscription, is not called.
+  /// </summary>
+  [Test]
+  public async Task StalledSubscription_WithADisconnectListener_IsTheOnlyOneReportedAsync() {
+    var (transport, client, time, recoveryCalls) = _createTransport(enableSessions: true);
+    var stalled = await transport.SubscribeBatchAsync(
+      (_, _) => Task.CompletedTask, _destination("stalled-topic"), new TransportBatchOptions());
+    var busy = await transport.SubscribeBatchAsync(
+      (_, _) => Task.CompletedTask, _destination("busy-topic"), new TransportBatchOptions());
+    var busyProcessor = client.LastSessionProcessor!;
+    var reported = new List<string>();
+    stalled.OnDisconnected += (_, args) => reported.Add(args.Reason);
+    busy.OnDisconnected += (_, args) => reported.Add(args.Reason);
+
+    time.Advance(_pastThreshold);
+    await transport.LivenessWatchdog!.ProbeAsync();
+    time.Advance(_confirmation);
+    await busyProcessor.RaiseSessionMessageAsync(
+      AsbTransportTestData.SessionArgs(
+        AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope()),
+        new RecordingTransportSessionReceiver()));
+    await transport.LivenessWatchdog.ProbeAsync();
+
+    await Assert.That(reported).Count().IsEqualTo(1);
+    await Assert.That(reported[0]).Contains("stalled-topic/liveness-sub");
+    await Assert.That(stalled.Disconnection!.IsApplicationInitiated).IsFalse();
+    await Assert.That(busy.Disconnection).IsNull()
+      .Because("a subscription that is receiving keeps the messages it is handling");
+    await Assert.That(recoveryCalls).IsEmpty()
+      .Because("the recovery handler would dispose and restart every subscription of the instance");
+  }
+
+  /// <summary>A subscription its application disposed is not brought back: its silence is the disposal.</summary>
+  [Test]
+  public async Task DisposedSubscription_SilentWithABacklog_IsNotRecoveredAsync() {
+    var (transport, _, time, recoveryCalls) = _createTransport(enableSessions: true);
+    var subscription = await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination());
+    subscription.Dispose();
+
+    time.Advance(_pastThreshold);
+    await _confirmStallAsync(transport, time);
+
+    await Assert.That(recoveryCalls).IsEmpty();
+  }
+
+  /// <summary>
+  /// The oldest waiting message is the first one a receiver could still be given: a deferred message is on the
+  /// subscription but is not in its active count and never delivered, so it is passed over.
+  /// </summary>
+  [Test]
+  public async Task OldestWaitingMessage_DeferredMessagesAhead_AreNotTheStuckMessageAsync() {
+    var (transport, client, time, recoveryCalls) = _createTransport(enableSessions: true);
+    await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination());
+    client.PeekableMessages.Clear();
+    client.PeekableMessages.AddRange([_message(1, ServiceBusMessageState.Deferred), _message(2, ServiceBusMessageState.Deferred), _message(3)]);
+    time.Advance(_pastThreshold);
+    await transport.LivenessWatchdog!.ProbeAsync();
+
+    // Another instance handles message 3 and message 4 arrives; the deferred ones stay.
+    client.PeekableMessages.RemoveAt(2);
+    client.PeekableMessages.Add(_message(4));
+    time.Advance(_confirmation);
+    await transport.LivenessWatchdog.ProbeAsync();
+
+    await Assert.That(recoveryCalls).IsEmpty()
+      .Because("the oldest deliverable message changed, so the subscription is being received from");
+  }
+
+  /// <summary>The counted messages were settled before the peek: with nothing left waiting there is no stall to confirm.</summary>
+  [Test]
+  public async Task OldestWaitingMessage_NothingLeftToPeek_IsNotAStallAsync() {
+    var (transport, client, time, recoveryCalls) = _createTransport(enableSessions: true);
+    await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination());
+    client.PeekableMessages.Clear();
+    time.Advance(_pastThreshold);
+
+    await _confirmStallAsync(transport, time);
+
+    await Assert.That(recoveryCalls).IsEmpty();
   }
 
   // ===== Disposal =====
@@ -234,6 +321,21 @@ public class AzureServiceBusTransportLivenessWiringTests {
     await Assert.That(transport.LivenessWatchdog).IsNotNull();
   }
 
+  /// <summary>One sweep to suspect the silent subscription, and one after the confirmation time to confirm the stall.</summary>
+  private static async Task _confirmStallAsync(AzureServiceBusTransport transport, FakeTimeProvider time) {
+    await transport.LivenessWatchdog!.ProbeAsync();
+    time.Advance(_confirmation);
+    await transport.LivenessWatchdog.ProbeAsync();
+  }
+
+  private static ServiceBusReceivedMessage _message(long sequenceNumber, ServiceBusMessageState state = ServiceBusMessageState.Active) =>
+    ServiceBusModelFactory.ServiceBusReceivedMessage(
+      body: null, messageId: null, partitionKey: null, viaPartitionKey: null, sessionId: null, replyToSessionId: null,
+      timeToLive: default, correlationId: null, subject: null, to: null, contentType: null, replyTo: null,
+      scheduledEnqueueTime: default, properties: null, lockTokenGuid: Guid.Empty, deliveryCount: 0, lockedUntil: default,
+      sequenceNumber: sequenceNumber, deadLetterSource: null, enqueuedSequenceNumber: 0, enqueuedTime: default,
+      serviceBusMessageState: state);
+
   private static TransportDestination _destination(string topic = "liveness-topic") => new(topic, "liveness-sub");
 
   /// <summary>
@@ -246,6 +348,7 @@ public class AzureServiceBusTransportLivenessWiringTests {
     bool enableSessions,
     bool enableWatchdog = true) {
     var client = new RaisableServiceBusClient();
+    client.PeekableMessages.Add(_message(1));
     var time = new FakeTimeProvider();
     var adminClient = new RecordingProvisioningAdminClient {
       ActiveMessageCountResult = 5
@@ -254,6 +357,7 @@ public class AzureServiceBusTransportLivenessWiringTests {
       EnableSessions = enableSessions,
       EnableReceiveLivenessWatchdog = enableWatchdog,
       ReceiveLivenessSilenceThreshold = _threshold,
+      ReceiveLivenessStallConfirmation = _confirmation,
       // Park the periodic loop far beyond any Advance() in these tests: sweeps must
       // happen only through the explicit ProbeAsync calls so assertions are exact.
       ReceiveLivenessProbeInterval = TimeSpan.FromHours(24)

@@ -7,6 +7,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Lifecycle;
+using Whizbang.Core.Observability;
 
 namespace Whizbang.Data.Postgres;
 
@@ -17,7 +18,8 @@ namespace Whizbang.Data.Postgres;
 /// run-aware definition of migrations 895 and 896 leaves an open run stream alone (#2765, #2772),
 /// <c>wh_stream_disposition_readiness</c>, <c>wh_seal_stream_if_unchanged</c>, <c>wh_set_stream_truncated_through</c>),
 /// 1770 (<c>wh_prefix_cut_snapshots</c>, <c>wh_keep_prefix_cut_snapshot</c>: the snapshots a version cap takes before it
-/// cuts, #3357) and 1791 (<c>wh_unclosed_run_candidates</c>: runs that ended before closed claims were taken, #3355)
+/// cuts, #3357), 1791 (<c>wh_unclosed_run_candidates</c>: runs that ended before closed claims were taken, #3355) and 1830
+/// (<c>wh_stream_policy_backlog</c>: the streams that wait, counted, #3378)
 /// and a read of the stream's perspective cursors. Both drivers register one over
 /// their <see cref="PostgresArchiveConnection"/>, so it reaches the same database and schema as the archive store.
 /// </summary>
@@ -36,6 +38,7 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PrefixCutSnapshotSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EndedRunWithoutClaimSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RunStreamTypedAsItemSqlTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamPolicyBacklogSqlTests.cs</tests>
 public sealed partial class PostgresStreamDispositionLedger(
     PostgresArchiveConnection database, ILogger<PostgresStreamDispositionLedger>? logger) : IStreamDispositionLedger {
   /// <summary>A ledger that logs nothing.</summary>
@@ -52,6 +55,9 @@ public sealed partial class PostgresStreamDispositionLedger(
   private readonly PostgresArchiveConnection _database = database ?? throw new ArgumentNullException(nameof(database));
 
   private string _prefix => _database.Schema is null ? string.Empty : SqlText.Identifier(_database.Schema) + ".";
+
+  /// <inheritdoc />
+  public IAsyncDisposable KeepConnectionOpen() => PostgresArchiveConnection.KeepLaneSession();
 
   /// <inheritdoc />
   public async Task<int> DeclareRunStreamsAsync(
@@ -111,6 +117,30 @@ public sealed partial class PostgresStreamDispositionLedger(
       due.Add(new DueStreamDisposition(reader.GetGuid(0), (StreamDispositionReadiness)reader.GetInt32(1), reader.GetString(2)));
     }
     return due;
+  }
+
+  /// <inheritdoc />
+  public async Task<StreamDispositionBacklog?> GetBacklogAsync(
+      IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, int cap, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(policies);
+    var claims = policies.SelectMany(p => p.ClosedClaimKeyPrefixes.Select(prefix => (p.StreamType, Prefix: prefix))).ToArray();
+    await using var connection = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT waiting, capped, oldest_due_at FROM {_prefix}wh_stream_policy_backlog($1, $2, $3, $4, $5, $6, $7, $8, $9)", connection);
+    command.Parameters.AddWithValue(now);
+    command.Parameters.AddWithValue(cap);
+    command.Parameters.Add(_texts(policies.Select(p => p.StreamType)));
+    command.Parameters.Add(_bigints(policies.Select(p => _microseconds(p.IdleTtl))));
+    command.Parameters.Add(_bigints(policies.Select(p => _microseconds(p.MaxAge))));
+    command.Parameters.Add(_bigints(policies.Select(p => p.KeepTailVersions)));
+    command.Parameters.Add(_bigints(policies.Select(p => p.TenantByteCap)));
+    command.Parameters.Add(_texts(claims.Select(c => c.StreamType)));
+    command.Parameters.Add(_texts(claims.Select(c => c.Prefix)));
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new StreamDispositionBacklog(
+      new PendingRows(reader.GetInt64(0), reader.GetBoolean(1)),
+      await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken).ConfigureAwait(false));
   }
 
   /// <inheritdoc />

@@ -97,7 +97,7 @@ public class ValueTypeFilterKnownFailureTests {
   public async Task EnumFilter_FailsSchemaCreationNatively_UntilHotChocolateStopsMakingItsFilterTypeAtRunTimeAsync() {
     // Its own schema: an enum field in a filterable type stops the whole schema from being created.
     var builder = new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddWhizbangLenses()
       .AddQueryType(descriptor => descriptor
         .Name("Query")

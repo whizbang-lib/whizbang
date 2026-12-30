@@ -1036,7 +1036,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         .Replace("entity.HasKey(e => e.Id);", _keyOf(perspective));
   }
 
-  // upstream-workaround: dotnet/efcore#40022 (DeletedAt is a member of the generic row, reached through its property)
+  // upstream-workaround: dotnet/efcore#40022 (DeletedAt and the life key are members of the generic row, reached through their properties)
   /// <summary>
   /// The entity's key: the stream id for an ordinary perspective row; for a keyed model's row (#3013), the stream id and
   /// each row-key column in order, matching the table's composite primary key.
@@ -1045,11 +1045,13 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
   private static string _keyOf(PerspectiveInfo perspective) =>
     perspective.RowKeyColumns is null
       ? "// #3063: a stream's records are keyed by the stream and their life: the deleting event's id, the sentinel on the\n"
-        + "      // live record. The life is a field of the row, so the sentinel never surfaces; DeletedId reads it.\n"
-        + "      entity.Property<global::System.Guid>(\"_deletedId\").HasColumnName(\"deleted_id\");\n"
+        + "      // live record. The life is a hidden, storage-only property of the row (#3319), mapped here and nowhere by\n"
+        + "      // convention, reached through its accessor so native AOT can map it; DeletedId reads it.\n"
+        + "      entity.Property(e => e.StorageOnlyLifeKey).HasColumnName(\"deleted_id\")"
+        + ".UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);\n"
         + "      entity.Property(e => e.DeletedAt).HasColumnName(\"deleted_at\")"
         + ".UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);\n"
-        + "      entity.HasKey(\"Id\", \"_deletedId\");"
+        + "      entity.HasKey(\"Id\", \"StorageOnlyLifeKey\");"
       : "// Keyed model (#3013): the composite key is declared after its columns.";
 
   /// <summary>A keyed model's composite key (#3013): the stream id, then each row-key column in order.</summary>

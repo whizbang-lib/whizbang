@@ -1063,10 +1063,14 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       if (!forceUpdateScope) {
         // SECURITY: Exclude scope from UPDATE SQL. Scope is set only on INSERT.
         // When forceUpdateScope is true (IScopeEvent), scope IS included in UPDATE.
-        // Guard: only mark as unmodified when Scope is mapped as a complex property.
+        // Scope is a complex property, one converted value, or not mapped at all (an owned or hand-configured context).
         var entityType = context.Entry(row).Metadata;
         if (entityType.FindComplexProperty(nameof(PerspectiveRow<>.Scope)) != null) {
           context.Entry(row).ComplexProperty(e => e.Scope).IsModified = false;
+        } else if (entityType.FindProperty(nameof(PerspectiveRow<>.Scope)) != null) {
+          // upstream-workaround: dotnet/efcore#40026. The converted scope (#3297), left out of the UPDATE as the
+          // complex one is. Remove the branch with the converted scope.
+          context.Entry(row).Property(e => e.Scope).IsModified = false;
         }
       }
     } else {
@@ -1216,7 +1220,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       CorrelationId = metadata.CorrelationId,
       CausationId = metadata.CausationId,
       CommitSequence = metadata.CommitSequence,
-      LifeId = metadata.LifeId
+      LifeId = metadata.LifeId,
+      EventsSinceSnapshot = metadata.EventsSinceSnapshot
     };
   }
 
@@ -1287,6 +1292,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     target.CorrelationId = source.CorrelationId;
     target.CausationId = source.CausationId;
     target.CommitSequence = source.CommitSequence;
+    target.LifeId = source.LifeId;
+    target.EventsSinceSnapshot = source.EventsSinceSnapshot;
   }
 
   /// <summary>

@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Schema;
 
@@ -20,16 +20,14 @@ namespace Whizbang.Core.Tests.Schema;
 /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 [Category("Schema")]
 public partial class SessionAdvisoryLockSourceGuardTests {
-  private static readonly string _repoRoot = _findRepoRoot();
-
   // The two session-level locks, each on a connection no pooler serves. The list only shrinks.
   private static readonly string[] _allowed = [
-    Path.Combine("src", "Whizbang.Data.Postgres", "Migrations", "055_InstanceAliveAdvisoryLock.sql"),
-    Path.Combine("src", "Whizbang.Data.Postgres", "Schema", "ManagedSchemaReconciler.cs"),
+    "src/Whizbang.Data.Postgres/Migrations/055_InstanceAliveAdvisoryLock.sql",
+    "src/Whizbang.Data.Postgres/Schema/ManagedSchemaReconciler.cs",
   ];
 
   // The function that takes the instance-alive lock, called only on the signal lane's LISTEN connection.
-  private static readonly string _aliveLockCaller = Path.Combine("src", "Whizbang.Data.Postgres", "Notifications", "PgSharedNotifyConnection.cs");
+  private const string ALIVE_LOCK_CALLER = "src/Whizbang.Data.Postgres/Notifications/PgSharedNotifyConnection.cs";
 
   // A session-level advisory lock taken: pg_advisory_lock, pg_try_advisory_lock and their _shared forms, never _xact.
   [GeneratedRegex(@"\bpg_(?:try_)?advisory_lock(?:_shared)?\s*\(")]
@@ -52,7 +50,7 @@ public partial class SessionAdvisoryLockSourceGuardTests {
   public async Task TheInstanceAliveLock_IsClaimedOnlyByTheSignalLanesListenConnectionAsync() {
     var callers = _sites(_aliveLockCall()).Select(f => f.Path).Where(p => !p.EndsWith(".sql", StringComparison.Ordinal)).Distinct().ToList();
 
-    await Assert.That(callers).IsEquivalentTo([_aliveLockCaller])
+    await Assert.That(callers).IsEquivalentTo([ALIVE_LOCK_CALLER])
       .Because("the alive lock is a session lock: only the LISTEN connection, which no pooler serves, may hold it");
   }
 
@@ -67,34 +65,17 @@ public partial class SessionAdvisoryLockSourceGuardTests {
 
   // Every match in the framework's C# and SQL, outside comment lines (a doc comment may name a lock it does not take).
   private static IEnumerable<(string Path, int Line)> _sites(Regex pattern) {
-    foreach (var file in Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.*", SearchOption.AllDirectories)) {
-      var relative = Path.GetRelativePath(_repoRoot, file);
-      if (!(file.EndsWith(".cs", StringComparison.Ordinal) || file.EndsWith(".sql", StringComparison.Ordinal)) || _isBuildOutput(relative)) {
-        continue;
-      }
-      var lines = File.ReadAllLines(file);
-      for (var i = 0; i < lines.Length; i++) {
+    foreach (var file in SourceTree.Repository.Read("src", "*.cs").Concat(SourceTree.Repository.Read("src", "*.sql"))) {
+      var lines = file.Lines();
+      for (var i = 0; i < lines.Count; i++) {
         var trimmed = lines[i].TrimStart();
         if (trimmed.StartsWith("//", StringComparison.Ordinal) || trimmed.StartsWith("--", StringComparison.Ordinal)) {
           continue;
         }
         if (pattern.IsMatch(lines[i])) {
-          yield return (relative, i + 1);
+          yield return (file.Path, i + 1);
         }
       }
     }
-  }
-
-  private static bool _isBuildOutput(string relative) {
-    var parts = relative.Split(Path.DirectorySeparatorChar);
-    return parts.Contains("bin") || parts.Contains("obj");
-  }
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (!Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-      dir = Path.GetDirectoryName(dir) ?? throw new InvalidOperationException("The repository root was not found above " + AppContext.BaseDirectory);
-    }
-    return dir;
   }
 }

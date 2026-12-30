@@ -18,7 +18,7 @@ public class ServiceRegistrationTests {
   public async Task AddWhizbangLenses_ShouldBeRegistrableAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -38,7 +38,7 @@ public class ServiceRegistrationTests {
 
     // Act
     var builder = services
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddWhizbangLenses();
 
     // Assert - builder should not be null and should be chainable
@@ -54,7 +54,7 @@ public class ServiceRegistrationTests {
 
     // Act
     var serviceProvider = new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -81,7 +81,7 @@ public class ServiceRegistrationTests {
   public async Task AddWhizbangLenses_WithoutOptions_ShouldUseDefaultsAsync() {
     // Arrange & Act
     var serviceProvider = new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -104,7 +104,7 @@ public class ServiceRegistrationTests {
   public async Task AddWhizbangLenses_ShouldRegisterOptionsAsSingletonAsync() {
     // Arrange
     var serviceProvider = new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -129,7 +129,7 @@ public class ServiceRegistrationTests {
   public async Task AddWhizbangLenses_ShouldBeChaineableAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddWhizbangLenses()
         .AddQueryType(d => d
             .Name("Query")
@@ -149,7 +149,7 @@ public class ServiceRegistrationTests {
 
     // Act
     var serviceProvider = new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -180,7 +180,7 @@ public class ServiceRegistrationTests {
   public async Task AddWhizbangLenses_IncludeMetadataInFilters_ShouldBeConfigurableAsync() {
     // Arrange & Act
     var serviceProvider = new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -201,7 +201,7 @@ public class ServiceRegistrationTests {
   public async Task AddWhizbangLenses_IncludeScopeInFilters_ShouldBeConfigurableAsync() {
     // Arrange & Act
     var serviceProvider = new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")

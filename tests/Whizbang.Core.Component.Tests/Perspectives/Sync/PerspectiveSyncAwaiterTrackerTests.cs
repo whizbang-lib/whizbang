@@ -109,11 +109,11 @@ public class PerspectiveSyncAwaiterTrackerTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         syncEventTracker,
         eventId,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestPerspective),
             streamId,
             eventTypes: [typeof(TestEventA)],
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: timeout,
             eventIdToAwait: null),
         () => syncEventTracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
@@ -152,11 +152,11 @@ public class PerspectiveSyncAwaiterTrackerTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         syncEventTracker,
         eventIdA,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestPerspective),
             streamId,
             eventTypes: [typeof(TestEventA)], // Only waiting for TestEventA
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: timeout,
             eventIdToAwait: null),
         () => syncEventTracker.MarkProcessedByPerspective([eventIdA], perspectiveName));
 
@@ -200,11 +200,11 @@ public class PerspectiveSyncAwaiterTrackerTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         syncEventTracker,
         eventIdMatchingPerspective,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestPerspective),
             streamId,
             eventTypes: [typeof(TestEventA)],
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: timeout,
             eventIdToAwait: null),
         () => syncEventTracker.MarkProcessedByPerspective([eventIdMatchingPerspective], typeof(TestPerspective).FullName!));
 
@@ -249,11 +249,11 @@ public class PerspectiveSyncAwaiterTrackerTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         syncEventTracker,
         eventId,
-        () => waitTask = awaiter.WaitForStreamAsync(
+        timeout => waitTask = awaiter.WaitForStreamAsync(
             typeof(TestPerspective),
             streamId,
             eventTypes: [typeof(TestEventA)],
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: timeout,
             eventIdToAwait: null),
         () => {
           stillWaitingAtMark = !waitTask!.IsCompleted;
@@ -332,7 +332,7 @@ public class PerspectiveSyncAwaiterTrackerTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: [typeof(TestEventA)],
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: explicitEventId);
 
     // Assert - explicit event ID goes through event-driven wait, completes immediately
@@ -386,11 +386,11 @@ public class PerspectiveSyncAwaiterTrackerTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         sharedTracker,
         eventId,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestPerspective),
             streamId,
             eventTypes: [typeof(TestEventA)],
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: timeout,
             eventIdToAwait: null),
         () => sharedTracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
@@ -433,11 +433,11 @@ public class PerspectiveSyncAwaiterTrackerTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         sharedTracker,
         eventId,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestPerspective),
             streamId,
             eventTypes: [typeof(TestEventA)],
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: timeout,
             eventIdToAwait: null),
         () => sharedTracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
@@ -481,7 +481,7 @@ public class PerspectiveSyncAwaiterTrackerTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: [typeof(TestEventA)],
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: explicitEventId);
 
     // Assert - sync succeeded (explicitEventId not tracked → immediate completion)
@@ -528,11 +528,11 @@ public class PerspectiveSyncAwaiterTrackerTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         sharedTracker,
         eventId,
-        () => waitTask = awaiter.WaitForStreamAsync(
+        timeout => waitTask = awaiter.WaitForStreamAsync(
             typeof(TestPerspective),
             streamId,
             eventTypes: [typeof(TestEventA)],
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: timeout,
             eventIdToAwait: null),
         () => {
           stillWaitingAtMark = !waitTask!.IsCompleted;

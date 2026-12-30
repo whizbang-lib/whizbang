@@ -18,6 +18,12 @@ namespace Whizbang.Core.Tests.Messaging;
 /// </summary>
 [InheritsTests]
 public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests {
+  /// <summary>
+  /// Ends a wait on a signal that never comes. It is not a deadline: a loaded build server has taken 21 seconds
+  /// to run a 50ms tick, so nothing here may depend on how quickly the signal arrives.
+  /// </summary>
+  private static readonly TimeSpan _hangGuard = TimeSpan.FromMinutes(5);
+
   /// <inheritdoc />
   protected override IUnitOfWorkStrategy CreateStrategy() => _createStrategy();
 
@@ -54,7 +60,8 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
   [Test]
   public async Task Constructor_StartsPeriodicTimerAsync() {
     // Arrange & Act
-    await using var strategy = new IntervalUnitOfWorkStrategy(TimeSpan.FromMilliseconds(50));
+    var clock = new FakeTimeProvider();
+    await using var strategy = new IntervalUnitOfWorkStrategy(TimeSpan.FromMilliseconds(50), clock);
     var callbackInvoked = false;
 
     var callbackSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -66,9 +73,10 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
 
     var message = new TestMessage { Value = "test" };
     await strategy.QueueMessageAsync(message);
+    clock.Advance(TimeSpan.FromMilliseconds(50));
 
     // Wait for timer to trigger callback (signal-based)
-    await callbackSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    await callbackSignal.Task.WaitAsync(_hangGuard);
 
     // Assert - Timer should have triggered callback
     await Assert.That(callbackInvoked).IsTrue();
@@ -141,8 +149,9 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
   [Test]
   public async Task PeriodicTimer_TriggersOnFlushRequestedAsync() {
     // Arrange
-    await using var strategy = new IntervalUnitOfWorkStrategy(TimeSpan.FromMilliseconds(50));
-    var callbackTriggered = new TaskCompletionSource<Guid>();
+    var clock = new FakeTimeProvider();
+    await using var strategy = new IntervalUnitOfWorkStrategy(TimeSpan.FromMilliseconds(50), clock);
+    var callbackTriggered = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
     var callbackCount = 0;
     var callbackUnitIds = new List<Guid>();
 
@@ -155,14 +164,9 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
 
     var message = new TestMessage { Value = "test" };
     await strategy.QueueMessageAsync(message);
+    clock.Advance(TimeSpan.FromMilliseconds(50));
 
-    // Wait for callback with timeout (deterministic - no arbitrary delays)
-    var timeoutTask = Task.Delay(TimeSpan.FromSeconds(2));
-    var completedTask = await Task.WhenAny(callbackTriggered.Task, timeoutTask);
-
-    if (completedTask == timeoutTask) {
-      throw new TimeoutException("Timer callback was not triggered within 2 seconds");
-    }
+    await callbackTriggered.Task.WaitAsync(_hangGuard);
 
     // Assert - Callback should have been invoked at least once
     await Assert.That(callbackCount).IsGreaterThanOrEqualTo(1);
@@ -172,7 +176,8 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
   [Test]
   public async Task PeriodicTimer_CreatesNewUnit_AfterFlushAsync() {
     // Arrange
-    await using var strategy = new IntervalUnitOfWorkStrategy(TimeSpan.FromMilliseconds(50));
+    var clock = new FakeTimeProvider();
+    await using var strategy = new IntervalUnitOfWorkStrategy(TimeSpan.FromMilliseconds(50), clock);
     var flushedUnitIds = new List<Guid>();
 
     var flushSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -185,9 +190,10 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
     // Act - Queue message, wait for flush, queue another message
     var message1 = new TestMessage { Value = "test1" };
     var unitId1 = await strategy.QueueMessageAsync(message1);
+    clock.Advance(TimeSpan.FromMilliseconds(50));
 
     // Wait for timer to flush first unit (signal-based)
-    await flushSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    await flushSignal.Task.WaitAsync(_hangGuard);
 
     var message2 = new TestMessage { Value = "test2" };
     var unitId2 = await strategy.QueueMessageAsync(message2);
@@ -200,7 +206,7 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
   [Test]
   public async Task DisposeAsync_StopsTimer_FlushesRemainingUnitsAsync() {
     // Arrange
-    var strategy = new IntervalUnitOfWorkStrategy(TimeSpan.FromMilliseconds(500)); // Long interval
+    var strategy = new IntervalUnitOfWorkStrategy(TimeSpan.FromMilliseconds(500), new FakeTimeProvider()); // Never ticks
     var callbackInvoked = false;
     Guid? callbackUnitId = null;
 
@@ -294,13 +300,13 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
     await strategy.QueueMessageAsync(new TestMessage { Value = "1b" });
 
     // Wait for first flush (signal-based)
-    await firstFlushSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    await firstFlushSignal.Task.WaitAsync(_hangGuard);
 
     // Queue second batch
     _ = await strategy.QueueMessageAsync(new TestMessage { Value = "2a" });
 
     // Wait for second flush (signal-based)
-    await secondFlushSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    await secondFlushSignal.Task.WaitAsync(_hangGuard);
 
     // Assert - Both units should be flushed
     await Assert.That(flushedUnitIds.Count).IsGreaterThanOrEqualTo(2);
@@ -329,7 +335,7 @@ public class IntervalUnitOfWorkStrategyTests : IUnitOfWorkStrategyContractTests 
     await strategy.QueueMessageAsync(message2, LifecycleStage.PostDistributeDetached);
     clock.Advance(TimeSpan.FromMilliseconds(50));
 
-    await flushSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    await flushSignal.Task.WaitAsync(_hangGuard);
 
     // Assert
     await Assert.That(lifecycleStagesInCallback).IsNotNull();

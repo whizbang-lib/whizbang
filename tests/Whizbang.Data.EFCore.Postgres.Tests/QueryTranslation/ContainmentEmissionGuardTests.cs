@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -41,6 +44,18 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 /// <docs>contributors/perspective-query-pipeline</docs>
 [Category("Shard1")]
 public class ContainmentEmissionGuardTests {
+  /// <summary>The Npgsql provider's own expression factory, which builds the containment operator (#3317).</summary>
+  private static readonly NpgsqlSqlExpressionFactory _sql = (NpgsqlSqlExpressionFactory)_service<ISqlExpressionFactory>();
+
+  /// <summary>A factory that is not the provider's, for the translator's refusal.</summary>
+  private static readonly SqlExpressionFactory _relational = new(_service<SqlExpressionFactoryDependencies>());
+
+  /// <summary>A service of an Npgsql context, which needs no connection to resolve.</summary>
+  private static T _service<T>() where T : class {
+    using var context = new DbContext(new DbContextOptionsBuilder().UseNpgsql("Host=localhost;Database=guard;Username=u;Password=p").Options);
+    return context.GetService<T>();
+  }
+
   private static readonly RelationalTypeMapping _jsonMapping = StringTypeMapping.Default;
   private static readonly RelationalTypeMapping _intMapping = IntTypeMapping.Default;
 
@@ -89,7 +104,7 @@ public class ContainmentEmissionGuardTests {
   /// </remarks>
   [Test]
   public async Task AnUnmappedColumnIsNotBuiltIntoContainmentAsync() {
-    var built = JsonbContainmentSql.TryBuild(_unmappedMember("Rank"), _value(7));
+    var built = JsonbContainmentSql.TryBuild(_sql, _unmappedMember("Rank"), _value(7));
 
     await Assert.That(built).IsNull()
       .Because("without the column's mapping the containment operand would not be typed as a document");
@@ -100,20 +115,51 @@ public class ContainmentEmissionGuardTests {
   /// </summary>
   [Test]
   public async Task AnArrayPositionIsNotBuiltIntoContainmentAsync() {
-    var built = JsonbContainmentSql.TryBuild(_positionalMember(), _value(7));
+    var built = JsonbContainmentSql.TryBuild(_sql, _positionalMember(), _value(7));
 
     await Assert.That(built).IsNull()
       .Because("a containment document is keys all the way down, and there is no key that means "
         + "\"the third element\"");
   }
 
-  /// <summary>An ordinary member does build, so the two nulls above are the guards and not the rule.</summary>
+  /// <summary>
+  /// The containment test is exactly what the provider's public factory builds for the column and the document (#3317),
+  /// the node its own <c>EF.Functions.JsonContains</c> translation produces.
+  /// </summary>
   [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The provider's public factory builds the containment operator as its internal binary expression, whose document is read here.")]
+  public async Task TheContainmentTest_IsThePublicFactorysOwnAsync() {
+    var member = _member("Rank");
+
+    var built = JsonbContainmentSql.TryBuild(_sql, member, _value(7));
+    var emitted = JsonbContainment.Emit(_sql, [member, _value(7)]);
+
+    var document = ((Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal.PgBinaryExpression)built!).Right;
+    await Assert.That(built).IsEqualTo(_sql.Contains(member.Json, document));
+    await Assert.That(emitted).IsEqualTo(built);
+  }
+
+  /// <summary>The marker translation runs on the Npgsql provider's factory, and says so for any other.</summary>
+  [Test]
+  public async Task TheTranslator_RefusesAFactoryThatIsNotTheProvidersAsync() {
+    await Assert.That(JsonbContainmentTranslator.AsNpgsql(_sql)).IsSameReferenceAs(_sql);
+    await Assert.That(() => JsonbContainmentTranslator.AsNpgsql(_relational))
+      .Throws<InvalidOperationException>().WithMessageContaining("SqlExpressionFactory");
+  }
+
+  /// <summary>An ordinary member does build, so the two nulls above are the guards and not the rule.</summary>
+  /// <remarks>
+  /// Read as the provider's containment node rather than as the expression's printed form: the provider prints its own
+  /// expressions only through its SQL generator, and a debug print of one names the type (#3317).
+  /// </remarks>
+  [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The provider's public factory builds the containment operator as its internal binary expression, whose operator is read here.")]
   public async Task AnOrdinaryMemberDoesBuildAsync() {
-    var built = JsonbContainmentSql.TryBuild(_member("Rank"), _value(7));
+    var built = JsonbContainmentSql.TryBuild(_sql, _member("Rank"), _value(7));
 
     await Assert.That(built).IsNotNull();
-    await Assert.That(built!.ToString()).Contains("@>", StringComparison.Ordinal);
+    await Assert.That(((Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal.PgBinaryExpression)built!).OperatorType)
+      .IsEqualTo(Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.PgExpressionType.Contains);
   }
 
   // ============================================================
@@ -125,7 +171,7 @@ public class ContainmentEmissionGuardTests {
   /// </summary>
   [Test]
   public async Task ATranslationWithTheWrongArityIsRefusedAsync() {
-    await Assert.That(() => JsonbContainment.Emit([_member("Rank")]))
+    await Assert.That(() => JsonbContainment.Emit(_sql, [_member("Rank")]))
       .Throws<ArgumentException>()
       .Because("the marker takes a member and a value, so any other count means the wrong method was "
         + "registered and guessing which argument is which would compile a filter nothing asked for");
@@ -140,7 +186,7 @@ public class ContainmentEmissionGuardTests {
   /// </remarks>
   [Test]
   public async Task AMemberThatIsNotAJsonScalarFallsBackToEqualityAsync() {
-    var emitted = JsonbContainment.Emit([_value(1), _value(7)]);
+    var emitted = JsonbContainment.Emit(_sql, [_value(1), _value(7)]);
 
     await Assert.That(emitted).IsTypeOf<SqlBinaryExpression>();
     await Assert.That(((SqlBinaryExpression)emitted).OperatorType)
@@ -151,7 +197,7 @@ public class ContainmentEmissionGuardTests {
   /// <summary>An array position falls back the same way, since no key can be built for it.</summary>
   [Test]
   public async Task AnArrayPositionFallsBackToEqualityAsync() {
-    var emitted = JsonbContainment.Emit([_positionalMember(), _value(7)]);
+    var emitted = JsonbContainment.Emit(_sql, [_positionalMember(), _value(7)]);
 
     await Assert.That(emitted).IsTypeOf<SqlBinaryExpression>();
   }
@@ -173,7 +219,7 @@ public class ContainmentEmissionGuardTests {
       _convertedToText,
       nullable: true);
 
-    var emitted = JsonbContainment.Emit([converted, _value(7)]);
+    var emitted = JsonbContainment.Emit(_sql, [converted, _value(7)]);
 
     await Assert.That(emitted).IsTypeOf<SqlBinaryExpression>()
       .Because("building the document unconverted would compare a number with a stored string and "
@@ -190,7 +236,7 @@ public class ContainmentEmissionGuardTests {
     var unmapped = new JsonScalarExpression(
       _dataColumn(_jsonMapping), [new PathSegment("Rank")], typeof(int), typeMapping: null, nullable: true);
 
-    var emitted = JsonbContainment.Emit([unmapped, _value(7)]);
+    var emitted = JsonbContainment.Emit(_sql, [unmapped, _value(7)]);
 
     await Assert.That(emitted).IsTypeOf<SqlBinaryExpression>()
       .Because("only a member known to hold its natural form may be compared as a document");
@@ -266,10 +312,10 @@ public class ContainmentEmissionGuardTests {
       Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdTypeMapping.For(typeof(TestOrderId)), nullable: true);
 
   /// <summary>The value the first containment document is built from: <c>jsonb_build_object('OrderId', value)</c>.</summary>
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The containment operator's expression type is the provider's internal one, as in the emission under test.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The provider's public factory builds the containment operator as its internal binary expression, whose operands are read here.")]
   private static SqlExpression _builtFrom(SqlExpression emitted) {
     var either = (SqlBinaryExpression)emitted;
-    var contains = (Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal.PgUnknownBinaryExpression)either.Left;
+    var contains = (Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal.PgBinaryExpression)either.Left;
     return ((SqlFunctionExpression)contains.Right).Arguments![1];
   }
 
@@ -279,7 +325,7 @@ public class ContainmentEmissionGuardTests {
   /// came, conversion and all, rather than guessed at.
   /// </summary>
   [Test]
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The containment operator's expression type is the provider's internal one, as in the emission under test.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "EF1001:Internal EF Core API usage", Justification = "The provider's public factory builds the containment operator as its internal binary expression, whose operands are read here.")]
   public async Task Emit_AnIdComparedThroughAConversionOfNeitherAParameterNorAConstant_UsesTheValueAsItCameAsync() {
     var mapping = Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdTypeMapping.For(typeof(TestOrderId))!;
     var otherColumn = new ColumnExpression("other_id", "p", typeof(TestOrderId), mapping, nullable: false);
@@ -287,8 +333,8 @@ public class ContainmentEmissionGuardTests {
     var parameter = new SqlParameterExpression("p0", "p0", typeof(TestOrderId), false, null, null);
     var convertedParameter = new SqlUnaryExpression(System.Linq.Expressions.ExpressionType.Convert, parameter, typeof(Guid), typeMapping: null);
 
-    var fromColumn = _builtFrom(JsonbContainment.Emit([_idMember(), converted]));
-    var fromParameter = _builtFrom(JsonbContainment.Emit([_idMember(), convertedParameter]));
+    var fromColumn = _builtFrom(JsonbContainment.Emit(_sql, [_idMember(), converted]));
+    var fromParameter = _builtFrom(JsonbContainment.Emit(_sql, [_idMember(), convertedParameter]));
 
     await Assert.That(fromColumn).IsSameReferenceAs(converted);
     await Assert.That(fromParameter).IsTypeOf<SqlParameterExpression>();

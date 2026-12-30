@@ -224,7 +224,7 @@ public class CentralKeyProtectionTests {
     await using var provider = services.BuildServiceProvider();
 
     var protection = provider.GetRequiredService<CentralKeyProtection>();
-    await provider.GetRequiredService<CentralSigningKeys>().CurrentAsync(CancellationToken.None);
+    await provider.GetRequiredService<CentralSigningKeys>().SignAsync(static w => w.WriteString("sub", "orders"), CancellationToken.None);
     var store = provider.GetRequiredService<PostgresSubjectKeyStore>();
 
     await Assert.That(protection.Backend).IsEqualTo("fake-vault");

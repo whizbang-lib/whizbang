@@ -30,7 +30,7 @@ public class FilterConventionTests {
   public async Task FilterConvention_ShouldBeRegistrableWithHotChocolateAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -83,7 +83,7 @@ public class FilterConventionTests {
   public async Task FilterConvention_WithWhizbangLenses_ShouldRegisterAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -100,7 +100,7 @@ public class FilterConventionTests {
   public async Task FilterConvention_ShouldBeChainableWithOtherExtensionsAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddFiltering<WhizbangFilterConvention>()
         .AddSorting()
         .AddQueryType(d => d
@@ -127,7 +127,7 @@ public class FilterConventionTests {
   public async Task FilterConvention_InheritedFromFilterConvention_ShouldAddDefaultsAsync() {
     // Arrange & Act - The convention inherits AddDefaults behavior
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")

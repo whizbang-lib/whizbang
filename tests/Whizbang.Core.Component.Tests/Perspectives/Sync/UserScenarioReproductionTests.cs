@@ -105,7 +105,7 @@ public class UserScenarioReproductionTests {
         typeof(UserScenarioPerspectiveC),
         streamId,
         eventTypes: [typeof(UserScenarioEventB)],
-        timeout: TimeSpan.FromSeconds(5));
+        timeout: SyncWaitSignals.HangGuard);
 
       syncCompletedTime = DateTime.UtcNow;
       syncCompleted.SetResult(result);
@@ -226,7 +226,7 @@ public class UserScenarioReproductionTests {
       typeof(UserScenarioPerspectiveC),
       streamId,
       eventTypes: [typeof(UserScenarioEventB)],
-      timeout: TimeSpan.FromSeconds(5));
+      timeout: SyncWaitSignals.HangGuard);
 
     // Assert - with empty tracker and no tracked events, returns NoPendingEvents
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents)

@@ -26,6 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/events/archive-store#a-run-that-ended-before-closed-claims</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1791_ARunThatEndedBeforeClosedClaimsIsFound.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1821_ARunsEventsAreReadByItsStream.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/PostgresStreamDispositionLedger.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Lifecycle/StreamDispositionStep.cs</code-under-test>
 [Category("Integration")]
@@ -63,6 +64,10 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
     [new(RUN_TYPE, COMPLETED), new(RUN_TYPE, INITIATED, Reopens: true), new(RUN_TYPE, RESET, Reopens: true)];
 
   // ===== End to end =====
+
+  // What is picked is judged as a running service picks it: by the framework's index (#3383).
+  [Before(Test)]
+  public Task BuildTheOpenStreamIndexAsync() => OpenStreamIndex.BuildAsync(ConnectionString);
 
   [Test]
   public async Task ARunWhoseStreamShowsItEnded_WithNoClosedClaim_IsArchivedOncePastItsIdleTime_AndNotBeforeAsync() {
@@ -179,9 +184,9 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
     var closed = await _runAsync(INITIATED, COMPLETED);
     await _executeAsync("INSERT INTO wh_unique_emission_claims (claim_key, claimed_by_event_id) VALUES (@k, @e)", ("k", CLOSED_PREFIX + closed), ("e", Guid.CreateVersion7()));
     var recent = await _runAsync(INITIATED, COMPLETED);
-    await _executeAsync("UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id = @s", ("b", _pastIdle.AddDays(-6)), ("s", recent));
+    await _executeAsync("UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s", ("b", _pastIdle.AddDays(-6)), ("s", recent));
     var oldest = await _runAsync(INITIATED, COMPLETED);
-    await _executeAsync("UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id = @s", ("b", _t0.AddDays(-1)), ("s", oldest));
+    await _executeAsync("UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s", ("b", _t0.AddDays(-1)), ("s", oldest));
     var next = await _runAsync(INITIATED, COMPLETED);
 
     var byAge = await _ledger().GetUnclosedRunsAsync([_policy(age: TimeSpan.FromDays(1))], _pastIdle, _grace, 10);
@@ -261,24 +266,60 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// The work is bounded by the limit: with four times the runs, one call reads the same rows of the event store and the
-  /// archive and probes the claims as often. Counted by the database in the call's own transaction, never timed.
+  /// The work is bounded by the limit: with sixteen times the runs, one call reads no event of a run it did not pick, the
+  /// same rows of the archive, and probes the claims as often. Counted by the database in the call's own transaction, never
+  /// timed. It holds whatever the statistics say (#3405): the plan may read a picked run's newest event alone or all three,
+  /// but told that hardly any event ends a run, it once read every ending event in the store for each run.
   /// </summary>
   [Test]
-  public async Task HoweverManyRunsAreUnclosed_OneCallReadsNoMoreStreamsThanItsLimitAsync() {
-    for (var i = 0; i < 6; i++) {
-      _ = await _runAsync(INITIATED, ITEM, COMPLETED);
+  [Arguments(EventStatistics.None)]
+  [Arguments(EventStatistics.Fresh)]
+  [Arguments(EventStatistics.Stale)]
+  public async Task HoweverManyRunsAreUnclosed_OneCallReadsNoMoreStreamsThanItsLimitAsync(EventStatistics statistics) {
+    const int LIMIT = 3;
+    // One index scan and at most its three events for each run picked.
+    const long MOST_READS = LIMIT * (1 + 3);
+    // Autovacuum would write statistics of its own at a moment nothing here chooses.
+    await _executeAsync("ALTER TABLE wh_event_store SET (autovacuum_enabled = false)");
+    if (statistics == EventStatistics.Stale) {
+      // A store that held items alone when it was last analyzed: to the planner, no event ends a run.
+      for (var i = 0; i < 20; i++) {
+        _ = await _storeAsync(ITEM, ITEM, ITEM);
+      }
+      await _executeAsync("ANALYZE wh_event_store");
     }
-    var few = await _readsOfOneCallAsync(limit: 3);
-    for (var i = 0; i < 18; i++) {
-      _ = await _runAsync(INITIATED, ITEM, COMPLETED);
-    }
-    var many = await _readsOfOneCallAsync(limit: 3);
+
+    var few = await _afterRunsAsync(6);
+    var many = await _afterRunsAsync(90);
 
     await Assert.That(few.Found).IsEqualTo(3L);
     await Assert.That(few.Events).IsGreaterThan(0L).Because("the control: the events decide, so some are read");
-    await Assert.That(many).IsEqualTo(few);
+    await Assert.That(few.Events).IsLessThanOrEqualTo(MOST_READS);
+    await Assert.That(many.Events).IsLessThanOrEqualTo(MOST_READS);
+    await Assert.That(many with { Events = few.Events }).IsEqualTo(few);
+
+    async Task<CallReads> _afterRunsAsync(int runs) {
+      for (var i = 0; i < runs; i++) {
+        _ = await _runAsync(INITIATED, ITEM, COMPLETED);
+      }
+      if (statistics == EventStatistics.Fresh) {
+        await _executeAsync("ANALYZE wh_event_store");
+      }
+      return await _readsOfOneCallAsync(LIMIT);
+    }
   }
+
+  /// <summary>What the planner knows of the event store when the call is planned.</summary>
+  public enum EventStatistics {
+    /// <summary>The table was never analyzed.</summary>
+    None,
+    /// <summary>It was analyzed just before the call.</summary>
+    Fresh,
+    /// <summary>It was analyzed before it held an event that ends a run.</summary>
+    Stale,
+  }
+
+  private sealed record CallReads(long Found, long Events, long Archived, long ClaimProbes);
 
   /// <summary>
   /// Runs recorded under another event of their own are wh_stream_policy_candidates' to correct, a batch a cycle. This call
@@ -326,7 +367,7 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
   }
 
   // What one call of the function read, as the database counted it in the call's own transaction.
-  private async Task<(long Found, long Events, long Archived, long ClaimProbes)> _readsOfOneCallAsync(int limit) {
+  private async Task<CallReads> _readsOfOneCallAsync(int limit) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     // Tables this small would be read whole whatever is asked of them; by index, what is read is what is asked.
@@ -354,7 +395,7 @@ public class EndedRunWithoutClaimSqlTests : EFCoreTestBase {
       }
     } while (await reader.NextResultAsync());
     var (before, call, after) = (rows[0], rows[1], rows[2]);
-    return (call.First, after.First - before.First, after.Second - before.Second, after.Third - before.Third);
+    return new(call.First, after.First - before.First, after.Second - before.Second, after.Third - before.Third);
   }
 
   // Every ledger row as stream|type|state|due.

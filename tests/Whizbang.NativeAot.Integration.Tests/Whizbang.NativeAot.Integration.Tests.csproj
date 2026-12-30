@@ -59,7 +59,10 @@
     - WhizbangNativeAotEFCore: the EF Core driver. Off until #3105 makes its stores run under native AOT; turn it on in
       the same change. With it on today the build stops on IL2026 and IL3050 from two places: the generated model
       registration's NpgsqlDataSourceBuilder.EnableDynamicJson calls, and EF Core's own DbContext constructor, which
-      every consumer's context calls.
+      every consumer's context calls. When it is turned on, add the native read of a perspective row that #3297 proved
+      only with a published spike: a row whose scope is the converted value (dotnet/efcore#40026), read, filtered by
+      tenant, principals and an extension, and inserted, through precompiled queries; and the complex scope, which
+      throws, as the control.
   -->
   <PropertyGroup>
     <WhizbangNativeAotDapper Condition="'$(WhizbangNativeAotDapper)' == ''">true</WhizbangNativeAotDapper>

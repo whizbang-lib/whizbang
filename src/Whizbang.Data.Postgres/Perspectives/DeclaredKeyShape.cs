@@ -85,6 +85,9 @@ public sealed class DeclaredKeyShape {
     return _fromSerializer(options, type, []);
   }
 
+  /// <summary>The shape with no member named <paramref name="name"/>.</summary>
+  internal DeclaredKeyShape Without(string name) => new([.. Members.Where(m => m.Name != name)], Element);
+
   /// <summary>Whether <paramref name="key"/> is a declared name, exactly.</summary>
   internal bool Declares(string key) => _declared.Contains(key);
 

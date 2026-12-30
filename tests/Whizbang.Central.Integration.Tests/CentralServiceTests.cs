@@ -35,7 +35,7 @@ namespace Whizbang.Central.Integration.Tests;
 public class CentralServiceTests {
   private const string ISSUER = "https://login.example/tenant/v2.0";
   private const string AUDIENCE = "api://whizbang-central";
-  private static readonly RSA _externalKey = RSA.Create(2048);
+  private static readonly ExternalIssuerKey _externalKey = new();
 
   // Every token here is minted, exchanged and checked on this clock: the central service, its directory, the services'
   // clients and the cloud identity all run on it, so no expiry depends on when the test runs.
@@ -44,7 +44,7 @@ public class CentralServiceTests {
   private static async Task<WebApplication> _centralAsync(KeyDatabase database, Action<IServiceCollection>? more = null) {
     var builder = WebApplication.CreateSlimBuilder();
     builder.WebHost.UseTestServer();
-    var rsa = _externalKey.ExportParameters(false);
+    var rsa = _externalKey.PublicKey;
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
       ["Whizbang:Central:TrustedIssuers:0:Issuer"] = ISSUER,
       ["Whizbang:Central:TrustedIssuers:0:Audience"] = AUDIENCE,
@@ -350,9 +350,7 @@ public class CentralServiceTests {
       var expires = clock.GetUtcNow().AddHours(1);
       var payload = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(
         $$"""{"iss":"{{ISSUER}}","aud":"{{AUDIENCE}}","sub":"{{subject}}","exp":{{expires.ToUnixTimeSeconds()}}}"""));
-#pragma warning disable S5542 // RS256 is PKCS #1 v1.5 by definition (RFC 7518): the external issuer signs this way.
-      var signature = _externalKey.SignData(Encoding.ASCII.GetBytes($"{header}.{payload}"), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-#pragma warning restore S5542
+      var signature = _externalKey.Sign(Encoding.ASCII.GetBytes($"{header}.{payload}"));
       return new AccessToken($"{header}.{payload}.{Base64Url.EncodeToString(signature)}", expires);
     }
 

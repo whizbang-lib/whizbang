@@ -208,14 +208,22 @@ internal static class TableMaintenanceSql {
       : $"role '{role}' does not own {table} and {remedy}";
   }
 
-  /// <summary>The rewrite itself, then <c>ANALYZE</c> so the caller's re-measure sees what the rewrite did.</summary>
-  internal static async Task VacuumFullAndAnalyzeAsync(DbConnection conn, string qualified, CancellationToken cancellationToken) {
-    await using (var vacuum = conn.CreateWhizbangCommand()) {
-      vacuum.CommandText = $"VACUUM (FULL) {qualified}";
+  /// <summary>
+  /// The rewrite itself, then <c>ANALYZE</c> so the caller's re-measure sees what the rewrite did. <c>VERBOSE</c> makes
+  /// the server report the dead rows the rewrite had to keep (<see cref="UnremovableDeadRowNotices"/>, #3368).
+  /// </summary>
+  /// <returns>The dead rows the rewrite could not remove yet, because an older transaction was still open.</returns>
+  internal static async Task<long> VacuumFullAndAnalyzeAsync(NpgsqlConnection conn, string qualified, CancellationToken cancellationToken) {
+    long unremovable;
+    using (var watch = UnremovableDeadRowNotices.Start(conn)) {
+      await using var vacuum = conn.CreateWhizbangCommand();
+      vacuum.CommandText = $"VACUUM (FULL, VERBOSE) {qualified}";
       vacuum.CommandTimeout = 0;   // a large table can take minutes; the operator opted into this
       await vacuum.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      unremovable = watch.DeadRows;
     }
     await AnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
+    return unremovable;
   }
 
   /// <summary><c>ANALYZE</c>, so a re-measure reads the row count the rewrite left rather than the one before it.</summary>

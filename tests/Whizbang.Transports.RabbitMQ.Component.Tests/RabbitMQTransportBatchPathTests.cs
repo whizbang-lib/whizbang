@@ -930,6 +930,10 @@ internal sealed class RecordingChannel : IChannel {
   public List<(string Exchange, string RoutingKey, byte[] Body, IReadOnlyBasicProperties Properties)> Published { get; } = [];
   public List<ulong> AckAttempts { get; } = [];
   public List<(ulong DeliveryTag, bool Requeue)> NackAttempts { get; } = [];
+
+  /// <summary>ACK or NACK attempts made with <c>multiple: true</c>, which would settle every earlier unsettled tag on
+  /// the channel too (#3316: a batch settles each tag on its own, so this stays zero).</summary>
+  public int MultipleSettlementAttempts { get; private set; }
   public IAsyncBasicConsumer? LastRegisteredConsumer { get; private set; }
 
   public Exception? ExceptionToThrowOnAck { get; set; }
@@ -1052,6 +1056,7 @@ internal sealed class RecordingChannel : IChannel {
   public ValueTask BasicAckAsync(ulong deliveryTag, bool multiple, CancellationToken cancellationToken = default) {
     lock (_sync) {
       AckAttempts.Add(deliveryTag);
+      MultipleSettlementAttempts += multiple ? 1 : 0;
     }
     _ackSignal.Release();
     if (ExceptionToThrowOnAck != null) {
@@ -1063,6 +1068,7 @@ internal sealed class RecordingChannel : IChannel {
   public ValueTask BasicNackAsync(ulong deliveryTag, bool multiple, bool requeue, CancellationToken cancellationToken = default) {
     lock (_sync) {
       NackAttempts.Add((deliveryTag, requeue));
+      MultipleSettlementAttempts += multiple ? 1 : 0;
     }
     _nackSignal.Release();
     if (ExceptionToThrowOnNack != null) {
