@@ -147,6 +147,33 @@ public sealed class UnknownConfigurationKeyCheckTests {
   }
 
   [Test]
+  [Arguments("Whizbang:Workers:OutboxPublish:MaxBulkPublishBatchSize", "Whizbang:Workers:OutboxDrain:MaxPublishBatchSize")]
+  [Arguments("Whizbang:Workers:OutboxPublish:MaxOutboxAttempts", "Whizbang:Workers:OutboxDrain:MaxOutboxAttempts")]
+  public async Task Removed_ChannelOutboxPublisherTuning_NamesTheDrainSettingAsync(string key, string replacement) {
+    // #3397: the channel-based outbox publisher is removed. Its batch size and dead-letter threshold have a
+    // counterpart on the per-stream drain, the only outbox publish path.
+    await Assert.That(KnownConfigurationKeys.Library.IsKnown(key)).IsFalse()
+      .Because($"nothing reads {key}, so the startup check must report it");
+    var removed = ConfigurationManifestRegistry.FindRemovedKey(key);
+    await Assert.That(removed).IsNotNull();
+    await Assert.That(removed!.ReplacedBy).IsEquivalentTo([replacement]);
+  }
+
+  [Test]
+  [Arguments("Whizbang:Workers:OutboxPublish:Enabled")]
+  [Arguments("Whizbang:Workers:OutboxPublish:TransportNotReadyRetryDelayMilliseconds")]
+  public async Task Removed_ChannelOutboxPublisherSwitchAndRetryDelay_HaveNoReplacementAsync(string key) {
+    // #3397: the removed publisher was off by default and published nothing when on, so its switch has no
+    // counterpart: naming the drain's switch would invite carrying "false" over to the only publish path. The drain
+    // holds a pass until the transport reports ready, so it has no retry delay to set either.
+    await Assert.That(KnownConfigurationKeys.Library.IsKnown(key)).IsFalse()
+      .Because($"nothing reads {key}, so the startup check must report it");
+    var removed = ConfigurationManifestRegistry.FindRemovedKey(key);
+    await Assert.That(removed).IsNotNull();
+    await Assert.That(removed!.ReplacedBy).IsEmpty();
+  }
+
+  [Test]
   public async Task Removed_EveryReplacementIsAKeyTheLibraryReads_AndNoRemovedKeyIsAsync() {
     var declared = _coreRemovedKeys();
     await Assert.That(declared).IsNotEmpty();
@@ -187,12 +214,17 @@ public sealed class UnknownConfigurationKeyCheckTests {
       ("Whizbang:Postgres:*:CollectiveApplyBatchSize", ["Whizbang:Collectives:BatchSize"]),
       ("Whizbang:Postgres:*:CollectiveApplyStatementTimeoutSeconds", ["Whizbang:Collectives:StatementTimeoutSeconds"]),
       ("Whizbang:Postgres:*:CollectiveReplaySpecCacheCapacity", ["Whizbang:Collectives:ReplaySpecCacheCapacity"]),
+      // #3397: the channel-based outbox publisher is removed with its four settings.
+      ("Whizbang:Workers:OutboxPublish:Enabled", []),
+      ("Whizbang:Workers:OutboxPublish:MaxBulkPublishBatchSize", ["Whizbang:Workers:OutboxDrain:MaxPublishBatchSize"]),
+      ("Whizbang:Workers:OutboxPublish:MaxOutboxAttempts", ["Whizbang:Workers:OutboxDrain:MaxOutboxAttempts"]),
+      ("Whizbang:Workers:OutboxPublish:TransportNotReadyRetryDelayMilliseconds", []),
     ];
 
     var declared = _coreRemovedKeys();
 
-    await Assert.That(declared.Count).IsEqualTo(19)
-      .Because("the table held eight entries, #2027 removed one more, #2044 three, #2559 one and #3028 six");
+    await Assert.That(declared.Count).IsEqualTo(23)
+      .Because("the table held eight entries, #2027 removed one more, #2044 three, #2559 one, #3028 six and #3397 four");
     foreach (var (key, replacedBy) in expected) {
       var entry = declared.SingleOrDefault(d => d.Key == key);
       await Assert.That(entry).IsNotNull().Because($"{key} was in the table");
