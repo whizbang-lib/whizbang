@@ -123,7 +123,7 @@ public class StorageChangePollSchedulerTests {
 
     var schedule = harness.Schedules.Created.Single(static d => d.Key == "wh-storage-change-poll:feed-a");
     var type = JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(StorageChangePollDue));
-    await Assert.That(harness.Schedules.Created.Select(static d => d.Key)).IsEquivalentTo(["wh-storage-change-poll:feed-a", "wh-storage-change-poll:feed-b"]);
+    await Assert.That(harness.Schedules.Created.Select(static d => d.Key!)).IsEquivalentTo(["wh-storage-change-poll:feed-a", "wh-storage-change-poll:feed-b"]);
     await Assert.That((schedule.Kind, schedule.Interval)).IsEqualTo((RecurrenceKind.Interval, TimeSpan.FromSeconds(90)));
     await Assert.That(schedule.StartAt).IsNull().Because("a start of its own would make every start of an instance a new definition");
     await Assert.That(schedule.SkipWhilePending).IsTrue();
@@ -219,7 +219,7 @@ public class StorageChangePollSchedulerTests {
     await scheduler.ExecuteTask!.WaitAsync(_deadline);
 
     await Assert.That(failure.Exception).IsTypeOf<TimeoutException>();
-    await Assert.That(harness.Schedules.Created.Select(static d => d.Key)).IsEquivalentTo(
+    await Assert.That(harness.Schedules.Created.Select(static d => d.Key!)).IsEquivalentTo(
       ["wh-storage-change-poll:feed-a", "wh-storage-change-poll:feed-b"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 

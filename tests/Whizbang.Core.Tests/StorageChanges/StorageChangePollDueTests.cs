@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
-using Whizbang.Core.Generated;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.StorageChanges;
 using Whizbang.Core.Validation;
@@ -18,12 +17,12 @@ namespace Whizbang.Core.Tests.StorageChanges;
 public class StorageChangePollDueTests {
   [Test]
   public async Task TheTick_IsAnEphemeralEvent_CataloguedUnderThePinnedIdItsSchedulesAreFoundByAsync() {
-    var entry = new GeneratedMessageTypeCatalog().GetAll().Single(static e => e.Type == typeof(StorageChangePollDue));
-    var mode = new EphemeralModeResolver(new GeneratedMessageTypeCatalog()).Resolve(typeof(StorageChangePollDue));
+    var entry = new Whizbang.Core.Generated.GeneratedMessageTypeCatalog().GetAll().Single(static e => e.Type == typeof(StorageChangePollDue));
+    var mode = new EphemeralModeResolver(new Whizbang.Core.Generated.GeneratedMessageTypeCatalog()).Resolve(typeof(StorageChangePollDue));
 
     await Assert.That(Guid.Parse(entry.PinnedId!)).IsEqualTo(StorageChangePollDue.PinnedTypeId);
     await Assert.That(mode).IsNotNull().Because("a tick is removed once handled");
-    await Assert.That(mode!.Destruction).IsEqualTo(Attributes.Destruction.WhenConsumed);
+    await Assert.That(mode!.Destruction).IsEqualTo(Whizbang.Core.Attributes.Destruction.WhenConsumed);
   }
 
   [Test]
