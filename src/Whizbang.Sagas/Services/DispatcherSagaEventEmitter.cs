@@ -46,6 +46,110 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
     _reclaimer = reclaimer;
   }
 
+  /// <summary>
+  /// An emitter that also arms and cancels deadlines through the temporal engine's saga deadline scheduler (#3412); the
+  /// container chooses it whenever a driver registers the claim store, the reclaimer and the engine, as both Postgres
+  /// drivers do.
+  /// </summary>
+  /// <param name="dispatcher">The dispatcher to publish through.</param>
+  /// <param name="claims">The claim store, or <see langword="null"/> for none.</param>
+  /// <param name="reclaimer">The closed-run reclaimer, or <see langword="null"/> for none.</param>
+  /// <param name="deadlines">The saga deadline scheduler, or <see langword="null"/> for none.</param>
+  /// <param name="options">The host's saga options, or <see langword="null"/> for the defaults.</param>
+  /// <docs>fundamentals/temporal/saga-deadlines</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_ArmedWithNoContext_IsAScheduleAddressedToThisService_ThatRunsAsTheSystemAsync</tests>
+  public DispatcherSagaEventEmitter(
+      IDispatcher dispatcher, IClaimedEmissionStore? claims, IClosedRunReclaimer? reclaimer,
+      Whizbang.Core.Temporal.ISagaDeadlineScheduler? deadlines, SagaOptions? options)
+    : this(dispatcher, claims, reclaimer) {
+    _deadlines = deadlines;
+    _throughTheScheduler = options?.ArmDeadlinesThroughTheScheduler ?? true;
+  }
+
+  private readonly Whizbang.Core.Temporal.ISagaDeadlineScheduler? _deadlines;
+  private readonly bool _throughTheScheduler = true;
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// <para>
+  /// Armed as a keyed one-shot schedule of the saga deadline scheduler, addressed to this service and run as the system
+  /// for all tenants, when all of these hold: the host registers the temporal engine,
+  /// <see cref="SagaOptions.ArmDeadlinesThroughTheScheduler"/> is on, the service can name itself, and the publish
+  /// would be made as the system for all tenants (no ambient context, #2864, or that very context). The deadline then
+  /// travels the path a published one does (outbox, transport, inbox, the saga's receptor) and can be canceled.
+  /// Otherwise it is published on schedule under the claim, as before: a deadline armed in a caller's own context is,
+  /// since a schedule's run-as cannot carry that context.
+  /// </para>
+  /// <para>
+  /// The schedule is written before the claim is taken, and the claim is read first. A claim therefore never stands
+  /// for a deadline that was not stored; a crash between the two leaves a deadline with no claim, which the run's next
+  /// watchdog tick arms again, at the same time, and claims.
+  /// </para>
+  /// </remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_ArmedWithNoContext_IsAScheduleAddressedToThisService_ThatRunsAsTheSystemAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_ArmedAsTheSystemForAllTenants_IsAScheduleTooAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_ArmedInACallersContext_IsPublishedOnScheduleInItAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_WithNoTemporalEngine_OrSwitchedOff_OrFromAServiceWithNoName_IsPublishedOnScheduleAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_AlreadyClaimed_IsNotStoredAgainAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_ThatCannotBeStored_TakesNoClaimAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_StoredWhenAnotherCallerClaims_ReportsItDidNotArmAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_WithNoClaimStore_OrOneThatCannotTell_IsStoredAsync</tests>
+  public async Task<bool> ArmDeadlineAsync<TEvent>(
+      string claimKey, Guid sagaStreamId, string deadlineName, TEvent deadline, DateTimeOffset at, CancellationToken cancellationToken)
+      where TEvent : IEvent {
+    if (_deadlines is null || !_throughTheScheduler || !_publishesAsTheSystemForAllTenants()
+        || (_dispatcher as ISelfAddressResolver)?.ResolveSelfAddress(typeof(TEvent)) is not { } address) {
+      return await PublishOnceAsync(claimKey, deadline, at, cancellationToken).ConfigureAwait(false);
+    }
+    if (_claims is not null
+        && await _claims.FindClaimedAsync([claimKey], cancellationToken).ConfigureAwait(false) is { } held && held.Contains(claimKey)) {
+      return false;
+    }
+    _ = await _deadlines.SetDeadlineAsync(new Whizbang.Core.Temporal.SagaDeadline {
+      SagaStreamId = sagaStreamId,
+      Name = deadlineName,
+      At = at,
+      EventType = TypeNameFormatter.Format(typeof(TEvent)),
+      EventDataJson = System.Text.Json.JsonSerializer.Serialize(deadline, _jsonOptions.Value.GetTypeInfo(typeof(TEvent))),
+      RunAs = Whizbang.Core.Temporal.ScheduleRunAs.SystemForAllTenants,
+      Destination = address.Destination,
+      Target = address.Target,
+    }, cancellationToken).ConfigureAwait(false);
+    return _claims is null
+      || await _claims.TryClaimAsync(claimKey, Whizbang.Core.ValueObjects.TrackedGuid.New(), cancellationToken).ConfigureAwait(false);
+  }
+
+  // The service's own serializer options, which write an event's payload as the dispatcher's envelope serializer does.
+  private static readonly Lazy<System.Text.Json.JsonSerializerOptions> _jsonOptions =
+    new(Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions);
+
+  /// <summary>
+  /// Whether a publish made now would be made as the system for all tenants: with no ambient context
+  /// (<see cref="_inAContextAsync"/> gives it that one), or in exactly that context, naming nothing else. Only then does
+  /// a schedule that runs as the system carry what the published deadline would.
+  /// </summary>
+  private static bool _publishesAsTheSystemForAllTenants() {
+    if (Whizbang.Core.Security.ScopeContextAccessor.CurrentContext is not { } context) {
+      return true;
+    }
+    var scope = context.Scope;
+    return context.ContextType == Whizbang.Core.Security.SecurityContextType.System
+      && string.Equals(scope.TenantId, Whizbang.Core.Lenses.TenantConstants.AllTenants, StringComparison.Ordinal)
+      && string.IsNullOrEmpty(scope.CustomerId) && string.IsNullOrEmpty(scope.OrganizationId) && scope.Extensions.Count == 0
+      && context.Claims.Count == 0;
+  }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// Cancels the deadline's schedule by name; with no temporal engine, or with the scheduler switched off, there is
+  /// none to cancel. A deadline that was published on schedule is not found and is left to arrive.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:CancelDeadline_CancelsTheSchedule_OrNothingWithNoSchedulerAsync</tests>
+  public Task<bool> CancelDeadlineAsync(Guid sagaStreamId, string deadlineName, CancellationToken cancellationToken) =>
+    _deadlines is null || !_throughTheScheduler
+      ? Task.FromResult(false)
+      : _deadlines.CancelDeadlineAsync(sagaStreamId, deadlineName, cancellationToken);
+
   /// <inheritdoc />
   /// <remarks>
   /// A self-addressed event (<see cref="ISelfAddressedEvent"/>: a watchdog tick, an abandon deadline, a reclaim trigger)

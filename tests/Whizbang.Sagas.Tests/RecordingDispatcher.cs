@@ -16,7 +16,7 @@ namespace Whizbang.Sagas.Tests;
 /// captures the last DispatchOptions / claim key, and every claimed publish with the ambient
 /// scope it was made in, for assertion.
 /// </summary>
-internal sealed class RecordingDispatcher : IDispatcher {
+internal class RecordingDispatcher : IDispatcher {
   public int SimpleCallCount { get; private set; }
   public int OptionsCallCount { get; private set; }
   public int PublishOnceCallCount { get; private set; }
@@ -100,4 +100,19 @@ internal sealed class RecordingDispatcher : IDispatcher {
   private static Task<T> _ns<T>() => throw new NotSupportedException("Method not exercised by these tests.");
   private static ValueTask<T> _nsVt<T>() => throw new NotSupportedException("Method not exercised by these tests.");
   private static ValueTask _nsVtVoid() => throw new NotSupportedException("Method not exercised by these tests.");
+}
+
+/// <summary>
+/// A <see cref="RecordingDispatcher"/> that also answers how it addresses an event to its own service (#3412), as the
+/// real dispatcher does; with no <see cref="Address"/> it is a service that cannot name itself.
+/// </summary>
+internal sealed class AddressingDispatcher : RecordingDispatcher, Whizbang.Core.Messaging.ISelfAddressResolver {
+  public Whizbang.Core.Messaging.SelfAddress? Address { get; set; }
+
+  public List<Type> Asked { get; } = [];
+
+  public Whizbang.Core.Messaging.SelfAddress? ResolveSelfAddress(Type eventType) {
+    Asked.Add(eventType);
+    return Address;
+  }
 }

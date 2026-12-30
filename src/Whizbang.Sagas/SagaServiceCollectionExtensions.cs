@@ -281,6 +281,7 @@ internal sealed class SagaConfigurationSection {
   public TimeSpan? CanceledRunQuietPeriod { get; set; }
   public TimeSpan? ClosedRunReclaimGrace { get; set; }
   public int? ReclaimBatchSize { get; set; }
+  public bool? ArmDeadlinesThroughTheScheduler { get; set; }
   public Dictionary<string, SagaTypeConfigurationSection>? Types { get; set; }
 
   public void ApplyTo(SagaOptions options) {
@@ -297,6 +298,7 @@ internal sealed class SagaConfigurationSection {
     options.CanceledRunQuietPeriod = CanceledRunQuietPeriod ?? options.CanceledRunQuietPeriod;
     options.ClosedRunReclaimGrace = ClosedRunReclaimGrace ?? options.ClosedRunReclaimGrace;
     options.ReclaimBatchSize = ReclaimBatchSize ?? options.ReclaimBatchSize;
+    options.ArmDeadlinesThroughTheScheduler = ArmDeadlinesThroughTheScheduler ?? options.ArmDeadlinesThroughTheScheduler;
     foreach (var (sagaName, type) in Types ?? []) {
       type.ApplyTo(options, sagaName);
     }

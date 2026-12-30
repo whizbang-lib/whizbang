@@ -298,8 +298,24 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       AbandonAfter = abandonAfter,
       InitiatedAt = initiatedAt,
     };
-    await _emitter.PublishOnceAsync(SagaDeadlineGuard.ClaimKey(_sagaName, ctx.SagaId), deadline, initiatedAt + abandonAfter, cancellationToken)
+    // #3412: through the saga deadline scheduler where the host has the temporal engine, so the deadline can be canceled
+    // when the run's books close; published on schedule otherwise, as before.
+    await _emitter.ArmDeadlineAsync(
+        SagaDeadlineGuard.ClaimKey(_sagaName, ctx.SagaId), ctx.SagaId, SagaDeadlineGuard.ABANDON_DEADLINE, deadline,
+        initiatedAt + abandonAfter, cancellationToken)
       .ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Cancels the abandon deadline of a run whose books have closed (#3412), so it is not delivered for nothing. A cancel
+  /// that fails is logged and left: a deadline that still arrives finds the run closed and does nothing.
+  /// </summary>
+  private async Task _cancelDeadlineAsync(SagaContext ctx, CancellationToken cancellationToken) {
+    try {
+      _ = await _emitter.CancelDeadlineAsync(ctx.SagaId, SagaDeadlineGuard.ABANDON_DEADLINE, cancellationToken).ConfigureAwait(false);
+    } catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+      LogDeadlineCancelFailed(_logger, _sagaName, ctx.SagaId, ex);
+    }
   }
 
   /// <summary>Starts a closed run over as a new run of the same entity, linked to it.</summary>
@@ -1681,6 +1697,8 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     if (await _emitter.PublishOnceAsync(SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId), closed, cancellationToken).ConfigureAwait(false)) {
       // The instance that closed the books schedules the reclaim, in the same flush; one that lost the claim leaves it.
       await _scheduleReclaimAsync(ctx, closed.ClosedAt, cancellationToken).ConfigureAwait(false);
+      // #3412: and cancels the run's abandon deadline, which has nothing left to do.
+      await _cancelDeadlineAsync(ctx, cancellationToken).ConfigureAwait(false);
     }
     _markClosedHere(ctx.SagaId);
   }
@@ -2231,6 +2249,9 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   [LoggerMessage(EventId = 19, Level = LogLevel.Information, Message = "Armed the reclaim of {Count} closed {SagaName} run(s) that had none")]
   private static partial void LogReclaimArmedBySweep(ILogger logger, int Count, string SagaName, Exception? exception);
+
+  [LoggerMessage(EventId = 23, Level = LogLevel.Warning, Message = "The abandon deadline of closed run {SagaName} {SagaId} could not be canceled; if it still arrives it finds the run closed and does nothing")]
+  private static partial void LogDeadlineCancelFailed(ILogger logger, string SagaName, Guid SagaId, Exception? exception);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Hook {HookName} already terminal on saga {SagaName} {SagaId} — skip")]
   private static partial void LogHookSkipped(ILogger logger, string HookName, string SagaName, Guid SagaId, Exception? exception);

@@ -98,6 +98,41 @@ internal sealed class ClaimTableEmitter(ClaimTable claims) : ISagaEventEmitter {
     return true;
   }
 
+  /// <summary>The deadlines armed by name (#3412): the run, the deadline's name and its time.</summary>
+  public List<(Guid SagaStreamId, string Name, DateTimeOffset At)> DeadlinesArmed { get; } = [];
+
+  /// <summary>The deadlines canceled by name (#3412).</summary>
+  public List<(Guid SagaStreamId, string Name)> DeadlinesCanceled { get; } = [];
+
+  /// <summary>Set to make a deadline's cancel fail.</summary>
+  public Exception? CancelDeadlineFails { get; set; }
+
+  public async Task<bool> ArmDeadlineAsync<TEvent>(
+      string claimKey, Guid sagaStreamId, string deadlineName, TEvent deadline, DateTimeOffset at, CancellationToken cancellationToken)
+      where TEvent : IEvent {
+    if (!await PublishOnceAsync(claimKey, deadline, at, cancellationToken)) {
+      return false;
+    }
+    lock (_lock) {
+      DeadlinesArmed.Add((sagaStreamId, deadlineName, at));
+    }
+    return true;
+  }
+
+  /// <summary>Runs as a deadline's cancel begins.</summary>
+  public Action? BeforeCancelDeadline { get; set; }
+
+  public Task<bool> CancelDeadlineAsync(Guid sagaStreamId, string deadlineName, CancellationToken cancellationToken) {
+    BeforeCancelDeadline?.Invoke();
+    if (CancelDeadlineFails is { } failure) {
+      return Task.FromException<bool>(failure);
+    }
+    lock (_lock) {
+      DeadlinesCanceled.Add((sagaStreamId, deadlineName));
+    }
+    return Task.FromResult(true);
+  }
+
   public Task<bool> PublishOnceInTenantAsync<TEvent>(string? tenantId, string claimKey, TEvent eventData, CancellationToken cancellationToken)
       where TEvent : IEvent
     => PublishOnceAsync(claimKey, eventData, cancellationToken);

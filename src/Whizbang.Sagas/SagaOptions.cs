@@ -296,6 +296,21 @@ public sealed class SagaOptions {
     }
   }
 
+  /// <summary>
+  /// Whether a run's abandon deadline is armed through the temporal engine's saga deadline scheduler (#3412), where it
+  /// can be canceled when the run's books close, instead of published on schedule. Defaults to <see langword="true"/>;
+  /// a host with no temporal engine publishes on schedule whatever this says. <c>Whizbang:Sagas:ArmDeadlinesThroughTheScheduler</c>.
+  /// </summary>
+  /// <remarks>
+  /// Turn it off for the release that introduces it when instances of the earlier release run beside the new ones and
+  /// the service refuses messages with no security context: an earlier release's outbox drain sends a deadline's
+  /// occurrence with no context, and such a service refuses it. Turn it on once every instance runs this release.
+  /// </remarks>
+  /// <docs>fundamentals/temporal/saga-deadlines#rolling-deploys</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:ADeadline_WithNoTemporalEngine_OrSwitchedOff_OrFromAServiceWithNoName_IsPublishedOnScheduleAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:Configuration_SwitchesTheSchedulerOffAsync</tests>
+  public bool ArmDeadlinesThroughTheScheduler { get; set; } = true;
+
   private TimeSpan _closedRunReclaimGrace = TimeSpan.FromDays(7);
 
   /// <summary>

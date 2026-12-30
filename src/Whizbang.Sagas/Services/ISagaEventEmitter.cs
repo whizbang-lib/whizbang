@@ -90,6 +90,45 @@ public interface ISagaEventEmitter {
   Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken) where TEvent : IEvent
     => PublishOnceAsync(claimKey, eventData, cancellationToken);
 
+  /// <summary>
+  /// Arms a run's deadline at most once per <paramref name="claimKey"/> (#3412): <paramref name="deadline"/> reaches
+  /// this service's saga at <paramref name="at"/>, unless the deadline is canceled first
+  /// (<see cref="CancelDeadlineAsync"/>).
+  /// </summary>
+  /// <remarks>
+  /// The default, for an emitter written before deadlines could be canceled and for a host with no temporal engine,
+  /// publishes the deadline on schedule under the claim
+  /// (<see cref="PublishOnceAsync{TEvent}(string, TEvent, DateTimeOffset, CancellationToken)"/>): it is delivered as it
+  /// always was, and cannot be canceled.
+  /// </remarks>
+  /// <typeparam name="TEvent">The deadline's event type.</typeparam>
+  /// <param name="claimKey">The claim that says the deadline is armed.</param>
+  /// <param name="sagaStreamId">The run's stream.</param>
+  /// <param name="deadlineName">The deadline's name within the run.</param>
+  /// <param name="deadline">The event delivered when the deadline is reached.</param>
+  /// <param name="at">When the deadline is reached.</param>
+  /// <param name="cancellationToken">Cancels the call.</param>
+  /// <returns><see langword="true"/> when this caller armed the deadline.</returns>
+  /// <docs>fundamentals/temporal/saga-deadlines</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:EmitterDefaults_ArmADeadlineByPublishingItOnSchedule_AndCancelNothingAsync</tests>
+  Task<bool> ArmDeadlineAsync<TEvent>(
+      string claimKey, Guid sagaStreamId, string deadlineName, TEvent deadline, DateTimeOffset at, CancellationToken cancellationToken)
+      where TEvent : IEvent
+    => PublishOnceAsync(claimKey, deadline, at, cancellationToken);
+
+  /// <summary>
+  /// Cancels a run's deadline by name (#3412), so it does not reach the saga. The default cancels nothing: a deadline
+  /// published on schedule cannot be recalled, and the run's finality claim makes one that arrives late do nothing.
+  /// </summary>
+  /// <param name="sagaStreamId">The run's stream.</param>
+  /// <param name="deadlineName">The deadline's name within the run.</param>
+  /// <param name="cancellationToken">Cancels the call.</param>
+  /// <returns><see langword="true"/> when a deadline still to come was canceled.</returns>
+  /// <docs>fundamentals/temporal/saga-deadlines</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaDeadlineEmitterTests.cs:EmitterDefaults_ArmADeadlineByPublishingItOnSchedule_AndCancelNothingAsync</tests>
+  Task<bool> CancelDeadlineAsync(Guid sagaStreamId, string deadlineName, CancellationToken cancellationToken)
+    => Task.FromResult(false);
+
   /// <summary>The holder <paramref name="claimKey"/> was claimed under, from the claim store.</summary>
   /// <remarks>
   /// <see langword="null"/> when the key is not held or the store cannot say, and from the default, for an
