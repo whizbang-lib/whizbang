@@ -50,7 +50,6 @@ internal sealed class ScriptedWorkCoordinator(Func<int, WorkBatch> claim) : IWor
 
   /// <summary>An empty batch — nothing claimed.</summary>
   public static WorkBatch EmptyBatch => new() {
-    OutboxWork = [],
     InboxWork = [],
     PerspectiveWork = []
   };

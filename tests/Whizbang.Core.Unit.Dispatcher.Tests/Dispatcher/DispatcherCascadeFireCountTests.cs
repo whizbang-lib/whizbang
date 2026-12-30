@@ -89,7 +89,6 @@ public class DispatcherCascadeFireCountTests {
 
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       });

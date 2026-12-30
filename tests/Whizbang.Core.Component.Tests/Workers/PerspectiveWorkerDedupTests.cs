@@ -826,7 +826,6 @@ public class PerspectiveWorkerDedupTests {
       }
 
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = work
       });

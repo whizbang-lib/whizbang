@@ -71,7 +71,7 @@ public class ConsumerPriorityClassificationTests {
     public void QueueInboxFailure(Guid messageId, MessageProcessingStatus completedStatus, string errorMessage) { }
     public Task FlushAsync(WorkBatchOptions flags, CancellationToken ct = default) => Task.CompletedTask;
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) =>
-      Task.FromResult(new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
   }
 
   private sealed class SubscribedRegistry : IReceptorRegistryQuery {

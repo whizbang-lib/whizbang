@@ -54,7 +54,7 @@ public class ClaimWorkerRunPermitTests {
       } else {
         _secondClaim.TrySetResult();
       }
-      return Task.FromResult(batch ?? new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(batch ?? new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
 
     public Task<UnstartedLeaseRelease> ReleaseUnstartedLeasesAsync(
@@ -132,7 +132,6 @@ public class ClaimWorkerRunPermitTests {
     var inboxDraining = Guid.CreateVersion7();
     var perspective = Guid.CreateVersion7();
     var batch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [inboxIdle, inboxDraining],

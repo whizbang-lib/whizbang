@@ -1806,7 +1806,6 @@ public partial class DapperWorkCoordinator(
     // #720: a claim that leased work may have queued ownership doorbells; ring them after its commit (#2937: only then).
     await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     return TenureFill.RecordClaim(_tenures, new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       PerspectiveStreamIds = perspectiveStreamIds,

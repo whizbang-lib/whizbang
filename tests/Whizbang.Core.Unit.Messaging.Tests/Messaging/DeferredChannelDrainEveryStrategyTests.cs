@@ -152,7 +152,7 @@ public sealed class DeferredChannelDrainEveryStrategyTests {
     public int StoreCalls { get; private set; }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 
     public Task StoreOutboxMessagesAsync(OutboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) {
       StoreCalls++;

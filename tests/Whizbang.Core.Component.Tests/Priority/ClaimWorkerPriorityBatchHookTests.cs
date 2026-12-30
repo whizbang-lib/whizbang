@@ -115,7 +115,6 @@ public class ClaimWorkerPriorityBatchHookTests {
   }
 
   private static WorkBatch _batch(Guid first, Guid second) => new() {
-    OutboxWork = [],
     InboxWork = [],
     PerspectiveWork = [],
     InboxStreamIds = [first, second],

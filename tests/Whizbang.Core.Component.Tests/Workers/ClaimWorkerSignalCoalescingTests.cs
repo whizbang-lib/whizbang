@@ -143,7 +143,7 @@ public class ClaimWorkerSignalCoalescingTests {
         FirstCallStarted.TrySetResult();
         await _firstCallRelease.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
       }
-      return new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+      return new WorkBatch { InboxWork = [], PerspectiveWork = [] };
     }
 
     public Task WaitForCallsAsync(int n, TimeSpan timeout) {

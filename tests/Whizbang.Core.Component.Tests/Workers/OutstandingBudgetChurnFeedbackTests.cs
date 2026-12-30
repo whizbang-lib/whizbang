@@ -102,7 +102,6 @@ public class OutstandingBudgetChurnFeedbackTests {
       }
       return Task.FromResult(new WorkBatch {
         Outstanding = BatchOutstanding,
-        OutboxWork = [],
         InboxWork = inbox,
         PerspectiveWork = []
       });

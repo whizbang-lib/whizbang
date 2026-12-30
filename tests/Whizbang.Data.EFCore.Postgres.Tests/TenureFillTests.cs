@@ -105,7 +105,6 @@ public sealed class TenureFillTests {
     tenures.RecordFetchedPerspective(inFlight, _known);
 
     var batch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       PerspectiveStreamIds = [_known],

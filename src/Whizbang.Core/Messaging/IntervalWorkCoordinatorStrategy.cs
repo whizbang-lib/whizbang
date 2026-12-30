@@ -279,7 +279,6 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
     } else if (!await _flushGate.WaitAsync(0, CancellationToken.None).ConfigureAwait(false)) {
       LogFlushAlreadyInProgress(_logger);
       return new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       };
@@ -287,7 +286,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
 
     try {
       if (!_trySnapshotAndClearQueues(out var snapshot)) {
-        return new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+        return new WorkBatch { InboxWork = [], PerspectiveWork = [] };
       }
 
       LogIntervalFlush(_logger,
@@ -311,7 +310,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
         ct
       );
 
-      LogIntervalFlushCompleted(_logger, workBatch.OutboxWork.Count, workBatch.InboxWork.Count);
+      LogIntervalFlushCompleted(_logger, workBatch.InboxWork.Count);
 
       RouteClaimedInboxWorkToChannel(workBatch);
       return workBatch;
@@ -557,9 +556,9 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
   [LoggerMessage(
     EventId = 11,
     Level = LogLevel.Information,
-    Message = "Interval flush completed: {OutboxWork} outbox work, {InboxWork} inbox work returned"
+    Message = "Interval flush completed: {InboxWork} inbox work returned"
   )]
-  static partial void LogIntervalFlushCompleted(ILogger logger, int outboxWork, int inboxWork);
+  static partial void LogIntervalFlushCompleted(ILogger logger, int inboxWork);
 
   [LoggerMessage(
     EventId = 12,

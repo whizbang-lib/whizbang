@@ -440,9 +440,9 @@ public class BatchWorkCoordinatorStrategyTests {
     try {
       // Act
       var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+      await Assert.That(result.InboxWork).IsEmpty();
 
       // Assert
-      await Assert.That(result.OutboxWork).Count().IsEqualTo(0);
       await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
     } finally {
       await sut.DisposeAsync();
@@ -752,9 +752,9 @@ public class BatchWorkCoordinatorStrategyTests {
     try {
       // Act - flush with nothing queued
       var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+      await Assert.That(result.InboxWork).IsEmpty();
 
       // Assert
-      await Assert.That(result.OutboxWork).Count().IsEqualTo(0);
       await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
     } finally {
       await sut.DisposeAsync();
@@ -1160,10 +1160,10 @@ public class BatchWorkCoordinatorStrategyTests {
     try {
       // Act
       var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+      await Assert.That(result.InboxWork).IsEmpty();
 
       // Assert
       await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(1);
-      await Assert.That(result.OutboxWork).Count().IsEqualTo(0);
     } finally {
       await sut.DisposeAsync();
     }
@@ -1246,7 +1246,6 @@ public class BatchWorkCoordinatorStrategyTests {
       _ = await firstFlush;
 
       // Assert - second flush returns empty because first was in progress
-      await Assert.That(secondResult.OutboxWork).Count().IsEqualTo(0);
       await Assert.That(secondResult.InboxWork).Count().IsEqualTo(0);
     } finally {
       slowCoordinator.ReleaseProcessing(); // ensure cleanup
@@ -1284,7 +1283,7 @@ public class BatchWorkCoordinatorStrategyTests {
       await firstFlush;
 
       // Assert
-      await Assert.That(secondResult.OutboxWork).Count().IsEqualTo(0);
+      await Assert.That(secondResult.InboxWork).Count().IsEqualTo(0);
     } finally {
       slowCoordinator.ReleaseProcessing();
       await sut.DisposeAsync();
@@ -1809,7 +1808,7 @@ public class BatchWorkCoordinatorStrategyTests {
   // ========================================
 
   [Test]
-  public async Task FlushAsync_WithReturnedWork_WritesToChannelAsync() {
+  public async Task FlushAsync_WithAQueuedMessage_PersistsItThroughTheCoordinatorAsync() {
     // Arrange
     var channelWriter = new TestWorkChannelWriter();
     var messageId1 = Guid.CreateVersion7();
@@ -1846,10 +1845,7 @@ public class BatchWorkCoordinatorStrategyTests {
       // Act
       _ = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
-      // Assert — ExecuteFlushAsync signals publisher but does not write to channel
-      await Assert.That(channelWriter.WrittenWork).Count().IsEqualTo(0)
-        .Because("ExecuteFlushAsync signals publisher but does not write to channel");
-      // Work was still persisted via StoreOutboxMessagesAsync
+      // Assert — the queued message was persisted via StoreOutboxMessagesAsync
       await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(1);
     } finally {
       await sut.DisposeAsync();
@@ -1866,27 +1862,7 @@ public class BatchWorkCoordinatorStrategyTests {
   // ClaimWorker); these tests can never pass.
 
   private sealed class TestWorkChannelWriter : IWorkChannelWriter {
-    public void ClearInFlight() { }
-    public List<OutboxWork> WrittenWork { get; } = [];
 
-    public System.Threading.Channels.ChannelReader<OutboxWork> Reader =>
-      throw new NotImplementedException("Reader not needed for tests");
-
-    public ValueTask WriteAsync(OutboxWork work, CancellationToken ct = default) {
-      WrittenWork.Add(work);
-      return ValueTask.CompletedTask;
-    }
-
-    public bool TryWrite(OutboxWork work) {
-      WrittenWork.Add(work);
-      return true;
-    }
-
-    public void Complete() { }
-
-    public bool IsInFlight(Guid messageId) => false;
-    public void RemoveInFlight(Guid messageId) { }
-    public bool ShouldRenewLease(Guid messageId) => false;
     public event Action? OnNewWorkAvailable;
     public void SignalNewWorkAvailable() => OnNewWorkAvailable?.Invoke();
     public event Action? OnNewPerspectiveWorkAvailable;

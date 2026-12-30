@@ -354,7 +354,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       var secondResult = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
       // Assert - second result is empty (concurrent flush returns empty)
-      await Assert.That(secondResult.OutboxWork.Count).IsEqualTo(0)
+      await Assert.That(secondResult.InboxWork.Count).IsEqualTo(0)
         .Because("Concurrent flush should return empty batch");
       await Assert.That(logger.Messages.Any(m => m.Contains("already in progress") || m.Contains("progress"))).IsTrue()
         .Because("LogFlushAlreadyInProgress should be called");
@@ -391,9 +391,9 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
     try {
       // Act - flush with nothing queued
       var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+      await Assert.That(result.InboxWork).IsEmpty();
 
       // Assert
-      await Assert.That(result.OutboxWork.Count).IsEqualTo(0);
       await Assert.That(logger.Messages.Any(m => m.Contains("No queued") || m.Contains("queued operations"))).IsTrue()
         .Because("LogNoQueuedOperations should be called when nothing is queued");
     } finally {
@@ -838,7 +838,6 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
 
     try {
       sut.RouteClaimedInboxWorkToChannel(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [_claimedInboxWork(inFlight), _claimedInboxWork(fresh)],
         PerspectiveWork = []
       });
@@ -868,7 +867,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       inboxChannelWriter: writer, detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     try {
-      sut.RouteClaimedInboxWorkToChannel(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      sut.RouteClaimedInboxWorkToChannel(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 
       await Assert.That(writer.InFlightQuestions).IsEqualTo(0)
         .Because("an empty claim has nothing to dedup, so the in-flight set is not consulted at all");

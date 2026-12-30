@@ -23,8 +23,7 @@ internal readonly record struct ClaimInFlightStreams(List<Guid>? Outbox, List<Gu
   /// caller asks only of a batch that offered work.
   /// </summary>
   internal bool OnlyReoffers(WorkBatch batch) =>
-    batch.OutboxWork.Count == 0
-    && batch.InboxWork.Count == 0
+    batch.InboxWork.Count == 0
     && _allIn(batch.OutboxStreamIds, Outbox)
     && _allIn(batch.InboxStreamIds, Inbox)
     && _allIn(batch.PerspectiveStreamIds, Perspective);

@@ -45,7 +45,6 @@ public class ClaimWorkerTests {
     /// <summary>Order index of the first RecordHeartbeatAsync call, or 0 if never called.</summary>
     public int FirstHeartbeatOrder { get; private set; }
     public WorkBatch BatchToReturn { get; set; } = new() {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = []
     };
@@ -347,7 +346,6 @@ public class ClaimWorkerTests {
     var streamB = (Guid)TrackedGuid.New();
     var coord = new FakeCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         PerspectiveStreamIds = [streamA, streamB]
@@ -409,7 +407,6 @@ public class ClaimWorkerTests {
     var streamB = (Guid)TrackedGuid.New();
     var coord = new FakeCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = [streamA, streamB]
@@ -472,7 +469,6 @@ public class ClaimWorkerTests {
     var streamB = (Guid)TrackedGuid.New();
     var coord = new FakeCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         InboxStreamIds = [streamA, streamB]
@@ -533,7 +529,6 @@ public class ClaimWorkerTests {
     // these from claim_work output). ClaimWorker just forwards to the drain channel.
     var coord = new FakeCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = [streamA, streamB]

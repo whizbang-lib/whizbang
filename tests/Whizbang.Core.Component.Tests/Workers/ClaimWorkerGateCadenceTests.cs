@@ -89,7 +89,6 @@ public class ClaimWorkerGateCadenceTests {
         _nextCall = null;
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
       });

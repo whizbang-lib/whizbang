@@ -204,7 +204,6 @@ public class NonDisposingStrategyAdapterTests {
     public WorkBatchOptions LastFlushFlags { get; private set; }
     public bool DisposeCalled { get; }
     public WorkBatch BatchToReturn { get; } = new() {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
     };

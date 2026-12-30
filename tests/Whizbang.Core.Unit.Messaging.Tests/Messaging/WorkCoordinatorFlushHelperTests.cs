@@ -37,7 +37,6 @@ public class WorkCoordinatorFlushHelperTests {
 
     await Assert.That(coordinator.StoreOutboxCallCount).IsEqualTo(0);
     await Assert.That(coordinator.StoreInboxCallCount).IsEqualTo(0);
-    await Assert.That(batch.OutboxWork.Count).IsEqualTo(0);
     await Assert.That(batch.InboxWork.Count).IsEqualTo(0);
   }
 
@@ -277,7 +276,6 @@ public class WorkCoordinatorFlushHelperTests {
     // fall through onto the coordinator's store path, which would insert them as fresh work rows.
     await Assert.That(coordinator.StoreOutboxCallCount).IsEqualTo(0);
     await Assert.That(coordinator.StoreInboxCallCount).IsEqualTo(0);
-    await Assert.That(batch.OutboxWork.Count).IsEqualTo(0);
     await Assert.That(batch.InboxWork.Count).IsEqualTo(0);
   }
 
@@ -612,14 +610,6 @@ public class WorkCoordinatorFlushHelperTests {
 
   private sealed class CountingWorkChannelWriter : IWorkChannelWriter {
     public int SignalCount;
-    public ChannelReader<OutboxWork> Reader => throw new NotSupportedException();
-    public ValueTask WriteAsync(OutboxWork work, CancellationToken ct = default) => ValueTask.CompletedTask;
-    public bool TryWrite(OutboxWork work) => true;
-    public void Complete() { }
-    public bool IsInFlight(Guid messageId) => false;
-    public void RemoveInFlight(Guid messageId) { }
-    public void ClearInFlight() { }
-    public bool ShouldRenewLease(Guid messageId) => false;
     public event Action? OnNewWorkAvailable;
     public void SignalNewWorkAvailable() { Interlocked.Increment(ref SignalCount); OnNewWorkAvailable?.Invoke(); }
     public event Action? OnNewPerspectiveWorkAvailable;

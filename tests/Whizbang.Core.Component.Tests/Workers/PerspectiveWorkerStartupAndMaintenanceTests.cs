@@ -132,7 +132,7 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
 
     // ── IWorkCoordinator surface ─────────────────────────────
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task StoreOutboxMessagesAsync(OutboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -289,13 +289,6 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     }
     /// <summary>Completes when a handler is added to the new-perspective-work event.</summary>
     public TaskCompletionSource PerspectiveSubscribed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public System.Threading.Channels.ChannelReader<OutboxWork> Reader => _inner.Reader;
-    public ValueTask WriteAsync(OutboxWork work, CancellationToken ct = default) => _inner.WriteAsync(work, ct);
-    public bool TryWrite(OutboxWork work) => _inner.TryWrite(work);
-    public void Complete() => _inner.Complete();
-    public bool IsInFlight(Guid messageId) => _inner.IsInFlight(messageId);
-    public void RemoveInFlight(Guid messageId) => _inner.RemoveInFlight(messageId);
-    public void ClearInFlight() => _inner.ClearInFlight();
     public event Action? OnNewWorkAvailable {
       add => _inner.OnNewWorkAvailable += value;
       remove => _inner.OnNewWorkAvailable -= value;
@@ -321,7 +314,6 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       }
       handlers?.Invoke();
     }
-    public bool ShouldRenewLease(Guid messageId) => _inner.ShouldRenewLease(messageId);
   }
 
   /// <summary>

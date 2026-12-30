@@ -231,7 +231,6 @@ public class ClaimWorkerAcquisitionBoundsTests {
     var inbox = TrackedGuid.New().Value;
     var perspective = TrackedGuid.New().Value;
     var batch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [inbox],
@@ -259,7 +258,6 @@ public class ClaimWorkerAcquisitionBoundsTests {
   public async Task RepeatedReoffer_ABusyPerspectiveConsumer_ReleasesOnlyTheInboxAsync() {
     var inbox = TrackedGuid.New().Value;
     var batch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [inbox],
@@ -404,7 +402,6 @@ public class ClaimWorkerAcquisitionBoundsTests {
   public async Task InMapMode_ARepeatStreakWithIdleConsumers_NeverReleasesAsync() {
     var stream = TrackedGuid.New().Value;
     var batch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [stream],
@@ -617,7 +614,6 @@ public class ClaimWorkerAcquisitionBoundsTests {
     // even once could not reach its fifth claim inside the test's window.
     var stream = TrackedGuid.New().Value;
     var coord = new ScriptedCoordinator(_ => new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       OutboxStreamIds = [stream],
@@ -642,7 +638,6 @@ public class ClaimWorkerAcquisitionBoundsTests {
   public async Task FullOutboxAcquisition_WithoutMeasuredHoldings_KeepsTheCadenceAsync() {
     var stream = TrackedGuid.New().Value;
     var coord = new ScriptedCoordinator(_ => new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       OutboxStreamIds = [stream],
@@ -667,7 +662,6 @@ public class ClaimWorkerAcquisitionBoundsTests {
     // into an immediate re-claim.
     var stream = TrackedGuid.New().Value;
     var coord = new ScriptedCoordinator(_ => new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       OutboxStreamIds = [stream],
@@ -763,14 +757,14 @@ public class ClaimWorkerAcquisitionBoundsTests {
     };
   }
 
-  private static WorkBatch _emptyBatch() => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+  private static WorkBatch _emptyBatch() => new() { InboxWork = [], PerspectiveWork = [] };
 
   private static WorkBatch _batchOfInboxRows(int rows) {
     var inbox = new List<InboxWork>(rows);
     for (var i = 0; i < rows; i++) {
       inbox.Add(new InboxWork { MessageId = TrackedGuid.New().Value, MessageType = "TestEvent", Envelope = null!, Attempts = 1 });
     }
-    return new WorkBatch { OutboxWork = [], InboxWork = inbox, PerspectiveWork = [] };
+    return new WorkBatch { InboxWork = inbox, PerspectiveWork = [] };
   }
 
   private static WorkBatch _batchOfInboxStreams(int streams) {
@@ -778,7 +772,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
     for (var i = 0; i < streams; i++) {
       ids.Add(TrackedGuid.New().Value);
     }
-    return new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [], InboxStreamIds = ids };
+    return new WorkBatch { InboxWork = [], PerspectiveWork = [], InboxStreamIds = ids };
   }
 
   private static async Task _driveClockUntilAsync(ArmingClock clock, Task target, TimeSpan timeout) {

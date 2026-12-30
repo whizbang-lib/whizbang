@@ -712,9 +712,9 @@ public class IntervalWorkCoordinatorStrategyEdgeCaseTests {
     try {
       // Act - flush with nothing queued
       var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+      await Assert.That(result.InboxWork).IsEmpty();
 
       // Assert - should return empty and record empty flush metric
-      await Assert.That(result.OutboxWork).IsEmpty();
       await Assert.That(coordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
     } finally {
       await sut.DisposeAsync();
@@ -879,11 +879,11 @@ public class IntervalWorkCoordinatorStrategyEdgeCaseTests {
       // Act
       _ = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
       var secondResult = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+      await Assert.That(secondResult.InboxWork).IsEmpty();
 
       // Assert
       await Assert.That(coordinator.ProcessWorkBatchCallCount).IsEqualTo(1)
         .Because("Second flush should detect empty queues and not call coordinator");
-      await Assert.That(secondResult.OutboxWork).IsEmpty();
     } finally {
       await sut.DisposeAsync();
     }
@@ -918,7 +918,7 @@ public class IntervalWorkCoordinatorStrategyEdgeCaseTests {
       var secondResult = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
       // Assert
-      await Assert.That(secondResult.OutboxWork).IsEmpty()
+      await Assert.That(secondResult.InboxWork).IsEmpty()
         .Because("Concurrent flush should return empty batch");
 
       await firstFlushTask;

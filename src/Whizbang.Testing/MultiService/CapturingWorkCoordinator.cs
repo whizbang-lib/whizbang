@@ -34,7 +34,6 @@ public sealed class CapturingWorkCoordinator : IWorkCoordinator {
   /// <inheritdoc />
   public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
     Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = null

@@ -280,7 +280,7 @@ public class ServiceBusConsumerWorkerReceptorDenialTests {
     public void QueueInboxFailure(Guid messageId, MessageProcessingStatus completedStatus, string errorMessage) => Failures.Enqueue(messageId);
     public Task FlushAsync(WorkBatchOptions flags, CancellationToken ct = default) => Task.CompletedTask;
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [WorkFor!()], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [WorkFor!()], PerspectiveWork = [] });
   }
 
   private sealed class CapturingDeadLetterStore : IDeadLetterStore {

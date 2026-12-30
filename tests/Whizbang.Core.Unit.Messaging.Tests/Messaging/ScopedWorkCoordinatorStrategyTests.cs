@@ -1556,7 +1556,6 @@ public class ScopedWorkCoordinatorStrategyTests {
     var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
     // Assert
-    await Assert.That(result.OutboxWork).Count().IsEqualTo(0);
     await Assert.That(result.InboxWork).Count().IsEqualTo(0);
     await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(0)
       .Because("empty queue should skip store calls");

@@ -191,7 +191,6 @@ public class PerspectiveWorkerChannelModeTests {
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       ClaimWorkAsyncCallCount++;
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
       });

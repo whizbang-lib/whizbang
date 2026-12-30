@@ -192,7 +192,7 @@ public class ClaimWorkerAttemptAccountingTests {
   /// <summary>A coordinator implementing nothing beyond the required members.</summary>
   private sealed class MinimalCoordinator : IWorkCoordinator {
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     public Task<bool> RecordHeartbeatAsync(HeartbeatRequest request, CancellationToken cancellationToken = default) =>
       Task.FromResult(true);
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -224,7 +224,6 @@ public class ClaimWorkerAttemptAccountingTests {
       streamIds.Add(TrackedGuid.New().Value);
     }
     return new WorkBatch {
-      OutboxWork = [],
       InboxWork = inbox,
       PerspectiveWork = [],
       InboxStreamIds = streamIds
@@ -241,7 +240,7 @@ public class ClaimWorkerAttemptAccountingTests {
         Attempts = attempts,
       });
     }
-    return new WorkBatch { OutboxWork = [], InboxWork = inbox, PerspectiveWork = [] };
+    return new WorkBatch { InboxWork = inbox, PerspectiveWork = [] };
   }
 
 
@@ -324,11 +323,10 @@ public class ClaimWorkerAttemptAccountingTests {
   // ==================== Outstanding-work budget ====================
 
   /// <summary>
-  /// A batch spanning all three work kinds. Every one of them is leased and charges an attempt, so
-  /// the budget has to see the total — counting one column would let the identical over-claim
-  /// arithmetic recur in another.
+  /// A batch of inbox and perspective rows. A claim carries no outbox rows (#3397), so the outbox rows an instance
+  /// holds are given to the fake store directly (<c>OutboxRowsHeld</c>).
   /// </summary>
-  private static WorkBatch _mixedBatch(int inboxRows, int outboxRows, int perspectiveRows) {
+  private static WorkBatch _mixedBatch(int inboxRows, int perspectiveRows) {
     var inbox = new List<InboxWork>(inboxRows);
     for (var i = 0; i < inboxRows; i++) {
       inbox.Add(new InboxWork {
@@ -336,17 +334,6 @@ public class ClaimWorkerAttemptAccountingTests {
         MessageType = "TestEvent",
         Envelope = null!,
         Attempts = 1,
-      });
-    }
-    var outbox = new List<OutboxWork>(outboxRows);
-    for (var i = 0; i < outboxRows; i++) {
-      outbox.Add(new OutboxWork {
-        MessageId = TrackedGuid.New().Value,
-        Envelope = null!,
-        EnvelopeType = "TestEvent",
-        MessageType = "TestEvent",
-        Attempts = 1,
-        Destination = "test",
       });
     }
     var perspective = new List<PerspectiveWork>(perspectiveRows);
@@ -359,7 +346,7 @@ public class ClaimWorkerAttemptAccountingTests {
         PartitionNumber = 1,
       });
     }
-    return new WorkBatch { OutboxWork = outbox, InboxWork = inbox, PerspectiveWork = perspective };
+    return new WorkBatch { InboxWork = inbox, PerspectiveWork = perspective };
   }
 
   [Test]
@@ -369,7 +356,7 @@ public class ClaimWorkerAttemptAccountingTests {
     // pass for the wrong reason and could not tell the two readings apart.
     var meter = new WorkCompletionMeter();
     // 200 inbox + 400 outbox + 400 perspective = 1000 held. Inbox alone reads 200.
-    var coord = new RecordingCoordinator { BatchToReturn = _mixedBatch(200, 400, 400) };
+    var coord = new RecordingCoordinator { BatchToReturn = _mixedBatch(200, 400), OutboxRowsHeld = 400 };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       AdaptiveOutstandingBudget = true,
       PollingIntervalMilliseconds = 20,
@@ -399,7 +386,7 @@ public class ClaimWorkerAttemptAccountingTests {
   [Test]
   public async Task OutstandingBudget_WithoutAMeter_DoesNotEngageAtAllAsync() {
     // Same over-budget batch, but nothing can measure drain.
-    var coord = new RecordingCoordinator { BatchToReturn = _mixedBatch(40, 40, 40) };
+    var coord = new RecordingCoordinator { BatchToReturn = _mixedBatch(40, 40), OutboxRowsHeld = 40 };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 20,
       PollingMaxIntervalMilliseconds = 60,
@@ -423,7 +410,7 @@ public class ClaimWorkerAttemptAccountingTests {
   [Test]
   public async Task OutstandingBudget_NeverSizesTheClaimToZeroAsync() {
     // Far beyond any budget: 500 rows held against a 100-row floor, with no completions recorded.
-    var coord = new RecordingCoordinator { BatchToReturn = _mixedBatch(500, 0, 0) };
+    var coord = new RecordingCoordinator { BatchToReturn = _mixedBatch(500, 0) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 20,
       PollingMaxIntervalMilliseconds = 60,
@@ -448,7 +435,7 @@ public class ClaimWorkerAttemptAccountingTests {
   [Test]
   public async Task OutstandingBudget_GrowsOnRecordedCompletionsAsync() {
     var meter = new WorkCompletionMeter();
-    var coord = new RecordingCoordinator { BatchToReturn = _mixedBatch(120, 0, 0) };
+    var coord = new RecordingCoordinator { BatchToReturn = _mixedBatch(120, 0) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 20,
       PollingMaxIntervalMilliseconds = 60,
@@ -551,7 +538,9 @@ public class ClaimWorkerAttemptAccountingTests {
     public Guid ReleasedInstanceId { get; private set; }
     public int ReleaseAttempts { get; private set; }
     public bool ThrowOnRelease { get; set; }
-    public WorkBatch BatchToReturn { get; set; } = new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+    public WorkBatch BatchToReturn { get; set; } = new() { InboxWork = [], PerspectiveWork = [] };
+    /// <summary>The outbox rows this fake store reports the instance as holding.</summary>
+    public int OutboxRowsHeld { get; set; }
 
     /// <summary>
     /// When set, every claim also reports the batch as completed. A store that never completes
@@ -584,7 +573,7 @@ public class ClaimWorkerAttemptAccountingTests {
       lock (_lock) {
         return ValueTask.FromResult<OutstandingWork?>(new OutstandingWork {
           InboxRows = BatchToReturn.InboxWork.Count,
-          OutboxRows = BatchToReturn.OutboxWork.Count,
+          OutboxRows = OutboxRowsHeld,
           PerspectiveRows = BatchToReturn.PerspectiveWork.Count
         });
       }

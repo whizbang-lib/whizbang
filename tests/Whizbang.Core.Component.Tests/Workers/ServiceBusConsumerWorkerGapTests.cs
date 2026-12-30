@@ -74,7 +74,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task HandleMessage_ConcurrencyLimitDisabled_ProcessesWithoutSemaphoreAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var worker = _createWorker(
       transport, strategy);
 
@@ -106,7 +106,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task HandleMessage_ObjectEnvelopeWithJsonElementPayload_ThrowsDoubleSerializationGuardAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var worker = _createWorker(transport, strategy);
 
     await worker.StartAsync(CancellationToken.None);
@@ -143,7 +143,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task HandleMessage_EventTypeProviderRegistered_MarksInboxMessageAsEventAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddWhizbangMessageSecurity();
@@ -173,7 +173,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task HandleMessage_EventWithEmptyStreamId_ThrowsInvalidStreamIdExceptionAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddWhizbangMessageSecurity();
@@ -208,7 +208,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task HandleMessage_AggregateIdNotAGuid_FallsBackToMessageIdAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var worker = _createWorker(transport, strategy);
     await worker.StartAsync(CancellationToken.None);
     await worker.SubscriptionsReady.WaitAsync(TimeSpan.FromSeconds(5));
@@ -233,7 +233,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task HandleMessage_AggregateIdNonStringValueKind_FallsBackToMessageIdAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var worker = _createWorker(transport, strategy);
     await worker.StartAsync(CancellationToken.None);
     await worker.SubscriptionsReady.WaitAsync(TimeSpan.FromSeconds(5));
@@ -263,7 +263,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task HandleMessage_MalformedTraceParent_ProcessesWithoutActivityAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var worker = _createWorker(transport, strategy);
     await worker.StartAsync(CancellationToken.None);
     await worker.SubscriptionsReady.WaitAsync(TimeSpan.FromSeconds(5));
@@ -291,7 +291,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task BatchHandler_EmptyBatch_CompletesWithoutEnqueueingAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var worker = _createWorker(transport, strategy);
     await worker.StartAsync(CancellationToken.None);
     await worker.SubscriptionsReady.WaitAsync(TimeSpan.FromSeconds(5));
@@ -328,7 +328,7 @@ public class ServiceBusConsumerWorkerGapTests {
       Status = MessageProcessingStatus.None,
       Attempts = 0
     };
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [inboxWork], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [inboxWork], PerspectiveWork = [] });
 
     var receptorFired = false;
     var registry = new GapReceptorRegistry();
@@ -382,7 +382,7 @@ public class ServiceBusConsumerWorkerGapTests {
   [Test]
   public async Task HandleMessage_UnparseableEnvelopeType_SkipsDropGateAsync() {
     var transport = new GapTransport();
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var worker = _createWorker(
       transport, strategy,
       receptorRegistry: new GapReceptorRegistryQuery(hasAnyConsumer: _ => false));
@@ -424,7 +424,7 @@ public class ServiceBusConsumerWorkerGapTests {
       Status = MessageProcessingStatus.None,
       Attempts = 0
     };
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [inboxWork], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [inboxWork], PerspectiveWork = [] });
 
     var invokedStages = new System.Collections.Concurrent.ConcurrentBag<LifecycleStage>();
     var registry = new GapReceptorRegistry();
@@ -498,7 +498,7 @@ public class ServiceBusConsumerWorkerGapTests {
       Status = MessageProcessingStatus.None,
       Attempts = 0
     };
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [inboxWork], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [inboxWork], PerspectiveWork = [] });
 
     var invokedStages = new System.Collections.Concurrent.ConcurrentBag<LifecycleStage>();
     var registry = new GapReceptorRegistry();
@@ -575,7 +575,7 @@ public class ServiceBusConsumerWorkerGapTests {
       Status = MessageProcessingStatus.None,
       Attempts = 0
     };
-    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [inboxWork], OutboxWork = [], PerspectiveWork = [] });
+    var strategy = new GapStrategy(() => new WorkBatch { InboxWork = [inboxWork], PerspectiveWork = [] });
     var held = new HeldWork();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();

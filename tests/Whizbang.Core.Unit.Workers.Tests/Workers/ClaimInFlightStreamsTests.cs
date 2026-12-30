@@ -1,13 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text.Json;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
-using Whizbang.Core.Observability;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 
@@ -27,13 +24,6 @@ public class ClaimInFlightStreamsTests {
   [Test]
   public async Task EveryStreamOfEveryQueueInFlight_OnlyReoffersAsync() =>
     await Assert.That(_inFlight.OnlyReoffers(_batch(outbox: [_outbox], inbox: [_inbox], perspective: [_perspective]))).IsTrue();
-
-  [Test]
-  public async Task MessageLevelOutboxWork_IsNotOnlyAReofferAsync() {
-    var batch = _batch(perspective: [_perspective]) with { OutboxWork = [_outboxWork()] };
-
-    await Assert.That(_inFlight.OnlyReoffers(batch)).IsFalse();
-  }
 
   [Test]
   public async Task MessageLevelInboxWork_IsNotOnlyAReofferAsync() {
@@ -64,30 +54,10 @@ public class ClaimInFlightStreamsTests {
     await Assert.That(default(ClaimInFlightStreams).OnlyReoffers(_batch(perspective: [_perspective]))).IsFalse();
 
   private static WorkBatch _batch(List<Guid>? outbox = null, List<Guid>? inbox = null, List<Guid>? perspective = null) => new() {
-    OutboxWork = [],
     InboxWork = [],
     PerspectiveWork = [],
     OutboxStreamIds = outbox ?? [],
     InboxStreamIds = inbox ?? [],
     PerspectiveStreamIds = perspective ?? [],
   };
-
-  private static OutboxWork _outboxWork() {
-    var id = TrackedGuid.New().Value;
-    return new OutboxWork {
-      MessageId = id,
-      StreamId = _outbox,
-      Destination = "test-topic",
-      MessageType = "TestMessage",
-      EnvelopeType = "MessageEnvelope",
-      Envelope = new MessageEnvelope<JsonElement> {
-        MessageId = MessageId.From(id),
-        Payload = JsonElement.Parse("{}"),
-        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
-        Hops = [],
-      },
-      Attempts = 1,
-      Status = MessageProcessingStatus.Stored,
-    };
-  }
 }

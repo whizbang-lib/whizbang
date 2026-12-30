@@ -140,7 +140,6 @@ public class ScopedWorkCoordinatorStrategyCoverageTests {
 
     try {
       sut.RouteClaimedInboxWorkToChannel(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [_claimedInboxWork(inFlight), _claimedInboxWork(fresh)],
         PerspectiveWork = []
       });

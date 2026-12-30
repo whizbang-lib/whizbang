@@ -220,7 +220,6 @@ public class CapturingWorkCoordinatorTests {
 
     var batch = await coordinator.ClaimWorkAsync(new ClaimWorkRequest((Guid)TrackedGuid.New(), "svc", "host", ProcessId: 1));
 
-    await Assert.That(batch.OutboxWork).IsEmpty();
     await Assert.That(batch.InboxWork).IsEmpty();
     await Assert.That(batch.PerspectiveWork).IsEmpty();
     await Assert.That(batch.SyncInquiryResults).IsNull();

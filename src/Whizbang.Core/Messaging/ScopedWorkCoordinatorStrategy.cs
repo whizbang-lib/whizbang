@@ -167,7 +167,6 @@ public partial class ScopedWorkCoordinatorStrategy(
     if (_queues.IsEmpty) {
       _metrics?.EmptyFlushCalls.Add(1, new KeyValuePair<string, object?>("strategy", STRATEGY_NAME));
       return new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       };

@@ -83,10 +83,8 @@ public static class GeneratedModelRegistration {
           });
         }
 
-        // Register shared work channel writer as singleton
-        // Shared between ClaimWorker (writes claimed outbox work, and wakes when a strategy flush signals
-        // new work) and OutboxPublishWorker (reader)
-        // Enables immediate processing of work returned from claim_work
+        // Register the shared new-work signal as singleton: a strategy flush raises it, and ClaimWorker and
+        // PerspectiveWorker wake on it instead of waiting for their next poll
         if (!services.Any(sd => sd.ServiceType == typeof(global::Whizbang.Core.Messaging.IWorkChannelWriter))) {
           services.AddSingleton<global::Whizbang.Core.Messaging.IWorkChannelWriter, global::Whizbang.Core.Messaging.WorkChannelWriter>();
         }

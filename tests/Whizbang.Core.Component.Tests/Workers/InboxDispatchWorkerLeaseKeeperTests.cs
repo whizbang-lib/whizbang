@@ -58,7 +58,7 @@ public sealed class InboxDispatchWorkerLeaseKeeperTests {
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default)
-      => Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [], SyncInquiryResults = null });
+      => Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [], SyncInquiryResults = null });
     public Task<IReadOnlyList<Whizbang.Core.Perspectives.Sync.SyncInquiryResult>> ResolveSyncInquiriesAsync(
       IReadOnlyList<Whizbang.Core.Perspectives.Sync.SyncInquiry> inquiries, CancellationToken cancellationToken = default)
       => Task.FromResult<IReadOnlyList<Whizbang.Core.Perspectives.Sync.SyncInquiryResult>>([]);

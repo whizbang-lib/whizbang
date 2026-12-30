@@ -163,7 +163,6 @@ public class ClaimWorkerBusWiredLingerTests {
       var call = Interlocked.Increment(ref _calls);
       Guid stream = sameWork ? _stream : TrackedGuid.New();
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = workOnCalls.Contains(call) ? [stream] : [],

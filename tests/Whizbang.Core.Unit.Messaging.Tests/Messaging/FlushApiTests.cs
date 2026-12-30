@@ -68,9 +68,9 @@ public class FlushApiTests {
     var strategy = _createScopedStrategy(coordinator);
 
     var result = await strategy.FlushAndGetBatchAsync(WorkBatchOptions.None);
+    await TUnit.Assertions.Assert.That(result.InboxWork).IsEmpty();
 
     await TUnit.Assertions.Assert.That(coordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
-    await TUnit.Assertions.Assert.That(result.OutboxWork).Count().IsEqualTo(0);
   }
 
   [Test]
@@ -198,9 +198,9 @@ public class FlushApiTests {
     var strategy = _createIntervalStrategy(coordinator);
 
     var result = await strategy.FlushAndGetBatchAsync(WorkBatchOptions.None);
+    await TUnit.Assertions.Assert.That(result.InboxWork).IsEmpty();
 
     await TUnit.Assertions.Assert.That(coordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
-    await TUnit.Assertions.Assert.That(result.OutboxWork).Count().IsEqualTo(0);
 
     await strategy.DisposeAsync();
   }

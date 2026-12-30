@@ -12,7 +12,7 @@ namespace Whizbang.Core.Messaging;
 /// <summary>
 /// Default implementation of IInboxChannelWriter using System.Threading.Channels.
 /// Creates an unbounded channel for inbox work distribution.
-/// Tracks in-flight message IDs to prevent duplicate processing — same pattern as WorkChannelWriter.
+/// Tracks in-flight message IDs to prevent duplicate processing.
 /// Thread-safe for concurrent writers and readers.
 /// </summary>
 /// <docs>messaging/inbox-channel</docs>

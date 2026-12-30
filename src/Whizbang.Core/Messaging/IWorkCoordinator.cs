@@ -6170,11 +6170,6 @@ public sealed record InboxStreamFold(Guid StreamId, int FoldedPriority, DateTime
 /// </summary>
 public record WorkBatch {
   /// <summary>
-  /// Outbox work to publish (includes both new pending messages and orphaned messages with expired leases).
-  /// </summary>
-  public required List<OutboxWork> OutboxWork { get; init; }
-
-  /// <summary>
   /// Inbox work to process (includes both new pending messages and orphaned messages with expired leases).
   /// From the application's perspective, these are the next messages to handle.
   /// </summary>
@@ -6201,9 +6196,8 @@ public record WorkBatch {
   /// Distinct stream IDs that have leased outbox messages for this instance — the per-stream-id
   /// drain channel surface for the new <c>OutboxDrainWorker</c>. Restored from the archive plan's
   /// poller-vs-drainer split: the poller emits stream_ids only (small payload); the drainer
-  /// fetches payloads on demand via <see cref="IWorkCoordinator.FetchOutboxBatchAsync"/>.
-  /// During the Phase H step 5 transition this list is derived from <see cref="OutboxWork"/>;
-  /// once <c>claim_work</c> SQL drops the body projection, this becomes the only outbox surface.
+  /// fetches payloads on demand via <see cref="IWorkCoordinator.FetchOutboxBatchAsync"/>. It is the only outbox
+  /// surface of a claim: a batch carries no outbox rows (#3397).
   /// </summary>
   public List<Guid> OutboxStreamIds { get; init; } = [];
 

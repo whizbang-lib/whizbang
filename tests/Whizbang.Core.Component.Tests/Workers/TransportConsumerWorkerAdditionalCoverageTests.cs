@@ -1337,7 +1337,6 @@ public class TransportConsumerWorkerAdditionalCoverageTests {
       if (_returnEmptyInboxWork) {
         return Task.FromResult(new WorkBatch {
           InboxWork = [],
-          OutboxWork = [],
           PerspectiveWork = []
         });
       }
@@ -1362,7 +1361,6 @@ public class TransportConsumerWorkerAdditionalCoverageTests {
 
       return Task.FromResult(new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       });
     }
