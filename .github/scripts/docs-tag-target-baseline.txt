@@ -108,7 +108,6 @@ fundamentals/work-coordinator/inbox-drain | no page
 fundamentals/work-coordinator/lease-cancellation | no page
 fundamentals/work-coordinator/maintenance | no page
 fundamentals/work-coordinator/notify-instance-owners | no page
-fundamentals/work-coordinator/outbox-publish | no page
 fundamentals/work-coordinator/scheduled-retries | no page
 fundamentals/work-coordinator/strategies | no page
 fundamentals/work-coordinator/stream-ownership | no page
@@ -152,7 +151,6 @@ operations/testing/chaos-injection | no page
 operations/testing/receptor-firing-observer | no page
 operations/workers/claim-worker | no page
 operations/workers/concurrency-governor | no page
-operations/workers/outbox-publish-worker#processing-hooks | no page
 operations/workers/processing-hooks | no page
 operations/workers/publisher-worker | no page
 operations/workers/publisher-worker#immediate-poll | no page

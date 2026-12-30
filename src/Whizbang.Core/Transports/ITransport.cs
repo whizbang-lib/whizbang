@@ -76,7 +76,7 @@ public interface ITransport {
   /// </summary>
   /// <remarks>
   /// Size-aware strategies — composite events, body offload — read this value
-  /// pre-flight in <c>OutboxPublishWorker</c> to decide whether to send a
+  /// pre-flight on the outbox publish path to decide whether to send a
   /// large message inline or route it through a body-store (claim-check
   /// pattern). Offload thresholds are set BELOW this value to leave room for
   /// envelope headers and broker metadata.

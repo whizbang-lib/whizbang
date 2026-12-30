@@ -1032,10 +1032,6 @@ Whizbang:Workers:OutboxDrain:MaxPerStream
 Whizbang:Workers:OutboxDrain:MaxPublishBatchSize
 Whizbang:Workers:OutboxDrain:PublishTimeoutSeconds
 Whizbang:Workers:OutboxDrain:SecurityContextTimeoutSeconds
-Whizbang:Workers:OutboxPublish:Enabled
-Whizbang:Workers:OutboxPublish:MaxBulkPublishBatchSize
-Whizbang:Workers:OutboxPublish:MaxOutboxAttempts
-Whizbang:Workers:OutboxPublish:TransportNotReadyRetryDelayMilliseconds
 Whizbang:Workers:Perspective:AbandonStaleInstanceThresholdSeconds
 Whizbang:Workers:Perspective:CollectiveLockBusyCountsAsFailure
 Whizbang:Workers:Perspective:CollectivePredecessorWaitSeconds

@@ -63,7 +63,7 @@ public sealed class StackNormalizerCoverageTests {
    at System.Threading.Tasks.Task.ThrowAsync(Exception e)
    at Npgsql.NpgsqlDataReader.ReadAsync(CancellationToken ct)
    at Whizbang.Core.Workers.OutboxDrainWorker.DrainAsync(CancellationToken ct)
-   at Whizbang.Core.Workers.OutboxPublishWorker.RunOnceAsync(CancellationToken ct)
+   at Whizbang.Core.Workers.ClaimWorker.RunOnceAsync(CancellationToken ct)
 """;
 
     var identity = StackNormalizer.Normalize(libraryOnly);

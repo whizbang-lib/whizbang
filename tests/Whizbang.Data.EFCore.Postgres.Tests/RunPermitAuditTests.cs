@@ -65,7 +65,7 @@ public sealed class RunPermitAuditTests {
 
   /// <summary>Finishes, flushes or keeps alive the work this instance already holds; it takes none.</summary>
   private static readonly HashSet<string> _finishesHeldWork = new(StringComparer.Ordinal) {
-    "OutboxDrainWorker", "InboxDrainWorker", "PerspectiveWorker", "InboxDispatchWorker", "OutboxPublishWorker",
+    "OutboxDrainWorker", "InboxDrainWorker", "PerspectiveWorker", "InboxDispatchWorker",
     "InboxHandlerWorker", "OutboxCompletionFlushWorker", "PerspectiveCompletionFlushWorker", "FailureFlushWorker",
     "LeaseRenewalWorker", "BatchStrategyShutdownFlush",
     // Hands over the partitions this instance owns once their work in hand is done (#2557).

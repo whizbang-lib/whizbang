@@ -665,8 +665,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
             LogDeadLetterRowAlreadyGone(_logger, work.MessageId);
           }
           // #571: dead-lettering is TERMINAL and bypasses the handler-commit channel (the
-          // SQL move deleted the inbox row), so the in-flight guard must release here —
-          // the same symmetry OutboxPublishWorker keeps on every terminal path. Without
+          // SQL move deleted the inbox row), so the in-flight guard must release here, as on
+          // every other terminal path. Without
           // it the id wedges in flight until age-out and the item re-feeds.
           _releaseTerminal(work.MessageId);
           return;

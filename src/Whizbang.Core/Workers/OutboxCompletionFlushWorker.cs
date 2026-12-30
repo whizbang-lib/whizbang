@@ -131,7 +131,7 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
 /// <param name="SentWithoutPosition">True when the published envelope carried no commit sequence.</param>
 internal readonly record struct OutboxPublished(Guid MessageId, bool SentWithoutPosition);
 
-/// <summary>Channel surface for the OutboxPublishWorker (or test) to enqueue completed ids.</summary>
+/// <summary>Channel surface for the outbox publisher (<see cref="OutboxDrainWorker"/>) or a test to enqueue completed ids.</summary>
 /// <docs>fundamentals/work-coordinator/batched-flushers</docs>
 public interface IOutboxCompletionChannel {
   /// <summary>Enqueue an outbox message id whose transport publish succeeded.</summary>

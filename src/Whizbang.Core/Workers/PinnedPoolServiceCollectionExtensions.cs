@@ -158,7 +158,6 @@ public sealed class PinnedWorkerRegistry {
   // with measurable DB cost dominated by short-txn DISCARD ALL overhead.
   private static readonly HashSet<string> _tier1Workers = new(StringComparer.Ordinal) {
     "ClaimWorker",
-    "OutboxPublishWorker",
     "HeartbeatWorker",
     "LeaseRenewalWorker",
   };
