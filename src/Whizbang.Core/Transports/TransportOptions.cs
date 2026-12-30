@@ -7,13 +7,13 @@ using Microsoft.Extensions.Logging;
 namespace Whizbang.Core.Transports;
 
 /// <summary>
-/// <para>Abstract base class for transport configuration options.
-/// Each concrete transport (RabbitMQ, Azure Service Bus, etc.) derives from this class
-/// to inherit shared settings while adding transport-specific configuration.</para>
+/// <para>Abstract base class for the options of a custom transport, with the settings most transports need.</para>
 ///
-/// <para>Settings are validated at startup against the transport's declared capabilities.
-/// When a setting is configured but the transport lacks the required capability,
-/// a warning is logged and the setting is effectively ignored by the transport.</para>
+/// <para>The RabbitMQ and Azure Service Bus transports do not derive from it: each has its own options class.</para>
+///
+/// <para>The settings do nothing by themselves; the transport reads them. A transport calls
+/// <see cref="ValidateForCapabilities"/> when it starts to log a warning for each setting whose capability it does not
+/// declare.</para>
 /// </summary>
 /// <docs>messaging/transports/transport-options</docs>
 public abstract class TransportOptions {

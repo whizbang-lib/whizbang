@@ -36,7 +36,7 @@ public enum TransportBatchFailure {
 /// database timeout into a process exit, so this classifier refuses to do it.
 /// </para>
 /// </remarks>
-/// <docs>operations/workers/transport-consumer</docs>
+/// <docs>messaging/transports/transport-consumer</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportBatchFailureIsolationTests.cs</tests>
 public static class TransportBatchFailureClassifier {
 

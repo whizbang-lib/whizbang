@@ -19,7 +19,7 @@ namespace Whizbang.Testing.Workers;
 /// publish strategy. Call it before <c>AddWhizbang</c>, whose defaults then keep these.
 /// </summary>
 /// <remarks>Internal test infrastructure of this repository, not part of the published testing API.</remarks>
-/// <docs>testing/multi-service-harness</docs>
+/// <docs>operations/testing/multi-service-harness</docs>
 internal static class DrainingOutboxTestHost {
   /// <summary>Registers the in-memory wire transport and a publish strategy over it, so the host's outbox drains.</summary>
   /// <param name="services">The host's service collection.</param>

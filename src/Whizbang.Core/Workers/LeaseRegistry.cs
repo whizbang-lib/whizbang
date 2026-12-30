@@ -23,7 +23,7 @@ namespace Whizbang.Core.Workers;
 /// — that signals a real bug in a dispatch worker (the same row claimed twice in flight).
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/work-coordinator/lease-cancellation</docs>
+/// <docs>fundamentals/work-coordinator/inbox-dispatch#lease-keeper</docs>
 public sealed class LeaseRegistry {
   private readonly ConcurrentDictionary<(WorkCategory Category, Guid WorkId), LeaseHandle> _handles = new();
 
