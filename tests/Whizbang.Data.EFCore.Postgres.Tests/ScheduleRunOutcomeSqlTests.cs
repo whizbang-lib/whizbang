@@ -368,7 +368,7 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     await using var transaction = await connection.BeginTransactionAsync();
     // The transaction's own counters, read before and after the completion inside it: nothing else's updates are in the
     // difference, and nothing is timed.
-    var before = await _countersAsync(connection, transaction, counters);
+    var (updatedBefore, hotBefore) = await _countersAsync(connection, transaction, counters);
     await using (var complete = Command(connection, """
         SELECT wh_complete_outbox_published_as_sent(ARRAY[@id], FALSE, NULL, NULL,
           jsonb_build_array(jsonb_build_object('id', @id, 's', 4, 'd', 5, 'i', @instance)))
@@ -376,9 +376,9 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
       complete.Transaction = transaction;
       _ = await complete.ExecuteScalarAsync();
     }
-    var after = await _countersAsync(connection, transaction, counters);
+    var (updatedAfter, hotAfter) = await _countersAsync(connection, transaction, counters);
     await transaction.CommitAsync();
-    var updated = $"{after.Updated - before.Updated},{after.HotUpdated - before.HotUpdated}";
+    var updated = $"{updatedAfter - updatedBefore},{hotAfter - hotBefore}";
 
     await Assert.That(updated).IsEqualTo("1,1").Because("the one update of the run row was heap-only: it wrote no index");
     await Assert.That(await ScalarAsync<string>("""

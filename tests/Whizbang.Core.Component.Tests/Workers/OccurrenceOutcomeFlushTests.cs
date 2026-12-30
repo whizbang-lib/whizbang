@@ -127,8 +127,10 @@ public class OccurrenceOutcomeFlushTests {
     var (ids, outcomes) = await coordinator.Completed.Task.WaitAsync(cancellationToken);
     await worker.StopAsync(CancellationToken.None);
 
-    await Assert.That(ids).IsEquivalentTo(new[] { occurrence, plain });
-    await Assert.That(outcomes).IsEquivalentTo(new[] { new OccurrenceOutcome(occurrence, ScheduleRunStatus.Succeeded, 120, _instance, null) })
+    Guid[] bothIds = [occurrence, plain];
+    OccurrenceOutcome[] theOccurrenceAlone = [new(occurrence, ScheduleRunStatus.Succeeded, 120, _instance, null)];
+    await Assert.That(ids).IsEquivalentTo(bothIds);
+    await Assert.That(outcomes).IsEquivalentTo(theOccurrenceAlone)
       .Because("only the occurrence is named; the plain message costs the store nothing");
     await Assert.That(ledger.IsEmpty).IsTrue().Because("the outcome landed, so the attempt is forgotten");
   }
@@ -151,7 +153,8 @@ public class OccurrenceOutcomeFlushTests {
     var (_, outcomes) = await coordinator.Completed.Task.WaitAsync(cancellationToken);
     await worker.StopAsync(CancellationToken.None);
 
-    await Assert.That(outcomes).IsEquivalentTo(new[] { new OccurrenceOutcome(skipped, ScheduleRunStatus.Skipped, null, null, "skipped by pre-fire hook") });
+    OccurrenceOutcome[] whatTheHookDecided = [new(skipped, ScheduleRunStatus.Skipped, null, null, "skipped by pre-fire hook")];
+    await Assert.That(outcomes).IsEquivalentTo(whatTheHookDecided);
     await Assert.That(ledger.TryRead(stillInFlight, out _)).IsTrue().Because("an occurrence not in the batch keeps its attempt");
     await Assert.That(ledger.TryRead(skipped, out _)).IsFalse();
   }

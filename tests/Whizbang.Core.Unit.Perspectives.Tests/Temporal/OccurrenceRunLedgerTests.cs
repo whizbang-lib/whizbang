@@ -41,7 +41,7 @@ public class OccurrenceRunLedgerTests {
     var known = ledger.TryRead(TrackedGuid.New().Value, out var attempt);
 
     await Assert.That(known).IsFalse();
-    await Assert.That(attempt).IsEqualTo(default(OccurrenceAttempt));
+    await Assert.That(attempt).IsEqualTo(new OccurrenceAttempt());
     await Assert.That(ledger.IsEmpty).IsTrue();
   }
 
