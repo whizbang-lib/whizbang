@@ -6,6 +6,7 @@ using RabbitMQ.Client;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Resilience;
 using Whizbang.Core.Transports;
+using Whizbang.Core.Workers;
 using Whizbang.Testing.Containers;
 
 namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
@@ -58,6 +59,19 @@ internal static class RabbitMqTestBroker {
       CancellationToken cancellationToken = default) =>
     SubscribeRetryingTimeoutsAsync(ct => transport.SubscribeAsync(handler, destination, ct), new SubscriptionResilienceOptions(),
       Console.WriteLine, cancellationToken);
+
+  /// <summary>
+  /// Subscribes a batch handler through <paramref name="transport"/>, making the subscription again when the broker did
+  /// not answer one of its operations in time, as the consumer worker does.
+  /// </summary>
+  public static Task<ISubscription> SubscribeBatchRetryingTimeoutsAsync(
+      [System.Diagnostics.CodeAnalysis.NotNull] this RabbitMQTransport transport,
+      Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler,
+      TransportDestination destination,
+      TransportBatchOptions batchOptions,
+      CancellationToken cancellationToken = default) =>
+    SubscribeRetryingTimeoutsAsync(ct => transport.SubscribeBatchAsync(batchHandler, destination, batchOptions, ct),
+      new SubscriptionResilienceOptions(), Console.WriteLine, cancellationToken);
 
   /// <summary>
   /// Runs <paramref name="subscribe"/> until it returns, waiting between attempts as <paramref name="options"/> sets.

@@ -38,16 +38,13 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 [NotInParallel("RabbitMQ")]
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#2468: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
 public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
-  private static readonly TimeSpan _signalTimeout = TimeSpan.FromSeconds(30);
-
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
-    _connection = await factory.CreateConnectionAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
   }
 
@@ -74,7 +71,7 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SubscribeBatch_QuarantineVerdict_LandsInTheDeadLetterQueueAsync(CancellationToken cancellationToken) {
     var exchange = $"batch-poison-quarantine-{TrackedGuid.New().Value:N}";
     var subscriber = $"sub-{TrackedGuid.New().Value:N}";
@@ -83,7 +80,7 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
     await transport.InitializeAsync(cancellationToken);
 
     var handled = new BatchRecorder(expected: 1);
-    var subscription = await transport.SubscribeBatchAsync(
+    var subscription = await transport.SubscribeBatchRetryingTimeoutsAsync(
       handled.Handler, _destination(exchange, subscriber), _batchOf(1), cancellationToken);
 
     try {
@@ -94,7 +91,7 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
       await transport.PublishAsync(
         envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
 
-      var deadLettered = await deadLetters.AllArrived.WaitAsync(_signalTimeout, cancellationToken);
+      var deadLettered = await deadLetters.AllArrived.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
 
       await Assert.That(deadLettered).Contains(envelope.MessageId.Value.ToString())
         .Because("a quarantine verdict on the batch path is nacked without requeue onto the dead-letter exchange");
@@ -106,7 +103,7 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SubscribeBatch_OnePoisonedMessage_DeliversTheRestAndDeadLettersOnlyItAsync(
       CancellationToken cancellationToken) {
     var exchange = $"batch-poison-mixed-{TrackedGuid.New().Value:N}";
@@ -120,7 +117,7 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
 
     // One batch of three: the size trigger flushes it once all three have arrived.
     var handled = new BatchRecorder(expected: 2);
-    var subscription = await transport.SubscribeBatchAsync(
+    var subscription = await transport.SubscribeBatchRetryingTimeoutsAsync(
       handled.Handler, _destination(exchange, subscriber), _batchOf(3), cancellationToken);
 
     try {
@@ -132,8 +129,8 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
           envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
       }
 
-      var delivered = await handled.AllArrived.WaitAsync(_signalTimeout, cancellationToken);
-      var deadLettered = await deadLetters.AllArrived.WaitAsync(_signalTimeout, cancellationToken);
+      var delivered = await handled.AllArrived.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
+      var deadLettered = await deadLetters.AllArrived.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
 
       await Assert.That(delivered)
         .IsEquivalentTo([healthy1.MessageId.Value.ToString(), healthy2.MessageId.Value.ToString()])
@@ -146,7 +143,7 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SubscribeBatch_AgedMessage_IsDeliveredAndReportedAsync(CancellationToken cancellationToken) {
     // Issue #1663: AgeThreshold = zero makes the just-published message aged. It is accepted, never quarantined on
     // age, and reported so a backlog stays visible.
@@ -159,14 +156,14 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
 
     var envelope = _createTestEnvelope();
     var handled = new BatchRecorder(expected: 1);
-    var subscription = await transport.SubscribeBatchAsync(
+    var subscription = await transport.SubscribeBatchRetryingTimeoutsAsync(
       handled.Handler, _destination(exchange, subscriber), _batchOf(1), cancellationToken);
 
     try {
       await transport.PublishAsync(
         envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
 
-      var delivered = await handled.AllArrived.WaitAsync(_signalTimeout, cancellationToken);
+      var delivered = await handled.AllArrived.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
 
       await Assert.That(delivered).IsEquivalentTo([envelope.MessageId.Value.ToString()])
         .Because("an aged message is accepted at receive; the gate never quarantines on age");
@@ -178,7 +175,7 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SubscribeBatch_MessageWithoutPublisherTimestamp_DegradesLoudlyAndDeliversAsync(
       CancellationToken cancellationToken) {
     var exchange = $"batch-poison-notime-{TrackedGuid.New().Value:N}";
@@ -190,13 +187,13 @@ public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
 
     var envelope = _createTestEnvelope();
     var handled = new BatchRecorder(expected: 1);
-    var subscription = await transport.SubscribeBatchAsync(
+    var subscription = await transport.SubscribeBatchRetryingTimeoutsAsync(
       handled.Handler, _destination(exchange, subscriber), _batchOf(1), cancellationToken);
 
     try {
       await _publishWithoutTimestampAsync(exchange, envelope, cancellationToken);
 
-      var delivered = await handled.AllArrived.WaitAsync(_signalTimeout, cancellationToken);
+      var delivered = await handled.AllArrived.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
 
       await Assert.That(delivered).IsEquivalentTo([envelope.MessageId.Value.ToString()])
         .Because("no timestamp means the gate cannot judge age, and age never quarantines anyway");
