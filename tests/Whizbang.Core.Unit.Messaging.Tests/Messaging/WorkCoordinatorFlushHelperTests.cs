@@ -612,8 +612,6 @@ public class WorkCoordinatorFlushHelperTests {
     public int SignalCount;
     public event Action? OnNewWorkAvailable;
     public void SignalNewWorkAvailable() { Interlocked.Increment(ref SignalCount); OnNewWorkAvailable?.Invoke(); }
-    public event Action? OnNewPerspectiveWorkAvailable;
-    public void SignalNewPerspectiveWorkAvailable() => OnNewPerspectiveWorkAvailable?.Invoke();
   }
 
   private sealed class CountingInboxChannelWriter : IInboxChannelWriter {

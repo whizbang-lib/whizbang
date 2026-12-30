@@ -742,7 +742,6 @@ public class PerspectiveDedupIntegrationTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: observer ?? NullProcessedEventCacheObserver.Instance,
-      newWorkSignal: new NewWorkSignal(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,

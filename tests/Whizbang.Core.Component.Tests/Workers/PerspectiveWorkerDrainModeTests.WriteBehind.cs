@@ -562,7 +562,6 @@ public partial class PerspectiveWorkerDrainModeTests {
         streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
         streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
         processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-        newWorkSignal: new NewWorkSignal(),
         rewindOptions: Options.Create(new PerspectiveRewindOptions()),
         perspectiveChannelWriter: _harness.ChannelWriter,
         perspectiveCompletionChannel: _harness.CompletionCapture,

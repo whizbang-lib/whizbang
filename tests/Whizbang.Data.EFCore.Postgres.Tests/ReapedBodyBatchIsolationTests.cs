@@ -339,7 +339,6 @@ public partial class ReapedBodyBatchIsolationTests : EFCoreTestBase {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      newWorkSignal: new NewWorkSignal(),
       // A test whose stream is flagged when the worker starts runs in Background mode: the deployed worker was already
       // running when the flag was raised, so the startup barrier did not wait on it there either.
       rewindOptions: Options.Create(new PerspectiveRewindOptions { StartupRewindMode = startupMode }),

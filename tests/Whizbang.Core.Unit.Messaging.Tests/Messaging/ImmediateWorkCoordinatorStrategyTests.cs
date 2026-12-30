@@ -1029,8 +1029,6 @@ public class ImmediateWorkCoordinatorStrategyTests {
 
     public event Action? OnNewWorkAvailable;
     public void SignalNewWorkAvailable() => OnNewWorkAvailable?.Invoke();
-    public event Action? OnNewPerspectiveWorkAvailable;
-    public void SignalNewPerspectiveWorkAvailable() => OnNewPerspectiveWorkAvailable?.Invoke();
   }
 
   private sealed class FakeWorkCoordinator : IWorkCoordinator {
