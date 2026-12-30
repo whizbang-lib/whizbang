@@ -27,6 +27,8 @@ public sealed class SharedFixture<TFixture>(
   private readonly SemaphoreSlim _lock = new(1, 1);
   private readonly TextWriter? _log = log;
   private TFixture? _started;
+  private int _failedStarts;
+  private Exception? _lastFailure;
 
   /// <summary>The fixture once it has started, else <see langword="null"/>; never creates one.</summary>
   public TFixture? Current => Volatile.Read(ref _started);
@@ -36,13 +38,50 @@ public sealed class SharedFixture<TFixture>(
   public async Task<TFixture> GetAsync(CancellationToken cancellationToken = default) {
     await _lock.WaitAsync(cancellationToken);
     try {
-      if (_started is null) {
-        _started = await create(cancellationToken);
-        await start(_started, cancellationToken);
+      if (_started is { } started) {
+        return started;
       }
-      return _started;
+      if (_failedStarts >= MAX_STARTS) {
+        throw new InvalidOperationException(
+          $"{typeof(TFixture).Name} failed to start {_failedStarts} times, so no further start is tried. The last failure: {_lastFailure!.Message}",
+          _lastFailure);
+      }
+      var fixture = await _startNewAsync(cancellationToken);
+      Volatile.Write(ref _started, fixture);
+      return fixture;
     } finally {
       _ = _lock.Release();
+    }
+  }
+
+  private async Task<TFixture> _startNewAsync(CancellationToken cancellationToken) {
+    TFixture? fixture = null;
+    try {
+      fixture = await create(cancellationToken);
+      await start(fixture, cancellationToken);
+      return fixture;
+    } catch (Exception ex) {
+      // A caller that gave up says nothing about the server, so it does not use up a start.
+      if (!cancellationToken.IsCancellationRequested) {
+        _failedStarts++;
+        _lastFailure = ex;
+      }
+      await _discardAsync(fixture, ex);
+      throw;
+    }
+  }
+
+  /// <summary>Disposes a fixture that did not start; the start's failure is the one to report, so this one's is only logged.</summary>
+  private async Task _discardAsync(TFixture? fixture, Exception startFailure) {
+    var output = _log ?? Console.Out;
+    await output.WriteLineAsync($"[{typeof(TFixture).Name}] The start failed, so this fixture is disposed: {startFailure.Message}");
+    if (fixture is null) {
+      return;
+    }
+    try {
+      await fixture.DisposeAsync();
+    } catch (Exception ex) {
+      await output.WriteLineAsync($"[{typeof(TFixture).Name}] Disposing the fixture that did not start failed too: {ex}");
     }
   }
 

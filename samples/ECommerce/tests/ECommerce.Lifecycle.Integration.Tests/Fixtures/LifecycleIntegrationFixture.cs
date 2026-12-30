@@ -30,6 +30,7 @@ using Whizbang.Core.Transports;
 using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres;
 using Whizbang.Hosting.RabbitMQ;
+using Whizbang.Testing.Containers;
 using Whizbang.Testing.Lifecycle;
 using Whizbang.Testing.Workers;
 using Whizbang.Transports.RabbitMQ;
@@ -294,7 +295,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
 
     // Connect to postgres db to create the test database
     connectionBuilder.Database = "postgres";
-    await using var connection = new NpgsqlConnection(connectionBuilder.ConnectionString);
+    await using var connection = new NpgsqlConnection(PerTestDatabaseFactory.ForSetup(connectionBuilder.ConnectionString));
     await connection.OpenAsync(ct);
 
     // Create database if not exists
@@ -313,7 +314,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
       var connectionBuilder = new NpgsqlConnectionStringBuilder(_postgresConnection);
       var dbName = connectionBuilder.Database;
       connectionBuilder.Database = "postgres";
-      await using var connection = new NpgsqlConnection(connectionBuilder.ConnectionString);
+      await using var connection = new NpgsqlConnection(PerTestDatabaseFactory.ForSetup(connectionBuilder.ConnectionString));
       await connection.OpenAsync();
 
       await using var terminateCommand = connection.CreateCommand();
