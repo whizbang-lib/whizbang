@@ -79,7 +79,8 @@ public class TransportPublishStrategyTests {
     private bool _isInitialized;
 
     public bool IsInitialized => _isInitialized;
-    public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe | TransportCapabilities.Reliable | TransportCapabilities.BulkPublish;
+    public TransportCapabilities Capabilities { get; init; } =
+      TransportCapabilities.PublishSubscribe | TransportCapabilities.Reliable | TransportCapabilities.BulkPublish;
 
     public Task InitializeAsync(CancellationToken cancellationToken = default) {
       _isInitialized = true;
@@ -1256,6 +1257,36 @@ public class TransportPublishStrategyTests {
     // Assert — 2 batch calls (one per stream)
     await Assert.That(transport.PublishBatchCalls).Count().IsEqualTo(2)
       .Because("Messages with different StreamIds should be in separate batch calls for FIFO correctness");
+  }
+
+  /// <summary>
+  /// #3369: a RabbitMQ publish ends with the broker's confirm, so one call per stream made the outbox wait for a round trip
+  /// per stream. A transport that keeps the given order takes every stream of an address in one call; another address is
+  /// still a call of its own.
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_TransportTakesSeveralStreams_SendsThemInOneBatchInOrderAsync() {
+    var transport = new BulkPublishCapableTestTransport {
+      Capabilities = TransportCapabilities.BulkPublish | TransportCapabilities.MultiStreamBatch,
+    };
+    var strategy = new TransportPublishStrategy(transport: transport, readinessCheck: new DefaultTransportReadinessCheck(), loggerFactory: NullLoggerFactory.Instance);
+    const string TYPE = "MyApp.Orders.Events.OrderCreatedEvent, MyApp";
+    var streamA = Guid.CreateVersion7();
+    var streamB = Guid.CreateVersion7();
+    OutboxWork[] works = [
+      _createEventOutboxWork("myapp.orders.events", TYPE, streamA),
+      _createEventOutboxWork("myapp.orders.events", TYPE, streamB),
+      _createEventOutboxWork("myapp.billing.events", TYPE, streamA),
+      _createEventOutboxWork("myapp.orders.events", TYPE, streamA),
+    ];
+
+    var results = await strategy.PublishBatchAsync(works, CancellationToken.None);
+
+    await Assert.That(transport.PublishBatchCalls.Select(call => call.Destination.Address).SequenceEqual(["myapp.orders.events", "myapp.billing.events"])).IsTrue();
+    await Assert.That(transport.PublishBatchCalls[0].Items.Select(item => item.MessageId)
+      .SequenceEqual([works[0].MessageId, works[1].MessageId, works[3].MessageId])).IsTrue();
+    await Assert.That(transport.PublishBatchCalls[0].Items[1].StreamId).IsEqualTo(streamB);
+    await Assert.That(results.Count(r => r.Success)).IsEqualTo(4);
   }
 
   [Test]
