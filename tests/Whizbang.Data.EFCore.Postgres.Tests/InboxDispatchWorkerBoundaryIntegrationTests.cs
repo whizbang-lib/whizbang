@@ -86,11 +86,13 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
   public record DetachedChildEvent([property: StreamId] Guid Id) : IEvent;
 
   /// <summary>
-  /// Default-stage receptor (NO <c>[FireAt]</c>) — registered at <c>PostInboxDetached</c> + <c>LocalImmediateDetached</c>,
-  /// so on the inbox path it fires FIRE-AND-FORGET via <c>BackgroundStageDispatch.StartLongRunning</c> (a fresh task).
-  /// This is exactly a consumer's saga-trigger-handler shape. Signals a TCS after publishing so the
-  /// test can await the fire-and-forget completion deterministically.
+  /// Detached-stage receptor: attributed <c>[FireAt(PostInboxDetached)]</c>, so on the inbox path it is started
+  /// fire-and-forget on a fresh task, after the row's handling, and never decides the row's completion. A receptor
+  /// with no <c>[FireAt]</c> once ran here too; it now handles the message inline, before the completion (#3427), so
+  /// the attribute is what keeps this fixture on the detached hop these tests are about. Signals a TCS after
+  /// publishing so the test can await the fire-and-forget completion deterministically.
   /// </summary>
+  [FireAt(LifecycleStage.PostInboxDetached)]
   public sealed class DetachedChildEmittingReceptor(IDispatcher dispatcher) : IReceptor<DetachedParentEvent> {
     public static TaskCompletionSource Done { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public async ValueTask HandleAsync(DetachedParentEvent message, CancellationToken cancellationToken = default) {
@@ -113,9 +115,11 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
   public sealed record BoundaryCollectiveChildEvent : CollectiveEventBase;
 
   /// <summary>
-  /// Detached-stage receptor (the saga-trigger shape) that imperatively PUBLISHES a collective event — exactly
-  /// like a consumer's saga-trigger handler emitting an overlay-applied collective event.
+  /// Detached-stage receptor (attributed <c>[FireAt(PostInboxDetached)]</c>, see
+  /// <see cref="DetachedChildEmittingReceptor"/>) that imperatively PUBLISHES a collective event, as a handler
+  /// emitting an overlay-applied collective event does.
   /// </summary>
+  [FireAt(LifecycleStage.PostInboxDetached)]
   public sealed class CollectiveEmittingReceptor(IDispatcher dispatcher) : IReceptor<CollectiveParentEvent> {
     public static TaskCompletionSource Done { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public async ValueTask HandleAsync(CollectiveParentEvent message, CancellationToken cancellationToken = default) {
@@ -238,8 +242,8 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
 
   [Test]
   public async Task InboxWorker_DetachedStage_NoAmbient_ChildInheritsIdentityFromHopAsync() {
-    // The PRODUCTION cell: a default-stage receptor fires FIRE-AND-FORGET at PostInboxDetached via
-    // BackgroundStageDispatch.StartLongRunning (a fresh task, ambient absent), then PublishAsync-es a child.
+    // The detached cell: a receptor attributed to PostInboxDetached fires FIRE-AND-FORGET on a fresh task
+    // (ambient absent), then PublishAsync-es a child.
     // Even through that detached hop, the child must inherit co + ca + scope from the carried inbound hop —
     // proving the establish-side fix reaches receptors on the detached-Task.Run path too (not just inline).
     DetachedChildEmittingReceptor.Done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

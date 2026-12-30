@@ -164,6 +164,28 @@ public class ReceptorInvokerInboxHandlingTests {
       .IsEqualTo("First,Second").Because("the default receptors keep the order the local handler stage runs them in");
   }
 
+  [Test]
+  public async Task TheGeneratorsOwnRegistrations_AreSplitTheSameWay_AttributeFreeInline_AttributedDetachedStaysDetachedAsync() {
+    // The rule is read off the registry, so it is checked against what the generator really emits for this assembly:
+    // the four probe receptors below, one with no [FireAt] and three attributed.
+    var registry = new Whizbang.Core.Unit.Messaging.Tests.Generated.GeneratedReceptorRegistry();
+    string[] names(IReadOnlyList<ReceptorInfo> receptors) => [.. receptors.Select(r => r.ReceptorId[(r.ReceptorId.LastIndexOf('.') + 1)..])];
+
+    var defaults = names(DefaultReceptorRegistration.For(registry, typeof(InboxHandlingProbe)));
+    var inline = names(InboxHandlingReceptors.At(registry, typeof(InboxHandlingProbe), LifecycleStage.PostInboxInline));
+    var detached = names(InboxHandlingReceptors.At(registry, typeof(InboxHandlingProbe), LifecycleStage.PostInboxDetached));
+
+    await Assert.That(defaults).IsEquivalentTo([nameof(AttributeFreeInboxProbeReceptor), nameof(BothDefaultStagesInboxProbeReceptor)])
+      .Because("no [FireAt] is the two default stages, and a receptor attributed with exactly those two has the same registration");
+    await Assert.That(inline[0]).IsEqualTo(nameof(InlineInboxProbeReceptor)).Because("the inline stage's own receptors run first");
+    await Assert.That(inline).IsEquivalentTo(
+      [nameof(InlineInboxProbeReceptor), nameof(AttributeFreeInboxProbeReceptor), nameof(BothDefaultStagesInboxProbeReceptor)]);
+    await Assert.That(detached).IsEquivalentTo([nameof(DetachedInboxProbeReceptor)])
+      .Because("[FireAt(PostInboxDetached)] registers at that stage only, so the receptor keeps its detached behavior");
+    await Assert.That(InboxHandlingReceptors.HasDetached(registry, typeof(InboxHandlingProbe))).IsTrue();
+    await Assert.That(InboxHandlingReceptors.HasDetached(registry, typeof(Received))).IsFalse();
+  }
+
   // ========================================
   // Helpers
   // ========================================
@@ -245,4 +267,35 @@ public class ReceptorInvokerInboxHandlingTests {
     public int? AttemptNumber => null;
     public ProcessingMode? ProcessingMode => null;
   }
+}
+
+/// <summary>The message the generated probe receptors below handle; nothing else in this assembly does.</summary>
+public sealed record InboxHandlingProbe : IMessage;
+
+/// <summary>A receptor with no <c>[FireAt]</c>: the generator registers it at the two default stages.</summary>
+public sealed class AttributeFreeInboxProbeReceptor : IReceptor<InboxHandlingProbe> {
+  /// <inheritdoc />
+  public ValueTask HandleAsync(InboxHandlingProbe message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+}
+
+/// <summary>A receptor attributed to the detached PostInbox stage: registered there only.</summary>
+[FireAt(LifecycleStage.PostInboxDetached)]
+public sealed class DetachedInboxProbeReceptor : IReceptor<InboxHandlingProbe> {
+  /// <inheritdoc />
+  public ValueTask HandleAsync(InboxHandlingProbe message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+}
+
+/// <summary>A receptor attributed to the inline PostInbox stage: registered there only.</summary>
+[FireAt(LifecycleStage.PostInboxInline)]
+public sealed class InlineInboxProbeReceptor : IReceptor<InboxHandlingProbe> {
+  /// <inheritdoc />
+  public ValueTask HandleAsync(InboxHandlingProbe message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+}
+
+/// <summary>A receptor attributed with exactly the two default stages: the same registration as no attribute.</summary>
+[FireAt(LifecycleStage.LocalImmediateInline)]
+[FireAt(LifecycleStage.PostInboxDetached)]
+public sealed class BothDefaultStagesInboxProbeReceptor : IReceptor<InboxHandlingProbe> {
+  /// <inheritdoc />
+  public ValueTask HandleAsync(InboxHandlingProbe message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 }
