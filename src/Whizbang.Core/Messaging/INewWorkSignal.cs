@@ -20,7 +20,7 @@ public interface INewWorkSignal {
   /// Event raised when new outbox or inbox work has been stored and is ready for processing.
   /// The claim loop subscribes to claim immediately.
   /// </summary>
-  /// <docs>operations/workers/publisher-worker#immediate-poll</docs>
+  /// <docs>operations/workers/process-work-batch-lease-semantics#adaptive-poll-interval</docs>
   event Action? OnNewWorkAvailable;
 
   /// <summary>
