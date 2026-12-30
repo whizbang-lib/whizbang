@@ -262,7 +262,7 @@ public class ClaimWorkerInFlightReofferTests {
         NotifyDrainLingerSeconds = 0,
       }),
       logger: logger,
-      outboxChannel: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: inboxChannel ?? new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: perspectiveDrain ?? new PerspectiveDrainChannel(),

@@ -176,7 +176,7 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
       notificationListener: listener,
       options: Options.Create(new ClaimWorkerOptions { EnableSafetyNetPoll = false }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: harness.ChannelWriter,
       perspectiveDrainChannel: harness.DrainChannel,

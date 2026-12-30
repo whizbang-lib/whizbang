@@ -188,7 +188,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     IWorkNotificationListener notificationListener,
     IOptions<ClaimWorkerOptions> options,
     ILogger<ClaimWorker> logger,
-    INewWorkSignal outboxChannel,
+    INewWorkSignal newWorkSignal,
     IInboxChannelWriter inboxChannel,
     IPerspectiveChannelWriter perspectiveChannel,
     IPerspectiveDrainChannel perspectiveDrainChannel,
@@ -232,7 +232,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       safetyFactor: _options.OutstandingBudgetSafetyFactor);
     ArgumentNullException.ThrowIfNull(logger);
     _logger = logger;
-    _newWorkSignal = outboxChannel;
+    _newWorkSignal = newWorkSignal;
     _inboxChannel = inboxChannel;
     _perspectiveChannel = perspectiveChannel;
     _perspectiveDrainChannel = perspectiveDrainChannel;

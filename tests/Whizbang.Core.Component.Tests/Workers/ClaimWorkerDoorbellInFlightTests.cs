@@ -248,7 +248,7 @@ public class ClaimWorkerDoorbellInFlightTests {
         NotifyDrainLingerSeconds = 0,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: channels.Perspective,

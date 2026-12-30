@@ -415,7 +415,7 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
         MaxStreamsPerBatch = claimBatchSize,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new HeldPerspectiveChannelWriter(harness.ChannelWriter, handOff),
       perspectiveDrainChannel: new HeldPerspectiveDrainChannel(harness.DrainChannel, handOff),

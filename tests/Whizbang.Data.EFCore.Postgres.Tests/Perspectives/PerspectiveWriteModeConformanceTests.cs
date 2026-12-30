@@ -408,7 +408,7 @@ public partial class PerspectiveWriteModeConformanceTests : EFCoreTestBase {
         MaxStreamsPerBatch = 100,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new CountingWorkChannel(harness.ChannelWriter, handedOff),
       perspectiveDrainChannel: new CountingDrainChannel(harness.DrainChannel, handedOff),

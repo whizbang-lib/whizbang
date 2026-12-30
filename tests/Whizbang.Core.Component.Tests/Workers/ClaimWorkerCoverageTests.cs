@@ -132,7 +132,7 @@ public class ClaimWorkerCoverageTests {
   private static (ClaimWorker Worker, RecordingCoordinator Coord) _build(
       RecordingCoordinator coord,
       ClaimWorkerOptions options,
-      INewWorkSignal? outboxChannel = null,
+      INewWorkSignal? newWorkSignal = null,
       IPerspectiveChannelWriter? perspectiveChannel = null,
       ClaimChurnFeedback? churnFeedback = null,
       Microsoft.Extensions.Logging.ILogger<ClaimWorker>? logger = null,
@@ -147,7 +147,7 @@ public class ClaimWorkerCoverageTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(options),
       logger: logger ?? NullLogger<ClaimWorker>.Instance,
-      outboxChannel: outboxChannel ?? new NewWorkSignal(),
+      newWorkSignal: newWorkSignal ?? new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: perspectiveChannel ?? new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -175,12 +175,12 @@ public class ClaimWorkerCoverageTests {
   private static WorkerHarness _startWorker(
       RecordingCoordinator coord,
       ClaimWorkerOptions options,
-      INewWorkSignal? outboxChannel = null,
+      INewWorkSignal? newWorkSignal = null,
       IPerspectiveChannelWriter? perspectiveChannel = null,
       ClaimChurnFeedback? churnFeedback = null,
       Microsoft.Extensions.Logging.ILogger<ClaimWorker>? logger = null,
       DatabaseFailureEscalationOptions? escalation = null) {
-    var (worker, _) = _build(coord, options, outboxChannel: outboxChannel, perspectiveChannel: perspectiveChannel, churnFeedback: churnFeedback, logger: logger, escalation: escalation);
+    var (worker, _) = _build(coord, options, newWorkSignal: newWorkSignal, perspectiveChannel: perspectiveChannel, churnFeedback: churnFeedback, logger: logger, escalation: escalation);
     var cts = new CancellationTokenSource();
     worker.StartAsync(cts.Token).GetAwaiter().GetResult();
     return new WorkerHarness(worker, cts);
@@ -252,16 +252,16 @@ public class ClaimWorkerCoverageTests {
   [Test]
   public async Task OutboxChannelSignal_WakesTheClaimLoopImmediatelyAsync() {
     var coord = new RecordingCoordinator();
-    var outboxChannel = new NewWorkSignal();
+    var newWorkSignal = new NewWorkSignal();
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       // Deliberately huge: a second claim inside the short wait below can only be explained by the
       // doorbell, never by the ordinary backstop poll landing early.
       PollingIntervalMilliseconds = 300_000,
       PollingMaxIntervalMilliseconds = 300_000,
-    }, outboxChannel: outboxChannel);
+    }, newWorkSignal: newWorkSignal);
 
     await coord.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
-    outboxChannel.SignalNewWorkAvailable();
+    newWorkSignal.SignalNewWorkAvailable();
     await coord.WaitForCallsAsync(2, TimeSpan.FromSeconds(5));
 
     await Assert.That(coord.CallCount).IsGreaterThanOrEqualTo(2)
