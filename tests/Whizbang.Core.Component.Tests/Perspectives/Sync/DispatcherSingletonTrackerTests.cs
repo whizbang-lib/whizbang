@@ -180,7 +180,6 @@ public class DispatcherSingletonTrackerTests {
       capturedInquiry = (request.Count > 0 ? request[0] : null);
 
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [

@@ -485,7 +485,6 @@ public partial class PerspectiveWorkerDrainModeTests {
       StreamIdsToReturn.Clear();
 
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [], // NO legacy work — drain mode only
         PerspectiveStreamIds = streamIds

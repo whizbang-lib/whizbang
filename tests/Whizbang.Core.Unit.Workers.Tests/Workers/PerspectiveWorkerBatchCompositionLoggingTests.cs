@@ -67,7 +67,7 @@ public class PerspectiveWorkerBatchCompositionLoggingTests {
       work.Add(new PerspectiveWork { StreamId = streamId, PerspectiveName = $"perspective-{g}" });
       work.Add(new PerspectiveWork { StreamId = streamId, PerspectiveName = $"perspective-{g}" });
     }
-    var batch = new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = work };
+    var batch = new WorkBatch { InboxWork = [], PerspectiveWork = work };
     var groups = work.GroupBy(w => (w.StreamId, w.PerspectiveName)).ToList();
     return (batch, groups);
   }

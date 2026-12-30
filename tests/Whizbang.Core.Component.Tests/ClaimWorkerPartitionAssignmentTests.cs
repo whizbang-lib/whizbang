@@ -52,7 +52,7 @@ public class ClaimWorkerPartitionAssignmentTests {
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       _firstClaim.TrySetResult(request);
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [], PartitionAssignmentStale = reportStale });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [], PartitionAssignmentStale = reportStale });
     }
 
     public Task<bool> RecordHeartbeatAsync(HeartbeatRequest request, CancellationToken cancellationToken = default) => Task.FromResult(true);

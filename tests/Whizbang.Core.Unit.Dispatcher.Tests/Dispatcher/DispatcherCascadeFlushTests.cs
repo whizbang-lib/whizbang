@@ -55,7 +55,6 @@ public class DispatcherCascadeFlushTests {
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
       FlushAndGetBatchAsyncCalls++;
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       });

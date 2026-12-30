@@ -518,7 +518,6 @@ public class TransportConsumerWorkerBatchHandlerTests {
       if (_returnEmptyInboxWork) {
         return Task.FromResult(new WorkBatch {
           InboxWork = [],
-          OutboxWork = [],
           PerspectiveWork = []
         });
       }
@@ -545,7 +544,6 @@ public class TransportConsumerWorkerBatchHandlerTests {
 
       return Task.FromResult(new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       });
     }

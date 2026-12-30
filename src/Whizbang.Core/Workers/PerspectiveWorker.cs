@@ -81,7 +81,7 @@ public partial class PerspectiveWorker(
   Whizbang.Core.Observability.DeadLetterMetrics? deadLetterMetrics = null,
   // Renewal enqueues (ILeaseRenewalChannel) are filtered by the flush against this registry —
   // an id with no registered LeaseHandle is silently skipped. The collective sink registers its
-  // leased work rows here so per-batch renewals actually land (mirrors OutboxPublishWorker).
+  // leased work rows here so per-batch renewals actually land.
   LeaseRegistry? leaseRegistry = null,
   // Drain measurement for the claim loop's outstanding budget. Perspective rows are leased
   // and charge attempts like any other work, so the budget counts them — and a work kind
@@ -1404,7 +1404,6 @@ public partial class PerspectiveWorker(
     // Synthesize a WorkBatch shaped to feed the existing reconciliation + processing helpers.
     // Outbox/inbox lists stay empty — those categories have their own workers.
     var workBatch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = workItems,
       PerspectiveStreamIds = drainStreamIds,
@@ -3748,8 +3747,8 @@ public partial class PerspectiveWorker(
   /// </remarks>
   /// <summary>
   /// Registers a <see cref="LeaseHandle"/> for each leased sink work row so the per-batch renewal
-  /// enqueues survive <c>LeaseRenewalWorker</c>'s registry filter (mirrors OutboxPublishWorker's
-  /// handle-per-work registration). TryGet-guarded: a re-offered row whose prior handle is still
+  /// enqueues survive <c>LeaseRenewalWorker</c>'s registry filter, one handle per work row.
+  /// TryGet-guarded: a re-offered row whose prior handle is still
   /// registered is skipped rather than thrown — the drain caller catches only
   /// <see cref="OperationCanceledException"/>, so a Register throw here would fault the host.
   /// </summary>

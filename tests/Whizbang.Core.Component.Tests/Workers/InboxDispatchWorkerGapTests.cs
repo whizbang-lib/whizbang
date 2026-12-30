@@ -1327,9 +1327,8 @@ public class InboxDispatchWorkerGapTests {
   public async Task MaxAttemptsExceeded_StoreSucceeds_ReleasesInFlightAsync() {
     // #571: the dead-letter path bypasses the handler-commit channel (the SQL move deleted
     // the row), so nothing downstream releases the in-flight guard. Without an explicit
-    // release the message id stays "in flight" until the age-out, and the asymmetry with
-    // OutboxPublishWorker (which releases on every terminal path) is exactly where the
-    // endless re-dead-letter loop hid.
+    // release the message id stays "in flight" until the age-out, and a terminal path that
+    // does not release is exactly where the endless re-dead-letter loop hid.
     var handlerCommit = new FakeHandlerCommitChannel();
     var writer = new FakeInboxChannelWriter();
     await using var sp = new ServiceCollection().BuildServiceProvider();

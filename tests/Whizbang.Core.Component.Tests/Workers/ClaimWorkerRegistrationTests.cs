@@ -198,7 +198,6 @@ public class ClaimWorkerRegistrationTests {
         _release(_claimWaiters, n);
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         InstanceRegistrationStale = RegistrationStaleOnClaim(n)

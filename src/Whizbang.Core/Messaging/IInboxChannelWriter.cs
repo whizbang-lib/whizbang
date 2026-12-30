@@ -10,7 +10,7 @@ namespace Whizbang.Core.Messaging;
 
 /// <summary>
 /// Interface for writing inbox work to a processing channel.
-/// Mirrors IWorkChannelWriter pattern — callers check IsInFlight before writing,
+/// Callers check IsInFlight before writing, and call
 /// RemoveInFlight after completion is acknowledged by DB.
 /// </summary>
 /// <docs>messaging/inbox-pattern</docs>

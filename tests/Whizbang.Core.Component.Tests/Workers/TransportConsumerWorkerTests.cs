@@ -523,7 +523,6 @@ internal class FakeWorkCoordinatorStrategy : Whizbang.Core.Messaging.IWorkCoordi
     // Return an empty WorkBatch - unit tests don't need actual work processing
     var workBatch = new Whizbang.Core.Messaging.WorkBatch {
       InboxWork = [],
-      OutboxWork = [],
       PerspectiveWork = []
     };
 

@@ -106,7 +106,7 @@ public class ClaimWorkerPerspectiveDoorbellTests {
           _waiters[i].TrySetResult();
         }
       }
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
 
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;

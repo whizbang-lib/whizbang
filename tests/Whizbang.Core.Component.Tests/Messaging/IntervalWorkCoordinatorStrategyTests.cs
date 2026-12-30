@@ -374,7 +374,6 @@ public class IntervalWorkCoordinatorStrategyTests {
     var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
     // Assert - Should return empty batch without calling coordinator
-    await Assert.That(result.OutboxWork).Count().IsEqualTo(0);
     await Assert.That(result.InboxWork).Count().IsEqualTo(0);
     await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
 
@@ -704,7 +703,7 @@ public class IntervalWorkCoordinatorStrategyTests {
     var secondResult = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
     // Assert - second flush should return empty (first is in progress)
-    await Assert.That(secondResult.OutboxWork).IsEmpty()
+    await Assert.That(secondResult.InboxWork).IsEmpty()
       .Because("Concurrent flush should return empty batch when another flush is in progress");
 
     // Cleanup
@@ -717,7 +716,7 @@ public class IntervalWorkCoordinatorStrategyTests {
   // ========================================
 
   [Test]
-  public async Task FlushAsync_WithReturnedWork_WritesToChannelAsync() {
+  public async Task FlushAsync_WithAQueuedMessage_PersistsItThroughTheCoordinatorAsync() {
     // Arrange
     var channelWriter = new TestWorkChannelWriter();
     var messageId1 = Guid.CreateVersion7();
@@ -770,10 +769,7 @@ public class IntervalWorkCoordinatorStrategyTests {
       // Act
       _ = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
-      // Assert — ExecuteFlushAsync signals publisher but does not write to channel
-      await Assert.That(channelWriter.WrittenWork).Count().IsEqualTo(0)
-        .Because("ExecuteFlushAsync signals publisher but does not write to channel");
-      // Work was still persisted via the work coordinator
+      // Assert: the queued message was persisted via the work coordinator
       await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(1);
     } finally {
       await sut.DisposeAsync();
@@ -790,27 +786,7 @@ public class IntervalWorkCoordinatorStrategyTests {
   // is owned by ClaimWorker); these tests can never pass.
 
   private sealed class TestWorkChannelWriter : IWorkChannelWriter {
-    public void ClearInFlight() { }
-    public List<OutboxWork> WrittenWork { get; } = [];
 
-    public System.Threading.Channels.ChannelReader<OutboxWork> Reader =>
-      throw new NotImplementedException("Reader not needed for tests");
-
-    public ValueTask WriteAsync(OutboxWork work, CancellationToken ct = default) {
-      WrittenWork.Add(work);
-      return ValueTask.CompletedTask;
-    }
-
-    public bool TryWrite(OutboxWork work) {
-      WrittenWork.Add(work);
-      return true;
-    }
-
-    public void Complete() { }
-
-    public bool IsInFlight(Guid messageId) => false;
-    public void RemoveInFlight(Guid messageId) { }
-    public bool ShouldRenewLease(Guid messageId) => false;
     public event Action? OnNewWorkAvailable;
     public void SignalNewWorkAvailable() => OnNewWorkAvailable?.Invoke();
     public event Action? OnNewPerspectiveWorkAvailable;

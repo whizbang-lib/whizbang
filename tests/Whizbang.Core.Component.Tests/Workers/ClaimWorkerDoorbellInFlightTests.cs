@@ -337,12 +337,12 @@ public class ClaimWorkerDoorbellInFlightTests {
       return tcs;
     }
 
-    private static WorkBatch _empty() => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+    private static WorkBatch _empty() => new() { InboxWork = [], PerspectiveWork = [] };
 
     private WorkBatch _offering() => lane switch {
-      Lane.Perspective => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [], PerspectiveStreamIds = [stream] },
-      Lane.Outbox => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [], OutboxStreamIds = [stream] },
-      _ => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [], InboxStreamIds = [stream] },
+      Lane.Perspective => new() { InboxWork = [], PerspectiveWork = [], PerspectiveStreamIds = [stream] },
+      Lane.Outbox => new() { InboxWork = [], PerspectiveWork = [], OutboxStreamIds = [stream] },
+      _ => new() { InboxWork = [], PerspectiveWork = [], InboxStreamIds = [stream] },
     };
   }
 

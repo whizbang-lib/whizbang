@@ -187,7 +187,7 @@ public sealed class IntegrationTestFixture : IAsyncDisposable {
     builder.Services.AddScoped<IProductLens, ProductLens>();
     builder.Services.AddScoped<IInventoryLens, InventoryLens>();
 
-    // Register IMessagePublishStrategy for OutboxDrainWorker and OutboxPublishWorker
+    // Register IMessagePublishStrategy for OutboxDrainWorker
     builder.Services.AddSingleton<IMessagePublishStrategy>(sp =>
       new TransportPublishStrategy(
         transport: sp.GetRequiredService<ITransport>(),

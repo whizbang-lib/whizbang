@@ -108,7 +108,6 @@ public class PerspectiveSyncAwaiterTests {
 
     // Create mock that returns pending events
     var coordinator = new MockWorkCoordinator((_, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [
@@ -141,7 +140,6 @@ public class PerspectiveSyncAwaiterTests {
 
     // Create mock that returns all events synced
     var coordinator = new MockWorkCoordinator((_, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [
@@ -221,7 +219,6 @@ public class PerspectiveSyncAwaiterTests {
 
     // Create mock that returns synced on first call
     var coordinator = new MockWorkCoordinator((_, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [
@@ -266,7 +263,6 @@ public class PerspectiveSyncAwaiterTests {
 
     // Create mock that always returns pending
     var coordinator = new MockWorkCoordinator((_, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [
@@ -312,7 +308,6 @@ public class PerspectiveSyncAwaiterTests {
 
     // Create mock that returns synced
     var coordinator = new MockWorkCoordinator((_, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [
@@ -609,7 +604,6 @@ public class PerspectiveSyncAwaiterTests {
 
     // Create mock that returns synced
     var coordinator = new MockWorkCoordinator((_, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [
@@ -688,7 +682,6 @@ public class PerspectiveSyncAwaiterTests {
     var coordinator = new MockWorkCoordinator((request, _) => {
       var inquiry = (request.Count > 0 ? request[0] : null);
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [
@@ -840,7 +833,6 @@ public class PerspectiveSyncAwaiterTests {
 
     // Create mock that always returns pending
     var coordinator = new MockWorkCoordinator((_, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [

@@ -299,7 +299,7 @@ public class PerspectiveWorkerEventTypeProviderTests {
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       var work = new List<PerspectiveWork>(PerspectiveWorkToReturn);
       PerspectiveWorkToReturn.Clear();
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = work });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = work });
     }
 
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) {

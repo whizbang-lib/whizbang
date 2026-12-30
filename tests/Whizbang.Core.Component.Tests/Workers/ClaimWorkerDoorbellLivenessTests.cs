@@ -94,7 +94,6 @@ public class ClaimWorkerDoorbellLivenessTests {
         DuringFirstClaim?.Invoke();
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = call == 2 ? [_freshStream] : [],

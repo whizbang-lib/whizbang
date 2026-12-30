@@ -20,16 +20,16 @@ public delegate void WorkProcessingIdleHandler();
 
 /// <summary>
 /// Callback invoked after a message is successfully published to transport.
-/// Wired by <see cref="OutboxPublishWorker.OnOutboxMessagePublished"/>.
+/// Wired by <see cref="OutboxDrainWorker.OnOutboxMessagePublished"/>.
 /// </summary>
-/// <docs>operations/workers/outbox-publish-worker#processing-hooks</docs>
+/// <docs>operations/workers/publisher-worker</docs>
 public delegate void OutboxMessagePublishedHandler(OutboxMessagePublishedEvent e);
 
 /// <summary>
 /// Event data for <see cref="OutboxMessagePublishedHandler"/>.
 /// Carries all details about a successfully published outbox message.
 /// </summary>
-/// <docs>operations/workers/outbox-publish-worker#processing-hooks</docs>
+/// <docs>operations/workers/publisher-worker</docs>
 public sealed record OutboxMessagePublishedEvent {
   /// <summary>The unique ID of the published message.</summary>
   public required Guid MessageId { get; init; }

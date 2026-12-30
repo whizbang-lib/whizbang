@@ -48,7 +48,7 @@ public class ClaimWorkerCoverageTests {
   private sealed class RecordingCoordinator : IWorkCoordinator {
     private readonly Lock _lock = new();
     private readonly Dictionary<int, TaskCompletionSource> _watchers = [];
-    private WorkBatch _batchToReturn = new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+    private WorkBatch _batchToReturn = new() { InboxWork = [], PerspectiveWork = [] };
 
     public int CallCount { get; private set; }
     public int LastMaxStreams { get; private set; }
@@ -319,51 +319,8 @@ public class ClaimWorkerCoverageTests {
   }
 
   // ============================================================
-  // _distributeAsync: outbox and perspective handoff loops (lines 537-540, 577-578)
+  // _distributeAsync: perspective handoff loop
   // ============================================================
-
-  /// <summary>
-  /// Claimed outbox rows must actually reach OutboxPublishWorker's channel. If this loop is dropped,
-  /// every claimed outbox row is leased and forgotten — it sits until the lease expires, gets
-  /// silently re-claimed at another spent attempt, and is never actually published.
-  /// </summary>
-  [Test]
-  public async Task ClaimedOutboxWork_IsWrittenToTheOutboxChannelAsync() {
-    var ids = new[] { TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value };
-    var coord = new RecordingCoordinator {
-      BatchToReturn = new WorkBatch {
-        OutboxWork = [.. ids.Select(id => new OutboxWork {
-          MessageId = id,
-          Envelope = null!,
-          EnvelopeType = "TestEvent",
-          MessageType = "TestEvent",
-          Attempts = 1,
-          Destination = "test",
-        })],
-        InboxWork = [],
-        PerspectiveWork = [],
-      }
-    };
-    var outboxChannel = new WorkChannelWriter();
-    using var harness = _startWorker(coord, new ClaimWorkerOptions {
-      PollingIntervalMilliseconds = 50,
-      PollingMaxIntervalMilliseconds = 200,
-    }, outboxChannel: outboxChannel);
-
-    var seen = new HashSet<Guid>();
-    for (var i = 0; i < ids.Length; i++) {
-      using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-      var work = await outboxChannel.Reader.ReadAsync(readCts.Token);
-      seen.Add(work.MessageId);
-    }
-
-    await Assert.That(seen.Count).IsEqualTo(ids.Length)
-      .Because("every claimed outbox row must reach the publish channel exactly once per poll — "
-             + "fewer than claimed means rows are being silently dropped on handoff");
-    await Assert.That(seen.SetEquals(ids)).IsTrue()
-      .Because("the exact set of claimed message ids must arrive on the channel, not merely some "
-             + "count of items");
-  }
 
   /// <summary>
   /// Claimed perspective work must actually reach PerspectiveWorker's channel. If this loop is
@@ -375,7 +332,6 @@ public class ClaimWorkerCoverageTests {
     var streamIds = new[] { TrackedGuid.New().Value, TrackedGuid.New().Value };
     var coord = new RecordingCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [.. streamIds.Select(sid => new PerspectiveWork {
           WorkId = TrackedGuid.New().Value,
@@ -437,7 +393,6 @@ public class ClaimWorkerCoverageTests {
       // Phase 1: fully materialized, first-attempt rows — a real, clean, MEASURABLE cycle that lets
       // the window grow well above its floor so a later narrowing is actually visible.
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         PerspectiveWork = [],
         InboxWork = cleanRowIds.ConvertAll(id => new InboxWork {
           MessageId = id,
@@ -485,7 +440,6 @@ public class ClaimWorkerCoverageTests {
     // directions, because one re-offered row reads as 100% churn on paper. So the churn has to be
     // reported over at least MinStreamsPerBatch rows to be considered at all.
     coord.BatchToReturn = new WorkBatch {
-      OutboxWork = [],
       PerspectiveWork = [],
       InboxWork = [],
       InboxStreamIds = [.. Enumerable.Range(0, 30).Select(_ => TrackedGuid.New().Value)],

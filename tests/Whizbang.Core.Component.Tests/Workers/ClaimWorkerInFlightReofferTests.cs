@@ -314,7 +314,6 @@ public class ClaimWorkerInFlightReofferTests {
         FourthClaim.TrySetResult();
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         PerspectiveStreamIds = offered,
@@ -388,7 +387,6 @@ public class ClaimWorkerInFlightReofferTests {
         ];
       FirstClaimCompleted.TrySetResult();
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = perspectiveWork,
         PerspectiveStreamIds = excluded || perspectiveStream == Guid.Empty ? [] : [perspectiveStream],
@@ -399,7 +397,6 @@ public class ClaimWorkerInFlightReofferTests {
   private sealed class AlwaysRepeatingPerspectiveCoordinator(Guid stalledStream) : NoOpWorkCoordinator, IWorkCoordinator {
     public new Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
       Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         PerspectiveStreamIds = [stalledStream],

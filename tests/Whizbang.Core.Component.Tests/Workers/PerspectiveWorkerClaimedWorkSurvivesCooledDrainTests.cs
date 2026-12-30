@@ -260,7 +260,7 @@ public class PerspectiveWorkerClaimedWorkSurvivesCooledDrainTests {
     public List<StreamEventData> DrainRows { get; init; } = [];
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 
     public Task<List<StreamEventData>> GetStreamEventsAsync(Guid instanceId, Guid[] streamIds, CancellationToken cancellationToken = default) =>
       Task.FromResult(DrainRows.Where(r => streamIds.Contains(r.StreamId)).ToList());

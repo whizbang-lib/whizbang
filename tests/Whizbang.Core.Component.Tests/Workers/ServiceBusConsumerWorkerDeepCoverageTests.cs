@@ -377,7 +377,6 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
       () => new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       }
     );
@@ -419,7 +418,6 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
       () => new WorkBatch {
         InboxWork = [], // No work - duplicate
-        OutboxWork = [],
         PerspectiveWork = []
       }
     );
@@ -467,7 +465,6 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
           Status = MessageProcessingStatus.None,
           Attempts = 0
         }],
-        OutboxWork = [],
         PerspectiveWork = []
       }
     );
@@ -533,7 +530,6 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
       () => new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       }
     );
@@ -607,7 +603,6 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
       () => new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       }
     );
@@ -688,7 +683,6 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
       () => new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       }
     );
@@ -768,7 +762,6 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
       () => new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       }
     );
@@ -848,7 +841,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
       Attempts = 0
     };
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
-      () => new WorkBatch { InboxWork = [inboxWork], OutboxWork = [], PerspectiveWork = [] });
+      () => new WorkBatch { InboxWork = [inboxWork], PerspectiveWork = [] });
 
     var invokedStages = new System.Collections.Concurrent.ConcurrentBag<LifecycleStage>();
     var registry = new DeepCoverageReceptorRegistry();
@@ -919,7 +912,6 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
       () => new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       }
     );
@@ -999,7 +991,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var messageId = MessageId.New();
 
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
-      () => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] }
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     );
 
     var services = new ServiceCollection();
@@ -1035,7 +1027,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var messageId = MessageId.New();
 
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
-      () => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] }
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     );
 
     var services = new ServiceCollection();
@@ -1071,7 +1063,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var messageId = MessageId.New();
 
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
-      () => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] }
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     );
 
     var services = new ServiceCollection();
@@ -1114,7 +1106,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     InboxMessage? capturedInboxMessage = null;
     var strategy = new CapturingWorkCoordinatorStrategy(
       msg => capturedInboxMessage = msg,
-      new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] }
+      new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     );
 
     var services = new ServiceCollection();
@@ -1155,7 +1147,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     InboxMessage? capturedInboxMessage = null;
     var strategy = new CapturingWorkCoordinatorStrategy(
       msg => capturedInboxMessage = msg,
-      new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] }
+      new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     );
 
     var services = new ServiceCollection();
@@ -1264,7 +1256,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var streamId = Guid.NewGuid();
 
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
-      () => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] }
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     );
 
     var services = new ServiceCollection();
@@ -1323,7 +1315,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
     var messageId = MessageId.New();
 
     var strategy = new DeepCoverageWorkCoordinatorStrategy(
-      () => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] }
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     );
 
     var services = new ServiceCollection();

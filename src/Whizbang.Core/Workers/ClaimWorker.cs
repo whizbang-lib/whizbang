@@ -32,7 +32,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly IWorkNotificationListener _notificationListener;
   private readonly INotifySignalingGate _signalingGate;
-  private readonly IWorkChannelWriter _outboxChannel;
+  // The strategies' "new rows stored" signal (OnNewWorkAvailable); no work travels through it (#3397).
+  private readonly IWorkChannelWriter _newWorkSignal;
   private readonly IInboxChannelWriter _inboxChannel;
   private readonly IPerspectiveChannelWriter _perspectiveChannel;
   private readonly IPerspectiveDrainChannel _perspectiveDrainChannel;
@@ -231,7 +232,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       safetyFactor: _options.OutstandingBudgetSafetyFactor);
     ArgumentNullException.ThrowIfNull(logger);
     _logger = logger;
-    _outboxChannel = outboxChannel;
+    _newWorkSignal = outboxChannel;
     _inboxChannel = inboxChannel;
     _perspectiveChannel = perspectiveChannel;
     _perspectiveDrainChannel = perspectiveDrainChannel;
@@ -277,7 +278,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // ~250 ms poll-tick lag for the legacy synchronous-store-and-publish path that the
     // removed process_work_batch function used to provide. Must remain attached for the lifetime of the
     // worker; BackgroundService disposal handles cleanup.
-    _outboxChannel.OnNewWorkAvailable += SignalNewWork;
+    _newWorkSignal.OnNewWorkAvailable += SignalNewWork;
     _inboxChannel.OnNewInboxWorkAvailable += SignalNewWork;
   }
 
@@ -543,8 +544,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         Volatile.Write(ref _lastClaimed, batch);
         // The claim reached the database and came back: whatever run of failures came before has ended.
         _databaseFailures.Succeeded();
-        var hadWork = batch.OutboxWork.Count > 0
-                   || batch.InboxWork.Count > 0
+        var hadWork = batch.InboxWork.Count > 0
                    || batch.PerspectiveStreamIds.Count > 0
                    || batch.OutboxStreamIds.Count > 0
                    || batch.InboxStreamIds.Count > 0;
@@ -552,7 +552,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         if (!startupCatchUpFired) {
           startupCatchUpFired = true;
           var picked = batch.OutboxStreamIds.Count + batch.InboxStreamIds.Count
-                     + batch.PerspectiveStreamIds.Count + batch.OutboxWork.Count + batch.InboxWork.Count;
+                     + batch.PerspectiveStreamIds.Count + batch.InboxWork.Count;
           LogStartupCatchUp(_logger, picked);
           Interlocked.Increment(ref _startupCatchUpCount);
         }
@@ -789,9 +789,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private async Task _distributeAsync(WorkBatch batch, CancellationToken ct) {
     // #2551: each category is handed on in the order the claim returned it, never re-sorted by id. A claimed item is a
     // signal that its stream has work; the drain fetches the stream's rows in stream order (StreamOrder).
-    foreach (var ow in batch.OutboxWork) {
-      await _outboxChannel.WriteAsync(ow, ct);
-    }
+    //
     // The claim already charged an attempt against every row here. If this loop is cut short —
     // shutdown, a full channel, a faulting writer — the rows never handed off have spent an
     // attempt for a dispatch that never happened, and will spend another on every future claim
@@ -1503,7 +1501,6 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// </summary>
   private static int _workSignature(WorkBatch batch) {
     var hash = new HashCode();
-    hash.Add(batch.OutboxWork.Count);
     hash.Add(batch.InboxWork.Count);
     hash.Add(batch.PerspectiveWork.Count);
     foreach (var id in batch.OutboxStreamIds) { hash.Add(id); }

@@ -520,7 +520,7 @@ public class ServiceBusConsumerWorkerBranchCoverageTests {
           }));
         }
       }
-      return new WorkBatch { InboxWork = claimed, OutboxWork = [], PerspectiveWork = [] };
+      return new WorkBatch { InboxWork = claimed, PerspectiveWork = [] };
     }
   }
 

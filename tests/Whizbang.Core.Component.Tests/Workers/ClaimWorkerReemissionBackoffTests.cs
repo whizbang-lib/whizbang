@@ -100,9 +100,8 @@ public class ClaimWorkerReemissionBackoffTests {
       AfterClaim?.Invoke();
       // Same stream, every time. Nothing new ever appears.
       return Task.FromResult(ReturnEmpty
-          ? new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] }
+          ? new WorkBatch { InboxWork = [], PerspectiveWork = [] }
           : new WorkBatch {
-            OutboxWork = [],
             InboxWork = [],
             PerspectiveWork = [],
             OutboxStreamIds = [_stuckStream],

@@ -201,7 +201,6 @@ public class ClaimWorkerBranchCoverageTests {
     var unfolded = (Guid)TrackedGuid.New();
     // The claim lists the folded stream FIRST, so only the adjusted numbers can put it second.
     var batch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [folded, unfolded],
@@ -226,14 +225,13 @@ public class ClaimWorkerBranchCoverageTests {
   private static Func<int, WorkBatch> _edgeScript() {
     var fresh = (Guid)TrackedGuid.New();
     return call => new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       OutboxStreamIds = call == 2 ? [fresh] : [],
     };
   }
 
-  private static WorkBatch _emptyBatch() => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+  private static WorkBatch _emptyBatch() => new() { InboxWork = [], PerspectiveWork = [] };
 
   private static TaskCompletionSource _judgement(SignalBusLivenessState liveness) {
     var judged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

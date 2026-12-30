@@ -52,7 +52,7 @@ public class TurnkeyVisibilityChainRegistrationTests {
         typeof(PerspectiveWorker),
         typeof(HeartbeatWorker),
         typeof(InboxDispatchWorker),
-        typeof(OutboxPublishWorker),
+        typeof(OutboxDrainWorker),
         typeof(BackupTickCoordinator),
         typeof(PgSharedNotifyConnection),
         typeof(PgWorkNotificationListener),

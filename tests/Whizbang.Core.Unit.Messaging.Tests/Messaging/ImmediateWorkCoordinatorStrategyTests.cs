@@ -900,7 +900,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
   // ========================================
 
   [Test]
-  public async Task FlushAsync_WithReturnedWork_WritesToChannelAsync() {
+  public async Task FlushAsync_WithAQueuedMessage_PersistsItThroughTheCoordinatorAsync() {
     // Arrange
     var channelWriter = new TestWorkChannelWriter();
     var messageId1 = Guid.CreateVersion7();
@@ -949,10 +949,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
     // Act
     await sut.FlushAsync(WorkBatchOptions.None);
 
-    // Assert — ExecuteFlushAsync signals publisher but does not write to channel
-    await Assert.That(channelWriter.WrittenWork).Count().IsEqualTo(0)
-      .Because("ExecuteFlushAsync signals publisher but does not write to channel");
-    // Work was still persisted via StoreOutboxMessagesAsync
+    // Assert: the queued message was persisted via StoreOutboxMessagesAsync
     await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(1);
   }
 
@@ -1029,27 +1026,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
   // ========================================
 
   private sealed class TestWorkChannelWriter : IWorkChannelWriter {
-    public void ClearInFlight() { }
-    public List<OutboxWork> WrittenWork { get; } = [];
 
-    public System.Threading.Channels.ChannelReader<OutboxWork> Reader =>
-      throw new NotImplementedException("Reader not needed for tests");
-
-    public ValueTask WriteAsync(OutboxWork work, CancellationToken ct = default) {
-      WrittenWork.Add(work);
-      return ValueTask.CompletedTask;
-    }
-
-    public bool TryWrite(OutboxWork work) {
-      WrittenWork.Add(work);
-      return true;
-    }
-
-    public void Complete() { }
-
-    public bool IsInFlight(Guid messageId) => false;
-    public void RemoveInFlight(Guid messageId) { }
-    public bool ShouldRenewLease(Guid messageId) => false;
     public event Action? OnNewWorkAvailable;
     public void SignalNewWorkAvailable() => OnNewWorkAvailable?.Invoke();
     public event Action? OnNewPerspectiveWorkAvailable;

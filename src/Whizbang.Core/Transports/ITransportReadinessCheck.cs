@@ -9,7 +9,7 @@ namespace Whizbang.Core.Transports;
 /// </summary>
 /// <remarks>
 /// <para>This interface is consulted (through <c>TransportPublishStrategy.IsReadyAsync</c>) by the default
-/// publisher, <c>OutboxDrainWorker</c>, before each publish pass, and by the <c>OutboxPublishWorker</c> rollback path,
+/// outbox publisher, <c>OutboxDrainWorker</c>, before each publish pass,
 /// to determine if messages should be published or held. While a transport is not ready, the drain worker publishes
 /// nothing, renews the leases of the rows it holds and charges no attempt; the rows publish once the transport
 /// reports ready (#1558).</para>

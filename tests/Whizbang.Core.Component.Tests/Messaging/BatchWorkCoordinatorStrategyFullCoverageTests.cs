@@ -239,9 +239,9 @@ public class BatchWorkCoordinatorStrategyFullCoverageTests {
     try {
       // Act
       var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+      await Assert.That(result.InboxWork).IsEmpty();
 
       // Assert
-      await Assert.That(result.OutboxWork).IsEmpty();
       await Assert.That(coordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
       await Assert.That(logger.LogCount).IsGreaterThan(0);
     } finally {

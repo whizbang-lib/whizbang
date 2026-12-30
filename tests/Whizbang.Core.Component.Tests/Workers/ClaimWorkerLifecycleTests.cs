@@ -133,7 +133,6 @@ public class ClaimWorkerLifecycleTests {
       Interlocked.Increment(ref _claimCount);
       ClaimAttempted.TrySetResult();
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
       });

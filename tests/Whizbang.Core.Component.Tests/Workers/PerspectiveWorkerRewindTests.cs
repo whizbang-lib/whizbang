@@ -918,7 +918,6 @@ public class PerspectiveWorkerRewindTests {
       PerspectiveWorkToReturn.Clear();
 
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = work
       });

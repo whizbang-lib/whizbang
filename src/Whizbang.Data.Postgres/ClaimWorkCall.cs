@@ -204,9 +204,8 @@ internal static class ClaimWorkCall {
     await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, logger, cancellationToken);
 
     // Phase H step 5d: claim_work no longer projects outbox or inbox bodies: only
-    // (work_id, stream_id). Both OutboxWork and InboxWork stay empty. The legacy
-    // OutboxPublishWorker / InboxDispatchWorker channels are populated by the new
-    // OutboxDrainWorker / InboxDrainWorker after they fetch payloads on demand.
+    // (work_id, stream_id). The batch carries no outbox rows, and InboxWork stays empty: OutboxDrainWorker
+    // publishes what it fetches on demand, and InboxDrainWorker feeds InboxDispatchWorker's channel the same way.
     //
     // v0.657 slice 3: stream_id coalesce moved into StreamIdCoalescer.Coalesce so
     // Guid.Empty rows are recovered via WorkId fallback (with a Warning naming
@@ -216,7 +215,6 @@ internal static class ClaimWorkCall {
       StreamIdCoalescer.Coalesce(rows, logger);
 
     return TenureFill.RecordClaim(tenures, new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       PerspectiveStreamIds = perspectiveStreamIds,

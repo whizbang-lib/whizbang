@@ -72,7 +72,6 @@ public class ClaimWorkerDrainLingerTests {
         if (call <= _signals.Count) { _signals[call - 1].TrySetResult(); }
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = WorkOnCalls.Contains(call) ? [TrackedGuid.New()] : [],

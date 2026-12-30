@@ -95,7 +95,6 @@ public partial class PerspectiveWorkerDrainModeLifecycleTests {
       // Return stream IDs on first batch, empty on subsequent
       var streamIds = batch == 1 ? new List<Guid>(StreamIdsToReturn) : [];
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         PerspectiveStreamIds = streamIds

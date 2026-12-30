@@ -49,7 +49,6 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
         }
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       });

@@ -144,7 +144,6 @@ public class WorkCoordinatorDrainTests {
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       // Legacy fallback (not in live path).
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       });

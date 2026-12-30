@@ -304,7 +304,6 @@ public class CrossCommandPerspectiveSyncTests {
     var mockCoordinator = new MockWorkCoordinator((request, _) => {
       var inquiry = (request.Count > 0 ? request[0] : null);
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [

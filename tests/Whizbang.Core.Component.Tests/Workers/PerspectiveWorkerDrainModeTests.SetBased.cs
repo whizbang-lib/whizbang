@@ -1025,7 +1025,7 @@ public partial class PerspectiveWorkerDrainModeTests {
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [], PerspectiveStreamIds = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [], PerspectiveStreamIds = [] });
 
     public Task<List<StreamEventData>> GetStreamEventsAsync(Guid instanceId, Guid[] streamIds, CancellationToken cancellationToken = default) {
       var rows = StreamEventsToReturn.Where(r => streamIds.Contains(r.StreamId)).ToList();

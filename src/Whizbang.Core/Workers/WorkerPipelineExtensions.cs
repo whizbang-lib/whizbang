@@ -526,7 +526,6 @@ public static class WorkerPipelineExtensions {
       sp.GetService<TimeProvider>(),
       sp.GetService<Whizbang.Core.Observability.WhizbangMetrics>()));
     services.TryAddSingleton<Whizbang.Core.Messaging.IntegrityRepairLedger>();
-    services.TryAddSingleton<OutboxPublishWorker>();
     services.TryAddSingleton<InboxDispatchWorker>();
     services.TryAddSingleton<OutboxDrainWorker>();
     services.TryAddSingleton<Whizbang.Core.Observability.SequenceHoldMetrics>();
@@ -754,7 +753,6 @@ public static class WorkerPipelineExtensions {
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<SubscriptionBackfillWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<OriginReattributionWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<IntegrityDeliveryWorker>());
-    services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<OutboxPublishWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<InboxDispatchWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<OutboxDrainWorker>());
     // Sequence integrity (#2542): the age of the oldest outbox event this instance holds for its commit-order stamp.
@@ -833,7 +831,6 @@ public static class WorkerPipelineExtensions {
     services.AddOptions<FailureFlushWorkerOptions>();
     services.AddOptions<LeaseRenewalWorkerOptions>();
     services.AddOptions<InboxHandlerWorkerOptions>();
-    services.AddOptions<OutboxPublishWorkerOptions>();
     services.AddOptions<InboxDispatchWorkerOptions>();
     // Bound, not just registered: AddOptions<T>() alone leaves the object on code defaults,
     // which shipped a kill switch that bound to nothing — Whizbang__DeadLetterRecovery__Enabled=false
@@ -1024,17 +1021,6 @@ public static class WorkerPipelineExtensions {
 #pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
           Microsoft.Extensions.Configuration.ConfigurationBinder.Bind(
             configuration.GetSection("Whizbang:Workers:InboxHandler"), options);
-#pragma warning restore IL2026
-        }
-      });
-    });
-    services.AddSingleton<Microsoft.Extensions.Options.IConfigureOptions<Whizbang.Core.Workers.OutboxPublishWorkerOptions>>(sp => {
-      var configuration = sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
-      return new Microsoft.Extensions.Options.ConfigureOptions<Whizbang.Core.Workers.OutboxPublishWorkerOptions>(options => {
-        if (configuration is not null) {
-#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
-          Microsoft.Extensions.Configuration.ConfigurationBinder.Bind(
-            configuration.GetSection("Whizbang:Workers:OutboxPublish"), options);
 #pragma warning restore IL2026
         }
       });

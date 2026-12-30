@@ -30,10 +30,10 @@ namespace Whizbang.Core.Workers;
 /// semantics (one drainer task per stream_id at a time).
 /// </para>
 /// <para>
-/// Replaces the body-on-poller path of <c>OutboxPublishWorker</c>. Lifecycle hooks
+/// The only outbox publish path: the channel-based publisher it replaced is removed (#3397). Lifecycle hooks
 /// (PreOutboxDetached/Inline, PostOutboxDetached/Inline) and security context propagation are
-/// fired around each publish — mirrors the legacy publisher's pattern and the sibling
-/// <see cref="InboxDispatchWorker"/>. Optional dependencies (deserializer + receptor registry):
+/// fired around each publish, as the sibling <see cref="InboxDispatchWorker"/> does for the inbox.
+/// Optional dependencies (deserializer + receptor registry):
 /// when absent, lifecycle invocation no-ops and the worker degrades to publish-and-complete.
 /// Skipped entirely for event-store-only messages (null destination) — those rows exist for
 /// event store persistence and don't transit transport.
@@ -118,14 +118,13 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   // injection. Guid.Empty until resolved.
   private Guid _localServiceId;
   // Idle-state tracking for fixture cleanup-between-tests coordination. Mirrors the
-  // OutboxPublishWorker / PerspectiveWorker contract so fixtures can wait deterministically
+  // PerspectiveWorker contract so fixtures can wait deterministically
   // for the drain pipeline to quiesce before truncating tables.
   private volatile bool _isIdle = true;
 
   /// <summary>
   /// True when the worker is currently between batches with no pending stream_ids to drain.
-  /// Mirrors <see cref="OutboxPublishWorker.IsIdle"/> so fixtures that previously polled the
-  /// legacy publisher keep working against the drain-worker path.
+  /// Fixtures read it to know the outbox publish path has quiesced.
   /// </summary>
   /// <docs>operations/workers/publisher-worker</docs>
   public bool IsIdle => _isIdle;
@@ -145,11 +144,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
 
   /// <summary>
   /// Fired once per successful transport publish (after <see cref="IMessagePublishStrategy.PublishAsync"/>
-  /// returns <c>Success = true</c>, before the completion is enqueued). Mirrors
-  /// <c>OutboxPublishWorker.OnOutboxMessagePublished</c> so integration test fixtures that
-  /// previously listened on the legacy worker keep working when the drain-worker path is
-  /// the active publisher. Public hook by design: production code can wire post-publish
-  /// observability or test fixtures can wire deterministic completion signals.
+  /// returns <c>Success = true</c>, before the completion is enqueued). Public hook by design:
+  /// production code can wire post-publish observability or test fixtures can wire deterministic
+  /// completion signals.
   /// </summary>
   /// <docs>operations/workers/publisher-worker</docs>
   public event OutboxMessagePublishedHandler? OnOutboxMessagePublished;
@@ -1937,9 +1934,8 @@ public sealed class OutboxDrainWorkerOptions {
   /// <summary>
   /// Killswitch.
   /// <para>
-  /// <strong>Default: <c>true</c></strong> as of Phase H step 4b — this is the active outbox
-  /// publish path. The legacy <see cref="OutboxPublishWorker"/> defaults to disabled; ops can
-  /// flip both for a rollback if needed but should not enable both at once (double publish).
+  /// <strong>Default: <c>true</c></strong>. This is the only outbox publish path: with it off, a host
+  /// stores outbox rows and publishes none of them.
   /// </para>
   /// </summary>
   public bool Enabled { get; set; } = true;

@@ -60,7 +60,6 @@ public class ClaimWorkerLifecyclePhaseTests {
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       var first = _firstClaim.TrySetResult(request);
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         InstanceRegistrationStale = first && firstClaimStale

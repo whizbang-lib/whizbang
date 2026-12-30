@@ -295,7 +295,6 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
     } else if (!await _flushGate.WaitAsync(0, CancellationToken.None).ConfigureAwait(false)) {
       LogFlushAlreadyInProgress(_logger);
       return new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       };
@@ -325,7 +324,6 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
           _metrics?.EmptyFlushCalls.Add(1, new KeyValuePair<string, object?>("strategy", STRATEGY_NAME));
           LogNoQueuedOperations(_logger);
           return new WorkBatch {
-            OutboxWork = [],
             InboxWork = [],
             PerspectiveWork = []
           };
@@ -363,7 +361,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
         ct
       );
 
-      LogBatchFlushCompleted(_logger, workBatch.OutboxWork.Count, workBatch.InboxWork.Count);
+      LogBatchFlushCompleted(_logger, workBatch.InboxWork.Count);
 
       OnBatchFlushed?.Invoke(new WorkBatchFlushedArgs(workBatch, trigger));
 
@@ -564,9 +562,9 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
   [LoggerMessage(
     EventId = 9,
     Level = LogLevel.Information,
-    Message = "Batch flush completed: {OutboxWork} outbox work, {InboxWork} inbox work returned"
+    Message = "Batch flush completed: {InboxWork} inbox work returned"
   )]
-  static partial void LogBatchFlushCompleted(ILogger logger, int outboxWork, int inboxWork);
+  static partial void LogBatchFlushCompleted(ILogger logger, int inboxWork);
 
   [LoggerMessage(
     EventId = 10,

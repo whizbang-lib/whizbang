@@ -1012,14 +1012,13 @@ public class PerspectiveApplyExactlyOnceTests {
         var streamIds = new List<Guid>(StreamIdsToReturnOnce);
         var work = new List<PerspectiveWork>(PerspectiveWorkToReturnOnce);
         return Task.FromResult(new WorkBatch {
-          OutboxWork = [],
           InboxWork = [],
           PerspectiveWork = work,
           PerspectiveStreamIds = streamIds
         });
       }
 
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
 
     public Task<List<StreamEventData>> GetStreamEventsAsync(Guid instanceId, Guid[] streamIds, CancellationToken cancellationToken = default) {

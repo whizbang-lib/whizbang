@@ -1309,7 +1309,6 @@ public class TransportConsumerWorkerUncoveredPathsTests {
       if (_returnEmptyInboxWork) {
         return Task.FromResult(new WorkBatch {
           InboxWork = [],
-          OutboxWork = [],
           PerspectiveWork = []
         });
       }
@@ -1334,7 +1333,6 @@ public class TransportConsumerWorkerUncoveredPathsTests {
 
       return Task.FromResult(new WorkBatch {
         InboxWork = [inboxWork],
-        OutboxWork = [],
         PerspectiveWork = []
       });
     }
@@ -1359,7 +1357,7 @@ public class TransportConsumerWorkerUncoveredPathsTests {
     }
 
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
-      return Task.FromResult(new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
   }
 
