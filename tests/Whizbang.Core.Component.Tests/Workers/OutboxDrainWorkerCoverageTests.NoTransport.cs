@@ -358,6 +358,62 @@ public partial class OutboxDrainWorkerCoverageTests {
       .Because("the failed delivery is reported, so the occurrence is released and tried again");
   }
 
+  /// <summary>
+  /// The no-transport drain, the failed-delivery memory and the stage claim's release act on one occurrence (#3408,
+  /// #3364, #3421). On a host with no transport, an occurrence whose receptor throws is reported once; fetched again on
+  /// the attempt that failed, before its failure has landed, it is not run again and still holds its stream; claimed
+  /// again on its next attempt it runs its receptor, which the real stage tracker lets it do because the stage that
+  /// threw gave its claim back, and the occurrence behind it follows. The row ahead of it that needs a transport is
+  /// passed every time and left exactly as it was.
+  /// </summary>
+  [Test]
+  public async Task WithNoTransport_AFailedOccurrence_IsNotRunAgainOnTheAttemptThatFailed_HoldsItsStream_AndItsRetryRunsItAsync() {
+    var strategy = new RecordingStrategy(configured: false, bulk: false);
+    var deadLetters = new RecordingDeadLetterStore();
+    var host = new TransportlessHost(strategy, deadLetters,
+      new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100, MaxOutboxAttempts = 100 }, new LifecycleStageTracker());
+    var receptor = host.Registry.AddGenerated("AttributeFreeReceptor", _defaultStages);
+    var streamId = (Guid)TrackedGuid.New();
+    var needsATransport = (Guid)TrackedGuid.New();
+    var failing = (Guid)TrackedGuid.New();
+    var behind = (Guid)TrackedGuid.New();
+    OutboxBatchRow[] held(int attempt) => [
+      _row(needsATransport, streamId, attempts: 9) with { StreamPosition = 1 },
+      _firedOccurrenceRow(failing, streamId) with { StreamPosition = 2, Attempts = attempt },
+      _firedOccurrenceRow(behind, streamId) with { StreamPosition = 3, Attempts = 1 },
+    ];
+    receptor.ThrowFor.Add(failing);
+    host.Coordinator.Hold(streamId, held(attempt: 1));
+
+    await host.RunAsync(async () => {
+      await host.OfferAsync(streamId);
+      // The failure channel only records, so the failure has not landed: the same row comes back on the same attempt.
+      await host.OfferAsync(streamId);
+      await host.OfferAsync(streamId);
+
+      await Assert.That(receptor.Attempted).IsEquivalentTo([failing])
+        .Because("the attempt that failed is not run again, and the occurrence behind it waits for its retry");
+      await Assert.That(host.Failure.All.Select(f => f.MessageId)).IsEquivalentTo([failing])
+        .Because("one failed attempt is reported once, however often its row is fetched before the report lands");
+      await Assert.That(host.Completion.AllIds).IsEmpty();
+
+      // The failure landed and its backoff ran out: the claim takes the row again, which is what counts an attempt.
+      receptor.ThrowFor.Clear();
+      host.Coordinator.Hold(streamId, held(attempt: 2));
+      await host.OfferAsync(streamId);
+    });
+
+    await Assert.That(receptor.Attempted).IsEquivalentTo([failing, failing, behind], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the retry runs the receptor that threw: the failed stage gave its claim back, and only the failed attempt was held");
+    await Assert.That(host.Completion.AllIds).IsEquivalentTo([failing, behind], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the retried occurrence completes, and the one that waited behind it is delivered after it");
+    await Assert.That(host.Failure.All.Count).IsEqualTo(1);
+    await Assert.That(deadLetters.Moved).IsEmpty();
+    await Assert.That(strategy.Handed).IsEmpty().Because("nothing is handed to the transport the host does not have");
+    await Assert.That(host.Coordinator.Held.Select(r => (r.MessageId, r.Attempts))).IsEquivalentTo([(needsATransport, 9)])
+      .Because("the row that needs a transport is passed on every pass and left as it was");
+  }
+
   /// <summary>An occurrence past its attempts is dead-lettered as it is on any host: the attempt ladder is the row's, not the transport's.</summary>
   [Test]
   public async Task WithNoTransport_AnOccurrencePastItsAttempts_IsDeadLettered_NotDeliveredAsync() {
@@ -494,11 +550,17 @@ public partial class OutboxDrainWorkerCoverageTests {
   private sealed class TransportlessHost {
     private readonly ServiceProvider _services;
 
-    public TransportlessHost(IMessagePublishStrategy strategy, IDeadLetterStore? deadLetters = null, OutboxDrainWorkerOptions? options = null) {
+    public TransportlessHost(
+        IMessagePublishStrategy strategy, IDeadLetterStore? deadLetters = null, OutboxDrainWorkerOptions? options = null,
+        LifecycleStageTracker? stageTracker = null) {
       options ??= new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100 };
       Completion = new HeldRowsCompletionChannel(Coordinator);
       var services = new ServiceCollection();
       services.AddSingleton<IWorkCoordinator>(Coordinator);
+      if (stageTracker is not null) {
+        // The process's own stage dedup, as a built host has it: a stage that fired for a message is not run again.
+        services.AddSingleton(stageTracker);
+      }
       services.AddScoped<IReceptorInvoker>(sp => new ReceptorInvoker(Registry, sp));
       _services = services.BuildServiceProvider();
       Worker = new OutboxDrainWorker(
