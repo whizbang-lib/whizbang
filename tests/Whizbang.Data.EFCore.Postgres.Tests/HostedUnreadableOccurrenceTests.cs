@@ -54,7 +54,9 @@ public class HostedUnreadableOccurrenceTests {
     var cancellationToken = hang.Token;
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
     var database = await PerTestDatabaseFactory.CreateAsync("hostedunread", cancellationToken: cancellationToken);
-    var unknownName = $"{typeof(ScheduledPrefixTruncate).FullName}, UnreadableOccurrence.{(Guid)TrackedGuid.New():N}";
+    // Not the real type's full name under another assembly: the schedule would record that type's pinned id, and the
+    // occurrence would fire under the name the type has now, which this build reads (#3282).
+    var unknownName = $"UnreadableOccurrence.Truncate{(Guid)TrackedGuid.New():N}, UnreadableOccurrence";
     var (control, lost, readable) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
     try {
       var onFirstBuild = new RecordingTruncator(readable);
