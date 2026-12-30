@@ -15,8 +15,8 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Archival;
-using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Dispatch;
+using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Routing;
@@ -78,17 +78,17 @@ public class DapperHostedMessagingDataPlaneTests : PostgresTestBase {
       _ = await _scheduleTruncateAsync(running[0], cancellationToken);
 
       step.Name = "waiting for the dead-letter move, the retry made due each time a failure is recorded";
-      var moved = await _untilAsync(probes.DeadLetters.FirstMove, probes, _outboxTimeArrivesAsync, cancellationToken);
+      var (DeadLetterId, SourceTable, SourceId, Reason) = await _untilAsync(probes.DeadLetters.FirstMove, probes, _outboxTimeArrivesAsync, cancellationToken);
 
-      await Assert.That((moved.SourceTable, moved.Reason)).IsEqualTo((DeadLetterSourceTable.OUTBOX, MessageFailureReason.MaxAttemptsExceeded))
+      await Assert.That((SourceTable, Reason)).IsEqualTo((DeadLetterSourceTable.OUTBOX, MessageFailureReason.MaxAttemptsExceeded))
         .Because("a message past its attempt cap is dead-lettered instead of published again");
       await using var conn = new NpgsqlConnection(ConnectionString);
       var stored = await conn.QuerySingleAsync<(string SourceTable, int FailureReason, string ErrorText)>(
-        "SELECT source_table, failure_reason, error_text FROM wh_dead_letters WHERE dead_letter_id = @id", new { id = moved.DeadLetterId });
+        "SELECT source_table, failure_reason, error_text FROM wh_dead_letters WHERE dead_letter_id = @id", new { id = DeadLetterId });
       await Assert.That(stored).IsEqualTo((DeadLetterSourceTable.OUTBOX, (int)MessageFailureReason.MaxAttemptsExceeded, Probes.PUBLISH_ERROR))
         .Because("the dead letter keeps the error the failed publish recorded");
       await Assert.That(await conn.ExecuteScalarAsync<int>(
-          "SELECT count(*)::int FROM wh_outbox WHERE message_id = @id", new { id = moved.SourceId })).IsEqualTo(0)
+          "SELECT count(*)::int FROM wh_outbox WHERE message_id = @id", new { id = SourceId })).IsEqualTo(0)
         .Because("a dead-lettered message leaves the outbox");
       await Assert.That(probes.PublishSuccesses).IsEqualTo(0).Because("the occurrence never reached the transport");
     }, testToken);
@@ -134,13 +134,13 @@ public class DapperHostedMessagingDataPlaneTests : PostgresTestBase {
       await using var conn = new NpgsqlConnection(ConnectionString);
       // What the failure's report wrote, read after the report returned. An at-most-once occurrence is never offered
       // again, so the row stays as the report left it.
-      var row = await conn.QuerySingleAsync<(bool Failed, bool Leased, bool Parked, bool Pending, string Error)>("""
+      var (Failed, Leased, Parked, Pending, Error) = await conn.QuerySingleAsync<(bool Failed, bool Leased, bool Parked, bool Pending, string Error)>("""
         SELECT (status & 32768) <> 0, instance_id IS NOT NULL, scheduled_for = 'infinity', processed_at IS NULL, error
         FROM wh_outbox WHERE message_type LIKE '%' || @type || '%'
         """, new { type = OCCURRENCE_TYPE });
-      await Assert.That((row.Failed, row.Leased, row.Parked, row.Pending)).IsEqualTo((true, false, true, true))
+      await Assert.That((Failed, Leased, Parked, Pending)).IsEqualTo((true, false, true, true))
         .Because("a failed at-most-once occurrence is marked failed, released and parked: it is never delivered twice");
-      await Assert.That(row.Error).Contains(Probes.RECEPTOR_ERROR).Because("the row records what the receptor threw");
+      await Assert.That(Error).Contains(Probes.RECEPTOR_ERROR).Because("the row records what the receptor threw");
       var run = await conn.QuerySingleAsync<string>("SELECT error_message FROM wh_schedule_runs WHERE status = 1");
       await Assert.That(run).Contains(Probes.RECEPTOR_ERROR).Because("the schedule's run history records the failed run");
       await Assert.That(probes.Truncator.Calls).IsEqualTo(1).Because("the receptor ran once");
