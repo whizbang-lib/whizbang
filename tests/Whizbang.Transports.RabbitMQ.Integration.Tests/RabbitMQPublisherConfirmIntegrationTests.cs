@@ -30,9 +30,6 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 public class RabbitMQPublisherConfirmIntegrationTests {
   private const string EXCHANGE = "confirm-tests";
 
-  [Before(Test)]
-  public Task SetupAsync() => SharedRabbitMqContainer.InitializeOrSkipAsync();
-
   [Test]
   public async Task PublishAsync_ExchangeDeletedAfterItWasDeclared_FailsThenRecoversAsync(CancellationToken cancellationToken) {
     await using var broker = await _connectAsync(cancellationToken);
@@ -160,7 +157,7 @@ public class RabbitMQPublisherConfirmIntegrationTests {
 
   private static async Task<Broker> _connectAsync(
       CancellationToken cancellationToken, bool interruptible = false, RabbitMQOptions? options = null) {
-    var host = await RabbitMqTestVirtualHost.CreateAsync($"whizbang-confirms-{Guid.CreateVersion7():N}", cancellationToken);
+    var host = await SharedRabbitMqContainer.CreateVirtualHostAsync("publisher-confirms", cancellationToken: cancellationToken);
     var link = interruptible ? new InterruptibleBrokerLink(new Uri(host.ConnectionString)) : null;
     var admin = await new ConnectionFactory { Uri = new Uri(host.ConnectionString) }.CreateConnectionAsync(cancellationToken);
     // No recovery: a cut connection stays cut, so what happens to the publish is all the test sees.

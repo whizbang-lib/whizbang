@@ -40,38 +40,20 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 public sealed class RabbitMQBatchPoisonQuarantineIntegrationTests {
   private static readonly TimeSpan _signalTimeout = TimeSpan.FromSeconds(30);
 
+  private RabbitMqTestVirtualHost? _virtualHost;
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
 
   [Before(Test)]
   public async Task SetupAsync() {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("batch-poison");
+    var factory = new ConnectionFactory { Uri = new Uri(_virtualHost.ConnectionString) };
     _connection = await factory.CreateConnectionAsync();
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
   }
 
   [After(Test)]
-  public Task CleanupAsync() {
-    var channelPool = _channelPool;
-    var connection = _connection;
-    _channelPool = null;
-    _connection = null;
-
-    _ = Task.Run(async () => {
-      try {
-        channelPool?.Dispose();
-        if (connection != null) {
-          await connection.CloseAsync();
-          connection.Dispose();
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    }, CancellationToken.None);
-
-    return Task.CompletedTask;
-  }
+  public Task CleanupAsync() => RabbitMqTestTeardown.EndAsync(_virtualHost, _connection, _channelPool);
 
   [Test]
   [Timeout(90000)]

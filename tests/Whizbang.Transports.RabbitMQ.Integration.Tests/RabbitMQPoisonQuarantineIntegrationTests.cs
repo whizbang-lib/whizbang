@@ -40,38 +40,20 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 [NotInParallel("RabbitMQ")]
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#2468: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
 public sealed class RabbitMQPoisonQuarantineIntegrationTests {
+  private RabbitMqTestVirtualHost? _virtualHost;
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
 
   [Before(Test)]
   public async Task SetupAsync() {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("poison");
+    var factory = new ConnectionFactory { Uri = new Uri(_virtualHost.ConnectionString) };
     _connection = await factory.CreateConnectionAsync();
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
   }
 
   [After(Test)]
-  public Task CleanupAsync() {
-    var channelPool = _channelPool;
-    var connection = _connection;
-    _channelPool = null;
-    _connection = null;
-
-    _ = Task.Run(async () => {
-      try {
-        channelPool?.Dispose();
-        if (connection != null) {
-          await connection.CloseAsync();
-          connection.Dispose();
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    }, CancellationToken.None);
-
-    return Task.CompletedTask;
-  }
+  public Task CleanupAsync() => RabbitMqTestTeardown.EndAsync(_virtualHost, _connection, _channelPool);
 
   [Test]
   [Timeout(90000)]
