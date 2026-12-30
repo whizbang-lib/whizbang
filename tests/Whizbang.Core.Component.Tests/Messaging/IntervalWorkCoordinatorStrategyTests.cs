@@ -769,7 +769,7 @@ public class IntervalWorkCoordinatorStrategyTests {
       // Act
       _ = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
-      // Assert — the queued message was persisted via the work coordinator
+      // Assert: the queued message was persisted via the work coordinator
       await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(1);
     } finally {
       await sut.DisposeAsync();

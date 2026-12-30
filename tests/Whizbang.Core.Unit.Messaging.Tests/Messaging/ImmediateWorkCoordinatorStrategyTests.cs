@@ -949,7 +949,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
     // Act
     await sut.FlushAsync(WorkBatchOptions.None);
 
-    // Assert — the queued message was persisted via StoreOutboxMessagesAsync
+    // Assert: the queued message was persisted via StoreOutboxMessagesAsync
     await Assert.That(fakeCoordinator.ProcessWorkBatchCallCount).IsEqualTo(1);
   }
 
