@@ -93,9 +93,15 @@ public class HostedFailedReceptorRetryTests {
       await Assert.That(await _scalarAsync(database.ConnectionString,
           "SELECT count(*) FROM wh_outbox WHERE message_id = @id AND processed_at IS NULL AND published_at IS NULL", occurrenceId, cancellationToken))
         .IsEqualTo(0L).Because("the retried occurrence is completed, so it is not offered again");
+      // #3406: an occurrence has one run row. The failed attempt was recorded on it, and the retry that succeeded is
+      // its outcome, at the second attempt, with the failure still readable beside it.
       await Assert.That(await _scalarAsync(database.ConnectionString,
-          "SELECT count(*) FROM wh_schedule_runs WHERE occurrence_id = @id AND status = 1", occurrenceId, cancellationToken))
-        .IsEqualTo(1L).Because("the one failed attempt is recorded against the schedule");
+          "SELECT count(*) FROM wh_schedule_runs WHERE occurrence_id = @id", occurrenceId, cancellationToken))
+        .IsEqualTo(1L).Because("the retry is recorded on the occurrence's own row, not on a second one");
+      await Assert.That(await _scalarAsync(database.ConnectionString,
+          "SELECT count(*) FROM wh_schedule_runs WHERE occurrence_id = @id AND status = 4 AND attempts = 2 AND error_message LIKE '%the attempt fails%'",
+          occurrenceId, cancellationToken))
+        .IsEqualTo(1L).Because("the row says succeeded at the second attempt, and keeps the first attempt's failure");
 
       step.Name = "stopping the host";
       await host.StopAsync(cancellationToken);
