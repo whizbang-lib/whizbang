@@ -202,6 +202,9 @@ internal static class ThreadAllocationMeter {
   /// <summary>How many warm passes the meter makes, at most, before it gives up on a call whose path never settles.</summary>
   public const int MAX_WARM_PASSES = 5;
 
+  /// <summary>How many calls that allocated unlike the others a report names, at most.</summary>
+  public const int MAX_REPORTED_CALLS = 5;
+
   // Passes of exactly the counted size, until one compiles nothing on this thread: every path the counted pass will take
   // (a cache filled on the first call, a branch first taken on a later one) has then run and been compiled, because the
   // counted pass is the same calls again. A call whose passes keep compiling fails as that, naming it.
@@ -256,6 +259,9 @@ internal static class ThreadAllocationMeter {
 /// <param name="Collect">Runs a full, blocking collection, confirmed to have collected.</param>
 /// <param name="HoldCollections">Holds every collection off until released; false when the runtime refuses.</param>
 /// <param name="ReleaseCollections">Ends the hold; false when no hold was in place to the end (a collection ended it).</param>
+/// <param name="CallBytes">The bytes allocated so far on the measuring thread, read around each counted call.</param>
+/// <param name="Surroundings">What has happened in the process so far, read around each counted call.</param>
+/// <param name="Report">Takes the description of the calls that did not allocate what the others did.</param>
 internal sealed record MeterRuntime(
     Func<bool> RunsAlone,
     Func<bool> ResolverCompilationOff,
@@ -264,7 +270,10 @@ internal sealed record MeterRuntime(
     Func<long> CompiledMethods,
     Action Collect,
     Func<bool> HoldCollections,
-    Func<bool> ReleaseCollections) {
+    Func<bool> ReleaseCollections,
+    Func<long> CallBytes,
+    Func<MeterSurroundings> Surroundings,
+    Action<string> Report) {
   /// <summary>
   /// How many bytes the whole process may allocate while collections are held off. The hold lasts one call and one
   /// counted call, so only another test allocating this much in that window, or forcing a collection, can end it.
@@ -283,7 +292,14 @@ internal sealed record MeterRuntime(
     static () => System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true),
     static () => CollectConfirmed(GC.Collect),
     static () => GC.TryStartNoGCRegion(HOLD_BUDGET),
-    _releaseNoGcRegion);
+    _releaseNoGcRegion,
+    GC.GetAllocatedBytesForCurrentThread,
+    static () => new MeterSurroundings(
+      GC.CollectionCount(0),
+      Monitor.LockContentionCount,
+      System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: false),
+      ThreadPool.CompletedWorkItemCount),
+    Console.WriteLine);
 
   /// <summary>
   /// Whether <paramref name="test"/> runs alone: it carries a <c>[NotInParallel]</c> with no key, which TUnit runs with
@@ -329,3 +345,10 @@ internal sealed record MeterRuntime(
     }
   }
 }
+
+/// <summary>What the process has done so far, for telling what went on around one counted call.</summary>
+/// <param name="Collections">The collections run, of every generation.</param>
+/// <param name="LockWaits">The times a thread found a lock taken.</param>
+/// <param name="CompiledMethods">The methods compiled, on any thread.</param>
+/// <param name="WorkItems">The thread pool work items completed.</param>
+internal readonly record struct MeterSurroundings(long Collections, long LockWaits, long CompiledMethods, long WorkItems);
