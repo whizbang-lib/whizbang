@@ -1205,6 +1205,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrenceWaitsBehindARowThatNeedsATransport_AndOneAheadOfItIsDeliveredAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_EitherPublishPath_HandedARowThatNeedsATransport_LeavesItAndStopsItsStreamAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithATransport_TheStrategyIsAskedAndHandedEveryRow_AsBeforeAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AHostWithNoTransport_LeavesARowThatNeedsOne_Pending_HoweverOftenItIsClaimed_AndDeliversItsOccurrencesAsync</tests>
   private bool _leftForATransport(OutboxBatchRow row) {
     if (!_noTransport || OutboxLifecycleReach.IsLocalOccurrence(row)) {
       return false;
