@@ -152,7 +152,10 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       return Task.FromResult(new WorkCoordinatorStatistics { PendingPerspectiveEvents = PendingPerspectiveEvents });
     }
 
-    public Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
+    /// <summary>When set, the orphan query does not answer until this completes.</summary>
+    public Task? OrphanQueryHold { get; init; }
+
+    public async Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
         Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
         TimeSpan lookbackWindow,
         int maxOrphans = 100,
@@ -165,9 +168,10 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       if (ThrowOnOrphanQuery) {
         throw new InvalidOperationException("simulated orphan-query failure");
       }
-      IReadOnlyList<OrphanedLifecycleEvent> batch =
-        OrphanBatches.Count > 0 ? OrphanBatches.Dequeue() : Orphans;
-      return Task.FromResult(batch);
+      if (OrphanQueryHold is not null) {
+        await OrphanQueryHold.WaitAsync(cancellationToken);
+      }
+      return OrphanBatches.Count > 0 ? OrphanBatches.Dequeue() : Orphans;
     }
 
     public Task RecordLifecycleCompletionAsync(Guid eventId, CancellationToken cancellationToken = default) {
@@ -481,8 +485,8 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     await Assert.That(fx.LifecycleCoordinator.AdvancedByEvent[orphan2.EventId])
       .IsEquivalentTo(_postLifecycleReplayStages)
       .Because("Each orphan gets its own full replay.");
-    await Assert.That(coordinator.CapturedLookback).IsEqualTo(TimeSpan.FromMinutes(30))
-      .Because("The reconciler scans a bounded 30-minute lookback window, not the whole table.");
+    await Assert.That(coordinator.CapturedLookback).IsEqualTo(TimeSpan.FromHours(24))
+      .Because("a service down for longer than half an hour lost the terminal stages of what it left unfinished (#3335)");
     await Assert.That(coordinator.CapturedPerspectivesMap!.ContainsKey(ORPHAN_EVENT_TYPE)).IsTrue()
       .Because("The registry-derived event-type → perspectives map drives the orphan query.");
 
@@ -885,25 +889,54 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
   }
 
   // ============================================================
-  // Orphan reconciliation: pass budget and stop requests
+  // Orphan reconciliation: large backlogs, normal work and stop requests
   // ============================================================
 
+  /// <summary>Everything in the window is replayed by one start, however much there is: 2,000 events was the most (#3335).</summary>
   [Test]
   [Timeout(60000)]
-  public async Task Startup_OrphanBacklogThatNeverDrains_StopsAfterThePassBudgetAsync(CancellationToken cancellationToken) {
-    // Every pass returns a full batch, so the backlog never reads as drained: only the pass budget ends it.
-    var fullBatch = Enumerable.Range(0, 100).Select(_ => _orphan()).ToList();
-    var coordinator = new StartupCoordinator { Orphans = fullBatch };
+  public async Task Startup_ABacklogPastTheOldPassBudget_IsReplayedWholeByOneStartAsync(CancellationToken cancellationToken) {
+    const int FULL_PAGES = 25;
+    var coordinator = new StartupCoordinator();
+    for (var page = 0; page < FULL_PAGES; page++) {
+      coordinator.OrphanBatches.Enqueue([.. Enumerable.Range(0, 100).Select(_ => _orphan())]);
+    }
+    coordinator.OrphanBatches.Enqueue([_orphan()]);
     var fx = _build(coordinator, _registryWithOnePerspective());
 
     using var cts = new CancellationTokenSource();
     await fx.Worker.StartAsync(cts.Token);
-    // The rewind scan runs strictly after reconciliation, so reaching it proves reconciliation returned.
-    await coordinator.WaitForRewindQueriesAsync(1, cancellationToken);
+    await coordinator.WaitForRecordedCompletionsAsync((FULL_PAGES * 100) + 1, cancellationToken);
 
-    await Assert.That(coordinator.OrphanQueryCount).IsEqualTo(20)
-      .Because("reconciliation runs at most 20 bounded passes, so a backlog that never drains cannot hold "
-        + "startup past the liveness budget");
+    await Assert.That(coordinator.OrphanQueryCount).IsEqualTo(FULL_PAGES + 1);
+
+    await cts.CancelAsync();
+    await fx.Worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>
+  /// A replay still running holds up neither the rewind scan that opens the read models nor the consumer loops (#3335):
+  /// with no cap on what one start replays, whatever waited for it could wait for hours.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task Startup_AReplayStillRunning_HoldsUpNeitherTheReadModelsNorTheConsumersAsync(CancellationToken cancellationToken) {
+    var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var orphan = _orphan();
+    var coordinator = new StartupCoordinator { OrphanQueryHold = hold.Task, Orphans = [orphan] };
+    var channelWriter = new CountingWorkChannelWriter();
+    var fx = _build(coordinator, _registryWithOnePerspective(), workChannelWriter: channelWriter);
+
+    using var cts = new CancellationTokenSource();
+    await fx.Worker.StartAsync(cts.Token);
+    await coordinator.OrphanQueryCalled.Task.WaitAsync(cancellationToken);
+    await fx.Worker.StartupScanComplete.WaitAsync(cancellationToken);
+    await channelWriter.PerspectiveSubscribed.Task.WaitAsync(cancellationToken);
+
+    await Assert.That(coordinator.RecordedLifecycleCompletions).IsEmpty().Because("the replay is still held at its query");
+    hold.SetResult();
+    await coordinator.WaitForRecordedCompletionsAsync(1, cancellationToken);
+    await Assert.That(coordinator.RecordedLifecycleCompletions).Contains(orphan.EventId);
 
     await cts.CancelAsync();
     await fx.Worker.StopAsync(CancellationToken.None);
