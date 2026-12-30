@@ -39,7 +39,9 @@ internal sealed class FailedDeliveryMemo(int capacity = FailedDeliveryMemo.DEFAU
     if (_failedAttempt.TryAdd(messageId, attempt)) {
       _order.Enqueue(messageId);
       // The order is what is bounded: it also holds the ids of entries already dropped, so it bounds the map with it.
-      while (_order.Count > _capacity && _order.TryDequeue(out var oldest)) {
+      while (_order.Count > _capacity) {
+        // A dequeue another thread won leaves nothing to remove here, and the count it lowered ends the loop.
+        _ = _order.TryDequeue(out var oldest);
         _failedAttempt.TryRemove(oldest, out _);
       }
       return;
