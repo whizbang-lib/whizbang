@@ -53,6 +53,11 @@ public sealed record LifecycleExecutionContext : ILifecycleContext {
   public bool IsRepair { get; init; }
 
   /// <summary>
+  /// Set by the inbox dispatch when the invocation handles a received message (#3427).
+  /// </summary>
+  internal bool IsInboxHandling { get; init; }
+
+  /// <summary>
   /// The fields the message changed, when the stage knows them better than the message does: a collective event's
   /// applied specs (#1045). Tag hooks receive it as <see cref="Tags.TagContext{TAttribute}.Changes"/>.
   /// </summary>
