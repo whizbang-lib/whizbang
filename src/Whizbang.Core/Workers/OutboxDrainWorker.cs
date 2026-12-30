@@ -38,6 +38,12 @@ namespace Whizbang.Core.Workers;
 /// Skipped entirely for event-store-only messages (null destination) — those rows exist for
 /// event store persistence and don't transit transport.
 /// </para>
+/// <para>
+/// On a host with no transport (the registered <see cref="IMessagePublishStrategy"/> reports
+/// <see cref="IMessagePublishStrategy.IsConfigured"/> false) the worker still runs (#3408): it delivers the schedule
+/// occurrences that have no destination, whose only delivery is here, and leaves every other row as it found it.
+/// <see cref="OutboxDrainWorkerOptions.Enabled"/> set to false is what turns the worker off.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PoisonOutboxLoopSqlTests.cs</tests>
@@ -104,6 +110,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private readonly Whizbang.Core.Observability.DeadLetterMetrics? _dlqMetrics;
   // #1558: the lease a held row's renewal extends it by, while the transport reports not ready.
   private readonly int _holdLeaseSeconds;
+  // #3408: no transport is registered. The drain then delivers only what needs none, a schedule occurrence with no
+  // destination, and leaves every other row as it found it (_leftForATransport).
+  private readonly bool _noTransport;
   // Slice 26.6b: cached local service identity from wh_service_config; resolved once
   // on first drain and reused for envelope publish-time
   // injection. Guid.Empty until resolved.
@@ -251,6 +260,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       nameof(OutboxDrainWorker), databaseFailureEscalation ?? new DatabaseFailureEscalationOptions(),
       timeProvider ?? TimeProvider.System, logger);
     _publishStrategy = publishStrategy;
+    _noTransport = !publishStrategy.IsConfigured;
     _lifecycleMessageDeserializer = lifecycleMessageDeserializer;
     _receptorRegistry = receptorRegistry;
     _runtimeReceptorRegistry = runtimeReceptorRegistry;
@@ -266,12 +276,16 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     LogStarted(_logger, _options.MaxPerStream);
 
-    if (!_options.Enabled || !_publishStrategy.IsConfigured) {
-      if (!_publishStrategy.IsConfigured) { LogNoTransportRegistered(_logger); }
+    if (!_options.Enabled) {
       LogDisabled(_logger);
       try { await Task.Delay(Timeout.Infinite, stoppingToken); } catch (OperationCanceledException) { /* stopping is the normal way out of this wait */ }
       LogStopped(_logger);
       return;
+    }
+    if (_noTransport) {
+      // #3408: the worker still runs. A schedule occurrence with no destination is delivered here and needs no
+      // transport; every row that needs one is left as it is.
+      LogNoTransportRegistered(_logger);
     }
 
     // Slice 26.6b: resolve local service identity once for the worker lifetime. Used
@@ -317,7 +331,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           // (see _drainStreamBatchAsync) — that concurrency is a separate, still-required fix.
           var distinctStreams = new HashSet<Guid>(batch);
           if (distinctStreams.Count > 0) {
-            if (await _publishStrategy.IsReadyAsync(stoppingToken)) {
+            // #3408: with no transport there is no readiness to wait on; the pass sends nothing.
+            if (_noTransport || await _publishStrategy.IsReadyAsync(stoppingToken)) {
               _publishedThrough.Clear();
               _failedStreams.Clear();
               await _drainStreamBatchAsync([.. distinctStreams], stoppingToken);
@@ -643,6 +658,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
 
       var newRowList = new List<OutboxBatchRow>(rows.Count);
       foreach (var row in rows) {
+        if (_leftForATransport(row)) {
+          // #3408: before the attempt ladder, so the row is neither dropped nor dead-lettered here. Order within the
+          // stream is kept: nothing behind this row is delivered ahead of it.
+          break;
+        }
         if (!seen.Add(row.MessageId)) {
           // Already published this session — completion flush lagging. Skip.
           continue;
@@ -878,6 +898,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           LogStreamHeldBehindFailure(_logger, rowStream, 1);
           continue;
         }
+        if (_leftForATransport(row)) {
+          continue;
+        }
         OutboxWork work;
         try {
           work = _toOutboxWork(row);
@@ -958,7 +981,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         // Capture the Task inside the try so a SYNCHRONOUS throw from PublishBatchAsync —
         // e.g., a strategy that validates inputs and throws before returning — flows into
         // the existing generic-exception failure path instead of escaping uncaught.
-        publishTask = _publishStrategy.PublishBatchAsync(works, ct);
+        publishTask = _sendBatchAsync(works, ct);
         results = publishTimeoutSeconds > 0
           ? await publishTask.WaitAsync(TimeSpan.FromSeconds(publishTimeoutSeconds), ct)
           : await publishTask;
@@ -1040,7 +1063,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// reported to the failure channel, and the rows behind it on its stream must not go out ahead of
   /// its retry.
   /// </remarks>
-  internal async Task<bool> PublishOneAsync(OutboxBatchRow row, CancellationToken ct) {
+  internal Task<bool> PublishOneAsync(OutboxBatchRow row, CancellationToken ct) =>
+    // #3408: a row that needs a transport this host does not have is left before anything of it is read.
+    _leftForATransport(row) ? Task.FromResult(false) : _publishRowAsync(row, ct);
+
+  private async Task<bool> _publishRowAsync(OutboxBatchRow row, CancellationToken ct) {
     OutboxWork work;
     try {
       work = _toOutboxWork(row);
@@ -1098,7 +1125,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     Task<MessagePublishResult>? publishTask = null;
     LogPublishOneStart(_logger, row.MessageId, publishTimeoutSeconds);
     try {
-      publishTask = _publishStrategy.PublishAsync(work, ct);
+      publishTask = _sendAsync(work, ct);
       result = publishTimeoutSeconds > 0
         ? await publishTask.WaitAsync(TimeSpan.FromSeconds(publishTimeoutSeconds), ct)
         : await publishTask;
@@ -1161,10 +1188,58 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   }
 
   /// <summary>
-  /// Records that this stream is stopped for the cycle: a row of it failed (#917) or is a schedule occurrence that is
-  /// waiting (#3394); see <see cref="_failedStreams"/>.
+  /// Records that this stream is stopped for the cycle: a row of it failed (#917), is a schedule occurrence that is
+  /// waiting (#3394), or needs a transport this host does not have (#3408); see <see cref="_failedStreams"/>.
   /// </summary>
   private void _markStreamFailed(OutboxBatchRow row) => _failedStreams[_drainKey(row)] = 0;
+
+  /// <summary>
+  /// Whether <paramref name="row"/> is left alone because it needs a transport and none is registered (#3408). With no
+  /// transport the drain delivers only a schedule occurrence that has no destination, whose one delivery is here, to
+  /// this service's receptors. Every other row is left exactly as it was found: not handed to the publish strategy,
+  /// not completed, not reported as failed (a failure's report releases the row and its re-claim charges an attempt),
+  /// not dropped or dead-lettered, its lease not renewed. Its stream is stopped for the cycle, so a row behind it is
+  /// not delivered ahead of it and the stream is not continued. Asked before anything of the row is read, at each of
+  /// the three places a row can enter a publish: the stream's drain loop and the two publish paths. Always false on a
+  /// host with a transport.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#a-host-with-no-transport</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowThatNeedsATransport_IsLeftExactlyAsItWas_HoweverOftenItIsOfferedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrenceWaitsBehindARowThatNeedsATransport_AndOneAheadOfItIsDeliveredAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_EitherPublishPath_HandedARowThatNeedsATransport_LeavesItAndStopsItsStreamAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithATransport_TheStrategyIsAskedAndHandedEveryRow_AsBeforeAsync</tests>
+  private bool _leftForATransport(OutboxBatchRow row) {
+    if (!_noTransport || OutboxLifecycleReach.IsLocalOccurrence(row)) {
+      return false;
+    }
+    var stream = _drainKey(row);
+    _failedStreams[stream] = 0;
+    LogLeftForATransport(_logger, row.MessageId, stream);
+    return true;
+  }
+
+  /// <summary>
+  /// Hands one row to the transport, or, with no transport (#3408), reports the occurrence as delivered: its receptors
+  /// have run by now, and that was its delivery. The strategy registered when there is no transport is asked nothing.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrenceReachesItsReceptor_AndIsCompleted_OnTheSingleRowPathAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnUnconfiguredSingleRowStrategy_IsNeverAskedAsync</tests>
+  private Task<MessagePublishResult> _sendAsync(OutboxWork work, CancellationToken ct) =>
+    _noTransport ? Task.FromResult(_deliveredHere(work)) : _publishStrategy.PublishAsync(work, ct);
+
+  /// <summary>The bulk form of <see cref="_sendAsync"/>.</summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrenceReachesItsReceptor_AndIsCompleted_OnTheBulkPath_AndTheStrategyIsNeverAskedAsync</tests>
+  private Task<IReadOnlyList<MessagePublishResult>> _sendBatchAsync(List<OutboxWork> works, CancellationToken ct) =>
+    _noTransport
+      ? Task.FromResult<IReadOnlyList<MessagePublishResult>>([.. works.Select(_deliveredHere)])
+      : _publishStrategy.PublishBatchAsync(works, ct);
+
+  // What a transport's strategy answers for a row with no destination: done, with nothing sent.
+  private static MessagePublishResult _deliveredHere(OutboxWork work) => new() {
+    MessageId = work.MessageId,
+    Success = true,
+    CompletedStatus = MessageProcessingStatus.Published,
+  };
 
   /// <summary>
   /// Moves a routable stream's cursor to this row (#917). Rows of a stream publish in emission order (#2551), so the
@@ -1335,8 +1410,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// <summary>
   /// Fire a Pre/PostOutbox lifecycle stage pair (Detached fire-and-forget + Inline awaited).
   /// Mirrors <see cref="InboxDispatchWorker.InvokeInboxLifecycleStageAsync"/>. Wrapped in
-  /// try/catch so a misbehaving receptor cannot block publish or completion.
+  /// try/catch so a misbehaving receptor cannot block publish or completion. A destination-less schedule occurrence's
+  /// PreOutboxInline hand-off is its one delivery, so it also runs the receptors that hold the default registration
+  /// (#3398, <see cref="OutboxLifecycleReach.ReachesDefaultReceptors"/>).
   /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs</tests>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback inline so the receptor-isolation try/catch stays at one site.")]
   internal async Task<bool> InvokeOutboxLifecycleStageAsync(
       OutboxWork work,
@@ -1361,7 +1440,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       || RuntimeHasReceptors(runtimeMessageType, detachedStage);
     var hasInline = !_isGatedOutboxStage(inlineStage)
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, inlineStage);
+      || RuntimeHasReceptors(runtimeMessageType, inlineStage)
+      // #3398: an occurrence's one delivery also reaches a receptor that has no [FireAt]
+      || OutboxLifecycleReach.ReachesDefaultReceptors(work, inlineStage, _runtimeReceptorRegistry, runtimeMessageType);
     if (!hasDetached && !hasInline) {
       return true;
     }
@@ -1373,7 +1454,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         StreamId = work.StreamId,
         LastProcessedEventId = null,
         MessageSource = MessageSource.Outbox,
-        AttemptNumber = work.Attempts
+        AttemptNumber = work.Attempts,
+        // #3398: the invoker runs the default-registration receptors too, each once, at PreOutboxInline only
+        IsOccurrenceDelivery = OutboxLifecycleReach.IsLocalOccurrence(work),
       };
 
       if (hasDetached) {
@@ -1617,8 +1700,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   static partial void LogDisabled(ILogger logger);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Warning,
-    Message = "OutboxDrainWorker: no IMessagePublishStrategy registered — drainer disabled")]
+    Message = "OutboxDrainWorker: no transport is registered (no IMessagePublishStrategy registered). Only a schedule occurrence with no destination is delivered, to this service's receptors; every other outbox message stays in the outbox, unpublished")]
   static partial void LogNoTransportRegistered(ILogger logger);
+
+  [LoggerMessage(EventId = 63, Level = LogLevel.Debug,
+    Message = "OutboxDrainWorker: message {MessageId} needs a transport and none is registered; it is left in the outbox, and stream {StreamId} waits behind it")]
+  static partial void LogLeftForATransport(ILogger logger, Guid messageId, Guid streamId);
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Error,
     Message = "OutboxDrainWorker: drain failed for stream {StreamId}")]

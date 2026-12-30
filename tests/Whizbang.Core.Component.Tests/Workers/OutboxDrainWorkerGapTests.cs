@@ -593,8 +593,8 @@ public class OutboxDrainWorkerGapTests {
 
   /// <summary>
   /// No-transport branch: when no <see cref="IMessagePublishStrategy"/> is registered the
-  /// worker logs the LogNoTransportRegistered warning, degrades to the disabled idle wait,
-  /// and never fetches.
+  /// worker logs the LogNoTransportRegistered warning and, offered nothing, fetches nothing.
+  /// What it does with a stream it is offered is in OutboxDrainWorkerCoverageTests.NoTransport.cs (#3408).
   /// </summary>
   [Test]
   public async Task OutboxDrainWorker_NoPublishStrategy_LogsWarning_NeverFetchesAsync() {
@@ -619,7 +619,7 @@ public class OutboxDrainWorkerGapTests {
     await Assert.That(coord.FetchCalls).IsEqualTo(0);
     var sawNoTransportWarning = logger.Messages.Any(m => m.Contains("no IMessagePublishStrategy registered"));
     await Assert.That(sawNoTransportWarning).IsTrue()
-      .Because("the null-strategy branch must emit the LogNoTransportRegistered warning so operators can diagnose a silent drainer");
+      .Because("the null-strategy branch must emit the LogNoTransportRegistered warning so operators can tell why nothing is sent");
   }
 
   /// <summary>

@@ -305,7 +305,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     await _endLocksAsync(stage, message, envelope, cancellationToken).ConfigureAwait(false);
 
     // Registry already has categorized receptors at compile time
-    var receptors = _registry.GetReceptorsFor(messageType, stage);
+    var receptors = _receptorsFor(messageType, stage, context);
 
     // #2273: a repaired event this service never handled runs only the receptors declared [RunOnRepair]; for every other
     // receptor it is state only. Nothing else runs for it either, tag hooks included, since they react like receptors.
@@ -323,7 +323,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     var isPostInbox = stage == LifecycleStage.PostInboxInline || stage == LifecycleStage.PostInboxDetached;
 
     if (_shouldSkipSameServicePostInbox(envelope, messageType, stage, receptors, isPostInbox)
-        || _shouldSkipOwnedDomainFilter(envelope, message, messageType, stage, receptors, isPreOutbox)) {
+        || _shouldSkipOwnedDomainFilter(envelope, message, messageType, stage, receptors, isPreOutbox, context)) {
       return;
     }
 
@@ -361,6 +361,27 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     // Process message tags after all receptors complete at the current lifecycle stage
     await _processTagsAsync(message, messageType, stage, scopeForTags, context, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
   }
+
+  /// <summary>
+  /// The receptors this invocation runs: the stage's own, and for a schedule occurrence's one delivery (the outbox
+  /// drain's hand-off at PreOutboxInline, #3398) also the receptors that hold the default registration, each once.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs:AnOccurrenceDelivery_RunsTheReceptorRegisteredAtBothDefaultStages_OnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs:ADeliveryThatIsNotAnOccurrencesPreOutboxInline_RunsOnlyItsStagesOwnReceptorsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs:WithNoLifecycleContext_OrAnotherContextType_TheStagesOwnReceptorsRunAsync</tests>
+  private IReadOnlyList<ReceptorInfo> _receptorsFor(Type messageType, LifecycleStage stage, ILifecycleContext? context) =>
+    _isOccurrenceDelivery(stage, context)
+      ? OccurrenceReceptors.For(_registry, messageType)
+      : _registry.GetReceptorsFor(messageType, stage);
+
+  /// <summary>
+  /// Whether this invocation is a schedule occurrence's one delivery: the outbox drain's hand-off at PreOutboxInline.
+  /// It runs the default-registration receptors too (<see cref="_receptorsFor"/>), and it is exempt from the
+  /// owned-domain filter (<see cref="_shouldSkipOwnedDomainFilter"/>), and no other invocation is.
+  /// </summary>
+  private static bool _isOccurrenceDelivery(LifecycleStage stage, ILifecycleContext? context) =>
+    stage == LifecycleStage.PreOutboxInline && context is LifecycleExecutionContext { IsOccurrenceDelivery: true };
 
   /// <summary>At an event's PostLifecycle, releases the locks it ends (7.2); nothing at any other stage.</summary>
   private async ValueTask _endLocksAsync(LifecycleStage stage, object message, IMessageEnvelope envelope, CancellationToken cancellationToken) {
@@ -474,15 +495,26 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// PreOutbox ownership filtering (AOT-safe, no reflection). Skips owned commands and
   /// non-owned events at the outbox stage so domain-owned commands don't re-fire as events
   /// and non-owned events aren't pushed back through their originating outbox.
+  /// A schedule occurrence's delivery is exempt (#3398). The filter stops the outbox echo of a message this service dispatched, and an occurrence was never
+  /// dispatched: the temporal engine writes it straight into the outbox, and the drain's hand-off at PreOutboxInline
+  /// is the only place its receptors run. Filtered, a scheduled command in an owned namespace, or a scheduled event
+  /// in a namespace owned elsewhere, completed with no receptor run.
   /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceOwnedDomainTests.cs:AnOccurrenceDelivery_ReachesItsReceptors_WhateverTheOwnedDomainFilterSaysOfItsTypeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceOwnedDomainTests.cs:ADeliveryThatIsNotAnOccurrences_IsFilteredByOwnedDomain_AsBeforeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceOwnedDomainTests.cs:AnOccurrenceAtPreOutboxDetached_IsStillFilteredAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceOwnedDomains.cs</tests>
   private bool _shouldSkipOwnedDomainFilter(
       IMessageEnvelope envelope,
       object message,
       Type messageType,
       LifecycleStage stage,
       IReadOnlyList<ReceptorInfo> receptors,
-      bool isPreOutbox) {
-    if (_ownedDomains.Count == 0 || receptors.Count == 0 || !isPreOutbox) {
+      bool isPreOutbox,
+      ILifecycleContext? context) {
+    // #3398: an occurrence's delivery is no echo of a dispatch, so it is never filtered
+    if (_ownedDomains.Count == 0 || receptors.Count == 0 || !isPreOutbox || _isOccurrenceDelivery(stage, context)) {
       return false;
     }
     var isOwned = _isOwnedNamespace(TypeNameFormatter.NamespaceOf(messageType));

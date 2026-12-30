@@ -46,8 +46,9 @@ public interface IMessagePublishStrategy {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyTests.cs:SupportsBulkPublish_WithoutBulkCapableTransport_ReturnsFalseAsync</tests>
   bool SupportsBulkPublish => false;
 
-  /// <summary>False only for the framework fallback registered when no transport is present. Workers
-  /// consult it to go idle rather than retry a publish that can never succeed.</summary>
+  /// <summary>False only for the framework fallback registered when no transport is present. The outbox drain consults
+  /// it to leave the rows that need a transport where they are rather than retry a publish that can never succeed; it
+  /// still delivers what needs none, a schedule occurrence with no destination (#3408).</summary>
   bool IsConfigured => true;
 
   /// <summary>
@@ -149,8 +150,9 @@ public record MessagePublishResult {
 }
 
 /// <summary>
-/// The strategy registered when no transport is present. It reports itself unconfigured so the
-/// outbox workers go idle after one log line, which is what they did on a null strategy; a
+/// The strategy registered when no transport is present. It reports itself unconfigured, so the
+/// outbox drain hands it nothing: after one log line the drain leaves every row that needs a transport
+/// where it is and delivers only the schedule occurrences that have no destination (#3408). A
 /// publish that reaches it anyway fails with a message naming the cause rather than a
 /// NullReferenceException.
 /// </summary>
