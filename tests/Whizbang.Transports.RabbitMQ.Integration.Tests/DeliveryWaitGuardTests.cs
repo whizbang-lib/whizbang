@@ -21,6 +21,18 @@ public partial class DeliveryWaitGuardTests {
   [GeneratedRegex(@"(?:\.WaitAsync|\.CancelAfter|WaitForInboxAsync)\([^;]*TimeSpan\.From(?:Milliseconds|Seconds|Minutes)\(")]
   private static partial Regex _fixedSpanWait();
 
+  // A wait handed any span but the shared hang guard, such as one kept in a field of the fixture.
+  [GeneratedRegex(@"\.WaitAsync\((?!\s*(?:RabbitMqTestBroker\.DeliveryHangGuard|cancellationToken)\s*[,)])")]
+  private static partial Regex _waitOnAnotherSpan();
+
+  // A connection to the broker made by the fixture rather than through the transport's own retry.
+  [GeneratedRegex(@"\bnew\s+ConnectionFactory\b")]
+  private static partial Regex _ownConnectionFactory();
+
+  // A subscription made once, rather than again when the broker does not answer in time.
+  [GeneratedRegex(@"\.Subscribe(?:Batch)?Async\(")]
+  private static partial Regex _subscribeOnce();
+
   // A test limit below the one that waits are held to.
   [GeneratedRegex(@"\[Timeout\(([\d_]+)\)\]")]
   private static partial Regex _numericTestLimit();
@@ -50,6 +62,34 @@ public partial class DeliveryWaitGuardTests {
     await Assert.That(offenders).IsEmpty()
       .Because("a test limit below the hang guard decides the wait before the delivery does");
   }
+
+  [Test]
+  public async Task EveryWaitGivenASpan_IsGivenTheSharedHangGuard_NotOneKeptByTheFixtureAsync() {
+    var offenders = _offendingLines(_waitOnAnotherSpan());
+    await Assert.That(offenders).IsEmpty()
+      .Because("a span kept by the fixture decides a delivery wait by how loaded the machine is; wait under RabbitMqTestBroker.DeliveryHangGuard");
+  }
+
+  [Test]
+  public async Task EveryFixture_ConnectsThroughTheTransportsRetry_NotAConnectionFactoryOfItsOwnAsync() {
+    var offenders = _offendingLines(_ownConnectionFactory());
+    await Assert.That(offenders).IsEmpty()
+      .Because("a broker that is slow to accept a connection fails a fixture's own single attempt; connect with RabbitMqTestBroker.ConnectAsync");
+  }
+
+  [Test]
+  public async Task EveryFixture_SubscribesAgainWhenTheBrokerDoesNotAnswer_NotOnceAsync() {
+    var offenders = _offendingLines(_subscribeOnce());
+    await Assert.That(offenders).IsEmpty()
+      .Because("a broker that is slow to answer a declare fails a single subscribe; subscribe with RabbitMqTestBroker.SubscribeRetryingTimeoutsAsync");
+  }
+
+  private static List<string> _offendingLines(Regex pattern) =>
+    _sources()
+      .SelectMany(file => File.ReadLines(file).Select((text, index) => (file, line: index + 1, text)))
+      .Where(l => pattern.IsMatch(l.text))
+      .Select(l => $"{Path.GetFileName(l.file)}:{l.line}")
+      .ToList();
 
   private static IEnumerable<string> _sources() =>
     Directory.EnumerateFiles(
