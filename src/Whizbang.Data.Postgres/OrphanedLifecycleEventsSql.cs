@@ -60,15 +60,27 @@ internal static class OrphanedLifecycleEventsSql {
   /// perspective) pairs as parallel arrays; <c>@start</c> and <c>@until</c>, the slice; <c>@after</c>, the event at
   /// <c>@start</c> to go on from; <c>@cap</c>, the most rows.
   /// </summary>
+  /// <remarks>
+  /// The slice's events without a marker are found and put in order first (<c>OFFSET 0</c> keeps the planner from merging
+  /// the two queries), so cursors are read for those alone, one event at a time, until the page is full. Read together, a
+  /// slice in which every event is unfinished, as a crash leaves its last minutes, read the cursors of all of them for each
+  /// page of 100.
+  /// </remarks>
   /// <docs>operations/infrastructure/storage-maintenance#brin-indexes</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/BrinIndexCandidatesTests.cs:TheOrphanedLifecycleQuery_ReadsTheWindowThroughTheBrinIndexAsync</tests>
   internal static string BuildPage(string prefix) => $@"
       WITH {EXPECTED},
       page AS (
-        SELECT e.event_id, e.stream_id, e.event_type, e.scope, e.created_at
-        {_unfinished(prefix)}
-          AND (e.created_at, e.event_id) > (@start, @after)
-        ORDER BY e.created_at, e.event_id
+        SELECT o.event_id, o.stream_id, o.event_type, o.scope, o.created_at
+        FROM (
+          SELECT e.event_id, e.stream_id, e.event_type, e.scope, e.created_at, e.version
+          {_unmarked(prefix)}
+            AND (e.created_at, e.event_id) > (@start, @after)
+          ORDER BY e.created_at, e.event_id
+          OFFSET 0
+        ) o
+        WHERE {_applied(prefix)}
+        ORDER BY o.created_at, o.event_id
         LIMIT @cap
       )
       SELECT p.event_id, p.stream_id, eb.event_data, p.event_type, p.scope, p.created_at
@@ -82,36 +94,37 @@ internal static class OrphanedLifecycleEventsSql {
   internal static string BuildCount(string prefix) => $@"
       WITH {EXPECTED}
       SELECT count(*)
-        {_unfinished(prefix)}";
+      FROM (
+        SELECT e.stream_id, e.event_type, e.version
+        {_unmarked(prefix)}
+        OFFSET 0
+      ) o
+      WHERE {_applied(prefix)}";
 
   private const string EXPECTED = @"expected AS (
         SELECT * FROM unnest(@types::text[], @names::text[]) AS x(event_type, perspective_name)
-      ),
-      expected_counts AS (
-        SELECT event_type, COUNT(*) AS cnt FROM expected GROUP BY event_type
       )";
 
-  /// <summary>
-  /// The events of the slice whose expected perspectives all have a cursor at or past them and that have no completion
-  /// marker.
-  /// </summary>
+  /// <summary>The events of the slice, of the expected types, that have no completion marker.</summary>
   /// <remarks>
   /// The marker is probed by its key for each event, written as a scalar subquery because the planner cannot turn one into a
   /// join: given NOT EXISTS it may hash the whole marker table, days of markers, once for every slice.
   /// </remarks>
-  private static string _unfinished(string prefix) => $@"FROM {prefix}wh_event_store e
-        JOIN expected_counts ec ON ec.event_type = e.event_type
-        WHERE e.created_at >= @start AND e.created_at < @until
-          AND (SELECT lc.event_id FROM {prefix}wh_lifecycle_completions lc WHERE lc.event_id = e.event_id) IS NULL
-          AND (
+  private static string _unmarked(string prefix) => $@"FROM {prefix}wh_event_store e
+          WHERE e.created_at >= @start AND e.created_at < @until
+            AND e.event_type = ANY(@types::text[])
+            AND (SELECT lc.event_id FROM {prefix}wh_lifecycle_completions lc WHERE lc.event_id = e.event_id) IS NULL";
+
+  /// <summary>That every perspective expected for the unmarked event <c>o</c> has a cursor at or past it.</summary>
+  private static string _applied(string prefix) => $@"(
             SELECT COUNT(DISTINCT pc.perspective_name)
             FROM {prefix}wh_perspective_cursors pc
-            JOIN expected x ON x.event_type = e.event_type AND x.perspective_name = pc.perspective_name
-            WHERE pc.stream_id = e.stream_id
+            JOIN expected x ON x.event_type = o.event_type AND x.perspective_name = pc.perspective_name
+            WHERE pc.stream_id = o.stream_id
               -- #2801: the cursor has passed the event when its own event is at or after the event's place in the stream
               -- (its version), never by comparing ids. One primary-key probe of the cursor's event.
-              AND (SELECT ce.version FROM {prefix}wh_event_store ce WHERE ce.event_id = pc.last_event_id) >= e.version
-          ) = ec.cnt";
+              AND (SELECT ce.version FROM {prefix}wh_event_store ce WHERE ce.event_id = pc.last_event_id) >= o.version
+          ) = (SELECT COUNT(*) FROM expected n WHERE n.event_type = o.event_type)";
 
   /// <summary>
   /// The expectation pairs the query takes as parallel arrays: one (event type, perspective) per expected perspective.
