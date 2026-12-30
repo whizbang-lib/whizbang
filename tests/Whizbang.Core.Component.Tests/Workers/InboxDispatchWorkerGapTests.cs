@@ -191,8 +191,6 @@ public class InboxDispatchWorkerGapTests {
       => new(ShouldDiscard: false, MessageDiscardReason.None);
     public MessageDiscardDecision EvaluateInbox(string payloadClrType)
       => new(ShouldDiscard: true, MessageDiscardReason.RegistryChanged, "no consumer registered anymore");
-    public MessageDiscardDecision EvaluateOutbox(string payloadClrType)
-      => new(ShouldDiscard: false, MessageDiscardReason.None);
     public void RecordDiscard(MessageDiscardGate gate, MessageDiscardDecision decision,
         string payloadClrType, IReadOnlyDictionary<string, object?>? additionalTags = null) {
       Recorded.Add((gate, decision, payloadClrType, additionalTags));

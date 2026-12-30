@@ -217,17 +217,6 @@ public class MessageDiscardPolicyTests {
   }
 
   [Test]
-  public async Task EvaluateOutbox_NoCatalogAvailable_ReturnsShouldNotDiscardAsync() {
-    var (policy, _, _, _) = _newPolicy();
-
-    var decision = policy.EvaluateOutbox(UNCONSUMED_TYPE);
-
-    // Safe default — without explicit catalog evidence, never drop a publish.
-    await Assert.That(decision.ShouldDiscard).IsFalse();
-    await Assert.That(decision.Reason).IsEqualTo(MessageDiscardReason.None);
-  }
-
-  [Test]
   public async Task RecordDiscard_LogsAtDebugLevel_ForNoLocalConsumerAsync() {
     var (policy, _, logger, _) = _newPolicy();
     var decision = new MessageDiscardDecision(ShouldDiscard: true, Reason: MessageDiscardReason.NoLocalConsumer, Detail: "no consumer");
@@ -457,7 +446,6 @@ public class MessageDiscardPolicyTests {
   private sealed class PolicyWithoutRetirement : IMessageDiscardPolicy {
     public MessageDiscardDecision EvaluateReceive(string payloadClrType, string topic, string subscription) => default;
     public MessageDiscardDecision EvaluateInbox(string payloadClrType) => default;
-    public MessageDiscardDecision EvaluateOutbox(string payloadClrType) => default;
     public void RecordDiscard(MessageDiscardGate gate, MessageDiscardDecision decision, string payloadClrType,
       IReadOnlyDictionary<string, object?>? additionalTags = null) { }
   }

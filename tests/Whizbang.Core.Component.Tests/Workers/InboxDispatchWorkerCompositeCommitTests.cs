@@ -191,7 +191,6 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
       payloadClrType.Contains(discardedTypeFragment, StringComparison.Ordinal)
         ? new(true, MessageDiscardReason.RegistryChanged, "no consumer registered")
         : new(false, MessageDiscardReason.None);
-    public MessageDiscardDecision EvaluateOutbox(string payloadClrType) => new(false, MessageDiscardReason.None);
     public void RecordDiscard(MessageDiscardGate gate, MessageDiscardDecision decision, string payloadClrType, IReadOnlyDictionary<string, object?>? additionalTags = null) { }
   }
 
