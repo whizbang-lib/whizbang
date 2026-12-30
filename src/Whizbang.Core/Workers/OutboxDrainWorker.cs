@@ -1811,7 +1811,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     Message = "OutboxDrainWorker: lifecycle stage {Stage} failed for {MessageId}; publish path continues")]
   static partial void LogLifecycleStageError(ILogger logger, Guid messageId, string stage, Exception ex);
 
-  [LoggerMessage(EventId = 63, Level = LogLevel.Debug,
+  [LoggerMessage(EventId = 64, Level = LogLevel.Debug,
     Message = "Occurrence {MessageId} was fetched again on attempt {Attempt}, whose delivery failed and whose failure has not landed; nothing of it runs until its next claim")]
   static partial void LogOccurrenceAwaitsItsFailure(ILogger logger, Guid messageId, int attempt);
 
