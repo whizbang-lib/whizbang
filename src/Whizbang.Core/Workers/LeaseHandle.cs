@@ -36,7 +36,9 @@ namespace Whizbang.Core.Workers;
 /// <docs>fundamentals/work-coordinator/lease-cancellation</docs>
 public sealed class LeaseHandle : IDisposable {
   private readonly TimeProvider _timeProvider;
-  private readonly int _maxRenewals;
+  private int _maxRenewals;
+  private DateTimeOffset? _notAfter;
+  private DateTimeOffset _deadline;
   private readonly CancellationTokenSource _deadlineCts;
   private readonly CancellationTokenSource _linkedCts;
   private readonly Lock _gate = new();
@@ -69,6 +71,7 @@ public sealed class LeaseHandle : IDisposable {
     Category = category;
     _timeProvider = timeProvider;
     _maxRenewals = maxRenewals;
+    _deadline = deadline;
 
     var initialDelay = deadline - timeProvider.GetUtcNow();
     if (initialDelay <= TimeSpan.Zero) {
@@ -126,6 +129,11 @@ public sealed class LeaseHandle : IDisposable {
         return false;
       }
       var newDelay = newDeadline - _timeProvider.GetUtcNow();
+      if (_notAfter is { } notAfter && newDeadline > notAfter) {
+        // #3427: a stated maximum is the handler's limit, however far the renewed lease reaches
+        newDeadline = notAfter;
+        newDelay = notAfter - _timeProvider.GetUtcNow();
+      }
       if (newDelay <= TimeSpan.Zero) {
         // New deadline is already past — let the existing cancellation stand.
         // Don't count this as a renewal since it didn't actually extend anything.
@@ -134,7 +142,41 @@ public sealed class LeaseHandle : IDisposable {
       // CancelAfter(TimeSpan) reuses the timer established by the (TimeSpan, TimeProvider)
       // constructor, so subsequent extensions also honor the injected clock.
       _deadlineCts.CancelAfter(newDelay);
+      _deadline = newDeadline;
       _renewalCount++;
+      return true;
+    }
+  }
+
+  /// <summary>
+  /// Allows the work to run for <paramref name="maxDuration"/> from now (#3427): its handler is a receptor declared
+  /// long-running. The handle then takes up to <paramref name="maxRenewals"/> extensions in place of the cap it was
+  /// created with, and its token is canceled when the stated maximum is reached, however far a renewal would move the
+  /// deadline; a maximum that falls before the current deadline brings the deadline in.
+  /// </summary>
+  /// <remarks>
+  /// The deadline still only moves when the stored lease is renewed (<see cref="TryExtendDeadline"/>), so the token is
+  /// never live past a lease this instance no longer holds. When several allowances are given, the one that reaches
+  /// furthest stands.
+  /// </remarks>
+  /// <param name="maxDuration">How long the work may run from now; above zero.</param>
+  /// <param name="maxRenewals">Extensions allowed in that time.</param>
+  /// <returns>False when the handle is disposed, or an earlier allowance already reaches as far.</returns>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/LeaseHandleRunAllowanceTests.cs</tests>
+  internal bool AllowFor(TimeSpan maxDuration, int maxRenewals) {
+    lock (_gate) {
+      var now = _timeProvider.GetUtcNow();
+      var notAfter = now + maxDuration;
+      if (_disposed || (_notAfter is { } standing && notAfter <= standing)) {
+        return false;
+      }
+      _notAfter = notAfter;
+      _maxRenewals = maxRenewals;
+      if (notAfter < _deadline) {
+        _deadline = notAfter;
+        _deadlineCts.CancelAfter(maxDuration);
+      }
       return true;
     }
   }

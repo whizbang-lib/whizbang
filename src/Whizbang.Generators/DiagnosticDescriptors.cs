@@ -1556,6 +1556,22 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
+  /// WHIZ904: Error: a receptor's <c>[LongRunning]</c> declaration cannot be used. The inline mode requires
+  /// <c>MaxDuration</c>, a positive <see cref="System.TimeSpan"/> text.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz904</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/ReceptorDiscoveryGeneratorLongRunningTests.cs:Generator_AnInvalidDeclaration_IsReportedAtTheAttribute_WithItsProblemAsync</tests>
+  public static readonly DiagnosticDescriptor LongRunningDeclarationInvalid = new(
+      id: "WHIZ904",
+      title: "A receptor's long-running declaration is invalid",
+      messageFormat: "Receptor '{0}' has an invalid [LongRunning] declaration: {1}",
+      category: RECEPTOR_SAFETY_CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A receptor declared [LongRunning(LongRunningExecution.Inline)] states the longest it may run: MaxDuration is required and must be a positive TimeSpan text, for example \"02:00:00\". There is no way to declare no maximum, so a handler that never returns is still canceled and its message retried. The declaration is checked when it is built so it never fails at its first use."
+  );
+
+  /// <summary>
   /// WHIZ014: Warning — a discovered receptor takes a constructor parameter dependency injection is
   /// very unlikely to supply, so registering it risks an un-constructible descriptor.
   /// </summary>

@@ -18,9 +18,12 @@ public sealed class LeaseHandleOptions {
 
   /// <summary>
   /// Cap on how many times <see cref="LeaseHandle.TryExtendDeadline"/> can succeed before the
-  /// handle refuses further extensions. Default 6 — at the default 5-minute lease, that gives
-  /// each dispatch up to ~30 minutes of extension budget before the cap surfaces a hung handler
-  /// via lease expiry → claim_orphaned re-issue → attempts increment → eventual dead-letter.
+  /// handle refuses further extensions. Default 6. A lease is renewed once half of it is spent and each
+  /// renewal moves the deadline one lease ahead, so a dispatch has (renewals + 2) half leases: at the
+  /// default 5-minute lease, 6 renewals give about 20 minutes (up to about 25 when every renewal waits
+  /// for the keeper's next pass) before the cap surfaces a hung handler: its token is canceled, the
+  /// attempt fails, and the message is retried and eventually dead-lettered. A receptor that needs
+  /// longer states its own maximum with <see cref="Whizbang.Core.Messaging.LongRunningAttribute"/>.
   /// </summary>
   public int MaxRenewalsPerWork { get; set; } = 6;
 }
