@@ -42,7 +42,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
   private readonly IServiceScopeFactory _scopeFactory;
   private readonly ILifecycleMessageDeserializer _lifecycleMessageDeserializer;
   private readonly IOptionsMonitor<TracingOptions> _tracingOptions;
-  private readonly INewWorkSignal _workChannelWriter;
+  private readonly INewWorkSignal _newWorkSignal;
   private readonly IInboxChannelWriter _inboxChannelWriter;
   private readonly WorkCoordinatorMetrics? _metrics;
   private readonly LifecycleMetrics? _lifecycleMetrics;
@@ -89,7 +89,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
     IServiceScopeFactory scopeFactory,
     ILifecycleMessageDeserializer lifecycleMessageDeserializer,
     IOptionsMonitor<TracingOptions> tracingOptions,
-    INewWorkSignal workChannelWriter,
+    INewWorkSignal newWorkSignal,
     IInboxChannelWriter inboxChannelWriter,
     DetachedLifecycleWork detachedWork,
     IDeferredOutboxChannel deferredChannel,
@@ -108,7 +108,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
     _scopeFactory = scopeFactory;
     _lifecycleMessageDeserializer = lifecycleMessageDeserializer;
     _tracingOptions = tracingOptions;
-    _workChannelWriter = workChannelWriter;
+    _newWorkSignal = newWorkSignal;
     _inboxChannelWriter = inboxChannelWriter;
     ArgumentNullException.ThrowIfNull(detachedWork);
     _detachedWork = detachedWork;
@@ -302,7 +302,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
           snapshot.OutboxFailures, snapshot.InboxFailures,
           _lifecycleMessageDeserializer,
           _logger, _tracingOptions, _lifecycleMetrics,
-          NewWorkSignal: _workChannelWriter, PendingAuditMessages: null,
+          NewWorkSignal: _newWorkSignal, PendingAuditMessages: null,
           SkipLifecycle: skipLifecycle,
           Metrics: _metrics, Strategy: STRATEGY_NAME, DetachedWork: _detachedWork,
           // #2313: this flush carries many callers' queued messages, so a pre-store refusal costs only its own message

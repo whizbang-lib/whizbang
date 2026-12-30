@@ -132,7 +132,7 @@ public class WorkCoordinatorFlushHelperTests {
     var writer = new CountingNewWorkSignal();
 
     await WorkCoordinatorFlushHelper.ExecuteFlushAsync(
-      _ctx(coordinator: coordinator, outboxMessages: [_outbox()], workChannelWriter: writer),
+      _ctx(coordinator: coordinator, outboxMessages: [_outbox()], newWorkSignal: writer),
       default);
 
     await Assert.That(writer.SignalCount).IsEqualTo(1)
@@ -149,7 +149,7 @@ public class WorkCoordinatorFlushHelperTests {
         coordinator: coordinator,
         outboxMessages: [],
         outboxCompletions: [_completion()],
-        workChannelWriter: writer),
+        newWorkSignal: writer),
       default);
 
     await Assert.That(writer.SignalCount).IsEqualTo(0)
@@ -390,7 +390,7 @@ public class WorkCoordinatorFlushHelperTests {
         outboxCompletions: [_completion(), _completion()],
         outboxFailures: [_failure()],
         inboxFailures: [_failure(), _failure(), _failure()],
-        workChannelWriter: workWriter),
+        newWorkSignal: workWriter),
       default);
 
     await Assert.That(coordinator.StoreOutboxCallCount).IsEqualTo(1);
@@ -442,7 +442,7 @@ public class WorkCoordinatorFlushHelperTests {
     MessageCompletion[]? inboxCompletions = null,
     MessageFailure[]? outboxFailures = null,
     MessageFailure[]? inboxFailures = null,
-    INewWorkSignal? workChannelWriter = null,
+    INewWorkSignal? newWorkSignal = null,
     OutboxMessage[]? pendingAudit = null,
     bool skipLifecycle = true,
     WorkCoordinatorMetrics? metrics = null,
@@ -463,7 +463,7 @@ public class WorkCoordinatorFlushHelperTests {
     Logger: null,
     TracingOptions: null,
     LifecycleMetrics: null,
-    NewWorkSignal: workChannelWriter,
+    NewWorkSignal: newWorkSignal,
     PendingAuditMessages: pendingAudit,
     SkipLifecycle: skipLifecycle,
     Metrics: metrics,

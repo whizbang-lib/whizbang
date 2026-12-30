@@ -49,7 +49,7 @@ public class ScopedWorkCoordinatorStrategyCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       // INewWorkSignal — not needed for this test
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
@@ -133,7 +133,7 @@ public class ScopedWorkCoordinatorStrategyCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: new NoOpWorkCoordinator(),
       instanceProvider: new FakeServiceInstanceProvider(),
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: new WorkCoordinatorOptions { PartitionCount = 10_000 },
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: writer, detachedWork: new DetachedLifecycleWork());

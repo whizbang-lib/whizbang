@@ -989,7 +989,7 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
       streamLockOptions: Options.Create(setup.StreamLockOptions ?? new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       rewindOptions: Options.Create(setup.RewindOptions ?? new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,

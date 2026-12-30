@@ -289,7 +289,7 @@ public class PerspectiveWorkerAffinityHoldWatchdogTests {
         streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
         streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions { LongHoldWarning = longHoldWarning }),
         processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-        workChannelWriter: new NewWorkSignal(),
+        newWorkSignal: new NewWorkSignal(),
         rewindOptions: Options.Create(new PerspectiveRewindOptions()),
         perspectiveChannelWriter: f.Harness.ChannelWriter,
         perspectiveCompletionChannel: f.Harness.CompletionCapture,

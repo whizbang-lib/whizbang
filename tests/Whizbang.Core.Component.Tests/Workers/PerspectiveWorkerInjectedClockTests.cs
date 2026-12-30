@@ -322,7 +322,7 @@ public partial class PerspectiveWorkerInjectedClockTests {
       streamLockOptions: Options.Create(streamLockOptions ?? new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(affinityOptions ?? new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       rewindOptions: Options.Create(rewindOptions ?? new PerspectiveRewindOptions()),
       perspectiveChannelWriter: workChannel ?? new PerspectiveChannelWriter(),
       perspectiveCompletionChannel: new CapturingPerspectiveCompletionChannel(),

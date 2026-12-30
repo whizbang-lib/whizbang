@@ -79,7 +79,7 @@ public static class WorkCoordinatorStrategyFactory {
   private static ScopedWorkCoordinatorStrategy _createScoped(IServiceProvider sp) {
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var instanceProvider = sp.GetRequiredService<IServiceInstanceProvider>();
-    var channelWriter = sp.GetRequiredService<INewWorkSignal>();
+    var newWorkSignal = sp.GetRequiredService<INewWorkSignal>();
     var options = sp.GetRequiredService<WorkCoordinatorOptions>();
     var logger = sp.GetRequiredService<ILogger<ScopedWorkCoordinatorStrategy>>();
     var dependencies = new ScopedWorkCoordinatorDependencies {
@@ -96,7 +96,7 @@ public static class WorkCoordinatorStrategyFactory {
     return new ScopedWorkCoordinatorStrategy(
       coordinator,
       instanceProvider,
-      channelWriter,
+      newWorkSignal,
       options,
       logger,
       inboxChannelWriter: sp.GetRequiredService<IInboxChannelWriter>(),
@@ -108,7 +108,7 @@ public static class WorkCoordinatorStrategyFactory {
   private static ImmediateWorkCoordinatorStrategy _createImmediate(IServiceProvider sp) {
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var instanceProvider = sp.GetRequiredService<IServiceInstanceProvider>();
-    var channelWriter = sp.GetRequiredService<INewWorkSignal>();
+    var newWorkSignal = sp.GetRequiredService<INewWorkSignal>();
     var options = sp.GetRequiredService<WorkCoordinatorOptions>();
     var logger = sp.GetRequiredService<ILogger<ImmediateWorkCoordinatorStrategy>>();
     return new ImmediateWorkCoordinatorStrategy(
@@ -121,7 +121,7 @@ public static class WorkCoordinatorStrategyFactory {
       tracingOptions: sp.GetRequiredService<IOptionsMonitor<TracingOptions>>(),
       deferredChannel: sp.GetRequiredService<IDeferredOutboxChannel>(),
       systemEventOptions: sp.GetRequiredService<IOptions<Whizbang.Core.SystemEvents.SystemEventOptions>>(),
-      workChannelWriter: channelWriter,
+      newWorkSignal: newWorkSignal,
       auditDecisionHook: sp.GetService<Whizbang.Core.SystemEvents.IAuditDecisionHook>(),
       detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(),
       coalesceResolver: sp.GetService<Whizbang.Core.Tags.CoalesceGroupResolver>(),
@@ -133,7 +133,7 @@ public static class WorkCoordinatorStrategyFactory {
   private static IntervalWorkCoordinatorStrategy _createInterval(IServiceProvider sp) {
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var instanceProvider = sp.GetRequiredService<IServiceInstanceProvider>();
-    var channelWriter = sp.GetRequiredService<INewWorkSignal>();
+    var newWorkSignal = sp.GetRequiredService<INewWorkSignal>();
     var options = sp.GetRequiredService<WorkCoordinatorOptions>();
     var logger = sp.GetRequiredService<ILogger<IntervalWorkCoordinatorStrategy>>();
     return new IntervalWorkCoordinatorStrategy(
@@ -144,7 +144,7 @@ public static class WorkCoordinatorStrategyFactory {
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: sp.GetRequiredService<ILifecycleMessageDeserializer>(),
       tracingOptions: sp.GetRequiredService<IOptionsMonitor<TracingOptions>>(),
-      workChannelWriter: channelWriter,
+      newWorkSignal: newWorkSignal,
       inboxChannelWriter: sp.GetRequiredService<IInboxChannelWriter>(),
       detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(),
       deferredChannel: sp.GetRequiredService<IDeferredOutboxChannel>(),
@@ -157,7 +157,7 @@ public static class WorkCoordinatorStrategyFactory {
   private static BatchWorkCoordinatorStrategy _createBatch(IServiceProvider sp) {
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var instanceProvider = sp.GetRequiredService<IServiceInstanceProvider>();
-    var channelWriter = sp.GetRequiredService<INewWorkSignal>();
+    var newWorkSignal = sp.GetRequiredService<INewWorkSignal>();
     var options = sp.GetRequiredService<WorkCoordinatorOptions>();
     var logger = sp.GetRequiredService<ILogger<BatchWorkCoordinatorStrategy>>();
     return new BatchWorkCoordinatorStrategy(
@@ -168,7 +168,7 @@ public static class WorkCoordinatorStrategyFactory {
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: sp.GetRequiredService<ILifecycleMessageDeserializer>(),
       tracingOptions: sp.GetRequiredService<IOptionsMonitor<TracingOptions>>(),
-      workChannelWriter: channelWriter,
+      newWorkSignal: newWorkSignal,
       detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(),
       deferredChannel: sp.GetRequiredService<IDeferredOutboxChannel>(),
       metrics: sp.GetService<WorkCoordinatorMetrics>(),

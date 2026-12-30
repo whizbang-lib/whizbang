@@ -49,7 +49,7 @@ public partial class PerspectiveWorker(
   IOptions<PerspectiveStreamLockOptions> streamLockOptions,
   IOptions<PerspectiveStreamAffinityOptions> streamAffinityOptions,
   IProcessedEventCacheObserver processedEventCacheObserver,
-  INewWorkSignal workChannelWriter,
+  INewWorkSignal newWorkSignal,
   IOptions<PerspectiveRewindOptions> rewindOptions,
   IPerspectiveChannelWriter perspectiveChannelWriter,
   IPerspectiveCompletionChannel perspectiveCompletionChannel,
@@ -671,11 +671,11 @@ public partial class PerspectiveWorker(
 
     // Subscribe to new perspective work signals so we poll immediately when events arrive. The channel writer is a
     // singleton that outlives this worker, so the run that adds the handler removes it (#2409).
-    workChannelWriter.OnNewPerspectiveWorkAvailable += RequestImmediatePoll;
+    newWorkSignal.OnNewPerspectiveWorkAvailable += RequestImmediatePoll;
     try {
       await _runConsumersAsync(startupRewinds, stoppingToken).ConfigureAwait(false);
     } finally {
-      workChannelWriter.OnNewPerspectiveWorkAvailable -= RequestImmediatePoll;
+      newWorkSignal.OnNewPerspectiveWorkAvailable -= RequestImmediatePoll;
     }
   }
 

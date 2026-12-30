@@ -324,7 +324,7 @@ public class TransportConsumerWorkerPoisonQuarantineTests {
       logger: logger ?? NullLogger<TransportConsumerWorker>.Instance,
       serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
       routingOptions: Options.Create(new RoutingOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
       receptorRegistry: new AlwaysConsumedRegistry(),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,

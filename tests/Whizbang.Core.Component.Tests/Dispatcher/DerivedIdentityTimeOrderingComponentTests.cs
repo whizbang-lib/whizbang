@@ -159,7 +159,7 @@ public class DerivedIdentityTimeOrderingComponentTests {
       tracingOptions: sp.GetRequiredService<IOptionsMonitor<TracingOptions>>(),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null,
       detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(),
       guidOrdering: validator)));

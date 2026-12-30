@@ -386,7 +386,7 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       PerspectiveMetrics? metrics = null,
       bool registerLifecycleCoordinator = true,
       Microsoft.Extensions.Logging.ILogger<PerspectiveWorker>? logger = null,
-      INewWorkSignal? workChannelWriter = null) {
+      INewWorkSignal? newWorkSignal = null) {
     var harness = new PerspectiveWorkerTestHarness();
     var lifecycle = lifecycleCoordinator ?? new SpyLifecycleCoordinator();
     var instanceProvider = new InstanceProvider();
@@ -420,7 +420,7 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: workChannelWriter ?? new NewWorkSignal(),
+      newWorkSignal: newWorkSignal ?? new NewWorkSignal(),
       rewindOptions: (rewindOptions is null ? null : Options.Create(rewindOptions)) ?? Options.Create(new PerspectiveRewindOptions()) ?? Options.Create(new PerspectiveRewindOptions()) ?? Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
@@ -1029,7 +1029,7 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
         NotifyHealthyPollingIntervalMilliseconds = 1_000_000,
         MaxConcurrentDrainConsumers = 1,
       },
-      workChannelWriter: writer);
+      newWorkSignal: writer);
 
     using var cts = new CancellationTokenSource();
     await fx.Worker.StartAsync(cts.Token);

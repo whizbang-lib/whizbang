@@ -97,7 +97,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests {
         logger: NullLogger<TransportConsumerWorker>.Instance,
         serviceInstanceProvider: new ServiceInstanceProvider((Guid)TrackedGuid.New(), SERVICE, "host", 1),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new NewWorkSignal(),
+        newWorkSignal: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: consumed,
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,

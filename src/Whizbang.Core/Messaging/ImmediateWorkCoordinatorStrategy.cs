@@ -38,7 +38,7 @@ public partial class ImmediateWorkCoordinatorStrategy(
   IOptionsMonitor<TracingOptions> tracingOptions,
   IDeferredOutboxChannel deferredChannel,
   IOptions<SystemEventOptions> systemEventOptions,
-  INewWorkSignal workChannelWriter,
+  INewWorkSignal newWorkSignal,
   IAuditDecisionHook? auditDecisionHook,
   DetachedLifecycleWork detachedWork,
   WorkCoordinatorMetrics? metrics = null,
@@ -59,7 +59,7 @@ public partial class ImmediateWorkCoordinatorStrategy(
   private readonly ILifecycleMessageDeserializer _lifecycleMessageDeserializer = lifecycleMessageDeserializer;
   private readonly IOptionsMonitor<TracingOptions> _tracingOptions = tracingOptions;
   private readonly IDeferredOutboxChannel _deferredChannel = deferredChannel;
-  private readonly INewWorkSignal _workChannelWriter = workChannelWriter;
+  private readonly INewWorkSignal _newWorkSignal = newWorkSignal;
   // The host's record of background work it waits for before disposing the service provider: the detached lifecycle
   // stages this strategy's flushes start are tracked there (#1721).
   private readonly DetachedLifecycleWork _detachedWork = ArgumentGuard.NotNull(detachedWork);
@@ -182,7 +182,7 @@ public partial class ImmediateWorkCoordinatorStrategy(
           outboxMessages, inboxMessages, outboxCompletions, inboxCompletions,
           outboxFailures, inboxFailures, _lifecycleMessageDeserializer,
           _logger, _tracingOptions, _lifecycleMetrics,
-          NewWorkSignal: _workChannelWriter, PendingAuditMessages: pendingAuditMessages,
+          NewWorkSignal: _newWorkSignal, PendingAuditMessages: pendingAuditMessages,
           // #1546: this flush's caller awaits it, so a mixed-stream refusal is raised to it.
           Metrics: _metrics, Strategy: STRATEGY_NAME, RaiseOnMixedStream: true, DetachedWork: _detachedWork),
         ct

@@ -165,7 +165,7 @@ namespace Whizbang.Core.Tests.Workers {
         logger: NullLogger<TransportConsumerWorker>.Instance,
         serviceInstanceProvider: new ServiceInstanceProvider(_receiver, "ReceiverService", "host", 1),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: writer,
+        newWorkSignal: writer,
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new ConsumingRegistry(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,

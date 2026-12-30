@@ -257,7 +257,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: sp.GetRequiredService<IServiceInstanceProvider>(),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new NewWorkSignal(),
+        newWorkSignal: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,

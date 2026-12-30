@@ -358,7 +358,7 @@ public class ScopeContextPersistenceIntegrationTests : EFCoreTestBase {
       return new ScopedWorkCoordinatorStrategy(
         coordinator: coordinator,
         instanceProvider: instanceProvider,
-        workChannelWriter: null,
+        newWorkSignal: null,
         options: options,
         logger: logger ?? NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
         inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()

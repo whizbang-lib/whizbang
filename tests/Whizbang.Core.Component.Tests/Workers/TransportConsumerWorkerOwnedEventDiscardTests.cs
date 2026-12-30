@@ -332,7 +332,7 @@ public class TransportConsumerWorkerOwnedEventDiscardTests {
       logger: NullLogger<TransportConsumerWorker>.Instance,
       serviceInstanceProvider: instanceProvider,
       routingOptions: sp.GetRequiredService<IOptions<RoutingOptions>>(),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
       receptorRegistry: receptorRegistry ?? new PermissiveReceptorRegistryQuery(),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,

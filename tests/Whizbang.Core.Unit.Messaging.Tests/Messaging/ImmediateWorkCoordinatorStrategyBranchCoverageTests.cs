@@ -42,7 +42,7 @@ public class ImmediateWorkCoordinatorStrategyBranchCoverageTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null,
       detachedWork: new DetachedLifecycleWork(),
       metrics: metrics);
@@ -75,7 +75,7 @@ public class ImmediateWorkCoordinatorStrategyBranchCoverageTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null,
       detachedWork: new DetachedLifecycleWork(),
       metrics: metrics);

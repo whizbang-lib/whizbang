@@ -191,7 +191,7 @@ public class AuditDecisionHookCallSiteTests {
     new(
       coordinator: coordinator,
       instanceProvider: new ProbeInstanceProvider(),
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: new WorkCoordinatorOptions { PartitionCount = 10000, LeaseSeconds = 300, AbandonStaleInstanceThresholdSeconds = 300 },
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(),
@@ -213,7 +213,7 @@ public class AuditDecisionHookCallSiteTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(_auditOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: hook,
       detachedWork: new DetachedLifecycleWork(),
       auditEventTypes: _probeTypes());

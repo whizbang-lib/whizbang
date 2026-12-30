@@ -67,7 +67,7 @@ public class DetachedStagesShutdownTests {
       tracingOptions: services.GetRequiredService<IOptionsMonitor<TracingOptions>>(),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null,
       detachedWork: services.GetRequiredService<DetachedLifecycleWork>());
 

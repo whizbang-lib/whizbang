@@ -148,7 +148,7 @@ public class CoalesceMintStampingTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: deferredChannel,
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null,
       detachedWork: new DetachedLifecycleWork(),
       coalesceResolver: _resolver(time, out _));

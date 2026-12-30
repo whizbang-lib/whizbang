@@ -155,7 +155,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
         scopeFactory: scopeFactory,
         lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
         tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-        workChannelWriter: sp.GetRequiredService<INewWorkSignal>(),
+        newWorkSignal: sp.GetRequiredService<INewWorkSignal>(),
         inboxChannelWriter: sp.GetRequiredService<IInboxChannelWriter>(),
         detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel(),
         metrics: sp.GetService<WorkCoordinatorMetrics>(),
@@ -173,7 +173,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
         scopeFactory: scopeFactory,
         lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
         tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-        workChannelWriter: sp.GetRequiredService<INewWorkSignal>(),
+        newWorkSignal: sp.GetRequiredService<INewWorkSignal>(),
         detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel(),
         metrics: sp.GetService<WorkCoordinatorMetrics>(),
         lifecycleMetrics: sp.GetService<LifecycleMetrics>());

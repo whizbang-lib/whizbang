@@ -56,7 +56,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -121,7 +121,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -186,7 +186,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -244,7 +244,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
     tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
     deferredChannel: new DeferredOutboxChannel(),
     systemEventOptions: Options.Create(new SystemEventOptions()),
-    workChannelWriter: new NewWorkSignal(),
+    newWorkSignal: new NewWorkSignal(),
     auditDecisionHook: null, detachedWork: new DetachedLifecycleWork());
 
   // The unchecked constructor: the strict From would refuse a non-v7 id before the entry point is reached
@@ -330,7 +330,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     )).Throws<ArgumentNullException>();
   }
@@ -352,7 +352,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     )).Throws<ArgumentNullException>();
   }
@@ -374,7 +374,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     )).Throws<ArgumentNullException>();
   }
@@ -419,7 +419,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -447,7 +447,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork());
     var withdrawn = _createOutboxMessage();
     sut.QueueOutboxMessage(withdrawn);
@@ -620,7 +620,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null,
       detachedWork: new DetachedLifecycleWork());
 
@@ -635,7 +635,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null,
       detachedWork: new DetachedLifecycleWork());
 
@@ -662,7 +662,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -703,7 +703,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -737,7 +737,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -771,7 +771,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -805,7 +805,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -839,7 +839,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -881,7 +881,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Microsoft.Extensions.Options.Options.Create(systemEventOptions),
-      workChannelWriter: new NewWorkSignal(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
@@ -940,7 +940,7 @@ public class ImmediateWorkCoordinatorStrategyTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: channelWriter,
+      newWorkSignal: channelWriter,
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
 
