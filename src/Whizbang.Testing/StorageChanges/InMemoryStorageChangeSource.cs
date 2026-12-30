@@ -8,14 +8,16 @@ namespace Whizbang.Testing.StorageChanges;
 
 /// <summary>
 /// A storage change source held in memory (#3241), for testing an application's handling of storage change events without
-/// a storage account: register it in place of a provider's source, record the changes a test needs, and the worker reads
-/// and dispatches them as it would a provider's. It declares the capabilities it is created with (every kind, ordered and
-/// replayable by default), and refuses to record a kind it does not declare, as a real source never reports one.
+/// a storage account: register it in place of a provider's source, record the changes a test needs, and they are dispatched
+/// as a provider's would be. It declares the capabilities it is created with (every kind, ordered, replayable and pushed by
+/// default), and refuses to record a kind it does not declare, as a real source never reports one.
 /// </summary>
 /// <remarks>
 /// A replayable source keeps every change and reads from a position (the number of changes before it). One that is not
 /// replayable delivers each change until it is acknowledged, as a broker queue does, so a test can see a redelivery. A
-/// <see cref="StorageChangeCapabilities.Push"/> source's read waits for the next change when there is none.
+/// <see cref="StorageChangeCapabilities.Push"/> source's read waits for the next change when there is none, so a test's change
+/// is dispatched as it is recorded, and the host needs neither a database nor a transport. Create it without
+/// <see cref="StorageChangeCapabilities.Push"/> to have it polled on a schedule, as a change feed is.
 /// </remarks>
 /// <docs>fundamentals/storage/storage-change-events#testing-with-the-in-memory-source</docs>
 /// <tests>tests/Whizbang.Testing.Tests/StorageChanges/InMemoryStorageChangeSourceTests.cs</tests>
@@ -23,9 +25,10 @@ public sealed class InMemoryStorageChangeSource : IStorageChangeSource {
   /// <summary>The provider name its locations carry.</summary>
   public const string PROVIDER_NAME = "in-memory";
 
-  /// <summary>What a source created without capabilities declares: every kind, in order, replayable.</summary>
+  /// <summary>What a source created without capabilities declares: every kind, in order, replayable, pushed.</summary>
   public const StorageChangeCapabilities DEFAULT_CAPABILITIES =
-    StorageChangeCapabilities.AllKinds | StorageChangeCapabilities.Ordered | StorageChangeCapabilities.Replayable;
+    StorageChangeCapabilities.AllKinds | StorageChangeCapabilities.Ordered | StorageChangeCapabilities.Replayable
+    | StorageChangeCapabilities.Push;
 
   private readonly Lock _gate = new();
   private readonly List<StorageChange> _log = [];

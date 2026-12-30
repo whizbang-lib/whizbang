@@ -8,13 +8,14 @@ using Whizbang.Testing.StorageChanges;
 
 namespace Whizbang.Testing.Tests.StorageChanges;
 
-/// <summary>#3241: the in-memory source, as created by default (replayable, every kind), passes the provider contract.</summary>
+/// <summary>#3241: an in-memory source that is polled (replayable, every kind, not pushed) passes the provider contract.</summary>
 /// <docs>fundamentals/storage/storage-change-events#the-provider-contract</docs>
 [InheritsTests]
 public sealed class InMemoryStorageChangeSourceContractTests : StorageChangeSourceContractTests {
   /// <inheritdoc />
   protected override Task<StorageChangeSourceScenario> CreateScenarioAsync() =>
-    Task.FromResult(InMemoryScenario.Of(new InMemoryStorageChangeSource(timeProvider: new FakeTimeProvider())));
+    Task.FromResult(InMemoryScenario.Of(new InMemoryStorageChangeSource(
+      capabilities: InMemoryStorageChangeSource.DEFAULT_CAPABILITIES & ~StorageChangeCapabilities.Push, timeProvider: new FakeTimeProvider())));
 }
 
 /// <summary>#3241: an in-memory source that is not replayable (a queue) passes the provider contract too.</summary>

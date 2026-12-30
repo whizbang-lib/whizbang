@@ -66,6 +66,8 @@ public class InMemoryStorageChangeSourceTests {
     await Assert.That(() => new InMemoryStorageChangeSource(" ")).Throws<ArgumentException>();
     await Assert.That(() => new InMemoryStorageChangeSource("n", "")).Throws<ArgumentException>();
     await Assert.That(new InMemoryStorageChangeSource().Name).IsEqualTo("in-memory");
+    await Assert.That(new InMemoryStorageChangeSource().Capabilities.HasFlag(StorageChangeCapabilities.Push)).IsTrue()
+      .Because("an application's test receives a change as it is recorded, with no database, transport or schedule");
   }
 
   [Test]
@@ -106,7 +108,7 @@ public class InMemoryStorageChangeSourceTests {
 
   [Test]
   public async Task FailNextRead_FailsOneReadAsync() {
-    var source = new InMemoryStorageChangeSource { FailNextRead = new InvalidOperationException("unreachable") };
+    var source = new InMemoryStorageChangeSource(capabilities: StorageChangeCapabilities.AllKinds) { FailNextRead = new InvalidOperationException("unreachable") };
 
     await Assert.That(async () => await source.ReadAsync(null, 1, default)).Throws<InvalidOperationException>();
     var after = await source.ReadAsync(null, 1, default);
