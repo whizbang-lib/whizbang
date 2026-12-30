@@ -65,7 +65,7 @@ public class AzureBlobWebhookAuthenticationTests {
     }
 
     /// <summary>A token as the tenant issues it, with any claim changed or, given null, left out.</summary>
-    public string Token(string key = "k1", string? signedBy = null, params (string Name, string? Json)[] changed) {
+    public string Token(string key = "k1", string? signedBy = null, (string Name, string? Json)[]? changed = null) {
       var now = Time.GetUtcNow().ToUnixTimeSeconds();
       var claims = new Dictionary<string, string?>(StringComparer.Ordinal) {
         ["ver"] = "\"2.0\"",
@@ -75,13 +75,15 @@ public class AzureBlobWebhookAuthenticationTests {
         ["nbf"] = $"{now}",
         ["exp"] = $"{now + 3600}",
       };
-      foreach (var (name, json) in changed) {
+      foreach (var (name, json) in changed ?? []) {
         claims[name] = json;
       }
       var input = _part($$"""{"alg":"RS256","typ":"JWT","kid":"{{key}}"}""") + "."
         + _part($"{{{string.Join(',', claims.Where(static c => c.Value is not null).Select(static c => $"\"{c.Key}\":{c.Value}"))}}}");
-      return input + "." + Base64Url.EncodeToString(
-        Keys[signedBy ?? key].SignData(Encoding.ASCII.GetBytes(input), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+#pragma warning disable S5542 // RS256 is PKCS #1 v1.5 by definition (RFC 7518): the tenant signs this way.
+      var signature = Keys[signedBy ?? key].SignData(Encoding.ASCII.GetBytes(input), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+#pragma warning restore S5542
+      return input + "." + Base64Url.EncodeToString(signature);
     }
 
     private static string _part(string json) => Base64Url.EncodeToString(Encoding.UTF8.GetBytes(json));

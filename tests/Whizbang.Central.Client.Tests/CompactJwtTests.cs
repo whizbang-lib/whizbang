@@ -7,9 +7,9 @@ using System.Text;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central.Client.Tests;
-using Whizbang.Core.Security;
 
 /// <summary>
 /// #2852: the token format both sides share. A token that is not three base64url parts of JSON objects does not parse; a

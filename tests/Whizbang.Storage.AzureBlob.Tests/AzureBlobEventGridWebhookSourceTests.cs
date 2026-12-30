@@ -59,8 +59,12 @@ public class AzureBlobEventGridWebhookSourceTests {
 
   /// <summary>Lets in the one proof, or cannot tell.</summary>
   private sealed class ProofAuthentication(Exception? cannotTell) : IAzureBlobWebhookAuthentication {
-    public ValueTask<string?> RefusalAsync(string? bearer, CancellationToken cancellationToken) =>
-      cannotTell is null ? ValueTask.FromResult(bearer == PROOF ? null : "it proved nothing") : throw cannotTell;
+    public ValueTask<string?> RefusalAsync(string? bearer, CancellationToken cancellationToken) {
+      if (cannotTell is not null) {
+        throw cannotTell;
+      }
+      return ValueTask.FromResult(bearer == PROOF ? null : "it proved nothing");
+    }
   }
 
   private static MemoryStream _array(params BinaryData[] events) => new(Encoding.UTF8.GetBytes($"[{string.Join(',', events.Select(static e => e.ToString()))}]"));

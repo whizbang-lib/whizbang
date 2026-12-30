@@ -9,9 +9,9 @@ using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using Whizbang.Central.Client;
 using Whizbang.Core.Offloads;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central.Tests;
-using Whizbang.Core.Security;
 
 /// <summary>An issuer over an in-memory directory and a fake clock, with a service enrolled and an external issuer trusted.</summary>
 internal sealed class CentralFixture : IDisposable {
