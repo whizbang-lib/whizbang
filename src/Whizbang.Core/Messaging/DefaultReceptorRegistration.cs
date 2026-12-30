@@ -24,6 +24,7 @@ namespace Whizbang.Core.Messaging;
 /// </remarks>
 /// <docs>messaging/inbox-pattern</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerInboxHandlingTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs</tests>
 internal static class DefaultReceptorRegistration {
   /// <summary>
   /// The receptors that hold the default registration for <paramref name="messageType"/>, in the order the local
@@ -46,6 +47,7 @@ internal static class DefaultReceptorRegistration {
   /// <param name="messageType">The message's runtime type; null when its wire name resolved to no type.</param>
   /// <returns>Whether a receptor is registered at both default stages.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerInboxHandlingTests.cs:TheDefaultRegistration_IsAReceptorAtBothDefaultStages_InItsLocalOrderAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceDeliveryTests.cs:TheDefaultRegistration_IsAnsweredForTheGate_OnlyWhenAReceptorIsAtBothDefaultStagesAsync</tests>
   internal static bool Any(IReceptorRegistry registry, Type? messageType) {
     if (messageType is null) {
       return false;

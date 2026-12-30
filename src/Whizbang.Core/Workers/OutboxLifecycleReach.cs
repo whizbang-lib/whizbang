@@ -54,7 +54,7 @@ internal static class OutboxLifecycleReach {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs:AnAttributeFreeReceptor_ReceivesADestinationlessOccurrence_Once_OnBothPathsAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs:ARowThatIsNotADestinationlessOccurrence_IsNeverHandedToADefaultStageReceptor_ByTheDrainAsync</tests>
   internal static bool ReachesDefaultReceptors(OutboxWork work, LifecycleStage inlineStage, IReceptorRegistry registry, Type? messageType) =>
-    inlineStage == LifecycleStage.PreOutboxInline && IsLocalOccurrence(work) && OccurrenceReceptors.HasDefaultRegistration(registry, messageType);
+    inlineStage == LifecycleStage.PreOutboxInline && IsLocalOccurrence(work) && DefaultReceptorRegistration.Any(registry, messageType);
 
   /// <summary>
   /// Whether <paramref name="work"/> is a schedule occurrence, with a destination or without: what the pre-fire hook is

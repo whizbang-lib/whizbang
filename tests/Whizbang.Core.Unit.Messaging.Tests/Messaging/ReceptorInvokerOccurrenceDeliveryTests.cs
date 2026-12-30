@@ -20,6 +20,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// occurrence's runs the stage's own receptors and nothing else.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Messaging/OccurrenceReceptors.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Messaging/DefaultReceptorRegistration.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorInvoker.cs</code-under-test>
 /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
 [Category("Core")]
@@ -206,11 +207,11 @@ public class ReceptorInvokerOccurrenceDeliveryTests {
     var both = new StagedRegistry();
     both.Generated("AttributeFree", _defaultStages);
 
-    await Assert.That(OccurrenceReceptors.HasDefaultRegistration(none, typeof(Fired))).IsFalse();
-    await Assert.That(OccurrenceReceptors.HasDefaultRegistration(half, typeof(Fired))).IsFalse();
-    await Assert.That(OccurrenceReceptors.HasDefaultRegistration(both, typeof(Fired))).IsTrue();
-    await Assert.That(OccurrenceReceptors.HasDefaultRegistration(both, typeof(string))).IsFalse();
-    await Assert.That(OccurrenceReceptors.HasDefaultRegistration(both, messageType: null)).IsFalse()
+    await Assert.That(DefaultReceptorRegistration.Any(none, typeof(Fired))).IsFalse();
+    await Assert.That(DefaultReceptorRegistration.Any(half, typeof(Fired))).IsFalse();
+    await Assert.That(DefaultReceptorRegistration.Any(both, typeof(Fired))).IsTrue();
+    await Assert.That(DefaultReceptorRegistration.Any(both, typeof(string))).IsFalse();
+    await Assert.That(DefaultReceptorRegistration.Any(both, messageType: null)).IsFalse()
       .Because("a wire name that resolved to no type has no receptor");
   }
 
