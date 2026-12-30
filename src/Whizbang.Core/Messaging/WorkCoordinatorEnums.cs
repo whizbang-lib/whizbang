@@ -105,7 +105,18 @@ public enum MessageProcessingStatus {
   /// </summary>
   Published = 1 << 2,
 
-  // Bits 3-14 reserved for future pipeline stages
+  /// <summary>
+  /// The outbox drain has taken the row up to deliver it (outbox only, #3410). Set for a schedule occurrence before its
+  /// first delivery, by <see cref="IWorkCoordinator.TakeUpOccurrenceAsync"/>: an occurrence a fire has just stored is
+  /// leased to the instance that fired it, and until this is set a cancel of its schedule removes it. It says a delivery
+  /// began, not that one is under way; it stays on the row across retries.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#canceling-a-schedule</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MessageProcessingStatusTests.cs:MessageProcessingStatus_DeliveryStarted_IsTheFourthBitAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleCancelCascadeTests.cs:TakeUp_OfAnOccurrenceTheInstanceHolds_MarksIt_AndAnswersTrue_HoweverOftenAsync</tests>
+  DeliveryStarted = 1 << 3,
+
+  // Bits 4-14 reserved for future pipeline stages
 
   /// <summary>
   /// Message processing failed at some stage.

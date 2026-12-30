@@ -42,9 +42,17 @@ public class MessageProcessingStatusTests {
   }
 
   [Test]
-  public async Task MessageProcessingStatus_HasFiveValuesAsync() {
+  public async Task MessageProcessingStatus_HasSixValuesAsync() {
     var values = Enum.GetValues<MessageProcessingStatus>();
-    await Assert.That(values.Length).IsEqualTo(5);
+    await Assert.That(values.Length).IsEqualTo(6);
+  }
+
+  /// <summary>The value is the one wh_take_up_occurrence sets and _wh_cancel_schedule_occurrences reads (migration 1850).</summary>
+  [Test]
+  public async Task MessageProcessingStatus_DeliveryStarted_IsTheFourthBitAsync() {
+    await Assert.That((int)MessageProcessingStatus.DeliveryStarted).IsEqualTo(8);
+    await Assert.That((MessageProcessingStatus.Stored | MessageProcessingStatus.DeliveryStarted | MessageProcessingStatus.Failed)
+      .HasFlag(MessageProcessingStatus.DeliveryStarted)).IsTrue();
   }
 
   [Test]
