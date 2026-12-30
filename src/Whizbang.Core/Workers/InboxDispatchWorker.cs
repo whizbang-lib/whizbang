@@ -808,7 +808,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       }
 
       if (!stateOnly && typedEnvelope?.DispatchContext.CompletesAfterHandling == true && receptorInvoker is not null) {
-        await _handleThenCompleteAsync(work, typedEnvelope, receptorInvoker, ct);
+        await _handleThenCompleteAsync(work, typedEnvelope, receptorInvoker, scope.ServiceProvider.GetService<LifecycleStageTracker>(), ct);
       } else {
         await _completeThenHandleAsync(work, typedEnvelope, receptorInvoker, stateOnly, ct);
       }
@@ -861,11 +861,14 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// The order of a message that names it (<see cref="MessageDispatchContext.CompletesAfterHandling"/>, #3241): every inbox
   /// stage in turn, the detached ones awaited too, since a receptor with no <c>[FireAt]</c> runs there, and the row's
   /// completion only after them. A failure propagates, so the attempt is recorded and the row retried, then dead-lettered at
-  /// its bound; an instance that stops in the middle leaves a row another instance claims.
+  /// its bound; an instance that stops in the middle leaves a row another instance claims. The stage that failed gives up
+  /// its claim in <paramref name="claims"/>, or the retry would pass over it as already run and complete the row unhandled
+  /// (#3364); a stage that succeeded keeps its own, and is not run again on this instance.
   /// </summary>
   /// <docs>fundamentals/work-coordinator/inbox-dispatch#completed-after-handling</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerCompletesAfterHandlingTests.cs</tests>
-  private async Task _handleThenCompleteAsync(InboxWork work, IMessageEnvelope typedEnvelope, IReceptorInvoker receptorInvoker, CancellationToken ct) {
+  private async Task _handleThenCompleteAsync(
+      InboxWork work, IMessageEnvelope typedEnvelope, IReceptorInvoker receptorInvoker, LifecycleStageTracker? claims, CancellationToken ct) {
     var context = new LifecycleExecutionContext {
       CurrentStage = LifecycleStage.PreInboxDetached,
       EventId = null,
@@ -876,7 +879,12 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     };
     foreach (var stage in _handlingStages) {
       context = context with { CurrentStage = stage };
-      await receptorInvoker.InvokeAsync(typedEnvelope, stage, context, ct);
+      try {
+        await receptorInvoker.InvokeAsync(typedEnvelope, stage, context, ct);
+      } catch {
+        claims?.Release(work.MessageId, stage);
+        throw;
+      }
     }
     await _enqueueCommitAsync(_buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored), ct);
     LogDiagCommitEnqueued(_logger, work.MessageId, (int)MessageProcessingStatus.EventStored);

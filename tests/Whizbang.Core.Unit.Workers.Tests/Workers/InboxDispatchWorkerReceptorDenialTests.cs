@@ -340,7 +340,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     public InboxDispatchWorker Worker { get; }
 
     public Harness(IReceptorInvoker invoker, IDeadLetterStore? deadLetters = null, Whizbang.Core.OperatingMode.OperatingModeLocks? locks = null,
-        Whizbang.Core.Locks.NamedLocks? namedLocks = null) {
+        Whizbang.Core.Locks.NamedLocks? namedLocks = null, LifecycleStageTracker? claims = null) {
       var services = new ServiceCollection();
       services.AddSingleton(invoker);
       if (locks is not null) {
@@ -348,6 +348,9 @@ public class InboxDispatchWorkerReceptorDenialTests {
       }
       if (namedLocks is not null) {
         services.AddSingleton(namedLocks);
+      }
+      if (claims is not null) {
+        services.AddSingleton(claims);
       }
       var sp = services.BuildServiceProvider();
       Worker = new InboxDispatchWorker(

@@ -59,6 +59,27 @@ public class InboxDispatchWorkerCompletesAfterHandlingTests {
   }
 
   [Test]
+  public async Task ARetry_RunsTheStageThatFailedAgain_AndNotTheOnesThatSucceededAsync() {
+    // The invoker claims a stage before it runs it, as the real one does, so two workers never run it at once.
+    var claims = new LifecycleStageTracker();
+    var invoker = new StageInvoker { FailAt = LifecycleStage.PostInboxDetached, Claims = claims };
+    var h = new Harness(invoker, claims: claims);
+    var work = _work(completesAfterHandling: true);
+
+    await h.Worker.DispatchQueuedAsync(work, CancellationToken.None);
+    invoker.FailAt = null;
+    await h.Worker.DispatchQueuedAsync(work with { Attempts = 2 }, CancellationToken.None);
+    await h.Worker.DetachedWork.DrainAsync(CancellationToken.None);
+
+    await Assert.That(invoker.Ran.Select(static r => r.Stage).Where(static s => s != LifecycleStage.ImmediateDetached)).IsEquivalentTo(
+      [LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline, LifecycleStage.PostInboxDetached,
+        LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a retry that passed over the failed stage would complete the row with its handler never having succeeded");
+    await Assert.That(h.Failures.All.Count).IsEqualTo(1);
+    await Assert.That(h.Commits.All.Count).IsEqualTo(1);
+  }
+
+  [Test]
   public async Task AnyOtherMessage_IsCompletedBeforeItsPostInboxHandlersAsync() {
     var invoker = new StageInvoker();
     var h = new Harness(invoker);
@@ -120,9 +141,13 @@ public class InboxDispatchWorkerCompletesAfterHandlingTests {
   private sealed class StageInvoker : IReceptorInvoker {
     public ConcurrentQueue<(LifecycleStage Stage, int Commits)> Ran { get; } = new();
     public Func<int> CommitsSoFar { get; set; } = static () => 0;
-    public LifecycleStage? FailAt { get; init; }
+    public LifecycleStage? FailAt { get; set; }
+    public LifecycleStageTracker? Claims { get; init; }
 
     public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
+      if (Claims?.TryClaim(envelope.MessageId.Value, stage) == false) {
+        return ValueTask.CompletedTask;
+      }
       Ran.Enqueue((stage, CommitsSoFar()));
       return stage == FailAt ? throw new InvalidOperationException("the handler failed") : ValueTask.CompletedTask;
     }
