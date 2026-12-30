@@ -19,7 +19,7 @@ namespace Whizbang.Transports.HotChocolate.Tests.Unit;
 public class WhizbangCharBindingTests {
   private static async Task<string> _schemaAsync(Action<IRequestExecutorBuilder, Action> configure) {
     var services = new ServiceCollection();
-    var builder = services.AddGraphQL()
+    var builder = services.AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name(OperationTypeNames.Query).Field("grade").Resolve<char>(_ => 'A'));
     configure(builder, () => builder.AddWhizbangLenses());
     await using var provider = services.BuildServiceProvider();

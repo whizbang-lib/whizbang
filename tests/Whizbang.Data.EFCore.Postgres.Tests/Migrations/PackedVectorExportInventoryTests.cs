@@ -110,6 +110,9 @@ public partial class PackedVectorExportInventoryTests {
       "reads a restored event's subject id members, never a vector, to name its subjects again (#2980)"),
     ["src/Whizbang.Data.Postgres/PostgresObjectArchiveStore.cs"] = (3, Use.StorageCopy,
       "the archive tier: uploads wh_event_archive in the stored form and restores it, read back only through the typed readers"),
+    ["src/Whizbang.Data.Postgres/PostgresObjectArchiveStore.UploadAhead.cs"] = (2, Use.StorageCopy,
+      "#3379: the archive tier: reads a hot stream in the stored form, as the archive will stage it, to send its objects ahead of the "
+      + "move, and probes wh_event_archive for rows of it (SELECT 1)"),
     ["src/Whizbang.Data.Postgres/PostgresTableArchiveStore.cs"] = (1, Use.StorageCopy,
       "the archive tier's table reads, read back through the archive-aware event store, typed"),
     ["src/Whizbang.Data.Postgres/StreamPrefixTruncateSql.cs"] = (1, Use.StorageCopy, "reads the archived prefix for the archive tier"),

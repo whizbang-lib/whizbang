@@ -82,7 +82,8 @@ public readonly record struct PerspectiveRowVersion {
 /// <param name="Version">The row version the write will be checked against.</param>
 /// <param name="Metadata">
 /// The row's metadata when the store read it with the version (only <see cref="PerspectiveMetadata.EventId"/>,
-/// <see cref="PerspectiveMetadata.EventType"/> and <see cref="PerspectiveMetadata.CommitSequence"/> are
+/// <see cref="PerspectiveMetadata.EventType"/>, <see cref="PerspectiveMetadata.CommitSequence"/>,
+/// <see cref="PerspectiveMetadata.LifeId"/> and <see cref="PerspectiveMetadata.EventsSinceSnapshot"/> are
 /// populated); null when the row is absent or the store did not read it.
 /// </param>
 /// <param name="Scope">

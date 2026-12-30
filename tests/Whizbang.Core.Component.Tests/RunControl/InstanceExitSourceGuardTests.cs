@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Component.Tests.RunControl;
 
@@ -29,15 +30,11 @@ public partial class InstanceExitSourceGuardTests {
 
   [Test]
   public async Task NoLibraryCode_StopsTheHostOrSetsTheExitCode_OutsideTheOneExitPathAsync() {
-    var sources = Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-        && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-      .Select(f => (Path: Path.GetRelativePath(_repoRoot, f).Replace('\\', '/'), Code: File.ReadAllText(f)))
-      .ToList();
+    var sources = SourceTree.Repository.Read("src", "*.cs");
 
-    var offenders = sources.Where(s => s.Path != EXIT_PATH).SelectMany(s => Exits(s.Path, s.Code)).ToList();
+    var offenders = sources.Where(s => s.Path != EXIT_PATH).SelectMany(s => Exits(s.Path, s.Text)).ToList();
 
-    await Assert.That(Exits(EXIT_PATH, sources.Single(s => s.Path == EXIT_PATH).Code).Count).IsEqualTo(3)
+    await Assert.That(Exits(EXIT_PATH, sources.Single(s => s.Path == EXIT_PATH).Text).Count).IsEqualTo(3)
       .Because("the scan must see the exit path's own two host stops and its exit code, or it is not reading the source tree");
     await Assert.That(offenders).IsEmpty()
       .Because("every exit goes through IWhizbangInstanceExit (#2126): " + string.Join("; ", offenders));

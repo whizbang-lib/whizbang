@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Workers;
 
@@ -74,10 +74,8 @@ public partial class RoleGatedWorkerLaneGuardTests {
   /// </summary>
   [Test]
   public async Task NoMaintenanceStep_OpensTheRegisteredArchiveConnectionAsync() {
-    var root = _findRepoRoot();
-    var offenders = Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-      .Select(f => (Path: Path.GetRelativePath(root, f).Replace('\\', '/'), Text: _csComment().Replace(File.ReadAllText(f), string.Empty)))
+    var offenders = SourceTree.Repository.Read("src", "*.cs")
+      .Select(f => (f.Path, Text: _csComment().Replace(f.Text, string.Empty)))
       .Where(f => f.Text.Contains("IMaintenanceStep {", StringComparison.Ordinal)
                && f.Text.Contains("GetRequiredService<PostgresArchiveConnection>()", StringComparison.Ordinal))
       .Select(f => f.Path)
@@ -93,23 +91,10 @@ public partial class RoleGatedWorkerLaneGuardTests {
   [GeneratedRegex(@"^\s*(?://|\*|/\*).*$|(?<=;|\{|\)|,)\s*//.*$", RegexOptions.Multiline)]
   private static partial Regex _csComment();
 
-  private static Dictionary<string, string> _roleGatedWorkers() {
-    var root = _findRepoRoot();
-    return Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-               && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-      .Select(f => (Path: Path.GetRelativePath(root, f).Replace('\\', '/'), Text: _csComment().Replace(File.ReadAllText(f), string.Empty)))
+  private static Dictionary<string, string> _roleGatedWorkers() =>
+    SourceTree.Repository.Read("src", "*.cs")
+      .Select(f => (f.Path, Text: _csComment().Replace(f.Text, string.Empty)))
       .Where(f => f.Text.Contains(": BackgroundService", StringComparison.Ordinal)
                && f.Text.Contains("MaintainerDuty.IsThisInstancesTurn(", StringComparison.Ordinal))
       .ToDictionary(f => f.Path, f => f.Text, StringComparer.Ordinal);
-  }
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-      dir = Path.GetDirectoryName(dir);
-    }
-
-    return dir ?? throw new InvalidOperationException("repository root not found");
-  }
 }

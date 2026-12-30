@@ -33,6 +33,9 @@ public sealed class VacuumFullTableRewriterTests {
       return Task.FromResult(RatioAfterRewrite);
     }
 
+    public async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) =>
+      new(await RewriteTableAsync(tableName, cancellationToken), 7);
+
     // Unused surface for this test.
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -92,6 +95,19 @@ public sealed class VacuumFullTableRewriterTests {
 
     await Assert.That(ratio).IsNull()
       .Because("null is how the coordinator says it did not rewrite; turning it into a number would clear the request");
+  }
+
+  /// <summary>#3368: VACUUM FULL copies the dead rows it may not remove, so the rewriter passes their count on.</summary>
+  [Test]
+  public async Task RewriteWithResultAsync_PassesOnTheDeadRowsTheRewriteKeptAsync() {
+    var coordinator = new RewriteOnlyCoordinator { RatioAfterRewrite = 1.25 };
+    ITableRewriter rewriter = _rewriter(allow: true);
+
+    var result = await rewriter.RewriteWithResultAsync(coordinator, "wh_outbox", CancellationToken.None);
+
+    await Assert.That(result).IsEqualTo(new TableRewriteResult(1.25, 7));
+    await Assert.That(async () => await rewriter.RewriteWithResultAsync(null!, "wh_outbox", CancellationToken.None))
+      .Throws<ArgumentNullException>();
   }
 
   [Test]

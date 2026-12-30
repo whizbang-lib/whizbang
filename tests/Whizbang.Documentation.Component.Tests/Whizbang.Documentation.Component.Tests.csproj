@@ -34,4 +34,8 @@
     <!-- AddGraphQLServer; the HotChocolate transport no longer brings it (#1552). -->
     <PackageReference Include="HotChocolate.AspNetCore" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../GraphQLTestHost.cs" Link="GraphQLTestHost.cs" />
+  </ItemGroup>
 </Project>

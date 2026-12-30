@@ -96,6 +96,50 @@ public class InboxRowsAwaitingHeadReportSqlTests : EFCoreTestBase {
     await Assert.That(await _reportAsync(conn)).IsEmpty();
   }
 
+  /// <summary>
+  /// #3346: a claim leased the run, the second row failed, and the rows behind it wait under the lease they have. The row
+  /// before it, in flight at the same instance, is not what they wait for.
+  /// </summary>
+  [Test]
+  [Arguments(false, false)]
+  [Arguments(true, false)]
+  [Arguments(false, true)]
+  [Arguments(true, true)]
+  public async Task ALeasedRowBehindAFailedOne_IsReported_WithTheFailedOneAsItsHeadAsync(bool isEvent, bool named) {
+    await using var conn = await _openAsync();
+    var rows = await _streamAsync(conn, 4, isEvent);
+    foreach (var row in new[] { rows[0], rows[2], rows[3] }) {
+      await _setAsync(conn, row, "instance_id = '00000000-0000-0000-0000-0000000000a1', lease_expiry = NOW() + INTERVAL '5 minutes', attempts = 1");
+    }
+    await _setAsync(conn, rows[1], FAILED_RETRY + "NOW() + INTERVAL '1 minute'");
+    var stream = await _scalarAsync<Guid>(conn, $"SELECT stream_id FROM wh_inbox_state WHERE message_id = '{rows[0]}'");
+
+    var waiting = await _reportAsync(conn, named ? $"ARRAY['{stream}']::uuid[]" : "");
+
+    await Assert.That(waiting).IsEquivalentTo([
+      new Waiting(rows[2], isEvent, rows[1], "retry", null, 3, 1, "boom"),
+      new Waiting(rows[3], isEvent, rows[1], "retry", null, 3, 1, "boom")]);
+  }
+
+  [Test]
+  public async Task RowsInFlightBehindOthersOfTheirOwnInstance_AreNotWaiting_AndBehindAnotherInstancesTheyAreAsync() {
+    await using var conn = await _openAsync();
+    const string mine = "instance_id = '00000000-0000-0000-0000-0000000000a1', lease_expiry = NOW() + INTERVAL '5 minutes'";
+    var inFlight = await _streamAsync(conn, 3, isEvent: false);
+    foreach (var row in inFlight) {
+      await _setAsync(conn, row, mine);
+    }
+    var behindAPeer = await _streamAsync(conn, 2, isEvent: false);
+    var peer = _id();
+    await _setAsync(conn, behindAPeer[0], $"instance_id = '{peer}', lease_expiry = NOW() + INTERVAL '5 minutes'");
+    await _setAsync(conn, behindAPeer[1], mine);
+
+    var waiting = await _reportAsync(conn);
+
+    await Assert.That(waiting.Select(w => (w.Message, w.Head, w.HeadState, w.HeadInstance))).IsEquivalentTo(
+      [(behindAPeer[1], (Guid?)behindAPeer[0], "leased", (Guid?)peer)]);
+  }
+
   [Test]
   public async Task NamedStreams_AreReadWhateverStandsBeforeThem_AndNoOthersAsync() {
     await using var conn = await _openAsync();

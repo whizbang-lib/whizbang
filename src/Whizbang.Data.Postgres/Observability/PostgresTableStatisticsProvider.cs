@@ -28,6 +28,7 @@ namespace Whizbang.Data.Postgres.Observability;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PostgresTableStatisticsProviderTests.cs</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTableStatisticsTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Tests/Observability/StatementStatisticsCapabilityTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnmeasuredHeapBloatSqlTests.cs:TheGauges_ReportNoHeapRatio_ForAnUnmeasuredHeap_AndStillReportItsToastAsync</tests>
 public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsProvider {
   /// <summary>
   /// The size, split, rows and bloat of every <c>wh_</c> table in the schema, with the tables past the
@@ -54,6 +55,10 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   /// The bloat ratio is computed set-based, one pass over the statistics views for all tables. A
   /// per-table lateral read of <c>pg_stat_user_tables</c> evaluated that view once per table, which
   /// cost three times as much at 500 tables.
+  /// </para>
+  /// <para>
+  /// A table with no column statistics (never analyzed, or whose columns this role may not read) has no expected row
+  /// width, so it reports no heap ratio and no reclaimable heap bytes, as the rewrite scan does not measure it (#3363).
   /// </para>
   /// </remarks>
   private const string STORAGE_SQL = """
@@ -106,8 +111,10 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     bloat AS (
       SELECT t.oid AS table_oid,
              (pg_catalog.pg_relation_size(t.oid)::numeric / s.n_live_tup)
-             / GREATEST(COALESCE(w.expected, 28), 1) AS ratio,
-             GREATEST(pg_catalog.pg_relation_size(t.oid) - s.n_live_tup * COALESCE(w.expected, 28), 0) AS heap_reclaimable,
+             / w.expected AS ratio,
+             CASE WHEN w.expected IS NOT NULL THEN
+               GREATEST(pg_catalog.pg_relation_size(t.oid) - s.n_live_tup * w.expected, 0)
+             END AS heap_reclaimable,
              CASE WHEN tt.reltuples >= 0 THEN
                pg_catalog.pg_relation_size(tt.oid)::numeric
                / (GREATEST(tt.reltuples::numeric, @bloat_floor, 1) * (current_setting('block_size')::numeric / 4))
@@ -367,7 +374,8 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   /// <para>
   /// Tables with 1,000 live rows or fewer are excluded: with few rows the per-row average is dominated
   /// by page overhead and reports alarming ratios for tables measured in kilobytes. A partitioned table
-  /// and the tables summed past the cap report none, because a ratio cannot be added up.
+  /// and the tables summed past the cap report none, because a ratio cannot be added up. A table with no
+  /// column statistics reports none until it is analyzed (#3363).
   /// </para>
   /// <para>Read from <see cref="GetTableStorageAsync"/>, so it covers the same tables.</para>
   /// </remarks>

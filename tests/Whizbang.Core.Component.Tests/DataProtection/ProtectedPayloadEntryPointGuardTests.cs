@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.RegularExpressions;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.DataProtection;
 
@@ -52,13 +53,10 @@ public partial class ProtectedPayloadEntryPointGuardTests {
   [Test]
   public async Task EveryRuntimeTypedPayloadSite_IsAWiredEntryPoint_OrClassifiedAsync() {
     var root = _root();
-    var sites = Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
-      .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-        && !path.Contains($"{Path.DirectorySeparatorChar}Templates{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-        && !path.Contains($"{Path.DirectorySeparatorChar}.whizbang{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-        && !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-        && _runtimeTypedPayload().IsMatch(File.ReadAllText(path)))
-      .Select(path => Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/'))
+    var sites = SourceTree.Repository.Read("src", "*.cs",
+        path => !path.Contains("/.whizbang/", StringComparison.Ordinal) && !path.Contains("/Templates/", StringComparison.Ordinal))
+      .Where(file => _runtimeTypedPayload().IsMatch(file.Text))
+      .Select(file => file.Path)
       .ToList();
 
     var unclassified = sites.Where(site => !_wired.Contains(site) && !_exempt.ContainsKey(site)).ToList();

@@ -71,22 +71,23 @@ public sealed class LegacyCompositeChildHealthStep : IMaintenanceStep {
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     // One fact for every origin the identification named, and zero for every other origin.
-    await replaceAsync(IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, origins, eligible).ConfigureAwait(false);
-    await replaceAsync(IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR, origins, awaiting).ConfigureAwait(false);
+    await _replaceAsync(connection, prefix, IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, origins, eligible, at, cancellationToken).ConfigureAwait(false);
+    await _replaceAsync(connection, prefix, IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR, origins, awaiting, at, cancellationToken).ConfigureAwait(false);
     // #3244, #3267: per origin, whether its own read stopped at its bound (the service-wide row an earlier release kept reads 0).
-    await replaceAsync(IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED, origins, truncated).ConfigureAwait(false);
+    await _replaceAsync(connection, prefix, IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED, origins, truncated, at, cancellationToken).ConfigureAwait(false);
     return report;
+  }
 
-    async Task replaceAsync(string fact, Guid[] factOrigins, long[] values) {
-      await using var command = new WhizbangNpgsqlCommand(
-        $"SELECT {prefix}wh_integrity_replace_health_fact($1, $2, $3, $4, $5)", connection);
-      command.Parameters.AddWithValue(fact);
-      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = factOrigins });
-      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = values });
-      command.Parameters.AddWithValue(true);
-      command.Parameters.AddWithValue(at);
-      _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-    }
+  private static async Task _replaceAsync(
+      NpgsqlConnection connection, string prefix, string fact, Guid[] origins, long[] values, DateTimeOffset at, CancellationToken cancellationToken) {
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT {prefix}wh_integrity_replace_health_fact($1, $2, $3, $4, $5)", connection);
+    command.Parameters.AddWithValue(fact);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = origins });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = values });
+    command.Parameters.AddWithValue(true);
+    command.Parameters.AddWithValue(at);
+    _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   private static long _count(LegacyCompositeChildReport report, Guid origin, LegacyCompositeChildState state) =>

@@ -1,7 +1,7 @@
 # Copyright (c) whizbang-lib contributors.
 # SPDX-License-Identifier: MIT
 
-# Which coverage reports a coverage gate counts (#3235).
+# Which coverage reports a coverage gate counts (#3235), and which Run-PR.ps1's coverage report merges (#3333).
 #
 # A test module writes its coverage to bin/<config>/<framework>/TestResults beside its DLL, and nothing removes the
 # reports of earlier runs. A gate over a working tree therefore has to know which run it is checking: Run-Tests.ps1
@@ -10,8 +10,10 @@
 #
 # Reports copied out of a tree are another matter: CI's artifacts, and the reports gathered from several build servers
 # into one directory. They are one run's by construction, their file times say only when they were copied, and the
-# machines' clocks differ, so every one of them is counted. The two are told apart by the test module's DLL, which is
-# beside TestResults in a tree and is never copied with the reports.
+# machines' clocks differ, so every one of them is counted. The layout below the directory they were gathered in is the
+# tree's own, so what tells the two apart is where that layout starts: at the repository's root, or below a directory of
+# its own (coverage/tests/..., .covin/<leg>/tests/...). A module's DLL beside TestResults, which is never copied with the
+# reports, also marks a tree, and is all there is to go by outside a repository.
 
 $script:RunStartFile = 'coverage-run-started.txt'
 
@@ -41,10 +43,19 @@ function Get-CoverageRunStart([string]$Path) {
     return $null
 }
 
-# Whether a report lies where its test module wrote it: in TestResults, beside the module's DLL.
+# Whether a report lies where its test module wrote it: in TestResults beside the module's DLL, or in
+# bin/<configuration>/<framework>/TestResults of a project under the repository's tests/ or samples/, where every test
+# project is. The second holds when the module is gone, which a clean or a removed project leaves behind (#3362).
 function Test-ReportInPlace([System.IO.FileInfo]$Report) {
     if ($Report.Directory.Name -ne 'TestResults') { return $false }
-    return @(Get-ChildItem -LiteralPath $Report.Directory.Parent.FullName -Filter '*.dll' -File).Count -gt 0
+    if (@(Get-ChildItem -LiteralPath $Report.Directory.Parent.FullName -Filter '*.dll' -File).Count -gt 0) { return $true }
+    for ($dir = $Report.Directory; $dir; $dir = $dir.Parent) {
+        # A directory in a clone, a file in a worktree.
+        if (Test-Path -LiteralPath (Join-Path $dir.FullName '.git')) {
+            return [System.IO.Path]::GetRelativePath($dir.FullName, $Report.Directory.FullName) -match '^(tests|samples)[/\\](.+[/\\])?bin[/\\][^/\\]+[/\\][^/\\]+[/\\]TestResults$'
+        }
+    }
+    return $false
 }
 
 # When a report was collected: the time the collector wrote in a Cobertura report, in whole seconds, which survives a
@@ -59,13 +70,20 @@ function Get-CollectedUtc([System.IO.FileInfo]$Report) {
     return $Report.LastWriteTimeUtc
 }
 
+# The full paths of the reports collected before a run that started at $StartUtc. The collector writes whole seconds, so
+# a report of the run's first second would otherwise read as older than the run.
+function Get-EarlierReport([System.IO.FileInfo[]]$Reports, [datetime]$StartUtc) {
+    $from = $StartUtc.AddTicks(-($StartUtc.Ticks % [timespan]::TicksPerSecond))
+    return @($Reports | Where-Object { (Get-CollectedUtc $_) -lt $from } | ForEach-Object { $_.FullName })
+}
+
 <#
 .SYNOPSIS
     The coverage reports under CoverageRoot a gate counts: Cobertura (*.cobertura.xml) and Binary (*.coverage) full
     paths, LeftOut (how many an earlier run left), and RunStartedUtc ($null when no report needed it).
 .DESCRIPTION
-    A report still beside its test module is counted when it was collected since RunStartedUtc, by default the start
-    Run-Tests.ps1 recorded in the tree. Any other report was gathered there on purpose and is counted.
+    A report still where its test module wrote it is counted when it was collected since RunStartedUtc, by default the
+    start Run-Tests.ps1 recorded in the tree. Any other report was gathered there on purpose and is counted.
 
     Throws rather than let a gate report a number that may mix runs: when a tree's reports cannot be tied to a run,
     when all of them are older than the run, and when a module has more binary reports of the run than Cobertura ones,
@@ -87,13 +105,11 @@ function Select-CoverageReport {
 
     $start = if ($null -ne $RunStartedUtc) { $RunStartedUtc.ToUniversalTime() } else { Get-CoverageRunStart (Resolve-Path -LiteralPath $CoverageRoot).ProviderPath }
     if ($null -eq $start) {
-        throw "$($inPlace.Count) coverage report(s) under '$CoverageRoot' lie beside their test modules, where every run leaves its reports, and nothing says which run is being checked. Run the tests with scripts/Run-Tests.ps1 -ModuleCoverage, which records it, or pass -RunStartedUtc <when the run started>."
+        throw "$($inPlace.Count) coverage report(s) under '$CoverageRoot' lie where their test modules wrote them, beside every other run's, and nothing says which run is being checked. Run the tests with scripts/Run-Tests.ps1 -ModuleCoverage, which records it, or pass -RunStartedUtc <when the run started>."
     }
 
-    # The collector writes whole seconds, so a report of the run's first second reads as older than the run.
-    $from = $start.AddTicks(-($start.Ticks % [timespan]::TicksPerSecond))
-    $old = [System.Collections.Generic.HashSet[string]]::new([string[]]@($cobertura + $binary |
-                Where-Object { $_.FullName -in $inPlace -and (Get-CollectedUtc $_) -lt $from } | ForEach-Object { $_.FullName }))
+    $old = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+            Get-EarlierReport @($cobertura + $binary | Where-Object { $_.FullName -in $inPlace }) $start))
     $keptCobertura = @($cobertura | Where-Object { -not $old.Contains($_.FullName) })
     $keptBinary = @($binary | Where-Object { -not $old.Contains($_.FullName) })
     $when = $start.ToString('u', [cultureinfo]::InvariantCulture)
@@ -109,4 +125,32 @@ function Select-CoverageReport {
     return [pscustomobject]@{ Cobertura = @($keptCobertura | ForEach-Object FullName); Binary = @($keptBinary | ForEach-Object FullName); LeftOut = $old.Count; RunStartedUtc = $start }
 }
 
-Export-ModuleMember -Function Write-CoverageRunStart, Select-CoverageReport
+<#
+.SYNOPSIS
+    The Cobertura reports the run that started at RunStartedUtc left under TestsRoot, a working tree's tests directory:
+    their full paths, and LeftOut (how many reports earlier runs left).
+.DESCRIPTION
+    For a script that has just run the tests and so knows the run's start and that it collected coverage. Every report
+    here is some run's, never one gathered on purpose, so each is judged by when it was collected, also one whose module
+    a clean deleted since. The framework and configuration a report was built for do not matter.
+
+    Throws when the run left no Cobertura report: its coverage is unknown, not fine.
+#>
+function Get-RunCoberturaReport {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$TestsRoot,
+        [Parameter(Mandatory)] [datetime]$RunStartedUtc
+    )
+    $start = $RunStartedUtc.ToUniversalTime()
+    $reports = @(Get-ChildItem -LiteralPath $TestsRoot -Recurse -Filter '*.cobertura.xml' -File)
+    $earlier = @(Get-EarlierReport $reports $start)
+    $picked = @($reports | ForEach-Object FullName | Where-Object { $_ -notin $earlier })
+    if ($picked.Count -eq 0) {
+        $when = $start.ToString('u', [cultureinfo]::InvariantCulture)
+        throw "The test run that started at $when collected coverage but left no Cobertura report under '$TestsRoot' ($($earlier.Count) report(s) there are older)."
+    }
+    return [pscustomobject]@{ Cobertura = $picked; LeftOut = $earlier.Count }
+}
+
+Export-ModuleMember -Function Write-CoverageRunStart, Select-CoverageReport, Get-RunCoberturaReport

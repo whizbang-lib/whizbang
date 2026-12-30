@@ -59,7 +59,7 @@ public class PolymorphicTypeExtensionsTests {
 
     // Act
     var builder = services
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -77,7 +77,7 @@ public class PolymorphicTypeExtensionsTests {
   public async Task AddPolymorphicType_WithExplicitDerivedTypes_BuildsSchemaAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -99,7 +99,7 @@ public class PolymorphicTypeExtensionsTests {
 
     // Act - Uses parameterless overload that discovers types from [JsonDerivedType] attributes
     var builder = services
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -115,7 +115,7 @@ public class PolymorphicTypeExtensionsTests {
   public async Task AddPolymorphicType_WithAutoDiscovery_BuildsSchemaAsync() {
     // Arrange & Act - Uses parameterless overload that discovers types from [JsonDerivedType] attributes
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -133,7 +133,7 @@ public class PolymorphicTypeExtensionsTests {
     // Arrange
     var services = new ServiceCollection();
     var builder = services
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -151,7 +151,7 @@ public class PolymorphicTypeExtensionsTests {
     // at least one [JsonDerivedType] there are no implementations to register.
     var services = new ServiceCollection();
     var builder = services
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -167,7 +167,7 @@ public class PolymorphicTypeExtensionsTests {
   public async Task AddPolymorphicType_CanChainWithOtherMethodsAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")

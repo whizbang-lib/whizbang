@@ -51,11 +51,11 @@ public class WaitForStreamAsyncIntegrationTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         tracker,
         eventId,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestProjection),
             streamId,
             eventTypes: [typeof(StartedEvent)],
-            timeout: TimeSpan.FromMilliseconds(500)),
+            timeout: timeout),
         () => tracker.MarkProcessedByPerspective([eventId], perspectiveName));
 
     // Assert
@@ -158,11 +158,11 @@ public class WaitForStreamAsyncIntegrationTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         tracker,
         startedEventId,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestProjection),
             streamId,
             eventTypes: [typeof(StartedEvent), typeof(QuestionAnsweredEvent)],
-            timeout: TimeSpan.FromMilliseconds(500)),
+            timeout: timeout),
         () => tracker.MarkProcessedByPerspective([startedEventId], perspectiveName));
 
     // Assert — should complete because StartedEvent was processed (CompletedEvent doesn't matter)
@@ -201,11 +201,11 @@ public class WaitForStreamAsyncIntegrationTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         tracker,
         startedEventId,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestProjection),
             streamId,
             eventTypes: [typeof(StartedEvent), typeof(QuestionAnsweredEvent)],
-            timeout: TimeSpan.FromMilliseconds(500)),
+            timeout: timeout),
         () => {
           tracker.MarkProcessedByPerspective([startedEventId], perspectiveName);
           tracker.MarkProcessedByPerspective([questionEventId], perspectiveName);
@@ -244,11 +244,11 @@ public class WaitForStreamAsyncIntegrationTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         tracker,
         eventId,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestProjection),
             streamId,
             eventTypes: null,
-            timeout: TimeSpan.FromMilliseconds(500),
+            timeout: timeout,
             eventIdToAwait: eventId),
         () => tracker.MarkProcessedByPerspective([eventId], perspectiveName));
 

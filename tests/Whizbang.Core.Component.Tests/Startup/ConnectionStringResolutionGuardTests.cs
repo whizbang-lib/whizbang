@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Startup;
 
@@ -55,24 +55,7 @@ public partial class ConnectionStringResolutionGuardTests {
   [GeneratedRegex(@"^\s*(?://|\*|/\*).*$|(?<=;|\{|\)|,)\s*//.*$", RegexOptions.Multiline)]
   private static partial Regex _csComment();
 
-  private static Dictionary<string, string> _sources() {
-    var root = _findRepoRoot();
-    return Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-               && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-               && !f.Contains($"{Path.DirectorySeparatorChar}.whizbang{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-      .ToDictionary(
-        f => Path.GetRelativePath(root, f).Replace('\\', '/'),
-        f => _csComment().Replace(File.ReadAllText(f), string.Empty),
-        StringComparer.Ordinal);
-  }
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-      dir = Path.GetDirectoryName(dir);
-    }
-
-    return dir ?? throw new InvalidOperationException("repository root not found");
-  }
+  private static Dictionary<string, string> _sources() =>
+    SourceTree.Repository.Read("src", "*.cs", path => !path.Contains("/.whizbang/", StringComparison.Ordinal))
+      .ToDictionary(f => f.Path, f => _csComment().Replace(f.Text, string.Empty), StringComparer.Ordinal);
 }

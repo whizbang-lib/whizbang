@@ -264,7 +264,7 @@ public class GraphQLLensScopeSchemaTests {
         """;
     var assembly = _compileWithGenerator(_source(declarations, "", withLens: false));
     var registration = _registration(assembly);
-    var builder = new ServiceCollection().AddGraphQL().AddQueryType(assembly.GetType("ScopeApp.Query", throwOnError: true)!)
+    var builder = new ServiceCollection().AddGraphQL().WithoutRequestTimeLimit().AddQueryType(assembly.GetType("ScopeApp.Query", throwOnError: true)!)
         .AddWhizbangLenses();
     registration.Invoke(null, [builder]);
     registration.Invoke(null, [builder]);
@@ -289,7 +289,7 @@ public class GraphQLLensScopeSchemaTests {
     var assembly = _compileWithGenerator(_source(declarations, modelMembers, withLens: false));
     var queryClrType = assembly.GetType("ScopeApp.Query", throwOnError: true)!;
 
-    var builder = new ServiceCollection().AddGraphQL().AddQueryType(queryClrType);
+    var builder = new ServiceCollection().AddGraphQL().WithoutRequestTimeLimit().AddQueryType(queryClrType);
     builder = registerWhizbangLenses
         ? builder.AddWhizbangLenses(configure ?? (_ => { }))
         : builder.AddFiltering().AddSorting().AddProjections();
@@ -309,7 +309,7 @@ public class GraphQLLensScopeSchemaTests {
     services.AddSingleton(
         assembly.GetType("ScopeApp.IItemLens", throwOnError: true)!,
         assembly.GetType("ScopeApp.ItemLens", throwOnError: true)!);
-    var builder = services.AddGraphQL()
+    var builder = services.AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(assembly.GetType("ScopeApp.Query", throwOnError: true)!)
         .AddWhizbangLenses();
     _registration(assembly).Invoke(null, [builder]);

@@ -425,9 +425,11 @@ public class AzureServiceBusOptions {
   /// <para>
   /// <b>Detection:</b> every <see cref="ReceiveLivenessProbeInterval"/>, subscriptions that
   /// have not received a message for <see cref="ReceiveLivenessSilenceThreshold"/> are checked
-  /// against the admin plane. Silence with an empty backlog is healthy idle; silence with
-  /// messages waiting is a stall, and the transport re-establishes its subscriptions (the same
-  /// recovery path used for detected connection errors).
+  /// against the admin plane. Silence with an empty backlog is healthy idle. Silence with messages
+  /// waiting is suspected, because the message may have just arrived or another instance may be
+  /// handling it; it is a stall when the same message is still the oldest one waiting after
+  /// <see cref="ReceiveLivenessStallConfirmation"/>. The transport then replaces that subscription
+  /// only: the others keep the messages they are handling.
   /// </para>
   /// <para>
   /// <b>Requires an admin client</b> (<see cref="IServiceBusAdminClient"/>) to query backlog —
@@ -443,7 +445,8 @@ public class AzureServiceBusOptions {
 
   /// <summary>
   /// How often the receive-liveness watchdog sweeps tracked subscriptions.
-  /// Detection latency is bounded by <c>ReceiveLivenessProbeInterval + ReceiveLivenessSilenceThreshold</c>.
+  /// A stall is recovered at the latest two intervals after <see cref="ReceiveLivenessSilenceThreshold"/> plus
+  /// <see cref="ReceiveLivenessStallConfirmation"/>, counted from the last message received: 17 minutes with the defaults.
   /// Default: 60 seconds
   /// </summary>
   /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
@@ -453,13 +456,42 @@ public class AzureServiceBusOptions {
   /// <summary>
   /// How long a subscription may go without receiving a message before the watchdog checks
   /// its backlog. Set well above normal inter-message gaps: the threshold only gates the
-  /// (cheap) admin-plane backlog query — recovery additionally requires messages to actually
-  /// be waiting, so quiet-but-healthy services are never restarted.
+  /// (cheap) admin-plane backlog query. Recovery additionally requires the same message to stay
+  /// waiting for <see cref="ReceiveLivenessStallConfirmation"/>, so quiet-but-healthy services are never restarted.
   /// Default: 5 minutes
   /// </summary>
   /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:ReceiveLivenessSilenceThreshold_DefaultsToFiveMinutesAsync</tests>
   public TimeSpan ReceiveLivenessSilenceThreshold { get; set; } = TimeSpan.FromMinutes(5);
+
+  /// <summary>
+  /// How long the same message must stay the oldest one waiting on a silent subscription before the watchdog judges the
+  /// subscription stalled and replaces it.
+  /// Default: not set, which uses the longest a receiver can hold a message:
+  /// <see cref="MaxAutoLockRenewalDuration"/> + <see cref="SubscriptionLockDuration"/>, 10 minutes with their defaults.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A message another instance is handling stays on the subscription, and in its active count, until it is settled, and
+  /// the broker does not show that it is locked. Waiting longer than any receiver can hold it is what tells a message
+  /// being handled from one nobody is receiving. A backlog that another instance keeps moving is never a stall: its
+  /// oldest message changes.
+  /// </para>
+  /// <para>
+  /// <b>Detection delay:</b> a stalled receiver is replaced once <see cref="ReceiveLivenessSilenceThreshold"/> plus this
+  /// time has passed since the last message received, and at most two <see cref="ReceiveLivenessProbeInterval"/>s later:
+  /// 15 to 17 minutes with the defaults. Set this to a shorter time, no less than your longest message
+  /// handling time, to detect a stall sooner.
+  /// </para>
+  /// <para>
+  /// When <see cref="MaxAutoLockRenewalDuration"/> is unlimited there is no longest hold to use, so a stall is suspected
+  /// and logged but never recovered until this is set.
+  /// </para>
+  /// </remarks>
+  /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:ReceiveLivenessStallConfirmation_DefaultsToTheLongestHoldAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/ReceiveLivenessWatchdogTests.cs:ProbeAsync_BacklogStaysPastTheConfirmationTime_RecoversAtTheDocumentedDelayAsync</tests>
+  public TimeSpan? ReceiveLivenessStallConfirmation { get; set; }
 
   #endregion
 

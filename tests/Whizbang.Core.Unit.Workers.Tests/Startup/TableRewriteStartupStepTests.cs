@@ -20,8 +20,7 @@ namespace Whizbang.Core.Tests.Startup;
 /// Increment 8: requested table rewrites are a post-ready step — fleet-exclusive (maintainer
 /// duty), non-blocking with respect to Ready, deliberately unbounded — instead of an ACCESS
 /// EXCLUSIVE lock taken on the runtime maintenance cadence mid-traffic. Execution stays behind
-/// the same operator permission, and a request is cleared only after the rewrite demonstrably
-/// worked.
+/// the same operator permission, and a request ends only once the rewrite ran.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Startup/TableRewriteStartupStep.cs</code-under-test>
 [Category("Startup")]
@@ -39,6 +38,12 @@ public class TableRewriteStartupStepTests {
       Rewritten.Add(tableName);
       return Task.FromResult(RatioAfterRewrite);
     }
+
+    /// <summary>The dead rows each rewrite reports it could not remove yet (#3368).</summary>
+    public long UnremovableDeadRows { get; init; }
+
+    public async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) =>
+      new(await RewriteTableAsync(tableName, cancellationToken), UnremovableDeadRows);
     public Task ClearTableRewriteRequestAsync(string tableName, CancellationToken cancellationToken = default) {
       Cleared.Add(tableName);
       return Task.CompletedTask;
@@ -325,13 +330,13 @@ public class TableRewriteStartupStepTests {
   }
 
   /// <summary>A rewriter whose rewrite takes three seconds on the given clock and answers the ratio set for the table.</summary>
-  private sealed class TimedRewriter(string strategy, Microsoft.Extensions.Time.Testing.FakeTimeProvider clock, Dictionary<string, double> after) : ITableRewriter {
+  private sealed class TimedRewriter(string strategy, Microsoft.Extensions.Time.Testing.FakeTimeProvider clock, Dictionary<string, double?> after) : ITableRewriter {
     public string Strategy { get; } = strategy;
     public bool CanRun => true;
     public string CannotRunReason => string.Empty;
     public Task<double?> RewriteAsync(IWorkCoordinator coordinator, string tableName, CancellationToken cancellationToken) {
       clock.Advance(TimeSpan.FromSeconds(3));
-      return Task.FromResult<double?>(after[tableName]);
+      return Task.FromResult(after[tableName]);
     }
   }
 
@@ -449,20 +454,107 @@ public class TableRewriteStartupStepTests {
     await Assert.That(report.Reason).IsEqualTo("rewrote 2 table(s)");
   }
 
+  /// <summary>
+  /// #3368: a rewrite that ran and brought no gain ends its request and records the ratio it reached, whether or not the
+  /// table was queued: that record is the floor that keeps detection from queuing it, and the next boot from taking it
+  /// again, before it regrows.
+  /// </summary>
   [Test]
-  public async Task IneffectiveRewrite_LeavesTheRequestQueuedForTheNextBootAsync() {
+  [Arguments(true, 4.2)]
+  [Arguments(false, 4.2)]
+  [Arguments(true, 4.5)]
+  public async Task RewriteWithoutGain_EndsTheRequest_AndRecordsTheRatioItReachedAsync(bool requested, double after) {
     var coordinator = new RewriteCoordinator {
-      Candidates = { new TableRewriteCandidate("wh_event_store", 4.2, Requested: true) },
-      RatioAfterRewrite = 4.2,   // no improvement
+      Candidates = { new TableRewriteCandidate("wh_event_store", 4.2, requested) },
+      RatioAfterRewrite = after,
     };
     var report = await _stepOver(coordinator).ExecuteAsync(CancellationToken.None);
 
-    await Assert.That(coordinator.Cleared).IsEmpty()
-      .Because("clearing a request the rewrite did not satisfy loses the only record that the "
-             + "table still owes one");
+    await Assert.That(coordinator.Completed).IsEquivalentTo([
+      new TableRewriteOutcome("wh_event_store", TableRewriteStrategies.VACUUM_FULL, TableRewriteReason.Bloat, 4.2, after),
+    ]);
     await Assert.That(report.Outcome).IsEqualTo(StartupStepOutcome.Completed);
-    await Assert.That(report.Reason).Contains("left queued");
+    await Assert.That(report.Reason).IsEqualTo("rewrote 0 table(s); 1 brought no gain, not rewritten again until regrown");
   }
+
+  /// <summary>
+  /// #3368: a blocking rewrite copies the dead rows an older open transaction might still see. When it leaves such rows
+  /// and the table still measures at or over the line, it proved nothing about the table: the request stays queued for
+  /// the next boot and no ratio is recorded, so no floor holds the table back. That is so whether the ratio fell a
+  /// little or not at all.
+  /// </summary>
+  [Test]
+  [Arguments(9.0, 3.0)]
+  [Arguments(9.5, 3.0)]
+  [Arguments(8.0, 3.0)]
+  [Arguments(3.0, 3.0)]
+  [Arguments(9.0, 20.0)]
+  public async Task ARewriteThatKeptDeadRows_AndLeftTheTableBloated_StaysQueued_AndRecordsNothingAsync(double after, double threshold) {
+    using var meters = new MeterReadings();
+    var logger = new FakeLogger<TableRewriteStartupStep>();
+    var coordinator = new RewriteCoordinator {
+      Candidates = { new TableRewriteCandidate("wh_event_store", 9.0, Requested: true) { RewriteThreshold = threshold } },
+      RatioAfterRewrite = after,
+      UnremovableDeadRows = 18_500,
+    };
+    var options = new MaintenanceWorkerOptions { TableRewriteStrategy = TableRewriteStrategy.VacuumFull, AllowTableRewrite = true };
+
+    var report = await _stepFor(coordinator, options, null, logger, meters.Metrics, new Microsoft.Extensions.Time.Testing.FakeTimeProvider(),
+      [new VacuumFullTableRewriter(Options.Create(options))]).ExecuteAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Rewritten).IsEquivalentTo(["wh_event_store"]).Because("one boot attempts a table once");
+    await Assert.That(coordinator.Completed).IsEmpty();
+    await Assert.That(coordinator.Cleared).IsEmpty();
+    await Assert.That(report.Reason).IsEqualTo("rewrote 0 table(s); 1 left queued for the next boot");
+    await Assert.That(meters.Of("whizbang.table.rewrites").Single().Tags["outcome"]).IsEqualTo("dead_rows_kept");
+    await Assert.That(logger.Collector.GetSnapshot().Single().Message).IsEqualTo(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+      $"Rewrite step: wh_event_store was rewritten, but 18500 dead row(s) could not be removed yet because an older transaction was still open (9x (estimate) -> {after}x (estimate)); it stays owed a rewrite, and the next boot tries again"));
+  }
+
+  /// <summary>
+  /// #3368's other side: a few dead rows left behind do not matter once the table measures under the line, and a rewrite
+  /// that removed every dead row and still measures no better ends its request.
+  /// </summary>
+  [Test]
+  [Arguments(1.2, 5L)]
+  [Arguments(9.0, 0L)]
+  public async Task ARewriteThatReachedTheLine_OrKeptNoDeadRows_EndsTheRequestAsync(double after, long deadRows) {
+    var coordinator = new RewriteCoordinator {
+      Candidates = { new TableRewriteCandidate("wh_event_store", 9.0, Requested: true) { RewriteThreshold = 3.0 } },
+      RatioAfterRewrite = after,
+      UnremovableDeadRows = deadRows,
+    };
+
+    await _stepOver(coordinator).ExecuteAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Completed.Select(c => c.BloatAfter)).IsEquivalentTo([after]);
+  }
+
+  /// <summary>#3368: the log tells a rewrite that brought no gain, which ends its request, from one that did not run, which keeps it.</summary>
+  [Test]
+  public async Task TheLog_TellsARewriteWithoutGain_FromOneThatDidNotRunAsync() {
+    var logger = new FakeLogger<TableRewriteStartupStep>();
+    var coordinator = new RewriteCoordinator {
+      Candidates = {
+        new TableRewriteCandidate("wh_inbox", 4.0, Requested: true),
+        new TableRewriteCandidate("wh_outbox", 6.0, Requested: true),
+      },
+    };
+    var rewriter = new TimedRewriter(TableRewriteStrategies.VACUUM_FULL, new Microsoft.Extensions.Time.Testing.FakeTimeProvider(),
+      new() { ["wh_inbox"] = 4.0, ["wh_outbox"] = null });
+
+    var report = await _stepFor(coordinator, new MaintenanceWorkerOptions { TableRewriteStrategy = TableRewriteStrategy.VacuumFull, AllowTableRewrite = true },
+      null, logger, rewriters: [rewriter]).ExecuteAsync(CancellationToken.None);
+
+    await Assert.That(logger.Collector.GetSnapshot().Select(r => r.Message)).IsEquivalentTo([
+      "Rewrite step: wh_inbox rewrite did not reduce bloat (4x (estimate) -> 4x (estimate)); the request ends, and the table is offered again once it regrows past its post-rewrite floor",
+      "Rewrite step: wh_outbox was not rewritten (the coordinator logged why); the request stays queued",
+    ]);
+    await Assert.That(coordinator.Cleared).IsEquivalentTo(["wh_inbox"]);
+    await Assert.That(report.Reason).IsEqualTo(
+      "rewrote 0 table(s); 1 brought no gain, not rewritten again until regrown; 1 left queued for the next boot");
+  }
+
   [Test]
   public async Task RewriteThatReclaimsNothingMeasurable_LeavesTheRequestQueuedAsync() {
     var coordinator = new RewriteCoordinator {
@@ -475,7 +567,7 @@ public class TableRewriteStartupStepTests {
     await Assert.That(coordinator.Cleared).IsEmpty()
       .Because("no measurement after the rewrite is no evidence it worked");
     await Assert.That(report.Outcome).IsEqualTo(StartupStepOutcome.Completed);
-    await Assert.That(report.Reason).IsEqualTo("rewrote 0 table(s); 1 ineffective, left queued for the next boot");
+    await Assert.That(report.Reason).IsEqualTo("rewrote 0 table(s); 1 left queued for the next boot");
   }
 
   [Test]
@@ -651,7 +743,7 @@ public class TableRewriteStartupStepTests {
   }
 
   [Test]
-  public async Task WhenPgstattupleIsReady_TheReMeasureIsApprox_AndItDecidesTheClearAsync() {
+  public async Task WhenPgstattupleIsReady_TheReMeasureIsApprox_AndItDecidesTheOutcomeAsync() {
     var coordinator = new RewriteCoordinator {
       Candidates = {
         new TableRewriteCandidate("wh_outbox", 4.0, Requested: true) { Method = Whizbang.Core.Observability.BloatMeasurementMethod.Approx },
@@ -669,8 +761,8 @@ public class TableRewriteStartupStepTests {
       ("wh_outbox", Whizbang.Core.Observability.BloatMeasurementMethod.Approx),
       ("wh_inbox", Whizbang.Core.Observability.BloatMeasurementMethod.Approx),
     ]);
-    await Assert.That(coordinator.Cleared).IsEquivalentTo(["wh_outbox"]);
-    await Assert.That(report.Reason).IsEqualTo("rewrote 1 table(s); 1 ineffective, left queued for the next boot");
+    await Assert.That(coordinator.Completed.Select(c => (c.TableName, c.BloatAfter))).IsEquivalentTo([("wh_outbox", 1.1), ("wh_inbox", 4.2)]);
+    await Assert.That(report.Reason).IsEqualTo("rewrote 1 table(s); 1 brought no gain, not rewritten again until regrown");
   }
 
   [Test]

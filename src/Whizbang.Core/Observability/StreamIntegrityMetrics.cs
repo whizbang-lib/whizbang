@@ -108,6 +108,27 @@ public sealed class StreamIntegrityMetrics {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageCatchUpTests.cs:ACatchUp_RebuildsThePerspectivesGapStreams_InBatchesOfTheConfiguredSize_UntilTheWalkEndsAsync</tests>
   public PassiveCounter<long> CoverageCatchUpStreams { get; }
 
+  /// <summary>
+  /// #3382: the queries the audit's coverage walk ran. Untagged. It moves while a lap of a large store is under way, so a
+  /// lap spread over several audits is seen to go on; beside <see cref="CoverageLapsCompleted"/> it says how many a lap takes.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs:ALapOverSeveralAudits_IsMeasuredAsItGoes_AndWhenItEndsAsync</tests>
+  public PassiveCounter<long> CoverageWalkQueries { get; }
+
+  /// <summary>#3382: laps of the coverage walk the audit completed, from the start of the store to its end. Untagged.</summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs:ALapOverSeveralAudits_IsMeasuredAsItGoes_AndWhenItEndsAsync</tests>
+  public PassiveCounter<long> CoverageLapsCompleted { get; }
+
+  /// <summary>
+  /// #3382: how long one completed lap of the coverage walk took, in seconds, from the start of its first audit's walk to its
+  /// end, the time between audits included. Untagged. It is the longest a new coverage gap can wait to be found.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs:ALapOverSeveralAudits_IsMeasuredAsItGoes_AndWhenItEndsAsync</tests>
+  public Histogram<double> CoverageLapDuration { get; }
+
   /// <summary>Manifest requests sent to origins by the audit worker. Tagged by origin, sweep and reason (#2349:
   /// nothing_remembered, moved, bound_reached, every_cycle or sweep; #3044: stream_starts, an ask made for the stream start
   /// questions it carries).</summary>
@@ -677,6 +698,15 @@ public sealed class StreamIntegrityMetrics {
     CoverageCatchUpStreams = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.coverage_catch_up_streams",
       description: "Gap streams a bulk coverage catch-up handed to its batches' rebuilds; tagged by perspective");
+    CoverageWalkQueries = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_walk_queries",
+      description: "Queries the audit's coverage walk ran; it moves while a lap spread over several audits goes on");
+    CoverageLapsCompleted = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_laps_completed",
+      description: "Laps of the coverage walk the audit completed, from the start of the store to its end");
+    CoverageLapDuration = meter.CreateHistogram<double>(
+      "whizbang.stream_integrity.coverage_lap_duration", unit: "s",
+      description: "One completed lap of the coverage walk, from its first audit's walk to its end, the time between audits included");
     ManifestsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.manifests_requested",
       description: "Manifest requests sent to origins; tagged by origin, sweep and reason (why the audit asked)");

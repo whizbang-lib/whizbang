@@ -146,7 +146,7 @@ public sealed partial class EphemeralHistoryReclassifyStep : IMaintenanceStep {
     var targets = _targets(catalog, options.ReleaseBlockers, report, allowed);
     long released = 0;
     long withStream = 0;
-    var walk = await new TypeHistoryWalker(OPERATION, _scanSize, _maxBatches)
+    var walk = await new TypeHistoryWalker(OPERATION, _scanSize, _maxBatches, _logger, services.GetService<TimeProvider>())
       .WalkAsync(database, targets, async (transaction, prefix, target, window, ct) => {
         var (batch, releasedInBatch, withStreamInBatch) = await _applyAsync(transaction, prefix, target, window, ct).ConfigureAwait(false);
         released += releasedInBatch;

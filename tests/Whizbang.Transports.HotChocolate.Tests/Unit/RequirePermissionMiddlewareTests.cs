@@ -184,7 +184,7 @@ public class RequirePermissionMiddlewareTests {
       services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = scope });
     }
     services
-      .AddGraphQLServer()
+      .AddGraphQLServer().WithoutRequestTimeLimit()
       .AddQueryType<GuardedQuery>()
       .AddMutationType<GuardedMutation>();
     return services.BuildServiceProvider();
@@ -196,7 +196,7 @@ public class RequirePermissionMiddlewareTests {
       services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = scope });
     }
     services
-      .AddGraphQLServer()
+      .AddGraphQLServer().WithoutRequestTimeLimit()
       .AddQueryType<ClassGuardedQuery>();
     return services.BuildServiceProvider();
   }
@@ -234,7 +234,7 @@ public class RequirePermissionMiddlewareTests {
     // every caller would be worse than no schema at all, so building the schema fails instead.
     var services = new ServiceCollection();
     services
-      .AddGraphQLServer()
+      .AddGraphQLServer().WithoutRequestTimeLimit()
       .AddQueryType(descriptor => descriptor
         .Field("unguarded")
         .Type<global::HotChocolate.Types.StringType>()
@@ -276,7 +276,7 @@ public class RequirePermissionMiddlewareTests {
     var services = new ServiceCollection();
     services.AddWhizbangScope();
     services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = _scopeWith("doc:read") });
-    services.AddGraphQLServer().AddQueryType<GuardedQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddQueryType<GuardedQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 
@@ -295,7 +295,7 @@ public class RequirePermissionMiddlewareTests {
     var services = new ServiceCollection();
     services.AddWhizbangMessageSecurity();
     services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor());
-    services.AddGraphQLServer().AddQueryType<GuardedQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddQueryType<GuardedQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 
@@ -311,7 +311,7 @@ public class RequirePermissionMiddlewareTests {
     var services = new ServiceCollection();
     services.AddWhizbangMessageSecurity();
     services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = _scopeWith("doc:read") });
-    services.AddGraphQLServer().AddQueryType<GuardedQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddQueryType<GuardedQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 

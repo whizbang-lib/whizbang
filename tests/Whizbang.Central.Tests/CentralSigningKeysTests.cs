@@ -6,6 +6,7 @@ using System.Text;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Central.Client;
 
 namespace Whizbang.Central.Tests;
 
@@ -20,11 +21,11 @@ public class CentralSigningKeysTests {
   public async Task OneKeySigns_ForTheRotationPeriod_ThenANewOneTakesOver_AndTheOldStaysPublishedUntilItsTokensExpireAsync() {
     using var central = new CentralFixture();
 
-    var (first, _) = await central.SigningKeys.CurrentAsync(CancellationToken.None);
+    var first = await _signWithAsync(central.SigningKeys);
     central.Clock.Advance(TimeSpan.FromHours(23));
-    var (same, _) = await central.SigningKeys.CurrentAsync(CancellationToken.None);
+    var same = await _signWithAsync(central.SigningKeys);
     central.Clock.Advance(TimeSpan.FromHours(1));
-    var (second, _) = await central.SigningKeys.CurrentAsync(CancellationToken.None);
+    var second = await _signWithAsync(central.SigningKeys);
     var overlap = await central.SigningKeys.PublishedAsync(CancellationToken.None);
     // The first key signed until hour 24: its last token lives 15 minutes, plus a minute of skew.
     central.Clock.Advance(TimeSpan.FromMinutes(15));
@@ -44,15 +45,18 @@ public class CentralSigningKeysTests {
   public async Task APrivateKey_IsStoredWrapped_BoundToItsKeyIdAsync() {
     using var central = new CentralFixture();
 
-    var (keyId, key) = await central.SigningKeys.CurrentAsync(CancellationToken.None);
+    using var token = CompactJwt.Parse(await central.SigningKeys.SignAsync(static w => w.WriteString("sub", "orders"), CancellationToken.None))!;
+    var keyId = token.KeyId!;
     var stored = central.Registry.SigningKeys.Single();
 
     await Assert.That(stored.KeyId).IsEqualTo(keyId);
     await Assert.That(stored.KekId).IsEqualTo("central-test");
-    await Assert.That(stored.WrappedPrivateKey.AsSpan().IndexOf(key.ExportPkcs8PrivateKey())).IsEqualTo(-1);
     var unwrapped = await central.Wrapper.UnwrapAsync(stored.WrappedPrivateKey, stored.KekId,
       Encoding.UTF8.GetBytes($"whizbang-central-signing-key|{keyId}"));
-    await Assert.That(unwrapped.ToArray().SequenceEqual(key.ExportPkcs8PrivateKey())).IsTrue();
+    using var key = ECDsa.Create();
+    key.ImportPkcs8PrivateKey(unwrapped.Span, out _);
+    await Assert.That(CompactJwt.VerifyEs256(token, key)).IsTrue().Because("what is stored is the wrapped half of the key that signed");
+    await Assert.That(stored.WrappedPrivateKey.AsSpan().IndexOf(unwrapped.Span)).IsEqualTo(-1);
     await Assert.That(async () => await central.Wrapper.UnwrapAsync(stored.WrappedPrivateKey, stored.KekId,
       Encoding.UTF8.GetBytes("whizbang-central-signing-key|another"))).Throws<CryptographicException>();
   }
@@ -61,17 +65,57 @@ public class CentralSigningKeysTests {
   public async Task AKeyAnotherInstanceCreated_IsFound_AndSignedWith_WithoutCreatingAnotherAsync() {
     using var central = new CentralFixture();
     using var other = new CentralSigningKeys(central.Registry, central.Wrapper, central.Options, central.Clock);
-    var (mine, _) = await central.SigningKeys.CurrentAsync(CancellationToken.None);
+    var mine = await _signWithAsync(central.SigningKeys);
     central.Clock.Advance(TimeSpan.FromDays(1));
 
-    var (theirs, _) = await other.CurrentAsync(CancellationToken.None);
+    var theirs = await _signWithAsync(other);
     var found = await central.SigningKeys.FindAsync(theirs, CancellationToken.None);
-    var (adopted, _) = await central.SigningKeys.CurrentAsync(CancellationToken.None);
+    var adopted = await _signWithAsync(central.SigningKeys);
 
     await Assert.That(theirs).IsNotEqualTo(mine);
     await Assert.That(found!.Kid).IsEqualTo(theirs);
     await Assert.That(adopted).IsEqualTo(theirs);
     await Assert.That(central.Registry.SigningKeys.Count).IsEqualTo(2);
     await Assert.That(await central.SigningKeys.FindAsync("unknown", CancellationToken.None)).IsNull();
+  }
+
+  // #3361: the claims are written once a signature has its key and before the key signs, so a rotation run there falls
+  // exactly between the two.
+  [Test]
+  public async Task ASignatureWhoseKeyIsRotatedAwayBeforeItSigns_StillSigns_WithTheKeyItNamesAsync() {
+    using var central = new CentralFixture();
+    var first = await _signWithAsync(central.SigningKeys);
+    Task<string>? rotation = null;
+
+    var signed = await central.SigningKeys.SignAsync(writer => {
+      writer.WriteString("sub", "held");
+      if (rotation is null) {
+        central.Clock.Advance(TimeSpan.FromDays(1));
+        rotation = _signWithAsync(central.SigningKeys);
+      }
+    }, CancellationToken.None);
+
+    await Assert.That(rotation!.IsCompletedSuccessfully).IsTrue().Because("the rotation finished before the held signature was made");
+    var second = await rotation;
+    using var token = CompactJwt.Parse(signed)!;
+    var named = await central.SigningKeys.FindAsync(token.KeyId!, CancellationToken.None);
+    await Assert.That(second).IsNotEqualTo(first);
+    await Assert.That(token.KeyId).IsEqualTo(second).Because("a retired key signs nothing more");
+    await Assert.That(CompactJwt.Verify(token, named!)).IsTrue();
+    await Assert.That(token.Claim("sub")).IsEqualTo("held");
+  }
+
+  [Test]
+  public async Task ASignatureStillWaitingWhenTheKeysAreDisposed_FailsAsDisposedAsync() {
+    using var central = new CentralFixture();
+
+    await Assert.That(async () => await central.SigningKeys.SignAsync(_ => central.SigningKeys.Dispose(), CancellationToken.None))
+      .Throws<ObjectDisposedException>();
+  }
+
+  // The id of the key that signs now, as the token it signs names it.
+  private static async Task<string> _signWithAsync(CentralSigningKeys keys) {
+    using var token = CompactJwt.Parse(await keys.SignAsync(static w => w.WriteString("sub", "orders"), CancellationToken.None))!;
+    return token.KeyId!;
   }
 }

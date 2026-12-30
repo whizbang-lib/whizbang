@@ -32,9 +32,8 @@ internal sealed class CentralTokenService(
     if (caller is null) {
       return (null, refusal);
     }
-    var (keyId, key) = await signingKeys.CurrentAsync(cancellationToken).ConfigureAwait(false);
-    var now = timeProvider.GetUtcNow();
-    var token = CompactJwt.SignEs256(key, keyId, writer => {
+    var token = await signingKeys.SignAsync(writer => {
+      var now = timeProvider.GetUtcNow();
       writer.WriteString("iss", options.Issuer);
       writer.WriteString("aud", options.Issuer);
       writer.WriteString("sub", caller.Service);
@@ -47,7 +46,7 @@ internal sealed class CentralTokenService(
         writer.WriteStringValue(grant);
       }
       writer.WriteEndArray();
-    });
+    }, cancellationToken).ConfigureAwait(false);
     return (new TokenResponse(token, (int)options.AccessTokenLifetime.TotalSeconds, "Bearer"), null);
   }
 

@@ -175,6 +175,70 @@ public class MaintenanceLaneScopeTests {
     await Assert.That(factory.DisposedScopes).IsEqualTo(1);
   }
 
+  /// <summary>
+  /// #3379: a maintenance step has its scope's provider and not the scope, and opens a scope per stream from it: on the
+  /// same slot, borrowing nothing, and from a child as from the parent; off the lane, a plain one.
+  /// </summary>
+  [Test]
+  public async Task AChildOfAStepsProvider_RunsOnTheSameSlot_BorrowingNothing_AndIsPlainOffTheLaneAsync() {
+    var lane = new FakeLane();
+    var binder = new RecordingBinder();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    await using var provider = _services(lane, holder, binder).BuildServiceProvider();
+
+    await using (var parent = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None)) {
+      await using (var child = MaintenanceLaneScope.CreateChildOf(parent.ServiceProvider)) {
+        await using var grandchild = MaintenanceLaneScope.CreateChildOf(child.ServiceProvider);
+        await Assert.That(MaintenanceLaneConnection.IsOnLane(child.ServiceProvider)).IsTrue();
+        await Assert.That(binder.Bound.Select(b => b.Services)).IsEquivalentTo([parent.ServiceProvider, child.ServiceProvider, grandchild.ServiceProvider]);
+        await Assert.That(binder.Bound.All(b => ReferenceEquals(b.Connection, lane.Leases.Single().Connection))).IsTrue();
+      }
+      await Assert.That(lane.Acquired).Count().IsEqualTo(1);
+      await Assert.That(lane.Leases.Single().EndedCycles).IsEmpty();
+      await Assert.That(lane.Leases.Single().DisposeCount).IsEqualTo(0);
+    }
+
+    await using var bare = new ServiceCollection().BuildServiceProvider();
+    await using var withoutHolder = MaintenanceLaneScope.CreateChildOf(bare);
+    await using var plainProvider = _services(lane: null, holder: null).BuildServiceProvider();
+    await using var plain = MaintenanceLaneScope.CreateChildOf(plainProvider);
+    await Assert.That(MaintenanceLaneConnection.IsOnLane(plain.ServiceProvider)).IsFalse();
+    await Assert.That(MaintenanceLaneConnection.IsOnLane(withoutHolder.ServiceProvider)).IsFalse();
+    await Assert.That(() => MaintenanceLaneScope.CreateChildOf(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task AChildOfAStepsProvider_WhoseBindingFails_IsDisposedAsync() {
+    var lane = new FakeLane();
+    var binder = new RecordingBinder();
+    var disposed = new List<string>();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    var services = _services(lane, holder);
+    services.AddSingleton<IMaintenanceLaneBinder>(new ResolvingBinder(binder, disposed));
+    services.AddScoped<DisposedWithItsScope>();
+    await using var provider = services.BuildServiceProvider();
+    await using var parent = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, CancellationToken.None);
+
+    binder.ThrowNext = true;
+    await Assert.That(() => MaintenanceLaneScope.CreateChildOf(parent.ServiceProvider)).Throws<InvalidOperationException>();
+
+    await Assert.That(disposed).IsEquivalentTo(["child"]).Because("the scope whose binding failed is handed to nobody, so it is disposed here");
+  }
+
+  /// <summary>Resolves a service of the scope it binds, as a driver's binder resolves its context, so a test sees the scope end.</summary>
+  private sealed class ResolvingBinder(RecordingBinder inner, List<string> disposed) : IMaintenanceLaneBinder {
+    public void Bind(IServiceProvider scopeServices, DbConnection connection) {
+      scopeServices.GetRequiredService<DisposedWithItsScope>().Disposed = () => disposed.Add("child");
+      inner.Bind(scopeServices, connection);
+    }
+  }
+
+  private sealed class DisposedWithItsScope : IDisposable {
+    public Action? Disposed { get; set; }
+
+    public void Dispose() => Disposed?.Invoke();
+  }
+
   [Test]
   public async Task ABindThatFails_ReturnsTheSlot_AndDisposesTheScopeAsync() {
     var lane = new FakeLane();
