@@ -944,6 +944,12 @@ internal sealed class RecordingChannel : IChannel {
   /// <summary>Returns the exception to throw for a publish given the wire MessageId, or null to succeed.</summary>
   public Func<string?, Exception?>? PublishExceptionSelector { get; set; }
 
+  /// <summary>
+  /// The broker's answer to a publish, given the wire MessageId and the publish's token: the publish completes with it, as
+  /// a tracked publish on a real channel does. Null confirms every publish at once.
+  /// </summary>
+  public Func<string?, CancellationToken, Task>? PublishConfirm { get; set; }
+
   /// <summary>Awaits <paramref name="count"/> ACK attempts (completion signal — not polling).</summary>
   public async Task WaitForAckAttemptsAsync(int count, TimeSpan? timeout = null) {
     var perSignalTimeout = timeout ?? TimeSpan.FromSeconds(30);
@@ -1007,7 +1013,7 @@ internal sealed class RecordingChannel : IChannel {
     lock (_sync) {
       Published.Add((exchange, routingKey, body.ToArray(), basicProperties));
     }
-    return ValueTask.CompletedTask;
+    return PublishConfirm is null ? ValueTask.CompletedTask : new ValueTask(PublishConfirm(basicProperties.MessageId, cancellationToken));
   }
 
   public ValueTask BasicPublishAsync<TProperties>(CachedString exchange, CachedString routingKey, bool mandatory, TProperties basicProperties, ReadOnlyMemory<byte> body, CancellationToken cancellationToken = default) where TProperties : IReadOnlyBasicProperties, IAmqpHeader =>

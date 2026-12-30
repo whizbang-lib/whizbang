@@ -35,6 +35,7 @@ internal static class RabbitMQOptionsConfigurationBinder {
     }
 
     ConfigurationValueBinder.BindInt(section, nameof(RabbitMQOptions.MaxChannels), v => options.MaxChannels = v);
+    ConfigurationValueBinder.BindTimeSpan(section, nameof(RabbitMQOptions.PublishConfirmTimeout), v => options.PublishConfirmTimeout = v);
     ConfigurationValueBinder.BindInt(section, nameof(RabbitMQOptions.MaxDeliveryAttempts), v => options.MaxDeliveryAttempts = v);
     ConfigurationValueBinder.BindString(section, nameof(RabbitMQOptions.DefaultQueueName), v => options.DefaultQueueName = v);
     ConfigurationValueBinder.BindUShort(section, nameof(RabbitMQOptions.PrefetchCount), v => options.PrefetchCount = v);
