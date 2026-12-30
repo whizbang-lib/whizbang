@@ -264,7 +264,7 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
     var log = new ReplayLog();
     using var cts = new CancellationTokenSource();
     var coordinator = new StartupCoordinator { OnOrphanQuery = _ => cts.Cancel() };
-    var fx = _build(coordinator, _registryWithOnePerspective(), _replayOptions(), dutyElector: new ScriptedElector(DutyAttempt.Granted(grant)), logger: log);
+    var fx = _build(coordinator, _registryWithOnePerspective(), _replayOptions(), logger: log, dutyElector: new ScriptedElector(DutyAttempt.Granted(grant)));
 
     await fx.Worker.StartAsync(cts.Token);
     await coordinator.OrphanQueryCalled.Task.WaitAsync(cancellationToken);
@@ -298,14 +298,16 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
 
   private sealed class ReplayGrant : IDutyGrant {
     private readonly CancellationTokenSource _lost = new();
+    public ReplayGrant() => LostToken = _lost.Token;
     public string Duty => StartupDuties.LIFECYCLE_REPLAY;
     public DateTimeOffset AcquiredAt => DateTimeOffset.UnixEpoch;
     public bool Released { get; private set; }
-    public CancellationToken LostToken => _lost.Token;
+    public CancellationToken LostToken { get; }
     public void Lose() => _lost.Cancel();
     public Task<bool> VerifyStillHeldAsync(CancellationToken cancellationToken) => Task.FromResult(true);
     public ValueTask DisposeAsync() {
       Released = true;
+      _lost.Dispose();
       return ValueTask.CompletedTask;
     }
   }
