@@ -35,7 +35,7 @@ namespace Whizbang.Core.Tests.Helpers;
 /// </para>
 /// <para>
 /// When the counted calls did not all allocate the same, the meter writes to the test's output which ones differed, by
-/// how much, and what the process did around each (collections, lock waits, methods compiled, work items). The count is
+/// how much, and what the process did around each (collections, lock waits, methods compiled). The count is
 /// not changed by it. 64 bytes once appeared in one count of 1,000 dispatcher invokes and in none of 12 million repeats;
 /// neither a collection nor a wait on a lock costs that call 64 bytes, and the total alone could not say more.
 /// </para>
@@ -274,8 +274,7 @@ internal static class ThreadAllocationMeter {
     var named = unlike.Take(MAX_REPORTED_CALLS).Select(c => {
       var (was, now) = (around[c.Call - 1], around[c.Call]);
       return $"call {c.Call} allocated {c.Bytes} (collections +{now.Collections - was.Collections}, " +
-        $"lock waits +{now.LockWaits - was.LockWaits}, methods compiled +{now.CompiledMethods - was.CompiledMethods}, " +
-        $"work items +{now.WorkItems - was.WorkItems})";
+        $"lock waits +{now.LockWaits - was.LockWaits}, methods compiled +{now.CompiledMethods - was.CompiledMethods})";
     });
     runtime.Report(
       $"{unlike.Count} of {perCall.Count} counted calls did not allocate the {usual} bytes the others did: " +
@@ -333,8 +332,7 @@ internal sealed record MeterRuntime(
     static () => new MeterSurroundings(
       GC.CollectionCount(0),
       Monitor.LockContentionCount,
-      System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: false),
-      ThreadPool.CompletedWorkItemCount),
+      System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: false)),
     Console.WriteLine);
 
   /// <summary>
@@ -386,5 +384,4 @@ internal sealed record MeterRuntime(
 /// <param name="Collections">The collections run, of every generation.</param>
 /// <param name="LockWaits">The times a thread found a lock taken.</param>
 /// <param name="CompiledMethods">The methods compiled, on any thread.</param>
-/// <param name="WorkItems">The thread pool work items completed.</param>
-internal readonly record struct MeterSurroundings(long Collections, long LockWaits, long CompiledMethods, long WorkItems);
+internal readonly record struct MeterSurroundings(long Collections, long LockWaits, long CompiledMethods);

@@ -139,7 +139,7 @@ public class ThreadAllocationMeterTests {
       // The fifth call of the counted pass, which follows the one warm pass.
       if (++calls == TIMES + 5) {
         meter.Allocated += 64;
-        meter.Surroundings = new MeterSurroundings(1, 2, 3, 4);
+        meter.Surroundings = new MeterSurroundings(1, 2, 3);
       }
     }, TIMES, meter.Runtime);
 
@@ -147,7 +147,7 @@ public class ThreadAllocationMeterTests {
     await Assert.That(meter.Reports).Count().IsEqualTo(1);
     await Assert.That(meter.Reports[0]).IsEqualTo(
       $"1 of {TIMES} counted calls did not allocate the 8 bytes the others did: " +
-      "call 5 allocated 72 (collections +1, lock waits +2, methods compiled +3, work items +4)");
+      "call 5 allocated 72 (collections +1, lock waits +2, methods compiled +3)");
   }
 
   [Test]
