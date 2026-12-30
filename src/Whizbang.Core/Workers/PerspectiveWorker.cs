@@ -669,7 +669,7 @@ public partial class PerspectiveWorker(
       return;
     }
 
-    // Subscribe to new perspective work signals so we poll immediately when events arrive. The channel writer is a
+    // Subscribe to new perspective work signals so we poll immediately when events arrive. The signal is a
     // singleton that outlives this worker, so the run that adds the handler removes it (#2409).
     newWorkSignal.OnNewPerspectiveWorkAvailable += RequestImmediatePoll;
     try {

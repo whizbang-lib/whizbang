@@ -208,7 +208,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
         readinessCheck: new DefaultTransportReadinessCheck(),
         loggerFactory: NullLoggerFactory.Instance));
 
-    // Work channel
+    // New-work signal
     builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Instant completion for tests
