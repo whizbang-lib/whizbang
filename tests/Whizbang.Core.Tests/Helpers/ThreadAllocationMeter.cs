@@ -34,6 +34,12 @@ namespace Whizbang.Core.Tests.Helpers;
 /// Nothing depends on timing: the answer is the call's allocations, on every run.
 /// </para>
 /// <para>
+/// When the counted calls did not all allocate the same, the meter writes to the test's output which ones differed, by
+/// how much, and what the process did around each (collections, lock waits, methods compiled, work items). The count is
+/// not changed by it. 64 bytes once appeared in one count of 1,000 dispatcher invokes and in none of 12 million repeats;
+/// neither a collection nor a wait on a lock costs that call 64 bytes, and the total alone could not say more.
+/// </para>
+/// <para>
 /// Tiered compilation is not the only thing that replaces code in the background. The dependency injection container's
 /// dynamic engine compiles a service's resolver on a thread-pool thread after its first resolutions and installs it
 /// whenever that finishes; the first call that runs it compiles the dynamic method on the calling thread. A dispatcher
@@ -197,6 +203,8 @@ internal static class ThreadAllocationMeter {
     // the count that compilation was charged to the call, in any process where no earlier count had read them.
     _ = runtime.CompiledMethods();
     _ = runtime.AllocatedBytes();
+    _ = runtime.CallBytes();
+    _ = runtime.Surroundings();
   }
 
   /// <summary>How many warm passes the meter makes, at most, before it gives up on a call whose path never settles.</summary>
@@ -230,11 +238,20 @@ internal static class ThreadAllocationMeter {
   // once already by _ready. The first read of the thread's allocations in a process compiles its reader; it is made
   // before either window opens, so that compile is in neither (#3140: under `dotnet test` nothing in the process had
   // read them before, and the compile landed between the compiled-method reads, once per test process).
+  //
+  // Each call is also read on its own, into arrays made before the windows open: the readers allocate nothing, so the
+  // count is what it was, and a total that one call threw off names that call and what the process did around it.
   private static long _count(Action call, int times, MeterRuntime runtime) {
+    var bytes = new long[times + 1];
+    var around = new MeterSurroundings[times + 1];
     var before = runtime.AllocatedBytes();
     var compiled = runtime.CompiledMethods();
-    for (var i = 0; i < times; i++) {
+    bytes[0] = runtime.CallBytes();
+    around[0] = runtime.Surroundings();
+    for (var i = 1; i <= times; i++) {
       call();
+      bytes[i] = runtime.CallBytes();
+      around[i] = runtime.Surroundings();
     }
     compiled = runtime.CompiledMethods() - compiled;
     var allocated = runtime.AllocatedBytes() - before;
@@ -243,7 +260,26 @@ internal static class ThreadAllocationMeter {
         $"{compiled} method(s) were compiled on this thread while the call was counted, so the warm-up did not run the " +
         $"counted path and the {allocated} bytes counted include the runtime compiling it.");
     }
+    _reportUnlikeCalls(bytes, around, runtime);
     return allocated;
+  }
+
+  private static void _reportUnlikeCalls(long[] bytes, MeterSurroundings[] around, MeterRuntime runtime) {
+    var perCall = bytes.Skip(1).Select((after, i) => (Call: i + 1, Bytes: after - bytes[i])).ToList();
+    var usual = perCall.CountBy(c => c.Bytes).MaxBy(c => c.Value).Key;
+    var unlike = perCall.Where(c => c.Bytes != usual).ToList();
+    if (unlike.Count == 0) {
+      return;
+    }
+    var named = unlike.Take(MAX_REPORTED_CALLS).Select(c => {
+      var (was, now) = (around[c.Call - 1], around[c.Call]);
+      return $"call {c.Call} allocated {c.Bytes} (collections +{now.Collections - was.Collections}, " +
+        $"lock waits +{now.LockWaits - was.LockWaits}, methods compiled +{now.CompiledMethods - was.CompiledMethods}, " +
+        $"work items +{now.WorkItems - was.WorkItems})";
+    });
+    runtime.Report(
+      $"{unlike.Count} of {perCall.Count} counted calls did not allocate the {usual} bytes the others did: " +
+      string.Join("; ", named));
   }
 }
 
