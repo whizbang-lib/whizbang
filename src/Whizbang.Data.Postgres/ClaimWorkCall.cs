@@ -203,7 +203,7 @@ internal static class ClaimWorkCall {
     // #2937: only when it did; a claim that queued nothing skips the round trip.
     await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, logger, cancellationToken);
 
-    // Phase H step 5d: claim_work no longer projects outbox or inbox bodies — only
+    // Phase H step 5d: claim_work no longer projects outbox or inbox bodies: only
     // (work_id, stream_id). Both OutboxWork and InboxWork stay empty. The legacy
     // OutboxPublishWorker / InboxDispatchWorker channels are populated by the new
     // OutboxDrainWorker / InboxDrainWorker after they fetch payloads on demand.

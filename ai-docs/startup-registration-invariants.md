@@ -110,10 +110,10 @@ Precedence in `AddWhizbangPostgresNotifications` auto-discovery, first hit wins:
 
 1. Explicit `Whizbang:Database` (`DirectConnectionString`, `ConnectionStringKey`) — dedicated pool.
 2. The connection string a driver was registered with in code (the Dapper driver's
-   `DriverConnectionStringFallback`, #3399) — dedicated pool. The driver named its database, so a lane never
+   `DriverConnectionStringFallback`, #3399): dedicated pool. The driver named its database, so a lane never
    guesses another one from configuration. An EF Core context's string is not asked: it may be redacted.
-3. First credential-bearing `ConnectionStrings:*` entry — dedicated pool.
-4. `INotificationDataSourceFallback.GetDataSource()` — the DbContext's own data source, surfaced by
+3. First credential-bearing `ConnectionStrings:*` entry: dedicated pool.
+4. `INotificationDataSourceFallback.GetDataSource()`: the DbContext's own data source, surfaced by
    the EF Core driver (`DbContextNotificationConnectionStringFallback` reads
    `NpgsqlOptionsExtension.DataSource`, EF1001 suppressed as the existing translator does). Borrowed.
 5. A DI-registered `NpgsqlDataSource`. Borrowed.
