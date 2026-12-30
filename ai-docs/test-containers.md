@@ -179,6 +179,14 @@ everything docker knows the emulator by is named after the suite and the slot: `
   it lacked waited 30 seconds and then timed out ("Waiting for cache refresh timed out"), so
   `UnroutableFlippedCommand_NoEntityProvisioned_LoudTypedFailureAtPublishAsync` failed in every run that reused it. The
   transport suite's check sends to a missing topic; a healthy emulator says "not found" in half a second, at any age.
+- **An emulator is not reused for ever** (#3381). One that has run longer than `MaxReuseAge` (12 hours) is replaced. An
+  emulator up for 43 hours refused every send and receive as throttled (`ServiceBusy`, error 50002) and never recovered. Why
+  it starts is not known; the age only keeps a run from reaching a state seen on a much older one.
+- **An emulator that starts refusing during a run is named at the next test** (`ServiceBusThrottleGuard`). The client
+  retries a refusal inside the call, so a test sees only its own timeout; the guard listens to the client's event source
+  instead. After a refusal, the next test first makes a round trip on `emulator-check`, a topic no test uses. If that is
+  refused too, that test and every later one fails at once with the cause, and the emulator is removed when the run ends.
+  If it succeeds, the refusal is forgotten, since a healthy emulator may throttle for a moment.
 - **Only slot 0's emulator outlives its run**, and only after it has carried a message (`KeepForReuse`). The others exist
   because runs overlapped and are removed when their run ends, so an idle machine keeps one emulator per suite, as before.
 - **Docker picks the host port**, and the compose file lives beside the test assembly.

@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Security.Cryptography;
 
 namespace Whizbang.Testing.Containers;
@@ -220,7 +221,7 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
     _onStep($"reading the port Docker gave '{EmulatorContainer}'");
     // "0.0.0.0:49153", and a second line for IPv6 with the same port.
     var published = _succeeded(await _docker($"port {EmulatorContainer} 5672", cancellationToken), "docker port");
-    return int.Parse(published.Split('\n')[0].Split(':')[^1], System.Globalization.CultureInfo.InvariantCulture);
+    return int.Parse(published.Split('\n')[0].Split(':')[^1], CultureInfo.InvariantCulture);
   }
 
   /// <summary>
@@ -235,7 +236,7 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
   /// </summary>
   /// <docs>contributors/testing/test-infrastructure#service-bus-emulator-host</docs>
   /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/ServiceBusEmulatorHostTests.cs:AnEmulatorThatStoppedWorkingDuringTheRun_IsRemovedAsync</tests>
-  public void RemoveAfterUse() => _ = _keep;
+  public void RemoveAfterUse() => _keep = false;
 
   /// <summary>Both containers' logs, for a failed setup's report; none before the emulator has a slot.</summary>
   /// <param name="cancellationToken">Bounds the read.</param>
@@ -292,14 +293,20 @@ public sealed class ServiceBusEmulatorHost : IAsyncDisposable {
 
   /// <summary>
   /// Whether the slot holds a running emulator started from this configuration, beside a running SQL Server from the
-  /// current image. The emulator reads its topics once, at startup, so one started from another configuration lacks the
-  /// entities added since (#3118).
+  /// current image, and not for longer than <see cref="MaxReuseAge"/>. The emulator reads its topics once, at startup, so
+  /// one started from another configuration lacks the entities added since (#3118).
   /// </summary>
   private async Task<bool> _isReusableAsync(CancellationToken cancellationToken) {
     _onStep($"checking for an emulator to reuse as '{Name}'");
-    var emulator = await _docker($"inspect --format \"{{{{.State.Status}}}} {{{{json .Config.Labels}}}}\" {EmulatorContainer}", cancellationToken);
+    var emulator = await _docker($"inspect --format \"{{{{.State.Status}}}} {{{{.State.StartedAt}}}} {{{{json .Config.Labels}}}}\" {EmulatorContainer}", cancellationToken);
     if (!emulator.StandardOutput.StartsWith("running ", StringComparison.Ordinal)
         || !emulator.StandardOutput.Contains(_configFingerprint(), StringComparison.Ordinal)) {
+      return false;
+    }
+    // Docker writes the time as RFC 3339. One it does not write so is no reason to trust the emulator.
+    if (!DateTimeOffset.TryParse(emulator.StandardOutput.Split(' ')[1], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var started)
+        || _time.GetUtcNow() - started > MaxReuseAge) {
+      Console.WriteLine($"[ServiceBusEmulator] '{EmulatorContainer}' has run for longer than {MaxReuseAge}; replacing it");
       return false;
     }
     var sqlServer = await _docker($"inspect --format \"{{{{.State.Status}}}} {{{{.Config.Image}}}}\" {SqlServerContainer}", cancellationToken);
