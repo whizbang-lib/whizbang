@@ -87,6 +87,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_SETTLE = "p_settle";
   private const string P_STREAM_ID = "p_stream_id";
   private const string P_STREAM_IDS = "p_stream_ids";
+  private const string P_HAS_TRANSPORT = "p_has_transport";
   private const string P_TYPES = "p_types";
   private const string P_RESUME = "p_resume";
   private const string P_EVENT_TYPES = "p_event_types";
@@ -8865,12 +8866,22 @@ public class EFCoreWorkCoordinator<TDbContext>(
     => FetchOutboxBatchAsync(streamIds, instanceId, maxPerStream, null, cancellationToken);
 
   /// <inheritdoc />
+  public Task<IReadOnlyList<OutboxBatchRow>> FetchOutboxBatchAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    CancellationToken cancellationToken = default)
+    => FetchOutboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, hasTransport: true, cancellationToken);
+
+  /// <inheritdoc />
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Reader hydration covers the schema-shape drift between deployed migrations (older column set vs newer columns: commit_sequence + scope + envelope_type all have try-GetOrdinal fallbacks). The branches mirror migration adoption sequencing.")]
   public async Task<IReadOnlyList<OutboxBatchRow>> FetchOutboxBatchAsync(
     IReadOnlyList<Guid> streamIds,
     Guid instanceId,
     int maxPerStream,
     long? maxBytes,
+    bool hasTransport,
     CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(streamIds);
     if (streamIds.Count == 0) {
@@ -8886,7 +8897,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var dbConnection = __scope.Connection;
     await using var cmd = dbConnection.CreateCoordinatorCommand();
-    cmd.CommandText = $"SELECT * FROM {functionName}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)";
+    cmd.CommandText = $"SELECT * FROM {functionName}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes, @p_has_transport)";
     cmd.Parameters.Add(new NpgsqlParameter(P_STREAM_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = streamArr });
     cmd.Parameters.Add(new NpgsqlParameter(PARAM_INSTANCE_ID, instanceId));
     cmd.Parameters.Add(new NpgsqlParameter("p_max_per_stream", maxPerStream));
@@ -8894,6 +8905,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new NpgsqlParameter("p_max_bytes", NpgsqlTypes.NpgsqlDbType.Bigint) {
       Value = (object?)maxBytes ?? DBNull.Value,
     });
+    // 1840 (#3426): an instance with no transport is not held behind a row that needs one.
+    cmd.Parameters.Add(new NpgsqlParameter(P_HAS_TRANSPORT, NpgsqlTypes.NpgsqlDbType.Boolean) { Value = hasTransport });
 
     // 579 (#2551): the function is new in 579 and returns its full column set, so there are no older shapes to
     // tolerate here; its rows read as the continuation's do.
@@ -8908,11 +8921,21 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  public Task<IReadOnlyList<OutboxBatchRow>> ContinueOutboxStreamsAsync(
+    IReadOnlyList<OutboxStreamCursor> streams,
+    Guid instanceId,
+    int runLength,
+    long? maxBytes,
+    CancellationToken cancellationToken = default)
+    => ContinueOutboxStreamsAsync(streams, instanceId, runLength, maxBytes, hasTransport: true, cancellationToken);
+
+  /// <inheritdoc />
   public async Task<IReadOnlyList<OutboxBatchRow>> ContinueOutboxStreamsAsync(
     IReadOnlyList<OutboxStreamCursor> streams,
     Guid instanceId,
     int runLength,
     long? maxBytes,
+    bool hasTransport,
     CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(streams);
     if (streams.Count == 0) {
@@ -8926,7 +8949,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     await using var cmd = __scope.Connection.CreateCoordinatorCommand();
-    cmd.CommandText = $"SELECT * FROM {functionName}(@p_instance_id, @p_stream_ids, @p_after_positions, @p_run_length, @p_max_bytes)";
+    cmd.CommandText = $"SELECT * FROM {functionName}(@p_instance_id, @p_stream_ids, @p_after_positions, @p_run_length, @p_max_bytes, @p_has_transport)";
     cmd.Parameters.Add(new NpgsqlParameter(PARAM_INSTANCE_ID, instanceId));
     cmd.Parameters.Add(new NpgsqlParameter(P_STREAM_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
       Value = streams.Select(s => s.StreamId).ToArray()
@@ -8936,6 +8959,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     });
     cmd.Parameters.Add(new NpgsqlParameter("p_run_length", runLength));
     cmd.Parameters.Add(new NpgsqlParameter("p_max_bytes", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)maxBytes ?? DBNull.Value });
+    // 1840 (#3426): an instance with no transport leases no row that needs one.
+    cmd.Parameters.Add(new NpgsqlParameter(P_HAS_TRANSPORT, NpgsqlTypes.NpgsqlDbType.Boolean) { Value = hasTransport });
 
     // The function is new in 171 and returns fetch_outbox_batch's full column set, so there are no
     // older shapes to tolerate here.

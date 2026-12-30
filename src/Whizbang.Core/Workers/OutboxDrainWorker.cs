@@ -468,8 +468,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       try {
         using var scope = _scopeFactory.CreateScope();
         var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
+        // #3426: the store is told whether this instance has a transport; with none, a row that needs one is no gate.
         rowsRaw = await coordinator.FetchOutboxBatchAsync(
-          streamIds, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          streamIds, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
       } catch (Exception ex) when (!ct.IsCancellationRequested) {
         // One batched fetch means one shared failure: a single poisoned stream would take its
         // siblings down with it, losing the per-stream fault isolation the old fan-out gave for
@@ -634,7 +635,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       } else {
         LogFetchBatchStart(_logger, streamId, fetchCount);
         rowsRaw = await coordinator.FetchOutboxBatchAsync(
-          [streamId], _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          [streamId], _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
         LogFetchBatchReturned(_logger, streamId, fetchCount, rowsRaw.Count);
       }
 
@@ -1205,6 +1206,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// delivered past it. Asked before anything of the row is read, at each of the three places a row can enter a
   /// publish: the stream's drain loop and the two publish paths. Always false on a host with a transport.
   /// </summary>
+  /// <remarks>
+  /// A safety net on the PostgreSQL drivers, whose claim, fetch and continuation leave such a row unleased for an
+  /// instance that has a transport (#3426, <see cref="ClaimWorkRequest.HasTransport"/>). A row reaches it when the
+  /// instance leased it before it lost its transport, or through a store that does not read that fact.
+  /// </remarks>
   /// <docs>fundamentals/temporal/temporal-engine#a-host-with-no-transport</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowThatNeedsATransport_IsLeftExactlyAsItWas_HoweverOftenItIsOfferedAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrencePassesTheRowsOnItsStreamThatNeedATransport_AndTheyAreLeftAsync</tests>
@@ -1212,6 +1218,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowAContinuationBrings_IsLeftToo_AndTheStreamIsContinuedPastItAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_EitherPublishPath_HandedARowThatNeedsATransport_LeavesIt_AndDeliversWhatFollowsItOnItsStreamAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithATransport_TheStrategyIsAskedAndHandedEveryRow_AsBeforeAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AHostWithNoTransport_LeavesARowThatNeedsOne_Unleased_AndDeliversItsOccurrencesAsync</tests>
   private bool _leftForATransport(OutboxBatchRow row) {
     if (!_noTransport || string.IsNullOrEmpty(row.Destination)) {
       return false;
@@ -1344,7 +1351,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         using var scope = _scopeFactory.CreateScope();
         var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
         return await coordinator.ContinueOutboxStreamsAsync(
-          cursors, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          cursors, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
       } catch (Exception ex) when (attempt < CONTINUATION_TRANSIENT_ATTEMPTS
                                    && TransientDatabaseFailure.TryClassify(ex, out var transient)
                                    && transient.Reason is TransientDatabaseFailure.DEADLOCK or TransientDatabaseFailure.SERIALIZATION_FAILURE) {

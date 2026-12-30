@@ -591,6 +591,40 @@ public class ClaimWorkerAcquisitionBoundsTests {
     await Assert.That(coord.Requests[0].OutboxHeadOverfetch).IsEqualTo(5);
   }
 
+  /// <summary>
+  /// #3426: every claim says whether the host has a transport, from its publish strategy. The strategy registered when
+  /// no transport package is present reports itself unconfigured, and the claim then leases only the outbox rows the
+  /// instance can deliver. A strategy over a transport, and a worker built without one, claim as before.
+  /// </summary>
+  [Test]
+  public async Task Claim_SaysWhetherTheInstanceHasATransport_FromItsPublishStrategyAsync() {
+    var options = new ClaimWorkerOptions { PollingIntervalMilliseconds = 20, PollingMaxIntervalMilliseconds = 60 };
+    var withNone = new ScriptedCoordinator(_ => _emptyBatch());
+    var withOne = new ScriptedCoordinator(_ => _emptyBatch());
+    var builtWithout = new ScriptedCoordinator(_ => _emptyBatch());
+    using var transportless = _startWorker(withNone, options, publishStrategy: NullMessagePublishStrategy.Instance);
+    using var transported = _startWorker(withOne, options, publishStrategy: new ConfiguredStrategy());
+    using var unaware = _startWorker(builtWithout, options);
+
+    await withNone.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
+    await withOne.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
+    await builtWithout.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
+
+    await Assert.That(withNone.Requests[0].HasTransport).IsFalse()
+      .Because("the strategy registered when there is no transport reports itself unconfigured");
+    await Assert.That(withOne.Requests[0].HasTransport).IsTrue();
+    await Assert.That(builtWithout.Requests[0].HasTransport).IsTrue()
+      .Because("a worker built without a strategy claims as an instance with a transport does");
+  }
+
+  /// <summary>A publish strategy over a transport: configured, as the interface's default says.</summary>
+  private sealed class ConfiguredStrategy : IMessagePublishStrategy {
+    public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+    public Task<MessagePublishResult> PublishAsync(OutboxWork work, CancellationToken cancellationToken) =>
+      throw new NotSupportedException("The claim worker publishes nothing.");
+  }
+
   [Test]
   public async Task Claim_OutboxHeadOverfetchBelowOne_IsOneAsync() {
     var coord = new ScriptedCoordinator(_ => _emptyBatch());
@@ -799,7 +833,8 @@ public class ClaimWorkerAcquisitionBoundsTests {
       IPerspectiveDrainChannel? perspectiveDrainChannel = null,
       IInboxDrainChannel? inboxDrainChannel = null,
       TimeProvider? timeProvider = null,
-      IInboxChannelWriter? inboxChannel = null) {
+      IInboxChannelWriter? inboxChannel = null,
+      IMessagePublishStrategy? publishStrategy = null) {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinator>(coord);
@@ -820,7 +855,8 @@ public class ClaimWorkerAcquisitionBoundsTests {
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
       completionMeter: completionMeter,
-      timeProvider: timeProvider);
+      timeProvider: timeProvider,
+      publishStrategy: publishStrategy);
     var cts = new CancellationTokenSource();
     worker.StartAsync(cts.Token).GetAwaiter().GetResult();
     return new WorkerHarness(worker, cts);

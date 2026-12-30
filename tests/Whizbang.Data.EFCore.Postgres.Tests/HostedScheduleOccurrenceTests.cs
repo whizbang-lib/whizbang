@@ -202,7 +202,7 @@ public class HostedScheduleOccurrenceTests {
   /// #3426: a host with no transport does not lease a row that needs one. The application sends an ordinary event,
   /// which is stored in the outbox with a destination. Each round a schedule on a stream of its own is fired and its
   /// occurrence awaited at its receptor: the outbox claim that leased that occurrence ran while the row was pending and
-  /// due, and passed it over. The row is read from the database after each round and is as it was stored: unleased,
+  /// due, and passed it over. Every wait is on such a delivery, never on time. The row is read from the database after each round and is as it was stored: unleased,
   /// with no attempt counted, pending, not failed, with no dead letter; the drain is never handed it, so it never has
   /// to leave it. The service's attempt limit is two and the row is passed over more often than that.
   /// </summary>
@@ -223,15 +223,21 @@ public class HostedScheduleOccurrenceTests {
 
         engine.Step("sending a message that needs a transport");
         _ = await engine.Dispatcher.PublishAsync(new HostedTemporalOccurrence(stream, NEEDS_A_TRANSPORT));
-        await engine.WhenAsync("waiting for the message that needs a transport to be stored in the outbox",
-          async () => await engine.ScalarAsync<long>("SELECT count(*) FROM wh_outbox WHERE stream_id = $1", cancellationToken, stream) == 1L,
-          cancellationToken);
+        // The dispatch stores the row in its own time and reports nothing a test can wait on. A sentinel's delivery is a
+        // signal, so sentinels are fired until the row is read from the outbox; every round after that is a claim pass
+        // that found the row pending and due.
+        var sentinels = 0;
+        while (await engine.ScalarAsync<long>("SELECT count(*) FROM wh_outbox WHERE stream_id = $1", cancellationToken, stream) == 0L) {
+          await engine.SentinelAsync(cancellationToken);
+          sentinels++;
+        }
 
         var observed = new List<string>();
         for (var round = 1; round <= ROUNDS; round++) {
           // A schedule on a stream of its own: the outbox claim that leases its occurrence reads the outbox while the row
           // that needs a transport is pending and due, and the occurrence must reach the receptor.
           await engine.SentinelAsync(cancellationToken);
+          sentinels++;
           observed.Add(await _leftRowAsync(engine, stream, cancellationToken));
         }
 
@@ -247,8 +253,8 @@ public class HostedScheduleOccurrenceTests {
         const string RUNS = "SELECT coalesce(string_agg(status::text, ',' ORDER BY run_id), 'none') FROM wh_schedule_runs";
         await engine.WhenAsync("waiting for the last occurrence's completion to land",
           async () => !(await engine.ScalarAsync<string>(RUNS, cancellationToken)).Contains('0', StringComparison.Ordinal), cancellationToken);
-        await Assert.That(await engine.ScalarAsync<string>(RUNS, cancellationToken)).IsEqualTo("4,4,4,4")
-          .Because("each round's schedule occurrence, on a stream of its own, was delivered and its run says so");
+        await Assert.That(await engine.ScalarAsync<string>(RUNS, cancellationToken)).IsEqualTo(string.Join(',', Enumerable.Repeat("4", sentinels)))
+          .Because("each sentinel's schedule occurrence, on a stream of its own, was delivered and its run says so");
         await Assert.That(await engine.ScalarAsync<long>(
           "SELECT count(*) FROM wh_outbox WHERE stream_id <> $1", cancellationToken, stream)).IsEqualTo(0L)
           .Because("the delivered occurrences are completed and gone; only the row that needs a transport is left");

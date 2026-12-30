@@ -595,11 +595,21 @@ public partial class DapperWorkCoordinator(
     => FetchOutboxBatchAsync(streamIds, instanceId, maxPerStream, null, cancellationToken);
 
   /// <inheritdoc />
+  public Task<IReadOnlyList<OutboxBatchRow>> FetchOutboxBatchAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    CancellationToken cancellationToken = default)
+    => FetchOutboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, hasTransport: true, cancellationToken);
+
+  /// <inheritdoc />
   public async Task<IReadOnlyList<OutboxBatchRow>> FetchOutboxBatchAsync(
     IReadOnlyList<Guid> streamIds,
     Guid instanceId,
     int maxPerStream,
     long? maxBytes,
+    bool hasTransport,
     CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(streamIds);
     if (streamIds.Count == 0) {
@@ -612,8 +622,9 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(connection, cancellationToken);
     var rows = await connection.QueryAsync<OutboxBatchRowDto>(
       // 579 (#2551): the stream-ordered fetch, which ranks each stream by emission position and returns it.
-      $"SELECT * FROM {prefix}fetch_outbox_batch_in_stream_order(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)",
-      new { p_stream_ids = streamArr, p_instance_id = instanceId, p_max_per_stream = maxPerStream, p_max_bytes = maxBytes },
+      // 1840 (#3426): an instance with no transport is not held behind a row that needs one.
+      $"SELECT * FROM {prefix}fetch_outbox_batch_in_stream_order(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes, @p_has_transport)",
+      new { p_stream_ids = streamArr, p_instance_id = instanceId, p_max_per_stream = maxPerStream, p_max_bytes = maxBytes, p_has_transport = hasTransport },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
     // #2556: each fetched message is recorded under its stream's claimed tenure, which its result then names.
@@ -621,11 +632,21 @@ public partial class DapperWorkCoordinator(
   }
 
   /// <inheritdoc />
+  public Task<IReadOnlyList<OutboxBatchRow>> ContinueOutboxStreamsAsync(
+    IReadOnlyList<OutboxStreamCursor> streams,
+    Guid instanceId,
+    int runLength,
+    long? maxBytes,
+    CancellationToken cancellationToken = default)
+    => ContinueOutboxStreamsAsync(streams, instanceId, runLength, maxBytes, hasTransport: true, cancellationToken);
+
+  /// <inheritdoc />
   public async Task<IReadOnlyList<OutboxBatchRow>> ContinueOutboxStreamsAsync(
     IReadOnlyList<OutboxStreamCursor> streams,
     Guid instanceId,
     int runLength,
     long? maxBytes,
+    bool hasTransport,
     CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(streams);
     if (streams.Count == 0) {
@@ -636,13 +657,15 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
     var rows = await __scope.Attributed.QueryAsync<OutboxBatchRowDto>(
       // 579 (#2551): the continuation in emission order, after the last position the drain published.
-      $"SELECT * FROM {prefix}wh_continue_outbox_streams_in_emission_order(@p_instance_id, @p_stream_ids, @p_after_positions, @p_run_length, @p_max_bytes)",
+      $"SELECT * FROM {prefix}wh_continue_outbox_streams_in_emission_order(@p_instance_id, @p_stream_ids, @p_after_positions, @p_run_length, @p_max_bytes, @p_has_transport)",
       new {
         p_instance_id = instanceId,
         p_stream_ids = streams.Select(s => s.StreamId).ToArray(),
         p_after_positions = streams.Select(s => s.LastPublishedPosition).ToArray(),
         p_run_length = runLength,
-        p_max_bytes = maxBytes
+        p_max_bytes = maxBytes,
+        // 1840 (#3426): an instance with no transport leases no row that needs one.
+        p_has_transport = hasTransport
       },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
