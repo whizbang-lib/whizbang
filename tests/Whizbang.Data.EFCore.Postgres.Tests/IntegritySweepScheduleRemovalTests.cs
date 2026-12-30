@@ -44,6 +44,8 @@ public class IntegritySweepScheduleRemovalTests {
       return Task.FromResult(new ScheduleHandle(TrackedGuid.New().Value, new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), WasCreated: true));
     }
 
+    public Task<IReadOnlyList<ScheduleSummary>> FindByEventTypeAsync(Guid pinnedId, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
     public Task<bool> CancelByKeyAsync(string key, CancellationToken cancellationToken = default) {
       if (FailingKeys.Contains(key)) {
         return Task.FromException<bool>(new InvalidOperationException("schedule store unavailable"));
@@ -233,6 +235,8 @@ public class IntegritySweepScheduleRemovalTests {
   }
 
   private sealed class CancelingScheduleManager : IScheduleManager {
+    public Task<IReadOnlyList<ScheduleSummary>> FindByEventTypeAsync(Guid pinnedId, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
     public Task<bool> CancelByKeyAsync(string key, CancellationToken cancellationToken = default) =>
       Task.FromException<bool>(new OperationCanceledException());
     public Task<ScheduleHandle> CreateAsync(ScheduleDefinition definition, CancellationToken cancellationToken = default) => throw new NotSupportedException();

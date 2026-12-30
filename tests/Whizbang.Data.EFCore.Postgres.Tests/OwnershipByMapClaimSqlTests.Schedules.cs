@@ -68,6 +68,42 @@ public partial class OwnershipByMapClaimSqlTests {
     await Assert.That(await _pollRingsAsync(_a)).IsFalse();
   }
 
+  [Test]
+  public async Task InMapMode_SchedulesThatNameNoPartition_AreFiredByTheirStreamsOwners_NotAllByOneInstanceAsync() {
+    // #3282: a schedule that set no partition was stored under partition 0, so that partition's owner fired them all.
+    await using var conn = await _openAsync();
+    var epoch = await _mapModeAsync(conn);
+    await _publishAsync(conn, epoch, [_a, _b]);
+    var schedules = _scheduleManager(_a);
+    foreach (var owner in (Guid[])[_a, _b]) {
+      for (var created = 0; created < 3;) {
+        var stream = (Guid)TrackedGuid.New();
+        if (await _scalarAsync<bool>(conn, "SELECT wh_i_own(compute_partition(@stream), @owner) IS NOT NULL",
+            (nameof(stream), stream), (nameof(owner), owner))) {
+          await schedules.CreateAsync(new ScheduleDefinition {
+            EventType = "TestOccurrence",
+            AuthorityPrincipalId = _a,
+            StreamId = stream,
+            Kind = RecurrenceKind.OneShot,
+            StartAt = DateTimeOffset.UnixEpoch,
+          });
+          created++;
+        }
+      }
+    }
+
+    await Assert.That(await _claimer(_a).ClaimDueSchedulesAsync(100)).IsEqualTo(3);
+    await Assert.That(await _claimer(_b).ClaimDueSchedulesAsync(100)).IsEqualTo(3);
+  }
+
+  private PgScheduleManager _scheduleManager(Guid instance) =>
+    new(Options.Create(new WhizbangNotificationOptions { DirectConnectionString = ConnectionString }),
+      new ConfigurationBuilder().AddInMemoryCollection([]).Build(),
+      new ServiceInstanceProvider(instance, "test", "test-host", processId: 1),
+      Options.Create(new ClaimWorkerOptions()),
+      Options.Create(new TemporalOptions()),
+      NullLogger<PgScheduleManager>.Instance);
+
   private static Task _dueScheduleAsync(NpgsqlConnection conn, Guid stream, int partition, string fireOffset = "-1 second") =>
     _execAsync(conn, """
       INSERT INTO wh_schedules (schedule_id, stream_id, partition_number, recurrence_kind, next_fire_at, status, event_type)
