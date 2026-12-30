@@ -190,7 +190,7 @@ public sealed class InMemoryIntegrationFixture : IAsyncDisposable {
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
 
     // Create unique database for THIS fixture
-    _fixtureDatabaseName = (await PerTestDatabaseFactory.CreateAsync("ecommerce_inmemory", cancellationToken: cancellationToken)).Name;
+    _fixtureDatabaseName = (await PerTestDatabaseFactory.CreateAsync("fixture_inmem", cancellationToken: cancellationToken)).Name;
 
     // Build connection string for the fixture database
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {

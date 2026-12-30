@@ -217,7 +217,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     // The factory waits as long as the shared server's load needs: a CREATE DATABASE of its own ran out of Npgsql's
     // default 30 seconds there.
     Console.WriteLine("[ServiceBusFixture] Creating a unique database...");
-    _fixtureDatabaseName = (await PerTestDatabaseFactory.CreateAsync("ecommerce_servicebus", cancellationToken: cancellationToken)).Name;
+    _fixtureDatabaseName = (await PerTestDatabaseFactory.CreateAsync("fixture_sbus", cancellationToken: cancellationToken)).Name;
     Console.WriteLine($"[ServiceBusFixture] Created unique database: {_fixtureDatabaseName}");
 
     // Build connection string with the new database name
