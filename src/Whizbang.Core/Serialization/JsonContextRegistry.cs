@@ -155,6 +155,10 @@ public static class JsonContextRegistry {
   // Dropped with _typeNameSnapshot on every registration and rebuilt on the next lookup.
   private static FrozenDictionary<string, Type?>? _fullNameSnapshot;
 
+  // The registered name behind each full name as a "$type" discriminator writes it (nested types joined with '.'), or
+  // null where two registered names share one. Built on the first discriminator no derived type claims.
+  private static FrozenDictionary<string, string?>? _displayNameSnapshot;
+
   /// <summary>
   /// Registers a JsonSerializerContext resolver.
   /// Called from [ModuleInitializer] methods - runs before Main().
@@ -525,6 +529,7 @@ public static class JsonContextRegistry {
       _typeNameMappings[normalizedName] = (type, resolver);
       Volatile.Write(ref _typeNameSnapshot, null);
       Volatile.Write(ref _fullNameSnapshot, null);
+      Volatile.Write(ref _displayNameSnapshot, null);
     }
   }
 
@@ -602,6 +607,33 @@ public static class JsonContextRegistry {
     var index = Volatile.Read(ref _fullNameSnapshot) ?? _freezeFullNames();
     index.TryGetValue(fullName, out type);
     return type is not null;
+  }
+
+  /// <summary>
+  /// The registered name (<c>Namespace.Type, Assembly</c>) a <c>$type</c> discriminator stands for. A discriminator is a
+  /// full name without its assembly, nested types joined with <c>.</c>, so a former name is found by it too.
+  /// </summary>
+  /// <param name="discriminator">The discriminator as written.</param>
+  /// <param name="registeredName">The registered name, or null when none, or more than one, has that full name.</param>
+  /// <returns>True when exactly one name is registered under the discriminator.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StoredTypeResolverTests.cs:ADiscriminator_FindsTheOneRegisteredNameItStandsForAsync</tests>
+  internal static bool TryGetNameByDiscriminator(string discriminator, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? registeredName) {
+    var index = Volatile.Read(ref _displayNameSnapshot) ?? _freezeDisplayNames();
+    index.TryGetValue(discriminator, out registeredName);
+    return registeredName is not null;
+  }
+
+  private static FrozenDictionary<string, string?> _freezeDisplayNames() {
+    lock (_typeNameGate) {
+      var byDisplayName = new Dictionary<string, string?>(StringComparer.Ordinal);
+      foreach (var name in _typeNameMappings.Keys) {
+        var displayName = Messaging.EventTypeMatchingHelper.ExtractTypeFullName(name).Replace('+', '.');
+        byDisplayName[displayName] = byDisplayName.ContainsKey(displayName) ? null : name;
+      }
+      var snapshot = byDisplayName.ToFrozenDictionary(StringComparer.Ordinal);
+      Volatile.Write(ref _displayNameSnapshot, snapshot);
+      return snapshot;
+    }
   }
 
   // Rebuilt under the gate, as _freezeTypeNames is, so it holds every registration completed before it

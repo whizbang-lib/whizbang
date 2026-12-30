@@ -19,6 +19,7 @@ public class StoredTypeResolutionAnalyzerTests {
         public static object? GetTypeInfoByName(string name, object options) => null;
         public static bool TryGetTypeByName(string name, out Type? type) { type = null; return false; }
         public static bool TryGetTypeByFullName(string name, out Type? type) { type = null; return false; }
+        public static bool TryGetNameByDiscriminator(string name, out string? stored) { stored = null; return false; }
         public static object CreateCombinedOptions() => new();
       }
     }
@@ -46,6 +47,7 @@ public class StoredTypeResolutionAnalyzerTests {
   [Arguments("_ = Whizbang.Core.Serialization.JsonContextRegistry.GetTypeInfoByName(name, new object());")]
   [Arguments("_ = Whizbang.Core.Serialization.JsonContextRegistry.TryGetTypeByName(name, out _);")]
   [Arguments("_ = Whizbang.Core.Serialization.JsonContextRegistry.TryGetTypeByFullName(name, out _);")]
+  [Arguments("_ = Whizbang.Core.Serialization.JsonContextRegistry.TryGetNameByDiscriminator(name, out _);")]
   [Arguments("Func<string, object, object?> lookup = Whizbang.Core.Serialization.JsonContextRegistry.GetTypeInfoByName;")]
   public async Task ALookupOutsideTheResolver_IsReportedAsync(string statement) {
     var diagnostics = await _analyzeAsync($$"""

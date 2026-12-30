@@ -20,7 +20,7 @@ public sealed class StoredTypeResolutionAnalyzer : DiagnosticAnalyzer {
   private const string AUTHORITY_ATTRIBUTE = "TypeNameAuthorityAttribute";
 
   private static readonly ImmutableHashSet<string> _lookups =
-    ImmutableHashSet.Create("GetTypeInfoByName", "TryGetTypeByName", "TryGetTypeByFullName");
+    ImmutableHashSet.Create("GetTypeInfoByName", "TryGetTypeByName", "TryGetTypeByFullName", "TryGetNameByDiscriminator");
 
   private static readonly DiagnosticDescriptor _rule = new(
     id: "WHIZ617",

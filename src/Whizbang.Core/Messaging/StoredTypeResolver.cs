@@ -50,6 +50,15 @@ public static class StoredTypeResolver {
     JsonContextRegistry.TryGetTypeByFullName(fullName, out type);
 
   /// <summary>
+  /// The stored name (<c>Namespace.Type, Assembly</c>) a composite's inner <c>$type</c> stands for, current or former.
+  /// </summary>
+  /// <param name="discriminator">The discriminator as its sender wrote it.</param>
+  /// <param name="storedName">The stored name, when this returns true.</param>
+  /// <returns>True when exactly one registered name has that full name.</returns>
+  internal static bool TryGetStoredName(string discriminator, [NotNullWhen(true)] out string? storedName) =>
+    JsonContextRegistry.TryGetNameByDiscriminator(discriminator, out storedName);
+
+  /// <summary>
   /// The name a type has now, for a name it was registered under before it was renamed: how to ask again where something
   /// is listed by current names.
   /// </summary>

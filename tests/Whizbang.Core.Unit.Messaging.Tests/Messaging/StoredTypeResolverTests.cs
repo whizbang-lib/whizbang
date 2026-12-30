@@ -54,6 +54,27 @@ public class StoredTypeResolverTests {
     }
   }
 
+  private sealed class Outer { public sealed record Nested; }
+
+  [Test]
+  public async Task ADiscriminator_FindsTheOneRegisteredNameItStandsForAsync() {
+    var resolver = JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!;
+    JsonContextRegistry.RegisterTypeName("Legacy.Shop+Opened, Legacy.One", typeof(Outer.Nested), resolver);
+    JsonContextRegistry.RegisterTypeName("Legacy.Twice, Legacy.One", typeof(Outer.Nested), resolver);
+    JsonContextRegistry.RegisterTypeName("Legacy.Twice, Legacy.Two", typeof(Outer), resolver);
+
+    using (Assert.Multiple()) {
+      await Assert.That(StoredTypeResolver.TryGetStoredName("Whizbang.Core.Messaging.RedeliveryComposite", out var former)).IsTrue();
+      await Assert.That(former).IsEqualTo(FORMER);
+      await Assert.That(StoredTypeResolver.TryGetStoredName("Legacy.Shop.Opened", out var nested)).IsTrue()
+        .Because("a discriminator joins nested types with a dot");
+      await Assert.That(nested).IsEqualTo("Legacy.Shop+Opened, Legacy.One");
+      await Assert.That(StoredTypeResolver.TryGetStoredName("Legacy.Twice", out _)).IsFalse()
+        .Because("a name two assemblies had says which neither of them it is");
+      await Assert.That(StoredTypeResolver.TryGetStoredName("Nobody.Declares.This", out _)).IsFalse();
+    }
+  }
+
   [Test]
   public async Task AFullName_ResolvesInAnyAssemblyAsync() {
     await Assert.That(StoredTypeResolver.TryResolveInAnyAssembly(TypeNameFormatter.GetFullName(_current), out var type)).IsTrue();

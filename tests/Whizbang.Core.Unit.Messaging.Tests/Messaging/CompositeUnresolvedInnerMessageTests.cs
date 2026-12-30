@@ -146,16 +146,47 @@ public class CompositeUnresolvedInnerMessageTests {
     await using var sp = new ServiceCollection()
       .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(options)).AddLogging().BuildServiceProvider();
 
-    var result = CompositeInboxFanout.TryExpand(composite, _sourceEnvelope(streamId, JsonElement.Parse(json)), sp);
+    var source = _sourceEnvelope(streamId, JsonElement.Parse(json));
+    var result = CompositeInboxFanout.TryExpand(composite, source, sp);
 
     await Assert.That(result.Outcome).IsEqualTo(CompositeInboxFanout.FanoutOutcome.Expanded);
-    await Assert.That(result.Children.Select(c => c.MessageType)).IsEquivalentTo(
+    await Assert.That(result.Children.Select(c => EventTypeMatchingHelper.NormalizeTypeName(c.MessageType))).IsEquivalentTo(
       [TypeNameFormatter.Format(typeof(HandledInnerEvent)), former]);
     await Assert.That(result.UnsubscribedChildren).IsEqualTo(0);
-    var payload = result.Children.Single(c => c.MessageType == former).Envelope.Payload;
+    var child = result.Children.Single(c => c.MessageType == former);
+    await Assert.That(child.MessageId).IsEqualTo(CompositeChildIdentity.ForChild(source.MessageId.Value, 1, former))
+      .Because("a consumer that still has the former name derives the child's id from it");
+    await Assert.That(child.EnvelopeType).IsEqualTo(EnvelopeTypeNameHelper.Format(former));
+    await Assert.That(child.IsEvent).IsTrue();
+    var payload = child.Envelope.Payload;
     await Assert.That(payload.GetProperty("Note").GetString()).IsEqualTo("unknown here");
     await Assert.That(payload.TryGetProperty("$type", out _)).IsFalse()
       .Because("a child is stored as it would be had it been sent on its own");
+  }
+
+  /// <summary>
+  /// A child under its type's current name that still reads as unresolved is one this build set aside, such as a type
+  /// whose metadata cannot be built. Reading it here would fail, and under Atomic would fail the whole composite.
+  /// </summary>
+  [Test]
+  public async Task TryExpand_AnUnresolvedInnerUnderACurrentName_StaysSkippedAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var streamId = Guid.CreateVersion7();
+    var composite = new UnresolvedInnerProbeComposite {
+      StreamId = streamId,
+      Atomicity = FanoutAtomicity.Atomic,
+      Inner = [new HandledInnerEvent { StreamId = streamId, Note = "kept" }, new OtherInnerEvent { StreamId = streamId, Note = "set aside" }],
+    };
+    var json = JsonSerializer.SerializeToElement(composite, options.GetTypeInfo(typeof(UnresolvedInnerProbeComposite)));
+    composite.Inner[1] = new UnresolvedMessage();
+    await using var sp = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(options)).AddLogging().BuildServiceProvider();
+
+    var result = CompositeInboxFanout.TryExpand(composite, _sourceEnvelope(streamId, json), sp);
+
+    await Assert.That(result.Outcome).IsEqualTo(CompositeInboxFanout.FanoutOutcome.Expanded);
+    await Assert.That(result.Children.Select(c => EventTypeMatchingHelper.NormalizeTypeName(c.MessageType))).IsEquivalentTo([TypeNameFormatter.Format(typeof(HandledInnerEvent))]);
+    await Assert.That(result.UnsubscribedChildren).IsEqualTo(1);
   }
 
   // ------------------------------------------------------------------------------------------
