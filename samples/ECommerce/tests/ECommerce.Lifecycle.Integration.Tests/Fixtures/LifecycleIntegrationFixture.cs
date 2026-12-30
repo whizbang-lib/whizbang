@@ -4,6 +4,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using ECommerce.Integration.TestUtilities.Fixtures;
 using ECommerce.Integration.Tests.Fixtures;
 using ECommerce.Lifecycle.Integration.Tests.Domain;
 using ECommerce.Lifecycle.Integration.Tests.Generated;
@@ -123,7 +124,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
     }
 
     // Cleanup RabbitMQ resources: the fixture's virtual host goes, with every queue and exchange its host declared in it.
-    await _deleteVirtualHostAsync();
+    await VirtualHostCleanup.DeleteAsync(_managementClient, _virtualHost, "LifecycleFixture");
 
     // Cleanup database
     await _dropDatabaseAsync();
@@ -342,19 +343,6 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
     using var permissions = new StringContent("""{"configure":".*","write":".*","read":".*"}""", Encoding.UTF8, "application/json");
     using var granted = await _managementClient.PutAsync($"/api/permissions/{_virtualHostPath}/guest", permissions, ct);
     granted.EnsureSuccessStatusCode();
-  }
-
-  /// <summary>Deletes the fixture's virtual host. A failure is written with the host's name, so a leftover is traceable;
-  /// it is not thrown, so disposing never masks the result of the test that just ran.</summary>
-  private async Task _deleteVirtualHostAsync() {
-    try {
-      using var deleted = await _managementClient.DeleteAsync($"/api/vhosts/{_virtualHostPath}");
-      if (!deleted.IsSuccessStatusCode && deleted.StatusCode != System.Net.HttpStatusCode.NotFound) {
-        Console.WriteLine($"[LifecycleFixture] Deleting virtual host {_virtualHost} answered {(int)deleted.StatusCode}; it is left on the broker");
-      }
-    } catch (HttpRequestException ex) {
-      Console.WriteLine($"[LifecycleFixture] Deleting virtual host {_virtualHost} failed ({ex.Message}); it is left on the broker");
-    }
   }
 
   private static void _registerPerspectiveStore<TModel>(IServiceCollection services, string tableName)
