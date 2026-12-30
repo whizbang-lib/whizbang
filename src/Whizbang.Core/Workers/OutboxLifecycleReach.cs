@@ -41,16 +41,6 @@ internal static class OutboxLifecycleReach {
   internal static bool IsLocalOccurrence(OutboxWork work) => string.IsNullOrEmpty(work.Destination) && IsOccurrence(work);
 
   /// <summary>
-  /// <see cref="IsLocalOccurrence(OutboxWork)"/>, answered from the row as the drain fetched it, before its envelope is
-  /// read. It is what a host with no transport asks of every row (#3408): this is the one kind it delivers.
-  /// </summary>
-  /// <param name="row">The outbox row.</param>
-  /// <returns>Whether it is a destination-less schedule occurrence.</returns>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowThatNeedsATransport_IsLeftExactlyAsItWas_HoweverOftenItIsOfferedAsync</tests>
-  internal static bool IsLocalOccurrence(OutboxBatchRow row) =>
-    string.IsNullOrEmpty(row.Destination) && _isOccurrence(row.Metadata, row.MessageId, row.MessageType);
-
-  /// <summary>
   /// Whether the drain's hand-off of <paramref name="work"/> at <paramref name="inlineStage"/> has a receptor that holds
   /// the default registration to run (#3398): only a destination-less occurrence's, and only at
   /// <see cref="LifecycleStage.PreOutboxInline"/>. The drain's compiled stage lookup lists no outbox stage for a
