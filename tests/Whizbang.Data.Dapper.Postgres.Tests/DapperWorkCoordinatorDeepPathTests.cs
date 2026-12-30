@@ -198,7 +198,6 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
 
     await Assert.That(batch.OutboxStreamIds).IsEquivalentTo([streamId])
       .Because("a claim re-offers the outbox stream this instance holds (#3399); the drain fetches its rows");
-    await Assert.That(batch.OutboxWork).IsEmpty();
   }
 
   [Test]

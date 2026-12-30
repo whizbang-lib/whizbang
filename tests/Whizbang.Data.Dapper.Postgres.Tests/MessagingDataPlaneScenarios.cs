@@ -75,7 +75,6 @@ internal static class MessagingDataPlaneScenarios {
     var batch = await plane.First.ClaimWorkAsync(_claim(instance, plane.Service));
     log.Claim("claim", batch, stream);
     await Assert.That(batch.OutboxStreamIds).Contains(stream).Because("the claim names the stream it leased");
-    await Assert.That(batch.OutboxWork).IsEmpty().Because("a claim returns identity only");
 
     var rows = await plane.First.FetchOutboxBatchAsync([stream], instance);
     log.Outbox("fetch", rows);
@@ -405,7 +404,7 @@ internal static class MessagingDataPlaneScenarios {
     public void Claim(string step, WorkBatch batch, Guid stream) {
       var fold = batch.InboxStreams.SingleOrDefault(f => f.StreamId == stream);
       Add($"{step}: outbox={batch.OutboxStreamIds.Contains(stream)} inbox={batch.InboxStreamIds.Contains(stream)} "
-        + $"perspective={batch.PerspectiveStreamIds.Contains(stream)} bodies={batch.OutboxWork.Count + batch.InboxWork.Count + batch.PerspectiveWork.Count} "
+        + $"perspective={batch.PerspectiveStreamIds.Contains(stream)} bodies={batch.InboxWork.Count + batch.PerspectiveWork.Count} "
         + $"fold={(fold is null ? "none" : $"{fold.FoldedPriority}/{fold.PendingRows}")} "
         + $"epoch={(batch.StreamEpochs.TryGetValue(stream, out var epoch) ? epoch.ToString(CultureInfo.InvariantCulture) : "none")} "
         + $"registrationStale={batch.InstanceRegistrationStale} assignmentStale={batch.PartitionAssignmentStale} mapUnavailable={batch.PartitionMapUnavailable}");

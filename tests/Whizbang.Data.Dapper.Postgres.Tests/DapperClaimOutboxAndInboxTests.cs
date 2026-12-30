@@ -89,7 +89,6 @@ public class DapperClaimOutboxAndInboxTests : PostgresTestBase {
 
     await Assert.That(batch.OutboxStreamIds).IsEquivalentTo([stream])
       .Because("the claim names the outbox stream it leased instead of refusing it");
-    await Assert.That(batch.OutboxWork).IsEmpty().Because("a claim returns identity only; the drain fetches the rows");
     await Assert.That(batch.InboxStreamIds).IsEmpty();
     await Assert.That(batch.InboxRowsAcquired).IsNull().Because("no inbox row was leased, so the claim says nothing about one");
     await Assert.That(batch.Outstanding).IsNull().Because("the outstanding counts were not asked for");
