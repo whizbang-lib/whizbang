@@ -141,8 +141,11 @@ public class DapperHostedMessagingDataPlaneTests : PostgresTestBase {
       await Assert.That((Failed, Leased, Parked, Pending)).IsEqualTo((true, false, true, true))
         .Because("a failed at-most-once occurrence is marked failed, released and parked: it is never delivered twice");
       await Assert.That(Error).Contains(Probes.RECEPTOR_ERROR).Because("the row records what the receptor threw");
-      var run = await conn.QuerySingleAsync<string>("SELECT error_message FROM wh_schedule_runs WHERE status = 1");
-      await Assert.That(run).Contains(Probes.RECEPTOR_ERROR).Because("the schedule's run history records the failed run");
+      var (RunStatus, RunError) = await conn.QuerySingleAsync<(int RunStatus, string RunError)>(
+        "SELECT status::int, error_message FROM wh_schedule_runs");
+      await Assert.That(RunStatus).IsEqualTo((int)ScheduleRunStatus.Failed)
+        .Because("the occurrence's one row, written when it fired, is the one that says it failed (#3406)");
+      await Assert.That(RunError).Contains(Probes.RECEPTOR_ERROR).Because("the schedule's run history records the failed run");
       await Assert.That(probes.Truncator.Calls).IsEqualTo(1).Because("the receptor ran once");
     }, testToken);
   }
@@ -444,10 +447,11 @@ public class DapperHostedMessagingDataPlaneTests : PostgresTestBase {
       probes.OnFailuresRecorded(category, failures);
     }
 
+    // The overload the completion flush calls: the one that carries what became of each schedule occurrence (#3406).
     async Task<int> IWorkCoordinator.CompleteOutboxPublishedAsync(
-        IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition, bool debugMode,
-        CancellationToken cancellationToken) {
-      var completed = await CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition, debugMode, cancellationToken);
+        IReadOnlyList<Guid> ids, IReadOnlyList<long?>? epochs, IReadOnlyList<Guid>? sentWithoutPosition,
+        IReadOnlyList<OccurrenceOutcome>? occurrenceOutcomes, bool debugMode, CancellationToken cancellationToken) {
+      var completed = await CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition, occurrenceOutcomes, debugMode, cancellationToken);
       probes.OnOutboxCompleted(ids);
       return completed;
     }
