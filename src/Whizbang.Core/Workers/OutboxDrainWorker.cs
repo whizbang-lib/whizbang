@@ -922,15 +922,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         }
 
         LogPreOutboxLifecycleStart(_logger, row.MessageId);
-        var delivered = await InvokeOutboxLifecycleStageAsync(
-          work, typedEnvelope, receptorInvoker,
-          LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline,
-          "PreOutbox", ct);
+        var goesOn = await _runPreOutboxStageAsync(work, row, typedEnvelope, receptorInvoker, ct);
         LogPreOutboxLifecycleEnd(_logger, row.MessageId);
-        if (!delivered && OutboxLifecycleReach.IsLocalOccurrence(work)) {
-          // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is
-          // not completed, so it is tried again. #3394: the rows behind it on its stream wait for that.
-          _markStreamFailed(row);
+        if (!goesOn) {
           continue;
         }
 
@@ -1084,14 +1078,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       return await _settleUndeliverableOccurrenceAsync(work, row, unreadable, ct);
     }
 
-    var delivered = await InvokeOutboxLifecycleStageAsync(
-      work, typedEnvelope, receptorInvoker,
-      LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline,
-      "PreOutbox", ct);
-    if (!delivered && OutboxLifecycleReach.IsLocalOccurrence(work)) {
-      // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is not
-      // completed, so it is tried again. #3394: the stream is stopped for the cycle, not only for this loop.
-      _markStreamFailed(row);
+    if (!await _runPreOutboxStageAsync(work, row, typedEnvelope, receptorInvoker, ct)) {
       return false;
     }
 
@@ -1162,6 +1149,25 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     }
     _markStreamFailed(row);
     await _failureChannel.EnqueueAsync(WorkCategory.Outbox, result.ToFailure(row.MessageId), ct);
+    return false;
+  }
+
+  /// <summary>
+  /// Runs the row's PreOutbox stages, on either publish path, and says whether the row goes on to be published. It does
+  /// not when it is an occurrence with no destination whose receptor failed (#3009): that was its only delivery, and the
+  /// failure is already reported, so the row is left uncompleted to be tried again, and its stream is stopped for the
+  /// cycle, so the rows behind it wait (#3394). A failing receptor of any other row only records the failure.
+  /// </summary>
+  private async Task<bool> _runPreOutboxStageAsync(
+      OutboxWork work, OutboxBatchRow row, IMessageEnvelope? typedEnvelope, IReceptorInvoker? receptorInvoker, CancellationToken ct) {
+    var delivered = await InvokeOutboxLifecycleStageAsync(
+      work, typedEnvelope, receptorInvoker,
+      LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline,
+      "PreOutbox", ct);
+    if (delivered || !OutboxLifecycleReach.IsLocalOccurrence(work)) {
+      return true;
+    }
+    _markStreamFailed(row);
     return false;
   }
 
