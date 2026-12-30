@@ -29,13 +29,22 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <summary>
 /// Extension methods for registering Whizbang PostgreSQL stores with dependency injection.
 /// </summary>
+/// <remarks>
+/// Every overload also registers the Postgres notifications, as the EF Core driver does (#3399): the LISTEN/NOTIFY
+/// work signals and the temporal engine (the schedule manager, the hosted schedule worker and saga deadlines), so a
+/// service that registers the driver and nothing more can create a schedule and have its occurrence reach its
+/// receptor. An application's own <c>AddWhizbangPostgresNotifications()</c> call, before or after, changes nothing.
+/// </remarks>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTemporalEngineRegistrationTests.cs</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperHostedScheduleOccurrenceTests.cs</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ServiceCollectionExtensionsTests.cs:AddWhizbangPostgres_InitializeSchemaFalse_DoesNotInitializeAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ServiceCollectionExtensionsTests.cs:AddWhizbangPostgres_InitializeSchemaTrue_NoPerspective_InitializesInfraOnlyAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ServiceCollectionExtensionsTests.cs:AddWhizbangPostgres_InitializeSchemaTrue_WithPerspective_InitializesBothAsync</tests>
 public static class ServiceCollectionExtensions {
   /// <summary>
   /// Registers all Whizbang PostgreSQL stores (EventStore, WorkCoordinator, RequestResponseStore, SequenceProvider)
-  /// along with the required database infrastructure (connection factory and executor).
+  /// along with the required database infrastructure (connection factory and executor), and the Postgres
+  /// notifications with the temporal engine (#3399): schedules fire on a host that registers nothing more.
   /// </summary>
   /// <param name="services">The service collection to register services with.</param>
   /// <param name="connectionString">The PostgreSQL connection string.</param>
@@ -58,6 +67,7 @@ public static class ServiceCollectionExtensions {
   /// <summary>
   /// Registers all Whizbang PostgreSQL stores with per-perspective hash tracking.
   /// Uses PerspectiveSchemas.Entries for individual perspective change detection.
+  /// The Postgres notifications and the temporal engine are registered too (#3399).
   /// </summary>
   /// <param name="services">The service collection to register services with.</param>
   /// <param name="connectionString">The PostgreSQL connection string.</param>
@@ -80,7 +90,8 @@ public static class ServiceCollectionExtensions {
   /// <c>Whizbang:Postgres:&lt;name&gt;:TransactionPooler</c>, which keeps a connection behind a transaction-mode pooler
   /// open long and warm (<c>Whizbang:ConnectionLanes:PooledIdleLifetimeSeconds</c> and <c>PooledMinPoolSize</c>); the
   /// maintenance lane's <c>&lt;name&gt;-maintenance</c> and <c>&lt;name&gt;-direct</c>; and the signal and coordination
-  /// lanes' variants of the same name, unless <c>Whizbang:Database:ConnectionStringKey</c> names another.
+  /// lanes' variants of the same name, unless <c>Whizbang:Database:ConnectionStringKey</c> names another. The Postgres
+  /// notifications and the temporal engine are registered too (#3399), on those lanes.
   /// </summary>
   /// <param name="services">The service collection to register services with.</param>
   /// <param name="configuration">The host configuration the entry is read from.</param>
@@ -126,6 +137,7 @@ public static class ServiceCollectionExtensions {
 
   /// <summary>
   /// Registers all Whizbang PostgreSQL stores with per-perspective hash tracking and configurable options.
+  /// The Postgres notifications and the temporal engine are registered too (#3399).
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperGateWiringTests.cs</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperGatePrecedenceTests.cs</tests>
@@ -142,7 +154,8 @@ public static class ServiceCollectionExtensions {
   /// <summary>
   /// Registers all Whizbang PostgreSQL stores with per-perspective hash tracking, and the managed-object reconcile:
   /// each schema initialization records the perspective tables' objects and retires the Whizbang-built ones the
-  /// perspectives no longer declare (#1252).
+  /// perspectives no longer declare (#1252). The Postgres notifications and the temporal engine are registered too
+  /// (#3399): the schedule manager, the hosted schedule worker and saga deadlines, as the EF Core driver registers them.
   /// </summary>
   /// <param name="services">The service collection to register services with.</param>
   /// <param name="connectionString">The PostgreSQL connection string.</param>
@@ -319,8 +332,15 @@ public static class ServiceCollectionExtensions {
     // map. The schema bootstrap does not elect a migrator here; every instance migrates under the schema lock in turn.
     services.AddWhizbangPostgresCoordination(connectionString);
 
-    // #1358: multi-stream commands, over this connection string; the worker polls, as there is no listen connection.
+    // #1358: multi-stream commands, over this connection string.
     services.AddWhizbangMultiStreamCommands(connectionString);
+
+    // TURNKEY: the Postgres notifications, as the EF Core driver registers them (#3399), and with them the temporal
+    // engine: the schedule manager, claimer, occurrence store, due-schedule poll source, occurrence publish gate, saga
+    // deadline scheduler and the hosted schedule worker. Without them no schedule fired on this driver. After the
+    // registrations above, so what the driver registered over its own connection string stays; the connections
+    // resolve as the coordination's do, ending at the driver's string.
+    services.AddWhizbangPostgresNotifications();
 
     // TURNKEY: the scheduled prefix truncate, as the EF Core driver registers it (#2043): a fired schedule occurrence
     // drives IStreamPrefixTruncator.TruncateAsync. It had no receptor on this driver, so the schedule truncated nothing.
@@ -356,7 +376,8 @@ public static class ServiceCollectionExtensions {
   /// Registers all Whizbang PostgreSQL stores with configurable connection retry options.
   /// Nothing connects at registration: when <paramref name="initializeSchema"/> is true the schema is initialized at
   /// host start by the shared schema initializer, which waits for the database with these retry settings and opens
-  /// the schema-ready gate once the schema is in place.
+  /// the schema-ready gate once the schema is in place. The Postgres notifications and the temporal engine are
+  /// registered too (#3399): the schedule manager, the hosted schedule worker and saga deadlines.
   /// </summary>
   /// <param name="services">The service collection to register services with.</param>
   /// <param name="connectionString">The PostgreSQL connection string.</param>
@@ -518,8 +539,15 @@ public static class ServiceCollectionExtensions {
     // map. The schema bootstrap does not elect a migrator here; every instance migrates under the schema lock in turn.
     services.AddWhizbangPostgresCoordination(connectionString);
 
-    // #1358: multi-stream commands, over this connection string; the worker polls, as there is no listen connection.
+    // #1358: multi-stream commands, over this connection string.
     services.AddWhizbangMultiStreamCommands(connectionString);
+
+    // TURNKEY: the Postgres notifications, as the EF Core driver registers them (#3399), and with them the temporal
+    // engine: the schedule manager, claimer, occurrence store, due-schedule poll source, occurrence publish gate, saga
+    // deadline scheduler and the hosted schedule worker. Without them no schedule fired on this driver. After the
+    // registrations above, so what the driver registered over its own connection string stays; the connections
+    // resolve as the coordination's do, ending at the driver's string.
+    services.AddWhizbangPostgresNotifications();
 
     // TURNKEY: the scheduled prefix truncate, as the EF Core driver registers it (#2043): a fired schedule occurrence
     // drives IStreamPrefixTruncator.TruncateAsync. It had no receptor on this driver, so the schedule truncated nothing.

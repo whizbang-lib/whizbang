@@ -1730,121 +1730,17 @@ public partial class DapperWorkCoordinator(
   internal sealed record AppliedStatusRow(Guid? EventId, short State);
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimOutboxAndInboxTests.cs</tests>
   public async Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(request);
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
-    var connection = __scope.Attributed;
-    var prefix = await _prefixAsync(connection, cancellationToken);
-    // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
-    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
-    // 196 (#1226): the claim no longer writes this instance's registration row; it raises a notice
-    // when the row is missing or stale, and the caller registers after the claim.
-    var registrationStale = false;
-    // 203 (#1254): the cached partition assignment was superseded or expired; the claim ranked itself.
-    var assignmentStale = false;
-    // #2554: in map mode the claim found no valid partition map, so it claimed nothing and the instance waits.
-    var mapUnavailable = false;
-    void OnClaimNotice(object? sender, NpgsqlNoticeEventArgs e) {
-      mapUnavailable |= string.Equals(e.Notice.MessageText, CoordinatorOwnershipNotices.PARTITION_MAP_UNAVAILABLE, StringComparison.Ordinal);
-      registrationStale |= string.Equals(e.Notice.MessageText, REGISTRATION_STALE_NOTICE, StringComparison.Ordinal);
-      assignmentStale |= string.Equals(e.Notice.MessageText, PARTITION_ASSIGNMENT_STALE_NOTICE, StringComparison.Ordinal);
-    }
-    __scope.Connection.Notice += OnClaimNotice;
-    // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
-    var statisticsSkips = QueueStatisticsRefreshNotices.Watch(__scope.Connection, _metrics, _logger);
-    // #3155: a perspective claim that ran without its stream-order indexes is counted, and warned the first time.
-    var unindexedClaims = PerspectiveClaimIndexNotices.Watch(__scope.Connection, _metrics, _logger);
-    // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
-    using var collisions = DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger);
-    IEnumerable<ClaimWorkRow> rows;
-    try {
-      // Phase C lands the full envelope-deserializing path. For now Dapper backend
-      // returns perspective_stream rows + throws on outbox/inbox to keep callers safe.
-      rows = await connection.QueryAsync<ClaimWorkRow>(
-        // 570 (#2556): each row carries the epoch this instance holds its partition at, read in the claim's own statement.
-        ClaimedTenures.ProjectEpochs(
-          prefix,
-          "c.source AS Source, c.work_id AS WorkId, c.work_stream_id AS StreamId",
-          prefix + "claim_work(@Id, @Svc, @Host, @Pid, @Max, @Part, @Lease, @Fresh, @Rows, @Steal, @Persp, "
-          + "p_assignment_epoch => @AssignmentEpoch, p_assignment_revision => @AssignmentRevision, p_alive_lock_held => @AliveLockHeld, "
-          + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme, "
-          + "p_drain_stores => @DrainStores, p_minimum_share => @MinimumWorkShare, p_outbox_head_overfetch => @OutboxHeadOverfetch, "
-          + "p_in_flight_outbox_streams => @InFlightOutboxStreams, p_in_flight_inbox_streams => @InFlightInboxStreams, "
-          + "p_in_flight_perspective_streams => @InFlightPerspectiveStreams)",
-          "@Id", "@Part", epochColumn: "PartitionEpoch", partitionColumn: "TenurePartition"),
-        new {
-          Id = request.InstanceId,
-          Svc = request.ServiceName,
-          Host = request.HostName,
-          Pid = request.ProcessId,
-          Max = request.MaxStreams,
-          Part = request.PartitionCount,
-          Lease = request.LeaseSeconds,
-          Fresh = request.FreshWorkShare,
-          // 145: acquisition row bound (null = bounded by the stream count) and the steal flag.
-          Rows = request.MaxAcquireRows,
-          Steal = request.AllowSteal,
-          Persp = request.MaxPerspectiveStreams,
-          // 203 (#1254): the cached partition assignment's version, fenced in the claim. Null ranks as before.
-          AssignmentEpoch = request.PartitionAssignment?.Epoch,
-          AssignmentRevision = request.PartitionAssignment?.Revision,
-          // 204 (#1286): a direct caller holding its alive-lock is not reported stale between slow beats.
-          request.AliveLockHeld,
-          // 229 (#1638): a row recording another phase than the caller's is reported stale; null: liveness alone.
-          request.LifecyclePhase,
-          // 390 (#1853): no new inbox rows while the caller's inbox working set is at its byte budget.
-          request.AcquireInbox,
-          // 740 (#2633): this build's derivation scheme, stamped on an inbox row's first claim.
-          DerivationScheme = Whizbang.Data.Postgres.InboxDerivationSchemeSql.CurrentScheme,
-          // 1120 (#2958, D5): whether the caller's drain stores what it fetches; the claim then runs no store pass.
-          request.DrainStores,
-          // 1232 (#3007): the share of the inbox acquisition's bound fresh and re-taken rows are each guaranteed.
-          request.MinimumWorkShare,
-          // 1340 (#3104): how many candidate rows per outbox stream head the claim reads, as the host configured.
-          request.OutboxHeadOverfetch,
-          // 1486 (#3194): leased streams whose drain/rewind/dispatch is actively in flight on this instance.
-          InFlightOutboxStreams = request.InFlightOutboxStreams?.Count > 0 ? request.InFlightOutboxStreams.ToArray() : null,
-          InFlightInboxStreams = request.InFlightInboxStreams?.Count > 0 ? request.InFlightInboxStreams.ToArray() : null,
-          InFlightPerspectiveStreams = request.InFlightPerspectiveStreams?.Count > 0 ? request.InFlightPerspectiveStreams.ToArray() : null,
-        },
-        commandTimeout: CoordinatorCommandTimeout.SECONDS);
-    } finally {
-      __scope.Connection.Notice -= OnClaimNotice;
-      statisticsSkips.Dispose();
-      unindexedClaims.Dispose();
-    }
-    // #2554: a claim that waited for a map is counted, and warned once per streak; one that had a map ends the streak.
-    CoordinatorOwnershipNotices.ReportPartitionMap(mapUnavailable, _metrics, _logger);
-    // 463: the claim returns outbox, inbox and perspective_stream rows only (it no longer returns receptor work).
-    var claimed = rows.ToList();
-    var perspectiveStreamIds = claimed.Where(r => r.Source == "perspective_stream").Select(r => r.StreamId).OfType<Guid>().ToList();
-    if (claimed.Exists(r => r.Source is "outbox" or "inbox")) {
-      throw new NotImplementedException(
-        "DapperWorkCoordinator.ClaimWorkAsync: full envelope deserialization for outbox/inbox lands in Phase C polish. " +
-        "Until then this coordinator claims perspective streams only; the EF Core work coordinator claims outbox and inbox work.");
-    }
-    // #720: a claim that leased work may have queued ownership doorbells; ring them after its commit (#2937: only then).
-    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
-    return TenureFill.RecordClaim(_tenures, new WorkBatch {
-      OutboxWork = [],
-      InboxWork = [],
-      PerspectiveWork = [],
-      PerspectiveStreamIds = perspectiveStreamIds,
-      InstanceRegistrationStale = registrationStale,
-      PartitionAssignmentStale = assignmentStale,
-      PartitionMapUnavailable = mapUnavailable,
-      // 570 (#2556): the epoch each claimed stream's partition was held at; empty off map mode.
-      StreamEpochs = ClaimedTenures.Epochs(claimed, r => r.StreamId, r => r.PartitionEpoch),
-      StreamPartitions = ClaimedTenures.Partitions(claimed, r => r.StreamId, r => r.PartitionEpoch is null ? null : r.TenurePartition)
-    });
+    var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
+    // #3399: the claim is one statement and one reading of its answer for both PostgreSQL drivers. It returns the
+    // outbox, inbox and perspective streams it leased or re-offers, never a body; the drains fetch each stream's rows.
+    return await Whizbang.Data.Postgres.ClaimWorkCall.ExecuteAsync(
+      __scope.Connection, prefix, request, _tenures, _metrics, _logger, cancellationToken);
   }
-
-  /// <summary>Raised by <c>claim_work</c> when the calling instance's registration is missing or stale (196).</summary>
-  internal const string REGISTRATION_STALE_NOTICE = "whizbang.instance_registration_stale=true";
-
-  /// <summary>Raised by <c>claim_work</c> when the partition assignment version it was handed is no longer current (203).</summary>
-  internal const string PARTITION_ASSIGNMENT_STALE_NOTICE = "whizbang.partition_assignment_stale=true";
 
   /// <summary>The tier <c>commit_handler_batch</c> returns for a fenced item (570, #2556).</summary>
   internal const int FENCED_TIER = 0;
@@ -1927,7 +1823,6 @@ public partial class DapperWorkCoordinator(
 
   internal sealed record HandlerBatchRow(Guid HandlerId, bool Success, string? ErrorMessage, int Tier);
   internal sealed record SyncInquiryRow(Guid InquiryId, Guid StreamId, int PendingCount, int ProcessedCount);
-  internal sealed record ClaimWorkRow(string Source, Guid? WorkId, Guid? StreamId, long? PartitionEpoch, int? TenurePartition);
 
   #endregion
 }
@@ -1935,7 +1830,7 @@ public partial class DapperWorkCoordinator(
 /// <summary>
 /// Internal DTO with the row shape of the removed process_work_batch function's results, in
 /// snake_case naming (PostgreSQL convention). Nothing in this coordinator hydrates it any more:
-/// claim_work results map to <c>ClaimWorkRow</c>.
+/// the claim is read by <c>Whizbang.Data.Postgres.ClaimWorkCall</c>.
 /// </summary>
 internal class WorkBatchRow {
   public int instance_rank { get; set; }

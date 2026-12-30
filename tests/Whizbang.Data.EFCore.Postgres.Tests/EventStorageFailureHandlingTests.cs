@@ -5,11 +5,12 @@ using Microsoft.Extensions.Logging;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Data.EFCore.Postgres;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// Tests that the <c>WorkBatchRow</c> DTO carries event storage failure details (its error columns),
+/// Tests that the <c>ClaimedWorkRow</c> DTO carries event storage failure details (its error columns),
 /// which the since-removed process_work_batch function reported. The tests check the DTO shape only.
 /// </summary>
 [Category("Shard2")]
@@ -19,7 +20,7 @@ public class EventStorageFailureHandlingTests {
   public async Task ProcessResults_WithErrorRows_LogsErrorsAsync() {
     // Arrange
     _ = new TestLogger<EFCoreWorkCoordinator<WorkCoordinationDbContext>>();
-    var results = new List<WorkBatchRow> {
+    var results = new List<ClaimedWorkRow> {
       // Valid outbox work
       new() {
         InstanceRank = 1,
@@ -76,9 +77,9 @@ public class EventStorageFailureHandlingTests {
   }
 
   [Test]
-  public async Task WorkBatchRow_SupportsErrorColumnsAsync() {
+  public async Task ClaimedWorkRow_SupportsErrorColumnsAsync() {
     // Arrange & Act
-    var row = new WorkBatchRow {
+    var row = new ClaimedWorkRow {
       InstanceRank = 1,
       ActiveInstanceCount = 1,
       Source = "inbox",
@@ -127,9 +128,9 @@ public class EventStorageFailureHandlingTests {
   }
 
   [Test]
-  public async Task WorkBatchRow_NullErrorAndFailureReason_IsValidAsync() {
+  public async Task ClaimedWorkRow_NullErrorAndFailureReason_IsValidAsync() {
     // Arrange & Act - Successful row with no errors
-    var row = new WorkBatchRow {
+    var row = new ClaimedWorkRow {
       InstanceRank = 1,
       ActiveInstanceCount = 1,
       Source = "outbox",

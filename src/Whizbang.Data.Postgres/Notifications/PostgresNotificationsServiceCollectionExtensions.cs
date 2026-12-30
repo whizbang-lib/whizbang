@@ -24,7 +24,8 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Auto-invoked by <c>.WithDriver.Postgres</c>; consumers don't need to call this directly.
+/// Auto-invoked by <c>.WithDriver.Postgres</c> and by the Dapper driver's <c>AddWhizbangPostgres</c> (#3399);
+/// consumers don't need to call this directly.
 /// Idempotent — calling multiple times has no additional effect.
 /// </para>
 /// <para>
@@ -72,6 +73,8 @@ public static class PostgresNotificationsServiceCollectionExtensions {
   /// <docs>data/drivers#bring-your-own-dbcontext</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/NotificationDataSourceAutoDiscoveryTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Tests/Notifications/AddWhizbangPostgresNotificationsTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTemporalEngineRegistrationTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DriverCoordinationParityTests.cs:EveryPieceOfThePostgresNotifications_IsRegisteredByTheDapperDriverAsync</tests>
   public static IServiceCollection AddWhizbangPostgresNotifications(this IServiceCollection services) {
     ArgumentNullException.ThrowIfNull(services);
 

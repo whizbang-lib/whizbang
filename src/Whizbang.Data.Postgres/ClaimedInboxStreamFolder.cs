@@ -4,7 +4,7 @@
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Priority;
 
-namespace Whizbang.Data.EFCore.Postgres;
+namespace Whizbang.Data.Postgres;
 
 /// <summary>
 /// Folds the inbox rows a claim returned into one entry per stream for the batch hooks (priority step 1): the
@@ -19,9 +19,9 @@ internal static class ClaimedInboxStreamFolder {
   private const string SOURCE_INBOX = "inbox";
 
   /// <summary>Folds <paramref name="rows"/> by stream, in the order each stream first appears (the claim's bucket order).</summary>
-  internal static IReadOnlyList<InboxStreamFold> Fold(IReadOnlyList<WorkBatchRow> rows) {
+  internal static IReadOnlyList<InboxStreamFold> Fold(IReadOnlyList<ClaimedWorkRow> rows) {
     var order = new List<Guid>();
-    var streams = new Dictionary<Guid, List<WorkBatchRow>>();
+    var streams = new Dictionary<Guid, List<ClaimedWorkRow>>();
     foreach (var row in rows) {
       if (!string.Equals(row.Source, SOURCE_INBOX, StringComparison.Ordinal) || row.StreamId is not { } streamId || streamId == Guid.Empty) {
         continue;

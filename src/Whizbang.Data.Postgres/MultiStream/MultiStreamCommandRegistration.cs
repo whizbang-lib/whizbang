@@ -35,8 +35,8 @@ internal static class MultiStreamCommandRegistration {
     return services;
   }
 
-  /// <summary>The Dapper path: the store opens connections from the driver's connection string, and with no shared listen
-  /// connection the worker finds new runs by polling.</summary>
+  /// <summary>The Dapper path: the store opens connections from the driver's connection string. The driver registers
+  /// the notifications path after it (#3399), which keeps this store and adds the subscription to new-run notices.</summary>
   internal static IServiceCollection AddWhizbangMultiStreamCommands(this IServiceCollection services, string connectionString) {
     ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
     services.TryAddSingletonOverNullDefault<IMultiStreamCommandStore>(sp => new PgMultiStreamCommandStore(
