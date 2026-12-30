@@ -12,7 +12,7 @@ namespace Whizbang.Data.Postgres;
 /// a JSON array of <c>{id, s, d, i, n}</c>, written without reflection. Both Postgres drivers send it.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
-/// <tests>tests/Whizbang.Data.Postgres.Tests/OccurrenceOutcomeJsonTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OccurrenceOutcomeJsonTests.cs</tests>
 public static class OccurrenceOutcomeJson {
   /// <summary>The JSON for <paramref name="outcomes"/>, or <see langword="null"/> when there is none to send.</summary>
   /// <param name="outcomes">The outcomes of the occurrences among the completed rows.</param>
