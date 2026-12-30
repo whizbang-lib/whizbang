@@ -179,6 +179,8 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     var manager = ManagerOf(instance);
     var handle = await manager.CreateAsync(Hourly(NewKey()) with { DeliveryGuarantee = ScheduleDeliveryGuarantee.AtMostOnce });
     var occurrence = (await manager.TriggerNowAsync(handle.ScheduleId))!.Value;
+    await Assert.That(await ScalarAsync<bool>("SELECT wh_take_up_occurrence(@id, @instance)", ("id", occurrence), (nameof(instance), instance)))
+      .IsTrue().Because("the instance's drain took the occurrence up and is delivering it (#3410)");
     // Even with its schedule canceled meanwhile: an at-most-once failure is a failure, and is parked as one.
     await Assert.That(await manager.CancelAsync(handle.ScheduleId)).IsTrue();
 
@@ -193,6 +195,8 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
   public async Task AFailure_OfAnOccurrenceWhoseScheduleWasCanceled_IsNotRetried_AndIsRecordedCanceledAsync() {
     var instance = await RegisterInstanceAsync();
     var (schedule, occurrence) = await FireOneAsync(instance);     // an instance holds it
+    await Assert.That(await ScalarAsync<bool>("SELECT wh_take_up_occurrence(@id, @instance)", ("id", occurrence), (nameof(instance), instance)))
+      .IsTrue().Because("the instance's drain took the occurrence up and is delivering it (#3410)");
     await Assert.That(await ManagerOf(instance).CancelAsync(schedule)).IsTrue();
     await Assert.That(await RunStatusesAsync(occurrence)).IsEqualTo("0").Because("the cancel left the occurrence in flight alone");
 
@@ -209,6 +213,8 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
   public async Task AFailure_OfACanceledSchedulesOccurrence_InDebugMode_KeepsTheRowMarkedProcessedAsync() {
     var instance = await RegisterInstanceAsync();
     var (schedule, occurrence) = await FireOneAsync(instance);
+    await Assert.That(await ScalarAsync<bool>("SELECT wh_take_up_occurrence(@id, @instance)", ("id", occurrence), (nameof(instance), instance)))
+      .IsTrue().Because("the instance's drain took the occurrence up and is delivering it (#3410)");
     await Assert.That(await ManagerOf(instance).CancelAsync(schedule)).IsTrue();
     await ExecuteAsync("UPDATE wh_settings SET setting_value = 'true' WHERE setting_key = 'debug_mode'");
 
