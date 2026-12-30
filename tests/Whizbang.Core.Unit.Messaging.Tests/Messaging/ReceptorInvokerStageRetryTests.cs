@@ -20,7 +20,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorInvoker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/LifecycleStageTracker.cs</code-under-test>
-/// <docs>fundamentals/receptors/exactly-once-firing#a-failed-stage-has-not-fired</docs>
+/// <docs>fundamentals/receptors/exactly-once-firing</docs>
 [Category("Messaging")]
 [Category("Lifecycle")]
 public class ReceptorInvokerStageRetryTests {
