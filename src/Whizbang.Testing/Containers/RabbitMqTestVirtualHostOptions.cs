@@ -4,6 +4,7 @@
 namespace Whizbang.Testing.Containers;
 
 /// <summary>How a test fixture gets its RabbitMQ virtual host (<see cref="RabbitMqTestVirtualHost"/>).</summary>
+/// <docs>contributors/testing/test-infrastructure</docs>
 /// <tests>tests/Whizbang.Testing.Tests/Containers/RabbitMqTestVirtualHostTests.cs</tests>
 public sealed record RabbitMqTestVirtualHostOptions {
   /// <summary>

@@ -6,6 +6,8 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Whizbang.Testing.Containers;
 
@@ -25,9 +27,10 @@ namespace Whizbang.Testing.Containers;
 /// no connection open. A virtual host with any other name is never touched.
 /// </para>
 /// </remarks>
+/// <docs>contributors/testing/test-infrastructure</docs>
 /// <tests>tests/Whizbang.Testing.Tests/Containers/RabbitMqTestVirtualHostTests.cs</tests>
 /// <tests>tests/Whizbang.Transports.RabbitMQ.Integration.Tests/Containers/RabbitMqTestVirtualHostIntegrationTests.cs</tests>
-public sealed class RabbitMqTestVirtualHost : IAsyncDisposable {
+public sealed partial class RabbitMqTestVirtualHost : IAsyncDisposable {
   /// <summary>How every virtual host this type creates is named; only such a one is ever removed as a leftover.</summary>
   public const string NAME_PREFIX = "whizbang-test-";
 
@@ -36,6 +39,8 @@ public sealed class RabbitMqTestVirtualHost : IAsyncDisposable {
 
   /// <summary>How a virtual host's creation time is written into its name.</summary>
   private const string STAMP_FORMAT = "yyyyMMddHHmmss";
+
+  private const string DEFAULT_VIRTUAL_HOST = "/";
 
   /// <summary>The brokers whose leftovers this process has already removed, by management address.</summary>
   private static readonly ConcurrentDictionary<Uri, bool> _cleared = new();
@@ -102,7 +107,15 @@ public sealed class RabbitMqTestVirtualHost : IAsyncDisposable {
       HttpClient management, Uri broker, string purpose, RabbitMqTestVirtualHostOptions options, bool firstOnThisBroker,
       CancellationToken cancellationToken) {
     try {
-      _ = firstOnThisBroker;
+      if (options.UseDefaultVirtualHost) {
+        return new RabbitMqTestVirtualHost(management, DEFAULT_VIRTUAL_HOST, broker.ToString(), options.Log);
+      }
+      if (!_purpose().IsMatch(purpose)) {
+        throw new ArgumentException($"'{purpose}' must be lowercase letters, digits and hyphens.", nameof(purpose));
+      }
+      if (firstOnThisBroker) {
+        _ = await RemoveAbandonedAsync(management, options.StaleAfter, options.Clock, options.Log, cancellationToken);
+      }
       var stamp = options.Clock.GetUtcNow().ToString(STAMP_FORMAT, CultureInfo.InvariantCulture);
       var name = $"{NAME_PREFIX}{purpose}-{stamp}-{Guid.NewGuid():N}";
       var path = Uri.EscapeDataString(name);
@@ -126,17 +139,73 @@ public sealed class RabbitMqTestVirtualHost : IAsyncDisposable {
     }
   }
 
-  /// <summary>The same as the public removal, through <paramref name="management"/>.</summary>
-  internal static Task<IReadOnlyList<string>> RemoveAbandonedAsync(
+  /// <summary>The same as the public removal, through <paramref name="management"/>. A broker that cannot be asked, or a
+  /// leftover that cannot be deleted, is written to <paramref name="log"/> and never fails the run that asked.</summary>
+  internal static async Task<IReadOnlyList<string>> RemoveAbandonedAsync(
       HttpClient management, TimeSpan staleAfter, TimeProvider timeProvider, TextWriter log, CancellationToken cancellationToken) {
-    _ = (management, staleAfter, timeProvider, log, cancellationToken);
-    return Task.FromResult<IReadOnlyList<string>>([]);
+    var removed = new List<string>();
+    try {
+      using var answer = await management.GetAsync("/api/vhosts", cancellationToken);
+      using var hosts = await _readAsync(answer, cancellationToken);
+      var before = timeProvider.GetUtcNow() - staleAfter;
+      foreach (var name in hosts.RootElement.EnumerateArray().Select(host => host.GetProperty("name").GetString()!)) {
+        if (_createdAt(name) is not { } created || created >= before) {
+          continue;
+        }
+        var vhost = $"/api/vhosts/{Uri.EscapeDataString(name)}";
+        if (!await _isIdleAsync(management, vhost, cancellationToken)) {
+          continue;
+        }
+        if (await _deleteAsync(management, vhost, cancellationToken) is { } failure) {
+          await log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleting abandoned virtual host {name} failed: {failure}".AsMemory(), cancellationToken);
+          continue;
+        }
+        await log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleted virtual host {name}, left by an earlier run".AsMemory(), cancellationToken);
+        removed.Add(name);
+      }
+    } catch (HttpRequestException ex) {
+      await log.WriteLineAsync($"[RabbitMqTestVirtualHost] Removing abandoned virtual hosts stopped: {ex.Message}".AsMemory(), cancellationToken);
+    }
+    return removed;
+  }
+
+  /// <summary>When this type created the virtual host; null for any name that is not one of its own.</summary>
+  private static DateTimeOffset? _createdAt(string name) =>
+    _ownName().Match(name) is { Success: true } own
+      && DateTimeOffset.TryParseExact(own.Groups[1].Value, STAMP_FORMAT, CultureInfo.InvariantCulture,
+        DateTimeStyles.AssumeUniversal, out var created)
+      ? created
+      : null;
+
+  [GeneratedRegex("^[a-z0-9-]+$")]
+  private static partial Regex _purpose();
+
+  [GeneratedRegex("^" + NAME_PREFIX + @"[a-z0-9-]+-(\d{14})-[0-9a-f]{32}$")]
+  private static partial Regex _ownName();
+
+  /// <summary>Whether the virtual host has no connection open; one that is gone meanwhile (another run removed it) is not
+  /// this run's to delete.</summary>
+  private static async Task<bool> _isIdleAsync(HttpClient management, string vhost, CancellationToken cancellationToken) {
+    using var answer = await management.GetAsync(vhost + "/connections", cancellationToken);
+    if (answer.StatusCode == HttpStatusCode.NotFound) {
+      return false;
+    }
+    using var connections = await _readAsync(answer, cancellationToken);
+    return connections.RootElement.GetArrayLength() == 0;
+  }
+
+  private static async Task<JsonDocument> _readAsync(HttpResponseMessage answer, CancellationToken cancellationToken) {
+    _ = answer.EnsureSuccessStatusCode();
+    return JsonDocument.Parse(await answer.Content.ReadAsStringAsync(cancellationToken));
   }
 
   /// <summary>Deletes the virtual host. A failure is written with the host's name and the broker's answer, so a leftover
   /// is traceable; it is not thrown, so disposing never masks the result of the test that just ran.</summary>
   public async ValueTask DisposeAsync() {
     try {
+      if (Name == DEFAULT_VIRTUAL_HOST) {
+        return;
+      }
       if (await _deleteAsync(_management, $"/api/vhosts/{Uri.EscapeDataString(Name)}", CancellationToken.None) is { } deleted) {
         await _log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleting virtual host {Name} failed: {deleted}; it is left on the broker");
       }

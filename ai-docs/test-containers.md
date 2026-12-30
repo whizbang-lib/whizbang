@@ -248,3 +248,25 @@ never starts anything in its constructor: implement `IAsyncInitializer` (not `IA
 Fixtures that start containers with a plain `docker run` or `docker compose` (`SharedPostgresContainer`,
 `SharedRabbitMqContainer`, `ServiceBusEmulatorHost`) are outside Testcontainers and keep their own lifecycle; see
 `ci-image-mirror.md` for how they name their images.
+
+## A RabbitMQ fixture runs on a virtual host of its own (#2973)
+
+The shared broker outlives every test process. A durable queue a suite declares on the default virtual host stays there and
+collects what later suites publish: about two weeks of runs left 2,323 queues holding 36,387 messages on one build server,
+and each publish to a shared test exchange was copied into every one of them. So a fixture takes its own:
+
+```csharp
+[Before(Test)]
+public async Task SetupAsync() => _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("orders");
+
+[After(Test)]
+public async Task CleanupAsync() => await _virtualHost.DisposeAsync();   // awaited: the process may exit on a task left running
+```
+
+- `_virtualHost.ConnectionString` reaches it. Disposing deletes it with every queue and exchange in it.
+- A killed run never disposes. The first virtual host a process creates on a broker first removes the ones left by earlier
+  runs: named `whizbang-test-<purpose>-<created>-<id>`, older than `StaleAfter` (6 hours), and with no connection open. A
+  virtual host with any other name is never touched.
+- A suite that is about the default virtual host opts out with `UseDefaultVirtualHost`, or reads
+  `SharedRabbitMqContainer.DefaultVirtualHostConnectionString`. It then cleans up after itself.
+- A broker of a fixture's own works too: `RabbitMqTestVirtualHost.CreateAsync(managementApi, broker, "orders")`.
