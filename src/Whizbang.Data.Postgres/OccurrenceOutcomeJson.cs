@@ -8,7 +8,7 @@ using Whizbang.Core.Temporal;
 namespace Whizbang.Data.Postgres;
 
 /// <summary>
-/// The occurrence outcomes of a completion in the form <c>wh_complete_outbox_published_as_sent</c> reads them (#3406):
+/// The occurrence outcomes of a completion in the form <c>wh_complete_outbox_published_with_outcomes</c> reads them (#3406):
 /// a JSON array of <c>{id, s, d, i, n}</c>, written without reflection. Both Postgres drivers send it.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>

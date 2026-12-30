@@ -1,135 +1,14 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Reverses 1833_ARunRecordsWhatBecameOfItsOccurrence.sql: restores wh_complete_outbox_published_as_sent (909), process_outbox_failures (930),
--- move_to_dead_letters (241), wh_log_schedule_run (071) and _wh_cancel_schedule_occurrences (1832), then drops what 1833
--- added. Lossy: the attempts recorded meanwhile go with the column. A run row already given status 4 (Succeeded) or 5
+-- Reverses 1833_ARunRecordsWhatBecameOfItsOccurrence.sql: restores process_outbox_failures (930), move_to_dead_letters (241), wh_log_schedule_run (071)
+-- and _wh_cancel_schedule_occurrences (1832), then drops what 1833 added, wh_complete_outbox_published_with_outcomes
+-- included (an earlier release completes through wh_complete_outbox_published_as_sent, which 1833 left alone). Lossy: the attempts recorded meanwhile go with the column. A run row already given status 4 (Succeeded) or 5
 -- (DeadLettered) keeps it, which an earlier release does not name.
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
-SELECT __SCHEMA__.drop_all_overloads('wh_complete_outbox_published_as_sent');
-
--- <docs>fundamentals/messaging/sequence-integrity#released-by-the-stamp</docs>
--- <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PublishedWithSequenceRecordsWhatWasSentSqlTests.cs:Complete_AnEventTheStampMarkedAfterTheDrainFetchedIt_IsRecordedAsSentWithoutItsPositionAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PublishedWithSequenceRecordsWhatWasSentSqlTests.cs:Complete_AnEventSentWithoutItsPosition_ThatNoStampMarked_IsNotWrittenAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PublishedWithSequenceRecordsWhatWasSentSqlTests.cs:Complete_ThatMarksNoRow_StillRecordsWhatWasSentWithoutItsPositionAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PublishedWithSequenceRecordsWhatWasSentSqlTests.cs:Coordinator_CompletesTheRows_AndRecordsTheEventsSentWithoutTheirPositionAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreFlusherMethodsTests.cs:CompleteOutboxPublishedAsync_DeletesRowsInProductionModeAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AFencedWrite_IsCountedByKind_AndLoggedAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_outbox_published_as_sent(
-  p_ids UUID[],
-  p_debug_mode BOOLEAN,
-  -- The partition epoch each id was claimed under, by position; NULL names none.
-  p_epochs BIGINT[],
-  -- 909 (#2825): the published events whose envelope carried no commit sequence; NULL or empty names none.
-  p_sent_without_position UUID[]
-) RETURNS INTEGER AS $$
-DECLARE
-  v_affected INTEGER;
-  v_recovered UUID[];         -- 241: the dead letters the completed rows were recovered from
-  v_dead_letter_id UUID;
-BEGIN
-  -- 570 (#2556): in map mode an id whose epoch is no longer its partition's is not marked; it is reported fenced.
-  IF p_epochs IS NOT NULL AND p_ids IS NOT NULL AND array_length(p_ids, 1) IS NOT NULL
-     AND __SCHEMA__.wh_partition_ownership_by_map() THEN
-    p_ids := __SCHEMA__._wh_fence_outbox_ids(p_ids, p_epochs);
-  END IF;
-
-  IF p_ids IS NULL OR array_length(p_ids, 1) IS NULL THEN
-    -- 909 (#2825): what was sent is recorded even when no row is left to mark (fenced, or completed earlier).
-    UPDATE __SCHEMA__.wh_event_store es
-    SET published_with_sequence = FALSE
-    WHERE es.event_id = ANY(p_sent_without_position)
-      AND es.published_with_sequence;
-    RETURN 0;
-  END IF;
-
-  IF p_debug_mode THEN
-    -- Debug mode: retain the row for forensics; stamp published_at + processed_at
-    -- and set the Published bit. eligible_outbox filters published_at IS NULL so
-    -- claim_work treats the row as if deleted on subsequent polls.
-    -- 241: counted and collected from the statement's own rows, so the settle below reads nothing again.
-    WITH completed AS (
-      UPDATE __SCHEMA__.wh_outbox o
-      SET processed_at = NOW(),
-          published_at = NOW(),
-          status = o.status | 4,         -- Published flag
-          instance_id = NULL,
-          lease_expiry = NULL
-      FROM (
-        -- 172: locked in (stream_id, created_at, message_id) order; see the production branch.
-        SELECT l.message_id
-        FROM __SCHEMA__.wh_outbox l
-        WHERE l.message_id = ANY(p_ids)
-          AND l.processed_at IS NULL
-        ORDER BY l.stream_id, l.created_at, l.message_id
-        FOR UPDATE OF l
-      ) locked
-      WHERE o.message_id = locked.message_id
-        AND o.processed_at IS NULL
-      RETURNING o.recovered_from_dead_letter_id
-    ),
-    -- 909 (#2825): an event that left without its position is not recorded as published with it, whatever the stamp
-    -- saw while its row waited. Written only where the stamp marked it.
-    sent_without_position AS (
-      UPDATE __SCHEMA__.wh_event_store es
-      SET published_with_sequence = FALSE
-      WHERE es.event_id = ANY(p_sent_without_position)
-        AND es.published_with_sequence
-    )
-    SELECT count(*), array_agg(c.recovered_from_dead_letter_id) FILTER (WHERE c.recovered_from_dead_letter_id IS NOT NULL)
-    INTO v_affected, v_recovered
-    FROM completed c;
-  ELSE
-    -- Production mode: row exits the table on success, structurally immune to
-    -- claim_work re-issuing it on the next poll cycle.
-    --
-    -- 172: the rows are locked in (stream_id, created_at, message_id) order before they are deleted.
-    -- The bare DELETE locked them in primary-key order, which is not the order any other writer of
-    -- the outbox uses; a completion flush that also reports failures holds these rows while
-    -- process_outbox_failures takes more, so the two passes must run the same way. Primary-key
-    -- lookups, then a sort of the batch: priced by the batch.
-    WITH completed AS (
-      DELETE FROM __SCHEMA__.wh_outbox o
-      USING (
-        SELECT l.message_id
-        FROM __SCHEMA__.wh_outbox l
-        WHERE l.message_id = ANY(p_ids)
-          AND l.processed_at IS NULL
-        ORDER BY l.stream_id, l.created_at, l.message_id
-        FOR UPDATE OF l
-      ) locked
-      WHERE o.message_id = locked.message_id
-        AND o.processed_at IS NULL
-      RETURNING o.recovered_from_dead_letter_id
-    ),
-    -- 909 (#2825): as in debug mode.
-    sent_without_position AS (
-      UPDATE __SCHEMA__.wh_event_store es
-      SET published_with_sequence = FALSE
-      WHERE es.event_id = ANY(p_sent_without_position)
-        AND es.published_with_sequence
-    )
-    SELECT count(*), array_agg(c.recovered_from_dead_letter_id) FILTER (WHERE c.recovered_from_dead_letter_id IS NOT NULL)
-    INTO v_affected, v_recovered
-    FROM completed c;
-  END IF;
-
-  -- 241 (#1722): a recovered message that has been published settles the dead letter it re-entered from (Recovered).
-  -- After the outbox rows, so the outbox keeps its place first in the lock order.
-  IF v_recovered IS NOT NULL THEN
-    FOREACH v_dead_letter_id IN ARRAY v_recovered LOOP
-      PERFORM __SCHEMA__._wh_settle_recovered_dead_letter(v_dead_letter_id, TRUE, NOW());
-    END LOOP;
-  END IF;
-
-  RETURN v_affected;
-END;
-$$ LANGUAGE plpgsql;
-COMMENT ON FUNCTION __SCHEMA__.wh_complete_outbox_published_as_sent(UUID[], BOOLEAN, BIGINT[], UUID[]) IS
-'909 (#2825): completes outbox rows after a successful publish, as wh_complete_outbox_published_fenced (570) and complete_outbox_published (241) do: in map mode an id whose epoch is no longer its partition''s is not marked and is reported fenced; production deletes the rows, debug mode marks them published. Each event in p_sent_without_position left without its commit sequence and is unmarked where the stamper marked it published_with_sequence, in the statement that completes the rows, and also when no row is left to mark. Returns the rows affected.';
+SELECT __SCHEMA__.drop_all_overloads('wh_complete_outbox_published_with_outcomes');
 
 -- <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ProcessOutboxFailures_TakesItsRowsInStreamOrderAsync</tests>
@@ -630,6 +509,9 @@ COMMENT ON FUNCTION __SCHEMA__._wh_cancel_schedule_occurrences(UUID) IS
   'one, and not locked by another transaction): removes them (marks them processed in debug mode) and marks their run '
   'rows canceled (6). Returns how many. Called by wh_transition_schedule on a cancel.';
 
+SELECT __SCHEMA__.drop_all_overloads('_wh_record_occurrence_outcomes');
+SELECT __SCHEMA__.drop_all_overloads('_wh_record_occurrence_failure');
+SELECT __SCHEMA__.drop_all_overloads('_wh_record_occurrence_dead_lettered');
 SELECT __SCHEMA__.drop_all_overloads('_wh_schedule_run_kept');
 
 DROP INDEX IF EXISTS __SCHEMA__.idx_wh_schedule_runs_by_occurrence;

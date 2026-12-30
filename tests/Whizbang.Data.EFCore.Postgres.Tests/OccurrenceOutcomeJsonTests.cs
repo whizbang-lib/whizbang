@@ -10,7 +10,7 @@ using Whizbang.Data.Postgres;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #3406: the occurrence outcomes of a completion, in the JSON <c>wh_complete_outbox_published_as_sent</c> reads: an array
+/// #3406: the occurrence outcomes of a completion, in the JSON <c>wh_complete_outbox_published_with_outcomes</c> reads: an array
 /// of <c>{id, s, d, i, n}</c>, with nothing sent when there is no occurrence.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>

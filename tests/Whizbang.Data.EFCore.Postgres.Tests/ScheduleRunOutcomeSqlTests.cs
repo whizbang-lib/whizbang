@@ -63,7 +63,7 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     await ExecuteAsync("SELECT wh_complete_outbox_published_as_sent(ARRAY[@id], FALSE, NULL, NULL)", ("id", earlierRelease));
     // An outcome is recorded only for an occurrence the same statement completed.
     await ExecuteAsync("""
-      SELECT wh_complete_outbox_published_as_sent(ARRAY[@done], FALSE, NULL, NULL,
+      SELECT wh_complete_outbox_published_with_outcomes(ARRAY[@done], FALSE, NULL, NULL,
         jsonb_build_array(jsonb_build_object('id', @other, 's', 4, 'd', 5)))
       """, ("done", completedElsewhere), ("other", notCompleted));
 
@@ -370,7 +370,7 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     // difference, and nothing is timed.
     var (updatedBefore, hotBefore) = await _countersAsync(connection, transaction, counters);
     await using (var complete = Command(connection, """
-        SELECT wh_complete_outbox_published_as_sent(ARRAY[@id], FALSE, NULL, NULL,
+        SELECT wh_complete_outbox_published_with_outcomes(ARRAY[@id], FALSE, NULL, NULL,
           jsonb_build_array(jsonb_build_object('id', @id, 's', 4, 'd', 5, 'i', @instance)))
         """, ("id", occurrence), (nameof(instance), instance))) {
       complete.Transaction = transaction;
@@ -435,7 +435,7 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     await Assert.That(await ScalarAsync<long>("""
       SELECT (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'wh_schedule_runs' AND column_name = 'attempts')
            + (SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_wh_schedule_runs_by_occurrence')
-           + (SELECT count(*) FROM pg_proc WHERE proname = '_wh_schedule_run_kept')
+           + (SELECT count(*) FROM pg_proc WHERE proname IN ('_wh_schedule_run_kept', 'wh_complete_outbox_published_with_outcomes'))
            + (SELECT count(*) FROM pg_class WHERE oid = 'wh_schedule_runs'::regclass AND reloptions IS NOT NULL)
       """)).IsEqualTo(0L);
     await FailAsync(reversed, "as before");
@@ -483,7 +483,7 @@ public class ScheduleRunOutcomeSqlTests : TemporalEngineTestBase {
     await using var connection = await OpenAsync();
     await using var command = connection.CreateCommand();
     command.CommandText = """
-      SELECT wh_complete_outbox_published_as_sent(ARRAY[@id], @debug, NULL, NULL,
+      SELECT wh_complete_outbox_published_with_outcomes(ARRAY[@id], @debug, NULL, NULL,
         jsonb_build_array(jsonb_build_object('id', @id, 's', @status, 'd', @duration::int, 'i', @instance, 'n', @note::text)))
       """;
     command.Parameters.AddWithValue("id", occurrence);

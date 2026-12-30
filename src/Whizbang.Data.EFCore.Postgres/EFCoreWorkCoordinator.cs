@@ -651,14 +651,21 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // 570 (#2556): complete_outbox_published keeps its two parameters; the fenced mark is its own function, which fences
     // the ids and hands the rest to it.
     // 909 (#2825): the fenced completion that also records the events sent without their position.
-    var functionName = BuildSchemaQualifiedName(schema, "wh_complete_outbox_published_as_sent");
+    // 1833 (#3406): a batch that names a schedule occurrence's outcome is completed by the function that also records it.
+    // A batch that names none goes through the function it always did, so a backend that completes no occurrence
+    // compiles nothing new (the hot path's per-backend memory budget).
+    var outcomesJson = Whizbang.Data.Postgres.OccurrenceOutcomeJson.Build(occurrenceOutcomes);
+    var functionName = BuildSchemaQualifiedName(
+      schema, outcomesJson is null ? "wh_complete_outbox_published_as_sent" : "wh_complete_outbox_published_with_outcomes");
 
     var idArray = AsArray(ids);
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
     await using var cmd = conn.CreateCoordinatorCommand();
-    cmd.CommandText = $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs, @p_sent_without_position, @p_occurrence_outcomes)";
+    cmd.CommandText = outcomesJson is null
+      ? $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs, @p_sent_without_position)"
+      : $"SELECT {functionName}(@p_ids, @p_debug_mode, @p_epochs, @p_sent_without_position, @p_occurrence_outcomes)";
     cmd.Parameters.Add(new NpgsqlParameter(P_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = idArray });
     cmd.Parameters.Add(new NpgsqlParameter("p_debug_mode", NpgsqlTypes.NpgsqlDbType.Boolean) { Value = debugMode });
     // 570 (#2556): the epoch each id was claimed under; a completion under one that moved on is fenced and reported.
@@ -667,10 +674,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new NpgsqlParameter("p_sent_without_position", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
       Value = AsArray(sentWithoutPosition ?? []),
     });
-    // 1833 (#3406): what became of each schedule occurrence among the ids, recorded by the same statement. Null names none.
-    cmd.Parameters.Add(new NpgsqlParameter("p_occurrence_outcomes", NpgsqlTypes.NpgsqlDbType.Jsonb) {
-      Value = (object?)Whizbang.Data.Postgres.OccurrenceOutcomeJson.Build(occurrenceOutcomes) ?? DBNull.Value,
-    });
+    // 1833 (#3406): what became of each schedule occurrence among the ids, recorded by the same statement.
+    if (outcomesJson is not null) {
+      cmd.Parameters.Add(new NpgsqlParameter("p_occurrence_outcomes", NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = outcomesJson });
+    }
     object? result;
     using (Whizbang.Data.Postgres.CoordinatorOwnershipNotices.WatchFencedWrites(conn, _metrics, _logger, nameof(CompleteOutboxPublishedAsync))) {
       result = await cmd.ExecuteScalarAsync(cancellationToken);

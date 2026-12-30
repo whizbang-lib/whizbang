@@ -24,9 +24,13 @@
 --                _wh_schedule_run_kept            new. Whether the service keeps history for an outcome, from
 --                                 wh_settings.schedule_run_history (0 or absent: every outcome; 1: failures only, that
 --                                 is Failed and DeadLettered; 2: none). An outcome not kept removes the row.
---                wh_complete_outbox_published_as_sent   909's definition with one more parameter, the outcomes of the
---                                 occurrences among the completed ids as the worker saw them. Folded into the statement
---                                 that completes the rows, in both modes.
+--                wh_complete_outbox_published_with_outcomes   new: 909's wh_complete_outbox_published_as_sent with one
+--                                 more parameter, the outcomes of the occurrences among the completed ids as the
+--                                 worker saw them, folded into the statement that completes the rows, in both modes. A
+--                                 function of its own, as 909's was: a new parameter count on the old name would leave
+--                                 909, which has no overload guard, adding a second overload when it is replayed.
+--                                 wh_complete_outbox_published_as_sent is left as it is, for an instance of the
+--                                 previous release.
 --                process_outbox_failures          930's definition: the failure updates the occurrence's row instead of
 --                                 adding one. An occurrence whose schedule was canceled while an instance held it is
 --                                 not retried and is recorded as canceled (#3410).
@@ -37,26 +41,33 @@
 --                                 Failed (it waits on a retry), and a canceled run the service keeps no history for is
 --                                 removed.
 --
---              Rolling deploys: an instance of an earlier release completes with four arguments, which the new
---              parameter's default answers, and reports failures without the new elements, which read as NULL; its
+--              Rolling deploys: an instance of an earlier release completes through
+--              wh_complete_outbox_published_as_sent, unchanged, and reports failures without the new elements, which read as NULL; its
 --              occurrences keep the row written at the fire until they fail, are dead-lettered or are canceled, all of
 --              which the shared functions record. Statuses 4 and 5 are new; a reader of an earlier release shows them
 --              as numbers it does not name.
 --
+--                _wh_record_occurrence_outcomes, _wh_record_occurrence_failure, _wh_record_occurrence_dead_lettered
+--                                 new. What writes an occurrence's run row, each called only for an occurrence, so the
+--                                 completion, failure and dead-letter functions keep their size and a backend that
+--                                 handles no occurrence compiles none of them (the hot path's per-backend memory
+--                                 budget, BackendMemoryBudgetTests).
+--
 --              Cost: no new round trip and no new statement on the completion or failure path. A completion that names
---              no occurrence runs three more CTEs that read an empty set: no table is touched. For each occurrence
+--              no occurrence evaluates one IS NOT NULL test more: no function is called and no table is touched. For each occurrence
 --              named: one probe of the new index, one heap-only update (or one delete), and one primary-key read of
 --              wh_settings. The failure path already read each failed row's metadata to know an occurrence; it now
 --              updates one row where it inserted one, and reads the occurrence's schedule by primary key. The index is
 --              built in the migration's transaction: the table holds one row per fire inside its retention window.
 --
--- Reversal: lossy (the down file restores the functions, drops the index, the fill factor and wh_schedule_runs.attempts,
+-- Reversal: lossy (the down file restores the functions, drops the new one, the index, the fill factor and wh_schedule_runs.attempts,
 --           which discards the attempts recorded meanwhile; a row already given status 4 or 5 keeps it)
 -- Dependencies: 066 (wh_schedule_runs), 071 (wh_log_schedule_run), 241 (move_to_dead_letters), 909
---               (wh_complete_outbox_published_as_sent), 930 (process_outbox_failures), 1832
+--               (wh_complete_outbox_published_as_sent, copied), 930 (process_outbox_failures), 1832
 --               (_wh_cancel_schedule_occurrences)
 -- Objects: wh_schedule_runs.attempts, idx_wh_schedule_runs_by_occurrence, _wh_schedule_run_kept,
---          wh_complete_outbox_published_as_sent, process_outbox_failures, move_to_dead_letters, wh_log_schedule_run,
+--          _wh_record_occurrence_outcomes, _wh_record_occurrence_failure, _wh_record_occurrence_dead_lettered,
+--          wh_complete_outbox_published_with_outcomes, process_outbox_failures, move_to_dead_letters, wh_log_schedule_run,
 --          _wh_cancel_schedule_occurrences
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
@@ -104,9 +115,190 @@ COMMENT ON FUNCTION __SCHEMA__._wh_schedule_run_kept(SMALLINT) IS
   'wh_settings.schedule_run_history: 0 or absent every outcome, 1 failures only (Failed, DeadLettered), 2 none.';
 
 -- ---------------------------------------------------------------------------------------------
--- wh_complete_outbox_published_as_sent: copied from its last word (909), with the 1833 delta: the outcomes.
+-- The three writers of an occurrence's outcome. Each is called only for a schedule occurrence, so a backend that
+-- handles none never compiles them and the functions that call them stay the size they were.
 -- ---------------------------------------------------------------------------------------------
-SELECT __SCHEMA__.drop_all_overloads('wh_complete_outbox_published_as_sent');
+SELECT __SCHEMA__.drop_all_overloads('_wh_record_occurrence_outcomes');
+
+-- <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:ACompletion_GivesTheOccurrencesRunRowItsOutcome_AndAddsNoRowAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:ARetryThatSucceeds_IsRecordedOnTheSameRow_WithItsAttemptsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:AnOccurrenceAHookSkipped_IsRecordedSkipped_WithItsNoteAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:FailuresOnly_KeepsNoRowOfAnOccurrenceThatSucceededAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:TheOutcome_ChangesNoIndexedColumn_AndIsAHeapOnlyUpdateAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_record_occurrence_outcomes(
+  p_outcomes JSONB,          -- [{id, s (ScheduleRunStatus), d (milliseconds), i (instance), n (note)}]
+  p_ids UUID[],              -- the outbox rows the calling statement completed
+  p_attempts INTEGER[]       -- their counted claims, by position
+) RETURNS INTEGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_count INTEGER;
+BEGIN
+  -- One statement: each named occurrence the caller completed is found by the occurrence index and either given its
+  -- outcome (no indexed column changes, so the update is heap-only) or, when the service keeps no history for that
+  -- outcome, removed. The attempt that completed it is one more than the row's counted claims: the lease a row is stored
+  -- under is not counted.
+  WITH outcomes AS (
+    SELECT x.id, x.s, x.d, x.i, x.n, c.attempts, __SCHEMA__._wh_schedule_run_kept(x.s) AS kept
+    FROM jsonb_to_recordset(p_outcomes) AS x(id UUID, s SMALLINT, d INTEGER, i UUID, n TEXT)
+    JOIN unnest(p_ids, p_attempts) AS c(id, attempts) ON c.id = x.id
+  ),
+  recorded AS (
+    UPDATE __SCHEMA__.wh_schedule_runs r
+    SET status = oc.s,
+        duration_ms = oc.d,
+        attempts = oc.attempts + 1,
+        instance_id = COALESCE(oc.i, r.instance_id),
+        error_message = COALESCE(oc.n, r.error_message)
+    FROM outcomes oc
+    WHERE r.occurrence_id = oc.id
+      AND oc.kept
+    RETURNING 1
+  ),
+  forgotten AS (
+    DELETE FROM __SCHEMA__.wh_schedule_runs r
+    USING outcomes oc
+    WHERE r.occurrence_id = oc.id
+      AND NOT oc.kept
+    RETURNING 1
+  )
+  SELECT (SELECT count(*) FROM recorded) + (SELECT count(*) FROM forgotten) INTO v_count;
+  RETURN v_count;
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_record_occurrence_outcomes(JSONB, UUID[], INTEGER[]) IS
+  '1833 (#3406): gives the run row of each named occurrence among the completed outbox rows its outcome (status, '
+  'duration, attempt number, instance, note), or removes it when the service keeps no history for that outcome. Called '
+  'by wh_complete_outbox_published_with_outcomes, inside its completing statement, only when an occurrence is named.';
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_record_occurrence_failure');
+
+-- <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:AFailure_IsRecordedOnTheOccurrencesOwnRow_WithItsMessageAndStackTraceAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:AFailure_OfAnOccurrenceWhoseRunRowIsGone_StillRecordsItAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:AnAtMostOnceFailure_IsRecordedFailed_AndParkedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:AFailure_OfAnOccurrenceWhoseScheduleWasCanceled_IsNotRetried_AndIsRecordedCanceledAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:AFailure_OfACanceledSchedulesOccurrence_InDebugMode_KeepsTheRowMarkedProcessedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:None_KeepsNoRowOfAnOccurrenceThatFailedAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_record_occurrence_failure(
+  p_schedule_id UUID,
+  p_occurrence_id UUID,
+  p_delivery INTEGER,          -- ScheduleDeliveryGuarantee: 1 is at-most-once
+  p_status_flags INTEGER,
+  p_error TEXT,
+  p_failure_reason INTEGER,
+  p_stack_trace TEXT,
+  p_duration_ms INTEGER,
+  p_attempts INTEGER,          -- the outbox row's counted claims before this attempt
+  p_holder UUID,
+  p_now TIMESTAMPTZ
+) RETURNS BOOLEAN
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  c_run_failed CONSTANT SMALLINT := 1;       -- ScheduleRunStatus.Failed
+  c_run_canceled CONSTANT SMALLINT := 6;     -- ScheduleRunStatus.Canceled
+  c_schedule_canceled CONSTANT SMALLINT := 3;
+  c_at_most_once CONSTANT INTEGER := 1;
+  v_canceled BOOLEAN;
+  v_run_status SMALLINT;
+BEGIN
+  -- #3410: an at-least-once occurrence whose schedule was canceled while an instance held it is not retried. It
+  -- failed, and nothing is left to deliver it for, so it is recorded as canceled, with the failure on the row. An
+  -- at-most-once occurrence is parked as failed by the caller, canceled or not.
+  v_canceled := p_delivery <> c_at_most_once AND EXISTS (
+    SELECT 1 FROM __SCHEMA__.wh_schedules sc
+    WHERE sc.schedule_id = p_schedule_id AND sc.status = c_schedule_canceled);
+  v_run_status := CASE WHEN v_canceled THEN c_run_canceled ELSE c_run_failed END;
+
+  -- One row per occurrence. The row written when the schedule fired is given the failure: its message and stack trace,
+  -- the attempt number, the instance that held it and how long the attempt took. No indexed column changes. A second
+  -- row is written only when the first is gone (swept by its retention), so a failure is never lost; a row the service
+  -- keeps no history for is removed.
+  IF __SCHEMA__._wh_schedule_run_kept(v_run_status) THEN
+    UPDATE __SCHEMA__.wh_schedule_runs r
+    SET status = v_run_status,
+        error_message = p_error,
+        error_stacktrace = p_stack_trace,
+        duration_ms = p_duration_ms,
+        attempts = p_attempts + 1,
+        instance_id = COALESCE(p_holder, r.instance_id)
+    WHERE r.occurrence_id = p_occurrence_id;
+    IF NOT FOUND THEN
+      INSERT INTO __SCHEMA__.wh_schedule_runs
+        (schedule_id, occurrence_id, fired_at, status, error_message, error_stacktrace, duration_ms, attempts, instance_id)
+      VALUES (p_schedule_id, p_occurrence_id, p_now, v_run_status, p_error, p_stack_trace, p_duration_ms, p_attempts + 1, p_holder);
+    END IF;
+  ELSE
+    DELETE FROM __SCHEMA__.wh_schedule_runs r WHERE r.occurrence_id = p_occurrence_id;
+  END IF;
+
+  IF v_canceled THEN
+    -- Finished without a retry, as a completion finishes a row: removed, or in debug mode kept and marked. The caller
+    -- holds the row's lock.
+    IF COALESCE((SELECT st.setting_value::BOOLEAN FROM __SCHEMA__.wh_settings st WHERE st.setting_key = 'debug_mode'), FALSE) THEN
+      UPDATE __SCHEMA__.wh_outbox o
+      SET status = o.status | p_status_flags | 32768,  -- Set Failed bit (32768)
+          error = p_error,
+          failure_reason = COALESCE(p_failure_reason, 0),
+          processed_at = p_now,
+          instance_id = NULL,
+          lease_expiry = NULL
+      WHERE o.message_id = p_occurrence_id;
+    ELSE
+      DELETE FROM __SCHEMA__.wh_outbox o WHERE o.message_id = p_occurrence_id;
+    END IF;
+  END IF;
+
+  RETURN v_canceled;
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_record_occurrence_failure(UUID, UUID, INTEGER, INTEGER, TEXT, INTEGER, TEXT, INTEGER, INTEGER, UUID, TIMESTAMPTZ) IS
+  '1833 (#3406): records a failed schedule occurrence on its run row (message, stack trace, attempt number, instance, '
+  'duration). Answers TRUE when its schedule was canceled while it was in flight (#3410): the occurrence is then recorded '
+  'as canceled and its outbox row finished here, so the caller does not retry it. Called by process_outbox_failures.';
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_record_occurrence_dead_lettered');
+
+-- <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:ADeadLetteredOccurrence_IsRecordedDeadLettered_OnItsOwnRowAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:None_KeepsNoRowOfAnOccurrenceThatWasDeadLetteredAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_record_occurrence_dead_lettered(
+  p_occurrence_id UUID,
+  p_error TEXT,
+  p_attempts INTEGER,
+  p_instance_id UUID
+) RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  c_dead_lettered CONSTANT SMALLINT := 5;    -- ScheduleRunStatus.DeadLettered
+BEGIN
+  IF __SCHEMA__._wh_schedule_run_kept(c_dead_lettered) THEN
+    UPDATE __SCHEMA__.wh_schedule_runs r
+    SET status = c_dead_lettered,
+        error_message = COALESCE(p_error, r.error_message),
+        attempts = p_attempts,
+        instance_id = COALESCE(p_instance_id, r.instance_id)
+    WHERE r.occurrence_id = p_occurrence_id;
+  ELSE
+    DELETE FROM __SCHEMA__.wh_schedule_runs r WHERE r.occurrence_id = p_occurrence_id;
+  END IF;
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_record_occurrence_dead_lettered(UUID, TEXT, INTEGER, UUID) IS
+  '1833 (#3406): marks the run row of a schedule occurrence moved to the dead letters (5), or removes it when the '
+  'service keeps no history. Called by move_to_dead_letters for an outbox row that is an occurrence.';
+
+-- ---------------------------------------------------------------------------------------------
+-- wh_complete_outbox_published_with_outcomes: 909's wh_complete_outbox_published_as_sent, with the outcomes.
+-- ---------------------------------------------------------------------------------------------
+SELECT __SCHEMA__.drop_all_overloads('wh_complete_outbox_published_with_outcomes');
 
 -- <docs>fundamentals/messaging/sequence-integrity#released-by-the-stamp</docs>
 -- <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
@@ -123,7 +315,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_complete_outbox_published_as_sent');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:AnOccurrenceAHookSkipped_IsRecordedSkipped_WithItsNoteAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:InDebugMode_TheCompletionRecordsTheOutcomeTooAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:FailuresOnly_KeepsNoRowOfAnOccurrenceThatSucceededAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_outbox_published_as_sent(
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_outbox_published_with_outcomes(
   p_ids UUID[],
   p_debug_mode BOOLEAN,
   -- The partition epoch each id was claimed under, by position; NULL names none.
@@ -131,14 +323,15 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_outbox_published_as_sent(
   -- 909 (#2825): the published events whose envelope carried no commit sequence; NULL or empty names none.
   p_sent_without_position UUID[],
   -- 1833 (#3406): what became of each schedule occurrence among p_ids, as the worker that delivered it saw it: a JSON
-  -- array of {id, s (ScheduleRunStatus), d (milliseconds), i (instance), n (note)}. NULL (an earlier release, a batch
-  -- with no occurrence) names none, and nothing of wh_schedule_runs is read.
-  p_occurrence_outcomes JSONB DEFAULT NULL
+  -- array of {id, s (ScheduleRunStatus), d (milliseconds), i (instance), n (note)}. NULL (a batch with no occurrence)
+  -- names none, and nothing of wh_schedule_runs is read.
+  p_occurrence_outcomes JSONB
 ) RETURNS INTEGER AS $$
 DECLARE
   v_affected INTEGER;
   v_recovered UUID[];         -- 241: the dead letters the completed rows were recovered from
   v_dead_letter_id UUID;
+  v_recorded INTEGER;         -- 1833: the run rows given an outcome
 BEGIN
   -- 570 (#2556): in map mode an id whose epoch is no longer its partition's is not marked; it is reported fenced.
   IF p_epochs IS NOT NULL AND p_ids IS NOT NULL AND array_length(p_ids, 1) IS NOT NULL
@@ -180,32 +373,6 @@ BEGIN
         AND o.processed_at IS NULL
       RETURNING o.recovered_from_dead_letter_id, o.message_id, o.attempts
     ),
-    -- 1833 (#3406): the run row of each occurrence this statement completed is given its outcome, in this statement.
-    -- Only an occurrence the worker named is looked up, by the occurrence index; no indexed column changes. The attempt
-    -- that completed it is one more than the row's counted claims (its first lease is not counted). A row the
-    -- service keeps no history for (wh_settings.schedule_run_history) is removed instead.
-    outcomes AS (
-      SELECT x.id, x.s, x.d, x.i, x.n, c.attempts, __SCHEMA__._wh_schedule_run_kept(x.s) AS kept
-      FROM jsonb_to_recordset(p_occurrence_outcomes) AS x(id UUID, s SMALLINT, d INTEGER, i UUID, n TEXT)
-      JOIN completed c ON c.message_id = x.id
-    ),
-    recorded AS (
-      UPDATE __SCHEMA__.wh_schedule_runs r
-      SET status = oc.s,
-          duration_ms = oc.d,
-          attempts = oc.attempts + 1,
-          instance_id = COALESCE(oc.i, r.instance_id),
-          error_message = COALESCE(oc.n, r.error_message)
-      FROM outcomes oc
-      WHERE r.occurrence_id = oc.id
-        AND oc.kept
-    ),
-    forgotten AS (
-      DELETE FROM __SCHEMA__.wh_schedule_runs r
-      USING outcomes oc
-      WHERE r.occurrence_id = oc.id
-        AND NOT oc.kept
-    ),
     -- 909 (#2825): an event that left without its position is not recorded as published with it, whatever the stamp
     -- saw while its row waited. Written only where the stamp marked it.
     sent_without_position AS (
@@ -214,8 +381,15 @@ BEGIN
       WHERE es.event_id = ANY(p_sent_without_position)
         AND es.published_with_sequence
     )
-    SELECT count(*), array_agg(c.recovered_from_dead_letter_id) FILTER (WHERE c.recovered_from_dead_letter_id IS NOT NULL)
-    INTO v_affected, v_recovered
+    -- 1833 (#3406): the run row of each occurrence this statement completed is given its outcome, in this statement:
+    -- one call, made only when the worker named an occurrence, with the rows the statement completed and their counted
+    -- claims. A batch that names none evaluates nothing here, and the function that records is never compiled in a
+    -- backend that completes no occurrence.
+    SELECT count(*), array_agg(c.recovered_from_dead_letter_id) FILTER (WHERE c.recovered_from_dead_letter_id IS NOT NULL),
+           CASE WHEN p_occurrence_outcomes IS NOT NULL
+                THEN __SCHEMA__._wh_record_occurrence_outcomes(p_occurrence_outcomes, array_agg(c.message_id), array_agg(c.attempts))
+           END
+    INTO v_affected, v_recovered, v_recorded
     FROM completed c;
   ELSE
     -- Production mode: row exits the table on success, structurally immune to
@@ -240,32 +414,6 @@ BEGIN
         AND o.processed_at IS NULL
       RETURNING o.recovered_from_dead_letter_id, o.message_id, o.attempts
     ),
-    -- 1833 (#3406): the run row of each occurrence this statement completed is given its outcome, in this statement.
-    -- Only an occurrence the worker named is looked up, by the occurrence index; no indexed column changes. The attempt
-    -- that completed it is one more than the row's counted claims (its first lease is not counted). A row the
-    -- service keeps no history for (wh_settings.schedule_run_history) is removed instead.
-    outcomes AS (
-      SELECT x.id, x.s, x.d, x.i, x.n, c.attempts, __SCHEMA__._wh_schedule_run_kept(x.s) AS kept
-      FROM jsonb_to_recordset(p_occurrence_outcomes) AS x(id UUID, s SMALLINT, d INTEGER, i UUID, n TEXT)
-      JOIN completed c ON c.message_id = x.id
-    ),
-    recorded AS (
-      UPDATE __SCHEMA__.wh_schedule_runs r
-      SET status = oc.s,
-          duration_ms = oc.d,
-          attempts = oc.attempts + 1,
-          instance_id = COALESCE(oc.i, r.instance_id),
-          error_message = COALESCE(oc.n, r.error_message)
-      FROM outcomes oc
-      WHERE r.occurrence_id = oc.id
-        AND oc.kept
-    ),
-    forgotten AS (
-      DELETE FROM __SCHEMA__.wh_schedule_runs r
-      USING outcomes oc
-      WHERE r.occurrence_id = oc.id
-        AND NOT oc.kept
-    ),
     -- 909 (#2825): as in debug mode.
     sent_without_position AS (
       UPDATE __SCHEMA__.wh_event_store es
@@ -273,8 +421,15 @@ BEGIN
       WHERE es.event_id = ANY(p_sent_without_position)
         AND es.published_with_sequence
     )
-    SELECT count(*), array_agg(c.recovered_from_dead_letter_id) FILTER (WHERE c.recovered_from_dead_letter_id IS NOT NULL)
-    INTO v_affected, v_recovered
+    -- 1833 (#3406): the run row of each occurrence this statement completed is given its outcome, in this statement:
+    -- one call, made only when the worker named an occurrence, with the rows the statement completed and their counted
+    -- claims. A batch that names none evaluates nothing here, and the function that records is never compiled in a
+    -- backend that completes no occurrence.
+    SELECT count(*), array_agg(c.recovered_from_dead_letter_id) FILTER (WHERE c.recovered_from_dead_letter_id IS NOT NULL),
+           CASE WHEN p_occurrence_outcomes IS NOT NULL
+                THEN __SCHEMA__._wh_record_occurrence_outcomes(p_occurrence_outcomes, array_agg(c.message_id), array_agg(c.attempts))
+           END
+    INTO v_affected, v_recovered, v_recorded
     FROM completed c;
   END IF;
 
@@ -289,10 +444,10 @@ BEGIN
   RETURN v_affected;
 END;
 $$ LANGUAGE plpgsql;
-COMMENT ON FUNCTION __SCHEMA__.wh_complete_outbox_published_as_sent(UUID[], BOOLEAN, BIGINT[], UUID[], JSONB) IS
-  '909 (#2825): completes outbox rows after a successful publish: in map mode an id whose epoch is no longer its '
-  'partition''s is not marked and is reported fenced; production deletes the rows, debug mode marks them published. Each '
-  'event in p_sent_without_position left without its commit sequence and is unmarked. 1833 (#3406): each schedule '
+COMMENT ON FUNCTION __SCHEMA__.wh_complete_outbox_published_with_outcomes(UUID[], BOOLEAN, BIGINT[], UUID[], JSONB) IS
+  '1833 (#3406): completes outbox rows after a successful publish, as wh_complete_outbox_published_as_sent (909) does: '
+  'in map mode an id whose epoch is no longer its partition''s is not marked and is reported fenced; production deletes '
+  'the rows, debug mode marks them published; each event in p_sent_without_position is unmarked. And each schedule '
   'occurrence named in p_occurrence_outcomes that the statement completed has its wh_schedule_runs row given its '
   'outcome (status, duration, attempts, instance, note) in the same statement, or removed when the service keeps no '
   'history for that outcome.';
@@ -333,15 +488,10 @@ DECLARE
   -- 930 (#2830): the run rows the lock pass locked; the loop releases these and no others.
   v_run_ids UUID[];
   -- 1833 (#3406): the failed row's claims before this attempt (the claim that leases a row at its store is not counted,
-  -- so the attempt that failed is that number plus one), for its run row; whether its schedule was canceled while it was in flight;
-  -- and the status its run row takes.
+  -- so the attempt that failed is that number plus one), for its run row; and whether its schedule was canceled while
+  -- it was in flight.
   v_attempts INTEGER;
   v_canceled BOOLEAN;
-  v_run_status SMALLINT;
-  c_run_failed CONSTANT SMALLINT := 1;       -- ScheduleRunStatus.Failed
-  c_run_canceled CONSTANT SMALLINT := 6;     -- ScheduleRunStatus.Canceled
-  c_schedule_canceled CONSTANT SMALLINT := 3;
-  c_at_most_once CONSTANT INTEGER := 1;
 BEGIN
   IF jsonb_array_length(p_failures) = 0 THEN RETURN; END IF;
 
@@ -426,52 +576,18 @@ BEGIN
     FROM __SCHEMA__.wh_outbox o
     WHERE o.message_id = v_failure.msg_id;
 
+    -- 1833 (#3406): the occurrence's run row is given the failure by _wh_record_occurrence_failure, which also finishes
+    -- an occurrence whose schedule was canceled while it was in flight (#3410) and says so. A failure that is no
+    -- occurrence's calls nothing, and a backend that fails no occurrence never compiles it.
     v_canceled := FALSE;
     IF v_schedule_id IS NOT NULL THEN
-      -- 1833 (#3406): one row per occurrence. The row written when the schedule fired is given the failure: its message
-      -- and stack trace, the attempts so far, the instance that held it and how long the attempt took. No indexed column
-      -- changes. A second row is written only when the first is gone (swept by its retention), so a failure is never
-      -- lost; a row the service keeps no history for is removed.
-      -- #3410: an at-least-once occurrence whose schedule was canceled while an instance held it is not retried. It
-      -- failed, and nothing is left to deliver it for, so it is recorded as canceled, with the failure on the row.
-      v_canceled := v_delivery <> c_at_most_once AND EXISTS (
-        SELECT 1 FROM __SCHEMA__.wh_schedules sc
-        WHERE sc.schedule_id = v_schedule_id::UUID AND sc.status = c_schedule_canceled);
-      v_run_status := CASE WHEN v_canceled THEN c_run_canceled ELSE c_run_failed END;
-      IF __SCHEMA__._wh_schedule_run_kept(v_run_status) THEN
-        UPDATE __SCHEMA__.wh_schedule_runs r
-        SET status = v_run_status,
-            error_message = v_failure.error_message,
-            error_stacktrace = v_failure.stack_trace,
-            duration_ms = v_failure.duration_ms,
-            attempts = v_attempts + 1,
-            instance_id = COALESCE(v_holder, r.instance_id)
-        WHERE r.occurrence_id = v_failure.msg_id;
-        IF NOT FOUND THEN
-          INSERT INTO __SCHEMA__.wh_schedule_runs
-            (schedule_id, occurrence_id, fired_at, status, error_message, error_stacktrace, duration_ms, attempts, instance_id)
-          VALUES (v_schedule_id::UUID, v_failure.msg_id, p_now, v_run_status, v_failure.error_message,
-                  v_failure.stack_trace, v_failure.duration_ms, v_attempts + 1, v_holder);
-        END IF;
-      ELSE
-        DELETE FROM __SCHEMA__.wh_schedule_runs r WHERE r.occurrence_id = v_failure.msg_id;
-      END IF;
+      v_canceled := __SCHEMA__._wh_record_occurrence_failure(
+        v_schedule_id::UUID, v_failure.msg_id, v_delivery, v_failure.status_flags, v_failure.error_message,
+        v_failure.failure_reason, v_failure.stack_trace, v_failure.duration_ms, v_attempts, v_holder, p_now);
     END IF;
 
     IF v_canceled THEN
-      -- #3410: finished without a retry, as a completion finishes a row: removed, or in debug mode kept and marked.
-      IF COALESCE((SELECT st.setting_value::BOOLEAN FROM __SCHEMA__.wh_settings st WHERE st.setting_key = 'debug_mode'), FALSE) THEN
-        UPDATE __SCHEMA__.wh_outbox o
-        SET status = o.status | v_failure.status_flags | 32768,  -- Set Failed bit (32768)
-            error = v_failure.error_message,
-            failure_reason = COALESCE(v_failure.failure_reason, 0),
-            processed_at = p_now,
-            instance_id = NULL,
-            lease_expiry = NULL
-        WHERE o.message_id = v_failure.msg_id;
-      ELSE
-        DELETE FROM __SCHEMA__.wh_outbox o WHERE o.message_id = v_failure.msg_id;
-      END IF;
+      NULL;   -- finished by the call above: removed, or in debug mode kept and marked processed
     ELSIF v_schedule_id IS NOT NULL AND v_delivery = 1 THEN
       -- AT-MOST-ONCE (delivery_guarantee = 1): never redeliver. Parked terminally; the failure is
       -- durably recorded in wh_schedule_runs above, which is what makes this safe.
@@ -756,18 +872,9 @@ BEGIN
   );
 
   -- 1833 (#3406): a schedule occurrence that is dead-lettered says so on its run row. Its metadata was read with the
-  -- row above, so nothing is read again to know it is one; any other row touches nothing here.
+  -- row above, so nothing is read again to know it is one; any other row calls nothing here.
   IF p_source_table = 'wh_outbox' AND v_metadata ->> 'scheduleId' IS NOT NULL THEN
-    IF __SCHEMA__._wh_schedule_run_kept(5::SMALLINT) THEN
-      UPDATE __SCHEMA__.wh_schedule_runs r
-      SET status = 5,                       -- ScheduleRunStatus.DeadLettered
-          error_message = COALESCE(v_error_text, r.error_message),
-          attempts = v_attempts,
-          instance_id = COALESCE(p_instance_id, r.instance_id)
-      WHERE r.occurrence_id = p_source_id;
-    ELSE
-      DELETE FROM __SCHEMA__.wh_schedule_runs r WHERE r.occurrence_id = p_source_id;
-    END IF;
+    PERFORM __SCHEMA__._wh_record_occurrence_dead_lettered(p_source_id, v_error_text, v_attempts, p_instance_id);
   END IF;
 
   RETURN p_dead_letter_id;

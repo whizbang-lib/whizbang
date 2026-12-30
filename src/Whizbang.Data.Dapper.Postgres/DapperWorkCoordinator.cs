@@ -1475,19 +1475,24 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(connection, cancellationToken);
     // 570 (#2556): the epoch each id was claimed under; a completion under one that moved on is fenced and reported.
     Guid[] sent = [.. sentWithoutPosition ?? []];
+    var outcomes = Whizbang.Data.Postgres.OccurrenceOutcomeJson.Build(occurrenceOutcomes);
     int affected;
     using (CoordinatorOwnershipNotices.WatchFencedWrites(__scope.Connection, _metrics, _logger, nameof(CompleteOutboxPublishedAsync))) {
       affected = await connection.ExecuteScalarAsync<int>(
         // complete_outbox_published keeps its two parameters; the fenced mark is its own function.
         // 909 (#2825): the events that left without their commit sequence, recorded by the same statement.
-        // 1833 (#3406): what became of each schedule occurrence among the ids, recorded by the same statement.
-        $"SELECT {prefix}wh_complete_outbox_published_as_sent(@Ids, @DebugMode, @Epochs, @SentWithoutPosition, @Outcomes::jsonb)",
+        // 1833 (#3406): a batch that names a schedule occurrence's outcome is completed by the function that also records
+        // it, in the same statement. A batch that names none goes through the function it always did, so a backend that
+        // completes no occurrence compiles nothing new (the hot path's per-backend memory budget).
+        outcomes is null
+          ? $"SELECT {prefix}wh_complete_outbox_published_as_sent(@Ids, @DebugMode, @Epochs, @SentWithoutPosition)"
+          : $"SELECT {prefix}wh_complete_outbox_published_with_outcomes(@Ids, @DebugMode, @Epochs, @SentWithoutPosition, @Outcomes::jsonb)",
         new {
           Ids = idArray,
           DebugMode = debugMode,
           Epochs = _epochs(TenureFill.Epochs(_tenures, ids, epochs)),
           SentWithoutPosition = sent,
-          Outcomes = Whizbang.Data.Postgres.OccurrenceOutcomeJson.Build(occurrenceOutcomes),
+          Outcomes = outcomes,
         },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     }
