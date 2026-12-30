@@ -42,7 +42,7 @@ namespace Whizbang.Core.Tests.Workers;
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Workers/PerspectiveWorker.cs</code-under-test>
 [NotInParallel("PerspectiveChannelModeTests")]
-public class PerspectiveWorkerStartupAndMaintenanceTests {
+public partial class PerspectiveWorkerStartupAndMaintenanceTests {
 
   // ============================================================
   // Test doubles
@@ -88,7 +88,25 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     public int? CapturedMaxOrphans { get; private set; }
     public bool ThrowOnOrphanQuery { get; init; }
     public TaskCompletionSource OrphanQueryCalled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public TimeSpan? CapturedLookback { get; private set; }
+    /// <summary>The database's clock.</summary>
+    public DateTimeOffset DatabaseTime { get; init; } = new(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+    public Task<DateTimeOffset> GetDatabaseTimeAsync(CancellationToken cancellationToken = default) => Task.FromResult(DatabaseTime);
+    public OrphanedLifecycleWindow? CapturedWindow { get; private set; }
+    public ConcurrentQueue<OrphanedLifecyclePosition?> CapturedPositions { get; } = new();
+    /// <summary>Runs as each orphan query is asked, with how many there have been.</summary>
+    public Action<int>? OnOrphanQuery { get; init; }
+    /// <summary>Events that gained their completion marker after their page was read.</summary>
+    public HashSet<Guid> CompletedMeanwhile { get; } = [];
+    public Task<bool> IsLifecycleCompletedAsync(Guid eventId, CancellationToken cancellationToken = default) => Task.FromResult(CompletedMeanwhile.Contains(eventId));
+    /// <summary>What the count of the events outside the window answers.</summary>
+    public long OutsideTheWindow { get; init; }
+    public ConcurrentQueue<(DateTimeOffset? From, DateTimeOffset Before)> CountedSpans { get; } = new();
+    public Task<long> CountOrphanedLifecycleEventsAsync(
+        Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType, DateTimeOffset? from, DateTimeOffset before,
+        CancellationToken cancellationToken = default) {
+      CountedSpans.Enqueue((from, before));
+      return Task.FromResult(OutsideTheWindow);
+    }
     public Dictionary<string, IReadOnlyList<string>>? CapturedPerspectivesMap { get; private set; }
     public ConcurrentBag<Guid> RecordedLifecycleCompletions { get; } = [];
     /// <summary>Runs after each lifecycle completion is recorded, with the running total.</summary>
@@ -155,23 +173,32 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     /// <summary>When set, the orphan query does not answer until this completes.</summary>
     public Task? OrphanQueryHold { get; init; }
 
-    public async Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
+    public async Task<OrphanedLifecyclePage> GetOrphanedLifecycleEventsAsync(
         Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
-        TimeSpan lookbackWindow,
+        OrphanedLifecycleWindow window,
+        OrphanedLifecyclePosition? after = null,
         int maxOrphans = 100,
         CancellationToken cancellationToken = default) {
       CapturedPerspectivesMap = perspectivesPerEventType;
-      CapturedLookback = lookbackWindow;
+      CapturedWindow = window;
+      CapturedPositions.Enqueue(after);
       CapturedMaxOrphans = maxOrphans;
-      Interlocked.Increment(ref _orphanQueryCount);
+      var asked = Interlocked.Increment(ref _orphanQueryCount);
       OrphanQueryCalled.TrySetResult();
+      OnOrphanQuery?.Invoke(asked);
+      cancellationToken.ThrowIfCancellationRequested();
       if (ThrowOnOrphanQuery) {
         throw new InvalidOperationException("simulated orphan-query failure");
       }
       if (OrphanQueryHold is not null) {
         await OrphanQueryHold.WaitAsync(cancellationToken);
       }
-      return OrphanBatches.Count > 0 ? OrphanBatches.Dequeue() : Orphans;
+      if (OrphanBatches.Count == 0) {
+        return new OrphanedLifecyclePage(Orphans, null);
+      }
+      var batch = OrphanBatches.Dequeue();
+      return new OrphanedLifecyclePage(
+        batch, OrphanBatches.Count == 0 ? null : new OrphanedLifecyclePosition(window.From, batch[^1].EventId));
     }
 
     public Task RecordLifecycleCompletionAsync(Guid eventId, CancellationToken cancellationToken = default) {
@@ -201,13 +228,13 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     }
   }
 
-  private sealed class SpyTracking(Guid eventId, List<LifecycleStage> stages, bool throwOnAdvance) : ILifecycleTracking {
+  private sealed class SpyTracking(Guid eventId, List<LifecycleStage> stages, Exception? throwOnAdvance) : ILifecycleTracking {
     public Guid EventId { get; } = eventId;
     public LifecycleStage CurrentStage { get; private set; }
     public bool IsComplete { get; private set; }
     public ValueTask AdvanceToAsync(LifecycleStage stage, IServiceProvider scopedProvider, CancellationToken ct) {
-      if (throwOnAdvance) {
-        throw new InvalidOperationException("simulated lifecycle replay failure");
+      if (throwOnAdvance is not null) {
+        throw throwOnAdvance;
       }
       stages.Add(stage);
       CurrentStage = stage;
@@ -221,6 +248,10 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
 
   private sealed class SpyLifecycleCoordinator : ILifecycleCoordinator {
     public HashSet<Guid> ThrowOnAdvanceFor { get; } = [];
+    /// <summary>What an event in <see cref="ThrowOnAdvanceFor"/> throws.</summary>
+    public Exception AdvanceFailure { get; init; } = new InvalidOperationException("simulated lifecycle replay failure");
+    /// <summary>Events another path of this process is tracking.</summary>
+    public HashSet<Guid> TrackedElsewhere { get; } = [];
     public ConcurrentDictionary<Guid, List<LifecycleStage>> AdvancedByEvent { get; } = new();
     public int CleanupCalls { get; private set; }
     public TimeSpan? LastCleanupThreshold { get; private set; }
@@ -230,10 +261,11 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
         LifecycleTrackingPath path, Guid eventId, IMessageEnvelope envelope, LifecycleStage entryStage,
         MessageSource source, Guid? streamId = null, Type? perspectiveType = null) {
       var stages = AdvancedByEvent.GetOrAdd(eventId, _ => []);
-      return new SpyTracking(eventId, stages, ThrowOnAdvanceFor.Contains(eventId));
+      return new SpyTracking(eventId, stages, ThrowOnAdvanceFor.Contains(eventId) ? AdvanceFailure : null);
     }
 
-    public ILifecycleTracking? GetTracking(LifecycleTrackingPath path, Guid eventId) => null;
+    public ILifecycleTracking? GetTracking(LifecycleTrackingPath path, Guid eventId) =>
+      TrackedElsewhere.Contains(eventId) ? new SpyTracking(eventId, [], null) : null;
     public void ExpectCompletionsFrom(LifecycleTrackingPath path, Guid eventId, params PostLifecycleCompletionSource[] sources) { }
     public ValueTask SignalSegmentCompleteAsync(
         LifecycleTrackingPath path, Guid eventId, PostLifecycleCompletionSource source,
@@ -398,7 +430,9 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       PerspectiveMetrics? metrics = null,
       bool registerLifecycleCoordinator = true,
       Microsoft.Extensions.Logging.ILogger<PerspectiveWorker>? logger = null,
-      IWorkChannelWriter? workChannelWriter = null) {
+      IWorkChannelWriter? workChannelWriter = null,
+      Whizbang.Core.Startup.IDutyElector? dutyElector = null,
+      int? lifecycleCompletionRetentionDays = null) {
     var harness = new PerspectiveWorkerTestHarness();
     var lifecycle = lifecycleCoordinator ?? new SpyLifecycleCoordinator();
     var instanceProvider = new InstanceProvider();
@@ -406,6 +440,12 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinator>(coordinator);
+    if (dutyElector is not null) {
+      services.AddSingleton(dutyElector);
+    }
+    if (lifecycleCompletionRetentionDays is { } days) {
+      services.Configure<MaintenanceWorkerOptions>(o => o.LifecycleCompletionRetentionDays = days);
+    }
     if (registerLifecycleCoordinator) {
       services.AddSingleton<ILifecycleCoordinator>(lifecycle);
     }
@@ -485,7 +525,8 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     await Assert.That(fx.LifecycleCoordinator.AdvancedByEvent[orphan2.EventId])
       .IsEquivalentTo(_postLifecycleReplayStages)
       .Because("Each orphan gets its own full replay.");
-    await Assert.That(coordinator.CapturedLookback).IsEqualTo(TimeSpan.FromHours(24))
+    await Assert.That(coordinator.CapturedWindow)
+      .IsEqualTo(new OrphanedLifecycleWindow(coordinator.DatabaseTime.AddHours(-24), coordinator.DatabaseTime))
       .Because("a service down for longer than half an hour lost the terminal stages of what it left unfinished (#3335)");
     await Assert.That(coordinator.CapturedPerspectivesMap!.ContainsKey(ORPHAN_EVENT_TYPE)).IsTrue()
       .Because("The registry-derived event-type → perspectives map drives the orphan query.");
@@ -559,8 +600,10 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     await coordinator.WaitForRecordedCompletionsAsync(103, cancellationToken);
 
     await Assert.That(coordinator.OrphanQueryCount).IsEqualTo(2)
-      .Because("a FULL first batch means more may remain — the reconciler must run another " +
-               "bounded pass; the partial second batch means drained, so it must stop there.");
+      .Because("the replay asks for pages until one says there is no next page");
+    await Assert.That(coordinator.CapturedPositions.ToArray())
+      .IsEquivalentTo(new OrphanedLifecyclePosition?[] { null, new(coordinator.CapturedWindow!.Value.From, fullBatch[^1].EventId) })
+      .Because("each page starts after the one before, so an event that fails again does not hold the replay on one page");
     await Assert.That(coordinator.CapturedMaxOrphans).IsEqualTo(100)
       .Because("the cap belongs in the query — fetching an unbounded orphan set to replay a " +
                "bounded batch is the same stall one layer down.");
@@ -577,9 +620,9 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
 
     using var cts = new CancellationTokenSource();
     await fx.Worker.StartAsync(cts.Token);
-    // The rewind scan runs strictly AFTER orphan reconciliation — reaching it proves the
-    // reconciler already returned.
+    // The replay is started before the rewind scan, so reaching the scan means there is a replay to wait for.
     await coordinator.WaitForRewindQueriesAsync(1, cancellationToken);
+    await fx.Worker.LifecycleReplay.WaitAsync(cancellationToken);
 
     await Assert.That(coordinator.OrphanQueryCalled.Task.IsCompleted).IsFalse()
       .Because("With no registered perspectives there is no perspectives-per-event map, so the orphan query must never run.");
@@ -949,13 +992,14 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
     using var cts = new CancellationTokenSource();
     // The stop arrives as the last orphan of the first full pass is recorded, between passes.
     var coordinator = new StartupCoordinator {
-      Orphans = fullBatch,
       OnRecordedCompletion = recorded => {
         if (recorded == fullBatch.Count) {
           cts.Cancel();
         }
       }
     };
+    coordinator.OrphanBatches.Enqueue(fullBatch);
+    coordinator.OrphanBatches.Enqueue([_orphan()]);
     var fx = _build(coordinator, _registryWithOnePerspective());
 
     await fx.Worker.StartAsync(cts.Token);
@@ -964,8 +1008,8 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
     await Assert.That(coordinator.OrphanQueryCount).IsEqualTo(1)
-      .Because("the first pass returned a full batch, which would ordinarily start a second pass; the stop "
-        + "request ends reconciliation between passes instead");
+      .Because("the first page named a next one, which would ordinarily be read; the stop "
+        + "request ends the replay between pages instead");
     await Assert.That(coordinator.RecordedLifecycleCompletions.Count).IsEqualTo(fullBatch.Count);
 
     await fx.Worker.StopAsync(CancellationToken.None);

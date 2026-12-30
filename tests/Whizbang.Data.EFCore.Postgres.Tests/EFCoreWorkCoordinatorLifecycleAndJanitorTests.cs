@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// Each test seeds real rows via raw SQL, calls the coordinator method, and asserts both
 /// the returned data AND the resulting table state.
 /// </summary>
-/// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+/// <docs>operations/workers/perspective-worker#startup-sequence</docs>
 [Category("Shard4")]
 public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
   private static readonly string[] _twoPerspectives = ["P.One", "P.Two"];
@@ -151,7 +151,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _insertCursorAsync(connection, streamId, "P.Two", eventId, status: 1);
 
     var coordinator = _createCoordinator(dbContext);
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> {
         ["Whizbang.Tests.OrphanEvent"] = _twoPerspectives
       },
@@ -186,7 +186,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _insertLifecycleCompletionAsync(connection, eventId, DateTimeOffset.UtcNow);
 
     var coordinator = _createCoordinator(dbContext);
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> {
         ["Whizbang.Tests.OrphanEvent"] = _onePerspective
       },
@@ -207,7 +207,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _insertCursorAsync(connection, streamId, "P.One", eventId, status: 1);
 
     var coordinator = _createCoordinator(dbContext);
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> {
         ["Whizbang.Tests.OrphanEvent"] = _twoPerspectives
       },
@@ -232,7 +232,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _insertEventStoreRowAsync(connection, later, streamId, "Whizbang.Tests.OtherEvent", version: 2);
     await _insertCursorAsync(connection, streamId, "P.One", later, status: 1);
 
-    var orphans = await _createCoordinator(dbContext).GetOrphanedLifecycleEventsAsync(
+    var orphans = await _createCoordinator(dbContext).OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> { ["Whizbang.Tests.OrphanEvent"] = _onePerspective },
       TimeSpan.FromHours(1));
 
@@ -267,8 +267,8 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     };
 
     var coordinator = _createCoordinator(dbContext);
-    var capped = await coordinator.GetOrphanedLifecycleEventsAsync(map, TimeSpan.FromHours(1), maxOrphans: 2);
-    var all = await coordinator.GetOrphanedLifecycleEventsAsync(map, TimeSpan.FromHours(1));
+    var capped = await coordinator.OrphansOfTheLastAsync(map, TimeSpan.FromHours(1), maxOrphans: 2);
+    var all = await coordinator.OrphansOfTheLastAsync(map, TimeSpan.FromHours(1));
 
     await Assert.That(all.Count).IsEqualTo(3)
       .Because("one set-based pass finds qualifying orphans across EVERY registered type.");
@@ -291,12 +291,12 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     var coordinator = _createCoordinator(dbContext);
 
     // Branch 1: empty dictionary short-circuits before any SQL.
-    var noTypes = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var noTypes = await coordinator.OrphansOfTheLastAsync(
       [], TimeSpan.FromHours(1));
     await Assert.That(noTypes).IsEmpty();
 
     // Branch 2: event type registered with zero expected perspectives is skipped.
-    var noPerspectives = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var noPerspectives = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> {
         ["Whizbang.Tests.OrphanEvent"] = []
       },
@@ -415,11 +415,11 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _partitionCompletionsAsync(connection, "true");
     var coordinator = _createCoordinator(dbContext);
     var perspectives = new Dictionary<string, IReadOnlyList<string>> { ["Whizbang.Tests.OrphanEvent"] = _onePerspective };
-    var before = await coordinator.GetOrphanedLifecycleEventsAsync(perspectives, TimeSpan.FromHours(2));
+    var before = await coordinator.OrphansOfTheLastAsync(perspectives, TimeSpan.FromHours(2));
 
     await coordinator.RecordLifecycleCompletionAsync(eventId);
     await coordinator.RecordLifecycleCompletionAsync(eventId);
-    var after = await coordinator.GetOrphanedLifecycleEventsAsync(perspectives, TimeSpan.FromHours(2));
+    var after = await coordinator.OrphansOfTheLastAsync(perspectives, TimeSpan.FromHours(2));
 
     await Assert.That(before.Count).IsEqualTo(1);
     await Assert.That(after).IsEmpty()

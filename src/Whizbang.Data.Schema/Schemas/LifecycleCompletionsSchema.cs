@@ -11,7 +11,7 @@ namespace Whizbang.Data.Schema.Schemas;
 /// Used by startup reconciliation to detect events where perspectives
 /// completed but PostLifecycle was not fired (e.g., due to process crash).
 /// </summary>
-/// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+/// <docs>operations/workers/perspective-worker#startup-sequence</docs>
 public static class LifecycleCompletionsSchema {
   public const string TABLE_NAME = "lifecycle_completions";
 

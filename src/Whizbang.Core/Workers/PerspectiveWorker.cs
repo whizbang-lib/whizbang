@@ -637,18 +637,30 @@ public partial class PerspectiveWorker(
   private async Task _runAsync(CancellationToken stoppingToken) {
     LogWorkerStarting(_logger, _instanceProvider.InstanceId, _instanceProvider.ServiceName, _instanceProvider.HostName, _instanceProvider.ProcessId, _options.PollingIntervalMilliseconds);
 
-    // EVERYTHING below touches the database: registry initialization, orphan-lifecycle
-    // reconcile, rewind repair, the drain loop. The host starts this worker at Accept commands
+    // EVERYTHING below touches the database: registry initialization, the replay of unfinished
+    // lifecycles, rewind repair, the drain loop. The host starts this worker at Accept commands
     // (#1636), so none of it begins before migrations have completed and the instance's row
     // says it is eligible for work.
 
     var isPerspectiveHost = await _initializePerspectiveRegistryAsync();
-    StartupRewindSet? startupRewinds = null;
     if (isPerspectiveHost) {
       _processInitialCheckpoints();
-      await _reconcileOrphanedLifecyclesAsync(stoppingToken);
-      startupRewinds = await _scanAndRepairRewindsOnStartupAsync(stoppingToken);
     }
+    // #3335: beside everything below, never ahead of it. It reads a day of events and runs what they left unfinished, with
+    // no cap, so neither the read models nor the consumer loops may wait for it. It ends with the worker.
+    using var replayCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+    LifecycleReplay = Task.Run(() => _replayUnfinishedLifecyclesAsync(replayCts.Token), CancellationToken.None);
+    try {
+      await _runBesideTheReplayAsync(isPerspectiveHost, stoppingToken).ConfigureAwait(false);
+    } finally {
+      await replayCts.CancelAsync().ConfigureAwait(false);
+      await LifecycleReplay.ConfigureAwait(false);
+    }
+  }
+
+  /// <summary>The rest of the run: the startup rewind scan, then the consumer loops until stopped.</summary>
+  private async Task _runBesideTheReplayAsync(bool isPerspectiveHost, CancellationToken stoppingToken) {
+    var startupRewinds = isPerspectiveHost ? await _scanAndRepairRewindsOnStartupAsync(stoppingToken) : null;
     // The read-model barrier waits on exactly this: the scan is what makes the read models
     // trustworthy after a migration, and lens reads resume when it (and Migrate) complete. With no
     // registry there are no read models to protect, so it completes at once. With cursors flagged in
@@ -1115,83 +1127,6 @@ public partial class PerspectiveWorker(
     if (cleaned > 0) {
       LogStaleTrackingCleaned(_logger, cleaned);
     }
-  }
-
-  /// <summary>
-  /// Reconciles orphaned lifecycle events at startup.
-  /// Finds events where all perspectives completed but PostLifecycle never fired
-  /// (e.g., due to process crash) and replays the lifecycle stages.
-  /// </summary>
-  private async Task _reconcileOrphanedLifecyclesAsync(CancellationToken ct) {
-    if (_perspectivesPerEventType is null || _perspectivesPerEventType.Count == 0) {
-      return;
-    }
-
-    try {
-      using var scope = _scopeFactory.CreateScope();
-      var workCoordinator = scope.ServiceProvider.GetService<IWorkCoordinator>();
-      var lifecycleCoordinator = scope.ServiceProvider.GetService<ILifecycleCoordinator>();
-
-      if (workCoordinator is null || lifecycleCoordinator is null) {
-        return;
-      }
-
-      // Bounded drain: each pass is a capped unit of work (one set-based query + a capped replay
-      // batch), looped until the backlog drains or the pass budget runs out — an unbounded
-      // startup scan on a large store can stall the host past its liveness budget, and every
-      // probe kill orphans MORE lifecycles, making the loop self-sustaining.
-      const int MAX_ORPHANS_PER_PASS = 100;
-      const int MAX_PASSES = 20;
-      for (var pass = 0; pass < MAX_PASSES && !ct.IsCancellationRequested; pass++) {
-        var drained = await _reconcileOrphanedLifecyclesPassAsync(
-          workCoordinator, lifecycleCoordinator, scope.ServiceProvider, MAX_ORPHANS_PER_PASS, ct);
-        if (drained) {
-          return;
-        }
-        await Task.Yield();
-      }
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
-      LogReconciliationFailed(_logger, ex);
-    }
-  }
-
-  /// <summary>One bounded reconcile pass. Returns true when the backlog is drained (partial batch).</summary>
-  private async Task<bool> _reconcileOrphanedLifecyclesPassAsync(
-      IWorkCoordinator workCoordinator, ILifecycleCoordinator lifecycleCoordinator,
-      IServiceProvider services, int maxOrphans, CancellationToken ct) {
-    var orphaned = await workCoordinator.GetOrphanedLifecycleEventsAsync(
-        _perspectivesPerEventType!, TimeSpan.FromMinutes(30), maxOrphans, ct);
-
-    if (orphaned.Count == 0) {
-      return true;
-    }
-
-    LogReconciliationStarting(_logger, orphaned.Count);
-
-    foreach (var orphan in orphaned) {
-      try {
-        var tracking = lifecycleCoordinator.BeginTracking(
-          LifecycleTrackingPath.Perspective, orphan.EventId, orphan.Envelope,
-          LifecycleStage.PostAllPerspectivesDetached, MessageSource.Local,
-          orphan.StreamId);
-
-        await _establishSecurityContextAsync(orphan.Envelope, services, ct);
-        await tracking.AdvanceToAsync(LifecycleStage.PostAllPerspectivesDetached, services, ct);
-        await tracking.AdvanceToAsync(LifecycleStage.PostAllPerspectivesInline, services, ct);
-        await tracking.AdvanceToAsync(LifecycleStage.PostLifecycleDetached, services, ct);
-        await tracking.AdvanceToAsync(LifecycleStage.PostLifecycleInline, services, ct);
-
-        await workCoordinator.RecordLifecycleCompletionAsync(orphan.EventId, ct);
-        LogReconciliationCompleted(_logger, orphan.EventId);
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
-        LogReconciliationError(_logger, ex, orphan.EventId);
-      } finally {
-        // The replay began this entry, so it ends it, whatever the stages did: nothing else would (#1797).
-        lifecycleCoordinator.AbandonTracking(LifecycleTrackingPath.Perspective, orphan.EventId);
-      }
-    }
-
-    return orphaned.Count < maxOrphans;
   }
 
   /// <summary>
@@ -6217,13 +6152,13 @@ public partial class PerspectiveWorker(
   [LoggerMessage(
     EventId = 48,
     Level = LogLevel.Information,
-    Message = "Reconciliation starting: {Count} orphaned lifecycle events found"
+    Message = "Replaying the terminal lifecycle stages that events stored between {From} and {To} never finished"
   )]
-  static partial void LogReconciliationStarting(ILogger logger, int count);
+  static partial void LogReconciliationStarting(ILogger logger, DateTimeOffset from, DateTimeOffset to);
 
   [LoggerMessage(
     EventId = 49,
-    Level = LogLevel.Information,
+    Level = LogLevel.Debug,
     Message = "Reconciliation completed for event {EventId}"
   )]
   static partial void LogReconciliationCompleted(ILogger logger, Guid eventId);
@@ -6333,6 +6268,32 @@ public partial class PerspectiveWorker(
             + "its {RowCount} queued row(s) hold no event it applies: rewinding from the stored trigger (#2601)")]
   private static partial void LogFlaggedRewindWithNothingToApply(
     ILogger logger, Guid streamId, string perspectiveName, Guid triggerEventId, int rowCount);
+
+  // Called from PerspectiveWorker.LifecycleReplay.cs; declared here for the same reason (#2484).
+  [LoggerMessage(EventId = 99, Level = LogLevel.Information,
+    Message = "Replayed the terminal lifecycle stages of {Replayed} of the {Found} event(s) found unfinished. The others failed "
+            + "(each is logged, and a later start tries it again) or were finished meanwhile")]
+  static partial void LogLifecycleReplayFinished(ILogger logger, int replayed, int found);
+
+  [LoggerMessage(EventId = 100, Level = LogLevel.Warning,
+    Message = "{Count} event(s) stored before {WindowStart} never finished their terminal lifecycle stages and are too old to be replayed "
+            + "(the look-back is {Lookback}): their PostAllPerspectives and PostLifecycle receptors and hooks did not run. To replay "
+            + "them, raise Whizbang:Workers:Perspective:LifecycleReplay:Lookback and start again")]
+  static partial void LogLifecyclesOutsideTheWindow(ILogger logger, long count, DateTimeOffset windowStart, TimeSpan lookback);
+
+  [LoggerMessage(EventId = 101, Level = LogLevel.Warning,
+    Message = "The lifecycle replay's look-back of {Lookback} is longer than completion markers are kept ({RetentionDays} day(s), "
+            + "Whizbang:Workers:Maintenance:LifecycleCompletionRetentionDays). It looks back that far only: past it, a finished event "
+            + "cannot be told from an unfinished one")]
+  static partial void LogLifecycleReplayLookbackCut(ILogger logger, TimeSpan lookback, int retentionDays);
+
+  [LoggerMessage(EventId = 102, Level = LogLevel.Debug,
+    Message = "The lifecycle replay waits for its duty ({Refusal}: {Detail})")]
+  static partial void LogLifecycleReplayWaiting(ILogger logger, Whizbang.Core.Startup.DutyRefusal? refusal, string? detail);
+
+  [LoggerMessage(EventId = 103, Level = LogLevel.Information,
+    Message = "The lifecycle replay lost its duty to another instance and stopped; it asks for it again and goes on with what is left")]
+  static partial void LogLifecycleReplayDutyLost(ILogger logger);
 
   // Called from PerspectiveWorker.LeasedWithoutFailure.cs; declared here for the same reason (#2484).
   [LoggerMessage(EventId = 94, Level = LogLevel.Warning,
@@ -6463,6 +6424,14 @@ public class PerspectiveWorkerOptions {
 
   /// <summary>The default <see cref="LeasedWithoutFailureWarningAttempts"/>.</summary>
   public const int DEFAULT_LEASED_WITHOUT_FAILURE_WARNING_ATTEMPTS = 25;
+
+  /// <summary>
+  /// #3335: the replay, at a start, of the terminal lifecycle stages events never finished. Bound from
+  /// <c>Whizbang:Workers:Perspective:LifecycleReplay</c>; looks back 24 hours by default.
+  /// </summary>
+  /// <docs>operations/workers/perspective-worker#startup-sequence</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupAndMaintenanceTests.LifecycleReplay.cs</tests>
+  public LifecycleReplayOptions LifecycleReplay { get; set; } = new();
 
   /// <summary>
   /// #2601: the maintenance step that removes the cursors, queued rows and snapshots of a perspective no service runs any
