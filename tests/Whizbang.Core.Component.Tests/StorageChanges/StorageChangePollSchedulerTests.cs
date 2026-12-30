@@ -185,7 +185,7 @@ public class StorageChangePollSchedulerTests {
     await scheduler.ExecuteTask!.WaitAsync(_deadline);
 
     await Assert.That(canceledWhileMixed).IsEqualTo(0).Because("the source may be one the other version has just added");
-    await Assert.That(harness.Logged).Contains(static m => m.Contains("wh-storage-change-poll:gone read sources this instance does not configure", StringComparison.Ordinal));
+    await Assert.That(harness.Logged).Contains(static m => m.Contains("'wh-storage-change-poll:gone' reads a source this instance does not configure", StringComparison.Ordinal));
     await Assert.That(harness.Schedules.Canceled).IsEquivalentTo([leftover.ScheduleId]);
     await Assert.That(harness.Schedules.Created.Count).IsEqualTo(1).Because("a second look registers nothing again");
   }

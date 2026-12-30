@@ -117,17 +117,14 @@ public sealed partial class StorageChangePollScheduler : BackgroundService, IDbM
 
   private async Task<bool> _cancelLeftoversAsync(IScheduleManager schedules, CancellationToken cancellationToken) {
     var found = await schedules.FindByEventTypeAsync(StorageChangePollDue.PinnedTypeId, cancellationToken).ConfigureAwait(false);
-    // Only the keys this class gives: a schedule the application set for the same event is the application's.
-    var leftovers = found
-      .Where(static s => s.Status is ScheduleStatus.Active or ScheduleStatus.Paused)
-      .Where(static s => s.Key?.StartsWith(KEY_PREFIX, StringComparison.Ordinal) == true)
-      .Where(s => !_registered.Contains(s.Key![KEY_PREFIX.Length..]))
-      .ToList();
+    var leftovers = found.Where(_isLeftover).ToList();
     if (leftovers.Count == 0) {
       return true;
     }
     if (!await _oneVersionServesAsync(cancellationToken).ConfigureAwait(false)) {
-      LogLeftoversKept(_logger, string.Join(", ", leftovers.Select(static s => s.Key)), _options.PollInterval);
+      foreach (var leftover in leftovers) {
+        LogLeftoverKept(_logger, leftover.Key!, _options.PollInterval);
+      }
       return false;
     }
     foreach (var leftover in leftovers) {
@@ -137,6 +134,13 @@ public sealed partial class StorageChangePollScheduler : BackgroundService, IDbM
     }
     return true;
   }
+
+  // Whether a schedule can still fire for a source this instance does not poll. Only the keys this class gives: a schedule
+  // the application set for the same event is the application's.
+  private bool _isLeftover(ScheduleSummary schedule) =>
+    schedule.Status is ScheduleStatus.Active or ScheduleStatus.Paused
+    && schedule.Key is { } key && key.StartsWith(KEY_PREFIX, StringComparison.Ordinal)
+    && !_registered.Contains(key[KEY_PREFIX.Length..]);
 
   // Whether every instance online runs one version of the library and of the application. None seen, not even this one,
   // is an answer that says nothing, so it is not one version.
@@ -173,8 +177,8 @@ public sealed partial class StorageChangePollScheduler : BackgroundService, IDbM
   static partial void LogLeftoverCanceled(ILogger logger, string key);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Information,
-    Message = "Storage changes: {Keys} read sources this instance does not configure, and it cannot tell that every instance online runs one version, so they are kept; it looks again in {Interval}")]
-  static partial void LogLeftoversKept(ILogger logger, string keys, TimeSpan interval);
+    Message = "Storage changes: schedule '{Key}' reads a source this instance does not configure, and it cannot tell that every instance online runs one version, so the schedule is kept; it looks again in {Interval}")]
+  static partial void LogLeftoverKept(ILogger logger, string key, TimeSpan interval);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Warning,
     Message = "Storage changes: registering the schedules of the polled sources, or removing those of sources no longer configured, failed; it is tried again in {Interval}")]
