@@ -117,7 +117,7 @@ internal static partial class WorkCoordinatorFlushHelper {
     }
 
     try {
-      var partitionCount = _resolvePartitionCount(scopedProvider, ctx.Options);
+      var partitionCount = ResolvePartitionCount(scopedProvider, ctx.Options);
 
       var enableLifecycleTracing = ctx.TracingOptions?.CurrentValue.IsEnabled(TraceComponents.Lifecycle) ?? false;
       // The coordinator-supplied path has no scope factory, and scopedProvider exists only on the
@@ -273,7 +273,11 @@ internal static partial class WorkCoordinatorFlushHelper {
     return scope.ServiceProvider.GetService<Whizbang.Core.Archival.IArchiveStore>();
   }
 
-  private static int _resolvePartitionCount(IServiceProvider? scopedProvider, WorkCoordinatorOptions fallback) {
+  /// <summary>
+  /// The partition count messages are stored with: the claim's (<see cref="ClaimWorkerOptions.PartitionCount"/>), so a
+  /// stored row falls in a partition the claimers read, else <paramref name="fallback"/>'s.
+  /// </summary>
+  internal static int ResolvePartitionCount(IServiceProvider? scopedProvider, WorkCoordinatorOptions fallback) {
     if (scopedProvider is null) {
       return fallback.PartitionCount > 0 ? fallback.PartitionCount : 10000;
     }

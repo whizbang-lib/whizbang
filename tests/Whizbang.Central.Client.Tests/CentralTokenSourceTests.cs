@@ -9,6 +9,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
 namespace Whizbang.Central.Client.Tests;
+using Whizbang.Core.Security;
 
 /// <summary>
 /// #2852: how a service gets the access token it presents. By default it proves possession of its enrolled key pair with a

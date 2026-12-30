@@ -134,6 +134,13 @@ internal static class WhizbangVersionInfo
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Storage.AzureBlob.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Archive.AzureBlob.Integration.Tests" />
+    <!-- The token format (CompactJwt): the central service and its client (#2852), and the storage change webhook (#3241). -->
+    <InternalsVisibleTo Include="Whizbang.Central" />
+    <InternalsVisibleTo Include="Whizbang.Central.Client" />
+    <InternalsVisibleTo Include="Whizbang.Central.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Client.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Storage.AzureBlob" />
+    <InternalsVisibleTo Include="Whizbang.Storage.AzureBlob.Tests" />
     <InternalsVisibleTo Include="Whizbang.Benchmarks" />
     <!-- Allow generated code to access internals -->
     <InternalsVisibleTo Include="Whizbang.Core.Generated" />

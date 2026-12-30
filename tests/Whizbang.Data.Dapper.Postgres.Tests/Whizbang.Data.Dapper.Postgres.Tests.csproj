@@ -45,6 +45,9 @@
   <ItemGroup>
     <!-- The closed-run reclaim's scenarios (#2695), shared with the EF Core driver's tests so both engines run the same ones. -->
     <Compile Include="../Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimScenarios.cs" Link="Shared/Sagas/ClosedRunReclaimScenarios.cs" />
+    <!-- The storage change save step's scenarios (#3241), run on both drivers. -->
+    <Compile Include="../Whizbang.Data.EFCore.Postgres.Tests/StorageChanges/StorageChangeSaveScenarios.cs" Link="Shared/StorageChanges/StorageChangeSaveScenarios.cs" />
+    <Compile Include="../Whizbang.Data.EFCore.Postgres.Tests/StorageChanges/StorageChangeHandlingScenarios.cs" Link="Shared/StorageChanges/StorageChangeHandlingScenarios.cs" />
   </ItemGroup>
 
   <ItemGroup>

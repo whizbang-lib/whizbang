@@ -1,0 +1,180 @@
+[
+  {
+    "schemaVersion": 5,
+    "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+    "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/a.pdf",
+    "eventType": "BlobCreated",
+    "eventTime": "2026-12-20T09:00:00.0000000Z",
+    "id": "62616073-8020-0000-00ff-233467060cc0",
+    "data": {
+      "api": "PutBlob",
+      "clientRequestId": "b3f9b39a-ae5a-45ac-afad-95ac9e9f2791",
+      "requestId": "62616073-8020-0000-00ff-233467000000",
+      "etag": "0x8D9F7F7D3E4F2C1",
+      "contentType": "application/pdf",
+      "contentLength": 2048,
+      "blobType": "BlockBlob",
+      "blobVersion": "2026-12-20T09:00:00.0000000Z",
+      "containerVersion": "0000000000000001",
+      "blobTier": "Hot",
+      "url": "",
+      "sequencer": "00000000000000010000000000000002000000000000001d",
+      "previousInfo": { "NewBlobVersion": "2026-12-20T09:00:00.0000000Z" },
+      "storageDiagnostics": { "bid": "9d725a00-8006-0000-00ff-233467000000", "seq": "(2,18446744073709551615,29,29)", "sid": "4cc94e71-f6be-75bf-e7b2-f9ac41458e5a" }
+    }
+  },
+  {
+    "schemaVersion": 5,
+    "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+    "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/a.pdf",
+    "eventType": "BlobCreated",
+    "eventTime": "2026-12-20T09:05:00.0000000Z",
+    "id": "62616073-8020-0000-00ff-233467060cc1",
+    "data": {
+      "api": "PutBlob",
+      "clientRequestId": "b3f9b39a-ae5a-45ac-afad-95ac9e9f2792",
+      "requestId": "62616073-8020-0000-00ff-233467000001",
+      "etag": "0x8D9F7F7D3E4F2C2",
+      "contentType": "application/pdf",
+      "contentLength": 4096,
+      "blobType": "BlockBlob",
+      "blobVersion": "2026-12-20T09:05:00.0000000Z",
+      "containerVersion": "0000000000000001",
+      "blobTier": "Hot",
+      "url": "",
+      "sequencer": "00000000000000010000000000000002000000000000001e",
+      "previousInfo": { "NewBlobVersion": "2026-12-20T09:05:00.0000000Z", "OldBlobVersion": "2026-12-20T09:00:00.0000000Z" },
+      "storageDiagnostics": { "bid": "9d725a00-8006-0000-00ff-233467000001", "seq": "(2,18446744073709551615,30,30)", "sid": "4cc94e71-f6be-75bf-e7b2-f9ac41458e5a" }
+    }
+  },
+  {
+    "schemaVersion": 5,
+    "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+    "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/a.pdf",
+    "eventType": "BlobPropertiesUpdated",
+    "eventTime": "2026-12-20T09:06:00.0000000Z",
+    "id": "62616073-8020-0000-00ff-233467060cc2",
+    "data": {
+      "api": "SetBlobMetadata",
+      "clientRequestId": "b3f9b39a-ae5a-45ac-afad-95ac9e9f2793",
+      "requestId": "62616073-8020-0000-00ff-233467000002",
+      "etag": "0x8D9F7F7D3E4F2C3",
+      "contentType": "application/pdf",
+      "contentLength": 4096,
+      "blobType": "BlockBlob",
+      "blobVersion": "2026-12-20T09:06:00.0000000Z",
+      "containerVersion": "0000000000000001",
+      "url": "",
+      "sequencer": "00000000000000010000000000000002000000000000001f",
+      "storageDiagnostics": { "bid": "9d725a00-8006-0000-00ff-233467000002", "seq": "(2,18446744073709551615,31,31)", "sid": "4cc94e71-f6be-75bf-e7b2-f9ac41458e5a" }
+    }
+  },
+  {
+    "schemaVersion": 5,
+    "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+    "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/a.pdf",
+    "eventType": "BlobPropertiesUpdated",
+    "eventTime": "2026-12-20T09:07:00.0000000Z",
+    "id": "62616073-8020-0000-00ff-233467060cc3",
+    "data": {
+      "api": "SetBlobTags",
+      "clientRequestId": "b3f9b39a-ae5a-45ac-afad-95ac9e9f2794",
+      "requestId": "62616073-8020-0000-00ff-233467000003",
+      "etag": "0x8D9F7F7D3E4F2C3",
+      "contentType": "application/pdf",
+      "contentLength": 4096,
+      "blobType": "BlockBlob",
+      "containerVersion": "0000000000000001",
+      "url": "",
+      "sequencer": "000000000000000100000000000000020000000000000020",
+      "storageDiagnostics": { "bid": "9d725a00-8006-0000-00ff-233467000003", "seq": "(2,18446744073709551615,32,32)", "sid": "4cc94e71-f6be-75bf-e7b2-f9ac41458e5a" }
+    }
+  },
+  {
+    "schemaVersion": 5,
+    "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+    "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/a.pdf",
+    "eventType": "BlobPropertiesUpdated",
+    "eventTime": "2026-12-20T09:07:30.0000000Z",
+    "id": "62616073-8020-0000-00ff-233467060cc7",
+    "data": {
+      "api": "SetBlobProperties",
+      "clientRequestId": "b3f9b39a-ae5a-45ac-afad-95ac9e9f2798",
+      "requestId": "62616073-8020-0000-00ff-233467000007",
+      "etag": "0x8D9F7F7D3E4F2C5",
+      "contentType": "application/x-pdf",
+      "contentLength": 4096,
+      "blobType": "BlockBlob",
+      "containerVersion": "0000000000000001",
+      "url": "",
+      "sequencer": "000000000000000100000000000000020000000000000021",
+      "storageDiagnostics": { "bid": "9d725a00-8006-0000-00ff-233467000007", "seq": "(2,18446744073709551615,33,33)", "sid": "4cc94e71-f6be-75bf-e7b2-f9ac41458e5a" }
+    }
+  },
+  {
+    "schemaVersion": 5,
+    "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+    "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/a.pdf",
+    "eventType": "BlobTierChanged",
+    "eventTime": "2026-12-20T09:08:00.0000000Z",
+    "id": "62616073-8020-0000-00ff-233467060cc4",
+    "data": {
+      "api": "SetBlobTier",
+      "clientRequestId": "b3f9b39a-ae5a-45ac-afad-95ac9e9f2795",
+      "requestId": "62616073-8020-0000-00ff-233467000004",
+      "etag": "0x8D9F7F7D3E4F2C3",
+      "contentType": "application/pdf",
+      "contentLength": 4096,
+      "blobType": "BlockBlob",
+      "containerVersion": "0000000000000001",
+      "blobTier": "Cool",
+      "url": "",
+      "sequencer": "000000000000000100000000000000020000000000000022",
+      "previousInfo": { "PreviousTier": "Hot" },
+      "storageDiagnostics": { "bid": "9d725a00-8006-0000-00ff-233467000004", "seq": "(2,18446744073709551615,34,34)", "sid": "4cc94e71-f6be-75bf-e7b2-f9ac41458e5a" }
+    }
+  },
+  {
+    "schemaVersion": 5,
+    "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+    "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/a.pdf",
+    "eventType": "BlobSnapshotCreated",
+    "eventTime": "2026-12-20T09:09:00.0000000Z",
+    "id": "62616073-8020-0000-00ff-233467060cc5",
+    "data": {
+      "api": "SnapshotBlob",
+      "clientRequestId": "b3f9b39a-ae5a-45ac-afad-95ac9e9f2796",
+      "requestId": "62616073-8020-0000-00ff-233467000005",
+      "etag": "0x8D9F7F7D3E4F2C3",
+      "contentType": "application/pdf",
+      "contentLength": 4096,
+      "blobType": "BlockBlob",
+      "containerVersion": "0000000000000001",
+      "url": "",
+      "sequencer": "000000000000000100000000000000020000000000000023",
+      "snapshot": "2026-12-20T09:09:00.0000000Z",
+      "storageDiagnostics": { "bid": "9d725a00-8006-0000-00ff-233467000005", "seq": "(2,18446744073709551615,35,35)", "sid": "4cc94e71-f6be-75bf-e7b2-f9ac41458e5a" }
+    }
+  },
+  {
+    "schemaVersion": 5,
+    "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+    "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/a.pdf",
+    "eventType": "BlobDeleted",
+    "eventTime": "2026-12-20T09:10:00.0000000Z",
+    "id": "62616073-8020-0000-00ff-233467060cc6",
+    "data": {
+      "api": "DeleteBlob",
+      "clientRequestId": "b3f9b39a-ae5a-45ac-afad-95ac9e9f2797",
+      "requestId": "62616073-8020-0000-00ff-233467000006",
+      "etag": "0x8D9F7F7D3E4F2C3",
+      "contentType": "application/pdf",
+      "contentLength": 4096,
+      "blobType": "BlockBlob",
+      "containerVersion": "0000000000000001",
+      "url": "",
+      "sequencer": "000000000000000100000000000000020000000000000024",
+      "storageDiagnostics": { "bid": "9d725a00-8006-0000-00ff-233467000006", "seq": "(2,18446744073709551615,36,36)", "sid": "4cc94e71-f6be-75bf-e7b2-f9ac41458e5a" }
+    }
+  }
+]

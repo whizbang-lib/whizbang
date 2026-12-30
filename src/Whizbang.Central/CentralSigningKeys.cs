@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Whizbang.Central.Client;
 using Whizbang.Core.Offloads;
+using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Central;

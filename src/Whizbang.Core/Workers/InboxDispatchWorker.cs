@@ -807,28 +807,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         return;
       }
 
-      IReadOnlyList<OutboxMessage>? refusalOutbox = null;
-      if (!stateOnly) {
-        refusalOutbox = await InvokeInboxLifecycleStageAsync(
-          work, typedEnvelope, receptorInvoker, LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline,
-          "PreInbox", ct);
-        LogDiagPreInboxReturned(_logger, work.MessageId);
-      }
-
-      // Mark inbox completion via handler-commit channel — InboxHandlerWorker batches these and
-      // calls commit_handler_batch. A refusal at the inline PreInbox stage (#2653) completes the row the same way, and its
-      // refusal event rides this completion's outbox messages: no write of its own.
-      var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored,
-        newOutboxMessages: refusalOutbox is { Count: > 0 } ? refusalOutbox : null);
-      await _enqueueCommitAsync(commitRequest, ct);
-      LogDiagCommitEnqueued(_logger, work.MessageId, commitRequest.InboxCompletion.Status);
-
-      // PostInbox lands AFTER event storage.
-      if (!stateOnly) {
-        await InvokeInboxLifecycleStageAsync(
-          work, typedEnvelope, receptorInvoker, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline,
-          "PostInbox", ct);
-        LogDiagPostInboxReturned(_logger, work.MessageId);
+      if (!stateOnly && typedEnvelope?.DispatchContext.CompletesAfterHandling == true && receptorInvoker is not null) {
+        await _handleThenCompleteAsync(work, typedEnvelope, receptorInvoker, ct);
+      } else {
+        await _completeThenHandleAsync(work, typedEnvelope, receptorInvoker, stateOnly, ct);
       }
 
       // For events nothing in this service applies later, fire PostAllPerspectives + PostLifecycle here
@@ -844,6 +826,66 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       }
     });
   }
+
+  /// <summary>
+  /// The ordinary order: the PreInbox stage, the row's completion, then the PostInbox stage, where the message's handlers run.
+  /// </summary>
+  private async Task _completeThenHandleAsync(
+      InboxWork work, IMessageEnvelope? typedEnvelope, IReceptorInvoker? receptorInvoker, bool stateOnly, CancellationToken ct) {
+    IReadOnlyList<OutboxMessage>? refusalOutbox = null;
+    if (!stateOnly) {
+      refusalOutbox = await InvokeInboxLifecycleStageAsync(
+        work, typedEnvelope, receptorInvoker, LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline,
+        "PreInbox", ct);
+      LogDiagPreInboxReturned(_logger, work.MessageId);
+    }
+
+    // Mark inbox completion via handler-commit channel — InboxHandlerWorker batches these and
+    // calls commit_handler_batch. A refusal at the inline PreInbox stage (#2653) completes the row the same way, and its
+    // refusal event rides this completion's outbox messages: no write of its own.
+    var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored,
+      newOutboxMessages: refusalOutbox is { Count: > 0 } ? refusalOutbox : null);
+    await _enqueueCommitAsync(commitRequest, ct);
+    LogDiagCommitEnqueued(_logger, work.MessageId, commitRequest.InboxCompletion.Status);
+
+    // PostInbox lands AFTER event storage.
+    if (!stateOnly) {
+      await InvokeInboxLifecycleStageAsync(
+        work, typedEnvelope, receptorInvoker, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline,
+        "PostInbox", ct);
+      LogDiagPostInboxReturned(_logger, work.MessageId);
+    }
+  }
+
+  /// <summary>
+  /// The order of a message that names it (<see cref="MessageDispatchContext.CompletesAfterHandling"/>, #3241): every inbox
+  /// stage in turn, the detached ones awaited too, since a receptor with no <c>[FireAt]</c> runs there, and the row's
+  /// completion only after them. A failure propagates, so the attempt is recorded and the row retried, then dead-lettered at
+  /// its bound; an instance that stops in the middle leaves a row another instance claims.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#completed-after-handling</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerCompletesAfterHandlingTests.cs</tests>
+  private async Task _handleThenCompleteAsync(InboxWork work, IMessageEnvelope typedEnvelope, IReceptorInvoker receptorInvoker, CancellationToken ct) {
+    var context = new LifecycleExecutionContext {
+      CurrentStage = LifecycleStage.PreInboxDetached,
+      EventId = null,
+      StreamId = null,
+      LastProcessedEventId = null,
+      MessageSource = MessageSource.Inbox,
+      AttemptNumber = work.Attempts,
+    };
+    foreach (var stage in _handlingStages) {
+      context = context with { CurrentStage = stage };
+      await receptorInvoker.InvokeAsync(typedEnvelope, stage, context, ct);
+    }
+    await _enqueueCommitAsync(_buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored), ct);
+    LogDiagCommitEnqueued(_logger, work.MessageId, (int)MessageProcessingStatus.EventStored);
+    // ImmediateDetached is never part of the inbox unit of work (#1393): after the handlers, in its own scope.
+    DetachedWork.Track(_runImmediateDetachedAsync(typedEnvelope, context, work.MessageId, detachedCt: null));
+  }
+
+  private static readonly LifecycleStage[] _handlingStages =
+    [LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline];
 
   /// <summary>
   /// Slice 15: deserialize the message payload once per dispatch (or hit the cache on

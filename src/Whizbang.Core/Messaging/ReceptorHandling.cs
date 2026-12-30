@@ -76,6 +76,14 @@ internal static class ReceptorHandling {
     return outer is null ? default : _enterNestedLocalInvocation(outer, serviceName, receptorId);
   }
 
+  /// <summary>
+  /// Leaves the handling the current flow runs in, for the rest of the calling async method (#3241): what it dispatches is
+  /// not an emission of that handling and gets an id of its own. For work whose repeats are told apart by something other
+  /// than their place in the handling, which a retry of the handling does not reproduce.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeSaveStepTests.cs</tests>
+  internal static void Leave() => _current.Value = null;
+
   private static LocalReceptorHandlingScope _enterNestedLocalInvocation(Handling outer, string serviceName, string receptorId) {
     if (!outer.IsActive || outer.Scheme == HandlingDerivationScheme.SharedWithCaller) {
       return default;

@@ -8,7 +8,8 @@ namespace Whizbang.Storage.AzureBlob;
 /// <summary>
 /// Azure Blob Storage for Whizbang (#2502): one storage account, with a container per feature. Bound from
 /// <c>Whizbang:Storage:AzureBlob</c> (the account), <c>Whizbang:Storage:AzureBlob:Offloads</c> (message body offload) and
-/// <c>Whizbang:Storage:AzureBlob:Archive</c> (the event archive).
+/// <c>Whizbang:Storage:AzureBlob:Archive</c> (the event archive) and <c>Whizbang:Storage:AzureBlob:Changes</c> (storage change
+/// events).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -36,6 +37,9 @@ public sealed class AzureBlobStorageOptions {
 
   /// <summary>The section the event archive is read from.</summary>
   public const string ARCHIVE_SECTION = CONFIGURATION_SECTION + ":Archive";
+
+  /// <summary>The section storage change events are read from (#3241).</summary>
+  public const string CHANGES_SECTION = CONFIGURATION_SECTION + ":Changes";
 
   /// <summary>The earlier archive package's section, still read; <see cref="ARCHIVE_SECTION"/> wins.</summary>
   public const string LEGACY_ARCHIVE_SECTION = "Whizbang:Archive:AzureBlob";
@@ -76,6 +80,12 @@ public sealed class AzureBlobStorageOptions {
   public AzureBlobArchiveOptions? Archive { get; set; }
 
   /// <summary>
+  /// Storage change events from the account (#3241), or <see langword="null"/> to report none. Active when its
+  /// <see cref="AzureBlobChangeOptions.Source"/> is set and an account is named for it.
+  /// </summary>
+  public AzureBlobChangeOptions? Changes { get; set; }
+
+  /// <summary>
   /// The body stores of the earlier package's keys (<c>Whizbang:Offloads:AzureBlob:&lt;providerName&gt;</c>), by provider
   /// name, each registered under its name as before.
   /// </summary>
@@ -86,6 +96,9 @@ public sealed class AzureBlobStorageOptions {
 
   /// <summary>Why the archive uses Azure Blob Storage, or why it does not, as the startup report writes it.</summary>
   internal string ArchiveReason { get; set; } = $"{ARCHIVE_SECTION} is not set";
+
+  /// <summary>Why the account reports storage changes, or why it does not; quoted by the refusal of a watch with no source.</summary>
+  internal string ChangesReason { get; set; } = $"{CHANGES_SECTION}:Source is not set";
 
   /// <summary>Why body offload uses Azure Blob Storage, as the startup report writes it.</summary>
   internal string OffloadReason { get; set; } = $"{OFFLOADS_SECTION} is not set";
