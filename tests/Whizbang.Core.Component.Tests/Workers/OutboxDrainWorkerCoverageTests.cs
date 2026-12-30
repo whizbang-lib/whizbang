@@ -382,7 +382,10 @@ public partial class OutboxDrainWorkerCoverageTests {
       ILifecycleMessageDeserializer? deserializer = null,
       IServiceProvider? sp = null,
       IReceptorRegistry? runtimeReceptorRegistry = null,
-      ILogger<OutboxDrainWorker>? logger = null) {
+      ILogger<OutboxDrainWorker>? logger = null,
+      IDeadLetterStore? deadLetters = null,
+      DeadLetterMetrics? dlqMetrics = null,
+      IReceptorRegistryQuery? receptorRegistry = null) {
     sp ??= new ServiceCollection().BuildServiceProvider();
     return new OutboxDrainWorker(
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
@@ -395,12 +398,13 @@ public partial class OutboxDrainWorkerCoverageTests {
       logger: logger ?? NullLogger<OutboxDrainWorker>.Instance,
       publishStrategy: publish ?? new ThrowIfCalledPublishStrategy(),
       lifecycleMessageDeserializer: deserializer ?? new JsonLifecycleMessageDeserializer(),
-      receptorRegistry: new PermissiveReceptorRegistryQuery(),
+      receptorRegistry: receptorRegistry ?? new PermissiveReceptorRegistryQuery(),
       runtimeReceptorRegistry: runtimeReceptorRegistry ?? NullReceptorRegistry.Instance,
-      deadLetterStore: NullDeadLetterStore.Instance,
+      deadLetterStore: deadLetters ?? NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
       governor: OutboxDrainWorker.CreateDefaultGovernor((Options.Create(options ?? new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100 })).Value),
-      leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()));
+      leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()),
+      dlqMetrics: dlqMetrics);
   }
 
   // --- tests ---

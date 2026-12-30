@@ -901,7 +901,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
 
         var scope = _scopeFactory.CreateAsyncScope();
         lifecycleScopes.Add(scope);
-        var typedEnvelope = _tryResolveTypedEnvelope(work);
+        var (typedEnvelope, unreadable) = _tryResolveTypedEnvelope(work);
         LogTypedEnvelopeResolved(_logger, row.MessageId, typedEnvelope is not null, work.Destination ?? "<null>");
         await _stampChildPositionsAsync(work, typedEnvelope, scope.ServiceProvider, ct);
         IReceptorInvoker? receptorInvoker = null;
@@ -913,6 +913,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           }
           LogSecurityContextOk(_logger, row.MessageId);
           receptorInvoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
+        }
+
+        if (_isUndeliverableOccurrence(work, typedEnvelope, receptorInvoker)) {
+          // Dead-lettered, or reported failed and holding its stream (#3285); either way it is not this batch's to complete.
+          await _settleUndeliverableOccurrenceAsync(work, row, unreadable, ct);
+          continue;
         }
 
         LogPreOutboxLifecycleStart(_logger, row.MessageId);
@@ -1065,7 +1071,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     // for event-store-only messages (null/empty destination) — those rows exist only
     // for event store persistence and shouldn't fire transport-side lifecycle stages.
     await using var scope = _scopeFactory.CreateAsyncScope();
-    var typedEnvelope = _tryResolveTypedEnvelope(work);
+    var (typedEnvelope, unreadable) = _tryResolveTypedEnvelope(work);
     await _stampChildPositionsAsync(work, typedEnvelope, scope.ServiceProvider, ct);
     IReceptorInvoker? receptorInvoker = null;
     if (typedEnvelope is not null && OutboxLifecycleReach.Reaches(work)) {
@@ -1073,6 +1079,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         return false;
       }
       receptorInvoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
+    }
+    if (_isUndeliverableOccurrence(work, typedEnvelope, receptorInvoker)) {
+      return await _settleUndeliverableOccurrenceAsync(work, row, unreadable, ct);
     }
 
     var delivered = await InvokeOutboxLifecycleStageAsync(
@@ -1272,18 +1281,117 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   }
 
   /// <summary>
-  /// Deserialize the envelope payload once (Pre and Post stages reuse). Returns null when
-  /// the deserializer is absent or deserialize fails — both lifecycle helpers no-op cleanly
-  /// in that case so a missing deserializer never blocks the publish path.
+  /// Deserialize the envelope payload once (Pre and Post stages reuse). The envelope is null when
+  /// the deserialize fails, with the failure beside it: both lifecycle helpers no-op cleanly in that
+  /// case so an unreadable payload never blocks the publish of a message that is sent. An occurrence
+  /// is not sent, so its failure is acted on (<see cref="_settleUndeliverableOccurrenceAsync"/>).
   /// </summary>
-  private IMessageEnvelope? _tryResolveTypedEnvelope(OutboxWork work) {
+  private (IMessageEnvelope? Envelope, Exception? Failure) _tryResolveTypedEnvelope(OutboxWork work) {
     try {
       var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
       MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
-      return work.Envelope.ReconstructWithPayload(message);
+      return (work.Envelope.ReconstructWithPayload(message), null);
     } catch (Exception ex) {
       LogLifecycleDeserializeError(_logger, work.MessageId, ex);
-      return null;
+      return (null, ex);
+    }
+  }
+
+  /// <summary>
+  /// Whether <paramref name="work"/> is an occurrence that cannot be handed to any receptor (#3285): its payload could not
+  /// be read, or no <see cref="IReceptorInvoker"/> is registered. The drain is its only delivery, so completing it would
+  /// lose the work it was fired for. A row with a destination is never one: its transport delivers it.
+  /// </summary>
+  private static bool _isUndeliverableOccurrence(OutboxWork work, IMessageEnvelope? typedEnvelope, IReceptorInvoker? receptorInvoker) =>
+    (typedEnvelope is null || receptorInvoker is null) && OutboxLifecycleReach.IsLocalOccurrence(work);
+
+  /// <summary>
+  /// Settles an occurrence that cannot be handed to a receptor, without completing it (#3285).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A payload the serializer refuses is dead-lettered with its body at once, under the reason an inbox message refused the
+  /// same way gets (<see cref="InboxDispatchWorker.ClassifyPayloadRefusal"/>): a retry on this build is refused again, so it
+  /// would only spend the attempts and then hide the cause under <see cref="MessageFailureReason.MaxAttemptsExceeded"/>.
+  /// Under its own reason, one refused for a missing registration is replayed by the first start of a later build. No
+  /// receptor saw it, so that replay delivers an at-most-once occurrence once.
+  /// </para>
+  /// <para>
+  /// Everything else is reported failed, so the attempt limit governs it as it does one whose receptor fails: a read that
+  /// failed for a cause of its own (a key store that did not answer), a service with no invoker (a deployment that
+  /// registers one delivers it), and a refused payload with no dead-letter store or whose move failed. Whether a receptor
+  /// handles the type is not asked: a type this build cannot resolve matches none, which is the loss itself.
+  /// </para>
+  /// </remarks>
+  /// <returns>
+  /// <see langword="true"/> when the row is gone and its stream goes on; <see langword="false"/> when it was reported
+  /// failed and its stream waits for the retry.
+  /// </returns>
+  /// <docs>fundamentals/temporal/temporal-engine#an-occurrence-that-cannot-be-delivered</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.UndeliverableOccurrence.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedUnreadableOccurrenceTests.cs:AnOccurrenceTheBuildCannotRead_IsDeadLettered_AndDeliveredByTheBuildThatCanAsync</tests>
+  private async Task<bool> _settleUndeliverableOccurrenceAsync(OutboxWork work, OutboxBatchRow row, Exception? unreadable, CancellationToken ct) {
+    var reason = MessageFailureReason.Unknown;
+    var detail = $"Schedule occurrence {work.MessageId} ({work.MessageType}) could not be delivered: ";
+    string errorText;
+    if (unreadable is null) {
+      detail += $"no {nameof(IReceptorInvoker)} is registered in this service, so no receptor can receive it.";
+      errorText = detail;
+    } else {
+      var cause = unreadable.GetBaseException();
+      detail += $"its payload could not be read: {TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";
+      errorText = string.Concat(detail, Environment.NewLine, unreadable.ToString());
+      if (InboxDispatchWorker.IsPayloadRefusal(unreadable)) {
+        reason = InboxDispatchWorker.ClassifyPayloadRefusal(unreadable);
+        if (await _tryDeadLetterRefusedOccurrenceAsync(work, reason, detail, errorText, unreadable, ct)) {
+          _markPublished(row);  // disposed of for good, so the stream's cursor moves past it
+          return true;
+        }
+      }
+    }
+
+    LogOccurrenceNotDelivered(_logger, work.MessageId, work.MessageType, detail);
+    _markStreamFailed(row);
+    await _failureChannel.EnqueueAsync(WorkCategory.Outbox, new MessageFailure {
+      MessageId = work.MessageId,
+      CompletedStatus = work.Status,
+      Error = errorText,
+      Reason = reason,
+    }, ct);
+    return false;
+  }
+
+  /// <summary>
+  /// Moves a refused occurrence to the dead-letter store; false when no store is configured or the move failed, and the
+  /// row still holds its body.
+  /// </summary>
+  private async Task<bool> _tryDeadLetterRefusedOccurrenceAsync(
+      OutboxWork work, MessageFailureReason reason, string detail, string errorText, Exception refusal, CancellationToken ct) {
+    if (!_deadLetterStore.IsConfigured) {
+      return false;
+    }
+    try {
+      var movedId = await _deadLetterStore.MoveAsync(
+        deadLetterId: (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New(),
+        sourceTable: DeadLetterSourceTable.OUTBOX,
+        sourceId: work.MessageId,
+        failureReason: reason,
+        errorText: errorText,
+        instanceId: _instanceProvider.InstanceId,
+        generation: _generationProvider.GetGeneration(),
+        ct: ct).ConfigureAwait(false);
+      if (movedId is not null) {
+        DeadLetterLog.MessageDeadLettered(_logger, _deadLetterLevel, refusal, work.MessageId, work.MessageType, reason.ToString(), detail);
+        _dlqMetrics?.Added.Add(1,
+          new KeyValuePair<string, object?>(DeadLetterMetrics.SOURCE_TABLE_TAG, DeadLetterSourceTable.OUTBOX),
+          new KeyValuePair<string, object?>(DeadLetterMetrics.REASON_TAG, reason.ToString()));
+        _dlqMetrics?.RecordArrival(DeadLetterSourceTable.OUTBOX, (int)reason, errorText);
+      }
+      // No id: another instance already moved the row, so it is settled and counted there.
+      return true;
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogOccurrenceDeadLetterFailed(_logger, work.MessageId, ex);
+      return false;
     }
   }
 
@@ -1690,6 +1798,14 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   [LoggerMessage(EventId = 8, Level = LogLevel.Warning,
     Message = "OutboxDrainWorker: lifecycle deserialize failed for {MessageId} — Pre/Post Outbox lifecycle skipped for this message")]
   static partial void LogLifecycleDeserializeError(ILogger logger, Guid messageId, Exception ex);
+
+  [LoggerMessage(EventId = 63, Level = LogLevel.Warning,
+    Message = "OutboxDrainWorker: schedule occurrence {MessageId} ({MessageType}) was not delivered; it is reported failed, not completed: {Detail}")]
+  static partial void LogOccurrenceNotDelivered(ILogger logger, Guid messageId, string messageType, string detail);
+
+  [LoggerMessage(EventId = 64, Level = LogLevel.Warning,
+    Message = "OutboxDrainWorker could not dead-letter schedule occurrence {MessageId}, whose payload cannot be read; it is reported failed instead")]
+  static partial void LogOccurrenceDeadLetterFailed(ILogger logger, Guid messageId, Exception ex);
 
   [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
     Message = "OutboxDrainWorker: lifecycle stage {Stage} failed for {MessageId}; publish path continues")]
