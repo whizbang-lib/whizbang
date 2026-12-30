@@ -221,7 +221,7 @@ public class SagaModelStreamIdTests {
     await Assert.That((runs.ByStream[_run].TotalItems, runs.ByStream[_run].CompletedItems)).IsEqualTo((2, 0));
   }
 
-  private static Guid _itemStream(string item) => SagaItemStreams.Of(_run, item, SagaItemStreams.DefaultNamespace);
+  private static Guid _itemStream(string item) => SagaItemStreams.Of(SagaItemStreams.DefaultNamespace, _run, item);
 
   private static ItemStreamRunStartedEvent _started() => new() { SagaId = _run, TotalItems = _items.Length };
 
