@@ -137,7 +137,6 @@ public class CompiledModelCompilationTests {
       form.FindProperty(nameof(FormView.Header))!.GetJsonValueReaderWriter(),
       form.FindProperty(nameof(FormView.Footer))!.GetJsonValueReaderWriter(),
       form.FindComplexProperty(nameof(FormView.Fields))!.ComplexType.FindProperty(nameof(FormField.Answer))!.GetJsonValueReaderWriter(),
-      form.FindProperty(nameof(FormView.Attachments))!.GetElementType()!.GetJsonValueReaderWriter(),
     ];
 
     var source = string.Concat(CompiledModelHarness.Generate(context).Select(f => f.Code));

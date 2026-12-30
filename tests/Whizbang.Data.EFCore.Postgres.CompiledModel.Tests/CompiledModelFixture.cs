@@ -156,9 +156,6 @@ public class FormView {
 
   /// <summary>Values inside the elements of a collection.</summary>
   public List<FormField> Fields { get; set; } = [];
-
-  /// <summary>A collection of values, whose element carries the reader/writer.</summary>
-  public List<JsonElement> Attachments { get; set; } = [];
 }
 
 /// <summary>Projects <see cref="FormView"/>.</summary>

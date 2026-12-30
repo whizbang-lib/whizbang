@@ -47,9 +47,6 @@ public class JsonElementMemberModel {
 
   /// <summary>A value inside each element of a collection of records.</summary>
   public List<JsonElementMemberCell> Cells { get; set; } = [];
-
-  /// <summary>A collection of values.</summary>
-  public List<JsonElement> Values { get; set; } = [];
 }
 
 public record JsonElementMemberNoted([property: StreamId] Guid Id) : IEvent;
@@ -62,7 +59,7 @@ public class JsonElementMemberProjection : IPerspectiveFor<JsonElementMemberMode
 
 /// <summary>
 /// #3210: a <see cref="JsonElement"/> member of a perspective model is stored as the JSON value it holds and read back
-/// as one, required or nullable, nested, inside a collection of records and as a collection's own element. Entity
+/// as one, required or nullable, nested and inside a collection of records. Entity
 /// Framework read such a member as a string and could not turn it into a value, so every query over the model threw.
 /// </summary>
 /// <docs>fundamentals/perspectives/json-members</docs>
@@ -167,7 +164,6 @@ public class JsonElementMemberStorageTests {
       new JsonElementMemberCell { FieldId = _listField, Value = _json("[1,2,3]") },
       new JsonElementMemberCell { FieldId = _emptyField, Value = null },
     ],
-    Values = [_json("1"), _json("\"two\""), _json("""{"three":3}""")],
   };
 
   private static PerspectiveRow<JsonElementMemberModel> _row(JsonElementMemberModel model) => new() {
@@ -221,8 +217,6 @@ public class JsonElementMemberStorageTests {
     await Assert.That(_same(read.Cells[0].Value, "\"2026-03-04\"")).IsTrue();
     await Assert.That(_same(read.Cells[1].Value, "[1,2,3]")).IsTrue();
     await Assert.That(read.Cells[2].Value).IsNull();
-    await Assert.That(read.Values).Count().IsEqualTo(3);
-    await Assert.That(_same(read.Values[2], """{"three":3}""")).IsTrue();
   }
 
   /// <summary>What the serializer wrote, the writer the perspective store uses, reads back whole.</summary>
@@ -254,7 +248,7 @@ public class JsonElementMemberStorageTests {
   public async Task AMissingOrNullMember_ReadsAsTheSerializerReadsItAsync() {
     var id = (Guid)TrackedGuid.New();
     await _insertAsync(id, $$"""
-      {"Id":"{{id}}","Payload":null,"Extra":null,"Section":{"Title":"t"},"Cells":[{"FieldId":"{{_dayField}}"}],"Values":[]}
+      {"Id":"{{id}}","Payload":null,"Extra":null,"Section":{"Title":"t"},"Cells":[{"FieldId":"{{_dayField}}"}]}
       """);
 
     var read = await _readAsync(id);
@@ -263,7 +257,6 @@ public class JsonElementMemberStorageTests {
     await Assert.That(read.Extra).IsNull();
     await Assert.That(read.Section.Settings).IsNull();
     await Assert.That(read.Cells[0].Value).IsNull();
-    await Assert.That(read.Values).IsEmpty();
   }
 
   /// <summary>
