@@ -59,6 +59,17 @@ public interface IInboxChannelWriter {
   InboxLeaseSweep SweepLeases(TimeSpan renewAfter, int maxRenewals) => InboxLeaseSweep.Empty;
 
   /// <summary>
+  /// Gives the row being dispatched its own renewal cap, in place of the one <see cref="SweepLeases"/> is called with,
+  /// until its dispatch ends or its commit is pending (#3427): its handler is a receptor declared long-running. A row
+  /// that is not held, and a writer that does not track rows, ignore it.
+  /// </summary>
+  /// <param name="messageId">The row being dispatched.</param>
+  /// <param name="maxRenewals">Renewals the row may take while it is dispatching.</param>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterRenewalAllowanceTests.cs</tests>
+  void AllowRenewals(Guid messageId, int maxRenewals) { }
+
+  /// <summary>
   /// Payload bytes of the rows this process holds (#1793): queued, dispatching or waiting for their commit, measured as
   /// each payload's UTF-8 JSON. The drain admits no row that would take it past its working-set budget. Zero for a
   /// writer that does not track rows.

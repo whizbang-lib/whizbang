@@ -56,7 +56,7 @@ namespace Whizbang.Core.Workers;
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/inbox-dispatch</docs>
-public sealed partial class InboxDispatchWorker : BackgroundService {
+public sealed partial class InboxDispatchWorker : BackgroundService, IInlineRunBudget {
   /// <summary>
   /// The detached lifecycle stages this worker started and that are still running. Its stop waits for them, so they finish,
   /// and report a failure, while the services they resolve are still alive (#1721).
@@ -346,6 +346,38 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       _ = _dispatchWake.Release(wake);
     }
   }
+
+  /// <summary>
+  /// Lets the dispatch of <paramref name="workId"/> run for <paramref name="maxDuration"/> from now (#3427): its stage
+  /// is about to run a receptor declared long-running. The row's lease is then renewed for that long instead of
+  /// <see cref="LeaseHandleOptions.MaxRenewalsPerWork"/> times, and the handler's token is canceled when the stated
+  /// maximum is reached, where the attempt fails and is retried as at the default cap.
+  /// </summary>
+  /// <remarks>
+  /// Nothing else about renewal changes: the keeper's cadence, a row another instance holds now, and the rows waiting
+  /// to be dispatched or for their commit all behave as before. A host with no lease registry has no keeper moving a
+  /// dispatch's deadline, so there is nothing for the declaration to extend.
+  /// </remarks>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerLongHandlerLeaseTests.cs</tests>
+  void IInlineRunBudget.Allow(Guid workId, TimeSpan maxDuration) {
+    if (_leaseRegistry is null || !_leaseRegistry.TryGet(WorkCategory.Inbox, workId, out var handle)) {
+      return;
+    }
+    var renewals = RenewalsFor(maxDuration, _leaseRenewalOptions.LeaseSeconds);
+    if (handle!.AllowFor(maxDuration, renewals)) {
+      _inboxChannelWriter.AllowRenewals(workId, renewals);
+    }
+  }
+
+  /// <summary>
+  /// The renewals that keep a lease of <paramref name="leaseSeconds"/> for <paramref name="maxDuration"/>: one per
+  /// half lease, rounded up. A renewal falls once half the lease is spent, and the first can fall as the dispatch
+  /// starts (the row waited in the queue), so N renewals are sure to cover N half leases.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerLongHandlerLeaseTests.cs:TheRenewalsAStatedMaximumNeeds_AreOnePerHalfLease_RoundedUpAsync</tests>
+  internal static int RenewalsFor(TimeSpan maxDuration, int leaseSeconds) =>
+    (int)Math.Min(int.MaxValue, Math.Ceiling(maxDuration.TotalSeconds / (Math.Max(1, leaseSeconds) / 2.0)));
 
   /// <summary>Lapsed held rows one keeper sweep logs individually before the rest are summarized (#1788).</summary>
   internal const int MAX_LEASE_LAPSES_LOGGED_PER_SWEEP = 5;
@@ -1527,6 +1559,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LastProcessedEventId = null,
       MessageSource = MessageSource.Inbox,
       AttemptNumber = work.Attempts,
+      // #3427: both stages are awaited under the composite row's lease
+      RunAllowance = new InlineRunAllowance(this, work.MessageId),
     };
 
     // Open the outbox collector (captures emitted events for the atomic commit) and the fan-out control
@@ -1750,7 +1784,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
       // Inline: blocks until complete
       if (hasInline) {
-        lifecycleContext = lifecycleContext with { CurrentStage = inlineStage };
+        // #3427: the inline stage is awaited under the row's lease, so it may state how long its receptors need
+        lifecycleContext = lifecycleContext with { CurrentStage = inlineStage, RunAllowance = new InlineRunAllowance(this, work.MessageId) };
         // #2653: a refusal at the inline PreInbox stage hands its refusal event back here, for the row's completion
         using (var capture = inlineStage == LifecycleStage.PreInboxInline ? CommandRefusal.BeginCapture() : default) {
           await receptorInvoker.InvokeAsync(typedEnvelope, inlineStage, lifecycleContext, cancellationToken);

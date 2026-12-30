@@ -379,6 +379,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       IScopeContext? scopeForTags,
       CancellationToken cancellationToken) {
     try {
+      _allowDeclaredRun(receptors, ctx.LifecycleContext);
       // As when a receptor's exception is thrown: tags are processed only once every receptor succeeded.
       if (!await _invokeEachReceptorAsync(receptors, ctx, failures, cancellationToken).ConfigureAwait(false)) {
         if (!CommandRefusal.IsRefused(ctx.Envelope)) {
@@ -393,6 +394,33 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     } catch (Exception) {
       _stageTracker?.Release(ctx.Envelope.MessageId.Value, ctx.Stage, ctx.LifecycleContext?.PerspectiveType);
       throw;
+    }
+  }
+
+  /// <summary>
+  /// Tells the dispatch that holds this message's lease how long the stage may run (#3427): the largest maximum of the
+  /// receptors declared long-running among those about to run, once, before the first starts. Nothing is said for a
+  /// stage with no declared receptor, which keeps the default renewal cap, or for an invocation that carries no
+  /// allowance (every path but the inbox's inline stages).
+  /// </summary>
+  /// <remarks>
+  /// The declaration is read from the <see cref="ReceptorInfo"/> entries this invocation already holds, so a dispatch
+  /// with no declared receptor pays one null check per stage and no lookup.
+  /// </remarks>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerLongRunningTests.cs</tests>
+  private static void _allowDeclaredRun(IReadOnlyList<ReceptorInfo> receptors, ILifecycleContext? context) {
+    if (context is not LifecycleExecutionContext { RunAllowance: { } allowance }) {
+      return;
+    }
+    var largest = TimeSpan.Zero;
+    for (var i = 0; i < receptors.Count; i++) {
+      if (receptors[i].LongRunning is { } declared && declared.MaxDuration > largest) {
+        largest = declared.MaxDuration;
+      }
+    }
+    if (largest > TimeSpan.Zero) {
+      allowance.Budget.Allow(allowance.WorkId, largest);
     }
   }
 

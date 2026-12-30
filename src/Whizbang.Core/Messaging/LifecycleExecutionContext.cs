@@ -64,6 +64,15 @@ public sealed record LifecycleExecutionContext : ILifecycleContext {
   internal bool IsInboxHandling { get; init; }
 
   /// <summary>
+  /// Set by a dispatch that holds a lease on the stages it awaits (the inbox's inline stages, #3427): the invoker tells
+  /// it the largest maximum of the stage's receptors declared long-running, before the first of them runs. Null for
+  /// every other invocation, which has no lease to keep.
+  /// </summary>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerLongRunningTests.cs</tests>
+  internal InlineRunAllowance? RunAllowance { get; init; }
+
+  /// <summary>
   /// The fields the message changed, when the stage knows them better than the message does: a collective event's
   /// applied specs (#1045). Tag hooks receive it as <see cref="Tags.TagContext{TAttribute}.Changes"/>.
   /// </summary>

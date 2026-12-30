@@ -183,6 +183,8 @@ public class InboxChannelWriter : IInboxChannelWriter {
       lock (held.Gate) {
         held.State = InboxHoldState.CommitPending;
         held.Renewals = 0;
+        // #3427: a declared handler's allowance was for its run; the wait for the commit is bounded as every row's is
+        held.MaxRenewals = null;
       }
     }
   }
@@ -192,6 +194,16 @@ public class InboxChannelWriter : IInboxChannelWriter {
   public void EndDispatch(Guid messageId) {
     if (_inFlight.TryGetValue(messageId, out var held) && held.State != InboxHoldState.CommitPending) {
       RemoveInFlight(messageId);
+    }
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterRenewalAllowanceTests.cs</tests>
+  public void AllowRenewals(Guid messageId, int maxRenewals) {
+    if (_inFlight.TryGetValue(messageId, out var held)) {
+      lock (held.Gate) {
+        held.MaxRenewals = maxRenewals;
+      }
     }
   }
 
@@ -207,7 +219,7 @@ public class InboxChannelWriter : IInboxChannelWriter {
         if (now - held.LastRenewedAt < renewAfter) {
           continue;
         }
-        if (held.Renewals >= maxRenewals) {
+        if (held.Renewals >= (held.MaxRenewals ?? maxRenewals)) {
           RemoveInFlight(entry.Key);
           lapsed.Add(new LapsedInboxLease(entry.Key, held.MessageType, held.State, held.Renewals));
           continue;
@@ -230,6 +242,8 @@ public class InboxChannelWriter : IInboxChannelWriter {
     public DateTimeOffset LastRenewedAt { get; set; } = trackedAt;
     public InboxHoldState State { get; set; }
     public int Renewals { get; set; }
+    /// <summary>The row's own renewal cap while a receptor declared long-running handles it (#3427); null for the sweep's.</summary>
+    public int? MaxRenewals { get; set; }
   }
 
   /// <inheritdoc />
