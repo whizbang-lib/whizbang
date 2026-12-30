@@ -35,7 +35,6 @@ namespace Whizbang.Core.Tests.Workers;
 /// - Failure path marking sync-tracker events processed
 /// - PrePerspective lifecycle error propagation
 /// - PostLifecycle coordinator per-event error isolation
-/// - RequestImmediatePoll redundant-call coalescing
 /// - NOTIFY listener subscribe/coalesce/unsubscribe
 /// - ObjectDisposedException exits the consumer loop gracefully
 /// </summary>
@@ -663,56 +662,10 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
   }
 
   [Test]
-  public async Task RequestImmediatePoll_CalledRepeatedly_CoalescesWithoutThrowingAsync() {
-    // Arrange — worker not started; redundant wake calls must coalesce via the CAS guard
-    var services = new ServiceCollection();
-    services.TryAddWhizbangDefaults();
-    services.AddLogging();
-    var serviceProvider = services.BuildServiceProvider();
-    var harness = new PerspectiveWorkerTestHarness();
-    var worker = new PerspectiveWorker(
-      instanceProvider: new FakeInstanceProvider(),
-      scopeFactory: serviceProvider.GetRequiredService<IServiceScopeFactory>(),
-      options: Options.Create(new PerspectiveWorkerOptions { PollingIntervalMilliseconds = 50 }),
-      tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      completionStrategy: new InstantCompletionStrategy(logger: NullLogger<InstantCompletionStrategy>.Instance),
-      eventTypeProvider: serviceProvider.GetRequiredService<IEventTypeProvider>(),
-      syncSignaler: new LocalSyncSignaler(NullLogger<LocalSyncSignaler>.Instance),
-      syncEventTracker: new SyncEventTracker(),
-      logger: NullLogger<PerspectiveWorker>.Instance,
-      snapshotStore: NullPerspectiveSnapshotStore.Instance,
-      streamLocker: NullPerspectiveStreamLocker.Instance,
-      streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
-      streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
-      processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      rewindOptions: Options.Create(new PerspectiveRewindOptions()),
-      perspectiveChannelWriter: harness.ChannelWriter,
-      perspectiveCompletionChannel: harness.CompletionCapture,
-      failureChannel: harness.FailureCapture,
-      leaseRenewalChannel: new CapturingLeaseRenewalChannel(),
-      perspectiveDrainChannel: harness.DrainChannel,
-      leaseHandleOptions: Options.Create(new LeaseHandleOptions()),
-      leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()),
-      deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider(),
-      perspectiveNotificationListener: new NoOpWorkNotificationListener(),
-      governor: PerspectiveWorker.CreateDefaultGovernor((Options.Create(new PerspectiveWorkerOptions { PollingIntervalMilliseconds = 50 })).Value));
-
-    // Act — first call releases the semaphore; subsequent calls hit the CAS short-circuit
-    worker.RequestImmediatePoll();
-    worker.RequestImmediatePoll();
-    worker.RequestImmediatePoll();
-
-    // Assert — no SemaphoreFullException surfaced and worker state is untouched
-    await Assert.That(worker.IsIdle).IsTrue();
-    await Assert.That(worker.ConsecutiveEmptyPolls).IsEqualTo(0);
-  }
-
-  [Test]
   [Timeout(30000)]
   public async Task Worker_WithNotificationListener_SubscribesCoalescesAndUnsubscribesAsync(CancellationToken cancellationToken) {
     // Arrange — NOTIFY listener wired: worker subscribes at start, coalesces redundant
-    // Perspective signals (SemaphoreFullException path), ignores non-Perspective categories,
+    // Perspective signals, ignores non-Perspective categories,
     // and unsubscribes on StopAsync.
     var streamId = Guid.CreateVersion7();
     const string perspectiveName = "Deep.NotifyPerspective";

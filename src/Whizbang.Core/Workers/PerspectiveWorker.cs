@@ -374,6 +374,7 @@ public partial class PerspectiveWorker(
   internal int PendingWakeWaiters => _perspectiveWake.PendingWaiters;
 
   /// <summary>NOTIFY signal handler — wakes the consumer loop when a Perspective signal arrives (signals coalesce).</summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathChannelTests.cs:Worker_WithNotificationListener_SubscribesCoalescesAndUnsubscribesAsync</tests>
   private void _onPerspectiveSignal(Whizbang.Core.Notifications.WorkSignalCategory category) {
     if (category != Whizbang.Core.Notifications.WorkSignalCategory.Perspective) {
       return;
@@ -464,11 +465,6 @@ public partial class PerspectiveWorker(
   private int _isIdle = 1;
   private int _batchCycleCount;
 
-  // Wake signal: allows external callers to interrupt the polling delay
-  // so the worker processes new perspective events immediately.
-  private readonly SemaphoreSlim _pollWakeSignal = new(0, 1);
-  private int _wakeSignaled;  // Guard to prevent SemaphoreFullException on redundant wake calls
-
   // PostLifecycle runs fire-and-forget in a dedicated scope so the next drain cycle's
   // claim/apply phases can overlap with the prior cycle's PostLifecycle handlers. The
   // next cycle awaits this task before firing its own PostLifecycle so invocations
@@ -505,24 +501,6 @@ public partial class PerspectiveWorker(
   /// Useful for integration tests to wait for perspective processing completion.
   /// </summary>
   public event WorkProcessingIdleHandler? OnWorkProcessingIdle;
-
-  /// <summary>
-  /// Signals the worker to wake immediately and poll for new perspective events,
-  /// instead of waiting for the next scheduled polling interval.
-  /// </summary>
-  /// <remarks>
-  /// Use this when new events have been written to the event store (e.g., after a
-  /// transport consumer processes a received message) and you want perspectives
-  /// to materialize immediately. Safe to call from any thread; redundant calls are harmless.
-  /// </remarks>
-  /// <docs>operations/workers/perspective-worker#immediate-poll</docs>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathChannelTests.cs:RequestImmediatePoll_CalledRepeatedly_CoalescesWithoutThrowingAsync</tests>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathChannelTests.cs:Worker_WithNotificationListener_SubscribesCoalescesAndUnsubscribesAsync</tests>
-  public void RequestImmediatePoll() {
-    if (Interlocked.CompareExchange(ref _wakeSignaled, 1, 0) == 0) {
-      _pollWakeSignal.Release();
-    }
-  }
 
   /// <summary>
   /// Event fired after a complete batch cycle finishes, including all phases:
