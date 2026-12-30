@@ -8702,11 +8702,11 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
     var page = await OrphanedLifecycleEventsSql.ReadPageAsync(
       statement => _runLifecycleStatementAsync(statement, cancellationToken), types, names, window, after, maxOrphans, cancellationToken).ConfigureAwait(false);
-    var logger = _logger ?? NullLogger<EFCoreWorkCoordinator<TDbContext>>.Instance;
+    var log = _logger ?? NullLogger<EFCoreWorkCoordinator<TDbContext>>.Instance;
     return new OrphanedLifecyclePage(
       OrphanedLifecycleEventsSql.ToEvents(page.Rows, _jsonOptions,
-        (ex, row) => EFCoreWorkCoordinatorLog.OrphanedLifecycleEventUnreadable(logger, ex, row.EventId, row.EventType),
-        ex => EFCoreWorkCoordinatorLog.ReconcileScopeParseFailed(logger, ex)),
+        (ex, row) => EFCoreWorkCoordinatorLog.OrphanedLifecycleEventUnreadable(log, ex, row.EventId, row.EventType),
+        ex => EFCoreWorkCoordinatorLog.ReconcileScopeParseFailed(log, ex)),
       page.Next);
   }
 
