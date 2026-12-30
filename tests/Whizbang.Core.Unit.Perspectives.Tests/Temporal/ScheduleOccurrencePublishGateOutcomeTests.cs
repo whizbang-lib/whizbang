@@ -26,6 +26,9 @@ namespace Whizbang.Core.Tests.Temporal;
 /// <code-under-test>src/Whizbang.Core/Temporal/ScheduleOccurrencePublishGate.cs</code-under-test>
 [Category("Unit")]
 public class ScheduleOccurrencePublishGateOutcomeTests {
+  // A fixed time to defer to: the gate passes it to the store unread, so no test here depends on the clock.
+  private static readonly DateTimeOffset _later = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
   private static readonly Guid _schedule = Guid.Parse("11111111-1111-1111-1111-111111111111");
 
   private sealed class Hook(FireDecision decision) : IScheduleFireHook {
@@ -128,7 +131,7 @@ public class ScheduleOccurrencePublishGateOutcomeTests {
     var store = new Store();
     var occurrence = TrackedGuid.New().Value;
 
-    var decision = await _gate(new Hook(FireDecision.Defer(DateTimeOffset.UtcNow.AddHours(1))), ledger, store).EvaluateAsync(_work(occurrence));
+    var decision = await _gate(new Hook(FireDecision.Defer(_later)), ledger, store).EvaluateAsync(_work(occurrence));
 
     await Assert.That(decision).IsEqualTo(OccurrencePublishDecision.Deferred);
     await Assert.That(store.Deferred).IsEqualTo(occurrence);
@@ -138,9 +141,9 @@ public class ScheduleOccurrencePublishGateOutcomeTests {
   [Test]
   public async Task WithNoLedgerAndNoStore_ADroppedOccurrenceIsStillDropped_AndADeferralProceedsAsync() {
     var skipped = await _gate(new Hook(FireDecision.Skip()), ledger: null, store: null).EvaluateAsync(_work(TrackedGuid.New().Value));
-    var deferred = await _gate(new Hook(FireDecision.Defer(DateTimeOffset.UtcNow.AddHours(1))), ledger: null, store: null)
+    var deferred = await _gate(new Hook(FireDecision.Defer(_later)), ledger: null, store: null)
       .EvaluateAsync(_work(TrackedGuid.New().Value));
-    var deferredWithoutALedger = await _gate(new Hook(FireDecision.Defer(DateTimeOffset.UtcNow.AddHours(1))), ledger: null, new Store())
+    var deferredWithoutALedger = await _gate(new Hook(FireDecision.Defer(_later)), ledger: null, new Store())
       .EvaluateAsync(_work(TrackedGuid.New().Value));
 
     await Assert.That(skipped).IsEqualTo(OccurrencePublishDecision.Drop);
