@@ -1376,6 +1376,20 @@ public partial class DapperWorkCoordinator(
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperOccurrenceTakeUpTests.cs:TakeUp_OfAJustFiredOccurrence_MarksIt_AndACancelThenLeavesItToFinishAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperOccurrenceTakeUpTests.cs:TakeUp_OfAnOccurrenceItsScheduleCanceled_AnswersFalseAsync</tests>
+  public async Task<bool> TakeUpOccurrenceAsync(Guid occurrenceId, Guid instanceId, CancellationToken cancellationToken = default) {
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
+    var connection = __scope.Attributed;
+    var prefix = await _prefixAsync(connection, cancellationToken);
+    return await connection.ExecuteScalarAsync<bool>(
+      $"SELECT {prefix}wh_take_up_occurrence(@p_occurrence_id, @p_instance_id)",
+      new { p_occurrence_id = occurrenceId, p_instance_id = instanceId },
+      commandTimeout: CoordinatorCommandTimeout.SECONDS);
+  }
+
+  /// <inheritdoc />
   public async Task<int> NotifyScheduledRetryDueAsync(CancellationToken cancellationToken = default) {
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);

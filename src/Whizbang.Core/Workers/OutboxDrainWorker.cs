@@ -1383,9 +1383,17 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs:ADeferredOccurrence_HoldsTheRowsBehindItOnItsStream_WhileAnotherStreamIsPublished_OnTheBulkPathAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs:ADroppedOccurrence_HoldsNothing_AndTheRowBehindItOnItsStreamIsPublished_OnTheBulkPathAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceTakeUp.cs:AnOccurrenceCanceledUnderTheDrain_IsNotDelivered_AndNothingIsReportedForIt_OnTheSingleRowPathAsync</tests>
   private async ValueTask<OccurrencePublishDecision> _gateOccurrenceAsync(OutboxWork work, OutboxBatchRow row, CancellationToken ct) {
     if (!OutboxLifecycleReach.IsOccurrence(work)) {
       return OccurrencePublishDecision.Proceed;
+    }
+    if (!await _takeUpOccurrenceAsync(work, row, ct)) {
+      // Not this drain's to deliver. Nothing of it runs, and nothing is reported or completed for it. Its stream stops
+      // for the cycle, as for a deferred occurrence: when the row is still there (another instance took it, or the lease
+      // ran out) the rows behind it must not go out ahead of it.
+      _markStreamFailed(row);
+      return OccurrencePublishDecision.Deferred;
     }
     if (_occurrenceGate is null) {
       await using var services = _scopeFactory.CreateAsyncScope();
@@ -1403,6 +1411,40 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       _markStreamFailed(row);
     }
     return decision;
+  }
+
+  /// <summary>
+  /// Takes a schedule occurrence up before its first delivery (#3410). A fire stores its occurrence leased to the
+  /// instance that fired it, with no counted claim, and until the drain takes it up a cancel of its schedule removes it
+  /// (<see cref="IWorkCoordinator.TakeUpOccurrenceAsync"/>). The store answers whether the row is still this instance's:
+  /// when it is not, or the store cannot be asked, the occurrence is not delivered here. An occurrence a claim leased
+  /// (a retry) asks nothing: a cancel leaves a claimed row to finish.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#canceling-a-schedule</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceTakeUp.cs:AnOccurrenceCanceledUnderTheDrain_IsNotDelivered_AndNothingIsReportedForIt_OnTheSingleRowPathAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceTakeUp.cs:AnOccurrenceCanceledUnderTheDrain_IsLeftOutOfTheBatch_AndHoldsItsStreamForTheCycle_OnTheBulkPathAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceTakeUp.cs:AnOccurrenceTheDrainTookUp_IsDelivered_AfterTheStoreWasAskedOnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceTakeUp.cs:AnOccurrenceAClaimLeased_AndARowThatIsNoOccurrence_AskNothingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceTakeUp.cs:WhenTheStoreCannotBeAsked_TheOccurrenceIsNotDelivered_AndTheFaultIsLoggedAsync</tests>
+  private async ValueTask<bool> _takeUpOccurrenceAsync(OutboxWork work, OutboxBatchRow row, CancellationToken ct) {
+    if (row.Attempts != 0) {
+      return true;
+    }
+    try {
+      await using var scope = _scopeFactory.CreateAsyncScope();
+      // A worker driven without a store (a host put together by hand, with nothing fetched from one) has no cancel to meet.
+      var coordinator = scope.ServiceProvider.GetService<IWorkCoordinator>();
+      if (coordinator is null || await coordinator.TakeUpOccurrenceAsync(work.MessageId, _instanceProvider.InstanceId, ct)) {
+        return true;
+      }
+      LogOccurrenceNotTakenUp(_logger, work.MessageId);
+      return false;
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      // Delivering without the take-up could run an occurrence a cancel has recorded as canceled. The row keeps its
+      // lease, and the next claim offers its stream again.
+      LogOccurrenceTakeUpFailed(_logger, work.MessageId, ex);
+      return false;
+    }
   }
 
   /// <summary>
@@ -1908,6 +1950,14 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   [LoggerMessage(EventId = 57, Level = LogLevel.Debug,
     Message = "OutboxDrainWorker: stream {StreamId} holds {Rows} row(s) behind a failed publish this cycle; they wait for its retry")]
   static partial void LogStreamHeldBehindFailure(ILogger logger, Guid streamId, int rows);
+
+  [LoggerMessage(EventId = 64, Level = LogLevel.Information,
+    Message = "OutboxDrainWorker: schedule occurrence {MessageId} is no longer this instance's to deliver (its schedule was canceled, another instance took it, or its lease ran out); it is not delivered here")]
+  static partial void LogOccurrenceNotTakenUp(ILogger logger, Guid messageId);
+
+  [LoggerMessage(EventId = 65, Level = LogLevel.Warning,
+    Message = "OutboxDrainWorker: could not take up schedule occurrence {MessageId} before its first delivery; it is not delivered this cycle and its stream waits")]
+  static partial void LogOccurrenceTakeUpFailed(ILogger logger, Guid messageId, Exception exception);
 
   [LoggerMessage(EventId = 58, Level = LogLevel.Debug,
     Message = "OutboxDrainWorker continued {Streams} stream(s) from their leases: {Rows} row(s) in round {Round}")]

@@ -50,9 +50,11 @@ public class MessageProcessingStatusTests {
   /// <summary>The value is the one wh_take_up_occurrence sets and _wh_cancel_schedule_occurrences reads (migration 1850).</summary>
   [Test]
   public async Task MessageProcessingStatus_DeliveryStarted_IsTheFourthBitAsync() {
-    await Assert.That((int)MessageProcessingStatus.DeliveryStarted).IsEqualTo(8);
-    await Assert.That((MessageProcessingStatus.Stored | MessageProcessingStatus.DeliveryStarted | MessageProcessingStatus.Failed)
-      .HasFlag(MessageProcessingStatus.DeliveryStarted)).IsTrue();
+    var value = (int)MessageProcessingStatus.DeliveryStarted;
+    var combined = MessageProcessingStatus.Stored | MessageProcessingStatus.DeliveryStarted | MessageProcessingStatus.Failed;
+
+    await Assert.That(value).IsEqualTo(8);
+    await Assert.That(combined.HasFlag(MessageProcessingStatus.DeliveryStarted)).IsTrue();
   }
 
   [Test]

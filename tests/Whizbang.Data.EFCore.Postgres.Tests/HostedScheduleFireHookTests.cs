@@ -42,6 +42,9 @@ public class HostedScheduleFireHookTests {
       _ = await engine.Schedules.CreateAsync(deferred, cancellationToken);
       var asked = await hook.AskAsync(id, 1).WaitAsync(cancellationToken);
       await engine.WhenAsync("waiting for the deferral to be stored", () => _isWaitingUntilAsync(engine, asked.OccurrenceId, until, cancellationToken), cancellationToken);
+      await Assert.That(await engine.ScalarAsync<int>("SELECT status & 8 FROM wh_outbox WHERE message_id = $1", cancellationToken, asked.OccurrenceId))
+        .IsEqualTo((int)Whizbang.Core.Messaging.MessageProcessingStatus.DeliveryStarted)
+        .Because("the host's drain took the just-fired occurrence up before it asked the hook about it: from then a cancel leaves it to its holder (#3410)");
 
       // A claim pass that takes a due row made after the deferral: it read the deferred row and left it.
       await engine.ClaimPassSentinelAsync(cancellationToken);

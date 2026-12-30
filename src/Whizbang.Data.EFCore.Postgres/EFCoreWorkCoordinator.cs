@@ -524,6 +524,27 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OccurrenceTakeUpCoordinatorTests.cs:TakeUp_OfAJustFiredOccurrence_MarksIt_AndACancelThenLeavesItToFinishAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OccurrenceTakeUpCoordinatorTests.cs:TakeUp_OfAnOccurrenceItsScheduleCanceled_AnswersFalseAsync</tests>
+  public async Task<bool> TakeUpOccurrenceAsync(Guid occurrenceId, Guid instanceId, CancellationToken cancellationToken = default) {
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    var functionName = BuildSchemaQualifiedName(schema, "wh_take_up_occurrence");
+
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+#pragma warning disable S2077 // the function name is schema-qualified from the resolved schema, never user input
+    cmd.CommandText = $"SELECT {functionName}(@occurrence_id, @instance_id)";
+#pragma warning restore S2077
+    cmd.Parameters.AddWithValue("occurrence_id", occurrenceId);
+    cmd.Parameters.AddWithValue("instance_id", instanceId);
+    // The function answers a BOOLEAN for every call; it has no NULL result.
+    return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  /// <inheritdoc />
   public async Task<int> NotifyScheduledRetryDueAsync(CancellationToken cancellationToken = default) {
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
 

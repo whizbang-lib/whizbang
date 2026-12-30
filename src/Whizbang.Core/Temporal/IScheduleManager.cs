@@ -24,10 +24,10 @@ public interface IScheduleManager {
 
   /// <summary>
   /// Cancel a schedule: it fires no more, and the occurrences it already fired that have not been delivered yet
-  /// (waiting to be picked up, deferred by a pre-fire hook, waiting on a retry) are canceled in the same transaction and
-  /// recorded as <see cref="ScheduleRunStatus.Canceled"/> (#3410). An occurrence an instance already holds is not
-  /// interrupted. Returns whether the transition applied; for a schedule that already fired its last occurrence,
-  /// whether an undelivered occurrence of it was canceled.
+  /// (just fired and not yet taken up by a drain, waiting to be picked up, deferred by a pre-fire hook, waiting on a
+  /// retry) are canceled in the same transaction and recorded as <see cref="ScheduleRunStatus.Canceled"/> (#3410). An
+  /// occurrence a drain has taken up is not interrupted. Returns whether the transition applied; for a schedule that
+  /// already fired its last occurrence, whether an undelivered occurrence of it was canceled.
   /// </summary>
   /// <docs>fundamentals/temporal/temporal-engine#canceling-a-schedule</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleCancelCascadeTests.cs</tests>

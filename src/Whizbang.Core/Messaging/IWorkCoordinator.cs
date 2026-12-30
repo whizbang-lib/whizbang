@@ -440,6 +440,29 @@ public interface IWorkCoordinator {
     => RecordHeartbeatAsync(request, cancellationToken);
 
   /// <summary>
+  /// Takes up a schedule occurrence before its first delivery (#3410). A fire stores its occurrence leased to the
+  /// instance that fired it, and that lease alone is not a delivery: until the instance's drain takes the occurrence up,
+  /// a cancel of its schedule removes it. The take-up and the cancel meet on the occurrence's outbox row, so exactly one
+  /// of them has it: answered <c>true</c>, the occurrence is the caller's to deliver and a cancel leaves it to finish;
+  /// answered <c>false</c>, it is not (canceled with its schedule, taken by another instance, or the lease ran out) and
+  /// the caller delivers nothing and reports nothing for it.
+  /// </summary>
+  /// <remarks>
+  /// One statement and one row write, made only for a schedule occurrence the drain holds with no counted claim. No
+  /// other row costs anything. The default answers <c>true</c>: a coordinator with no store has no cancel to meet.
+  /// </remarks>
+  /// <param name="occurrenceId">The occurrence's outbox message id.</param>
+  /// <param name="instanceId">The instance whose drain holds it.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether the occurrence is the caller's to deliver.</returns>
+  /// <docs>fundamentals/temporal/temporal-engine#canceling-a-schedule</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceTakeUp.cs:ACoordinatorWithNoStore_AnswersThatTheOccurrenceIsTheCallersAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OccurrenceTakeUpCoordinatorTests.cs:TakeUp_OfAJustFiredOccurrence_MarksIt_AndACancelThenLeavesItToFinishAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperOccurrenceTakeUpTests.cs:TakeUp_OfAJustFiredOccurrence_MarksIt_AndACancelThenLeavesItToFinishAsync</tests>
+  Task<bool> TakeUpOccurrenceAsync(Guid occurrenceId, Guid instanceId, CancellationToken cancellationToken = default)
+    => Task.FromResult(true);
+
+  /// <summary>
   /// Wakes the appropriate per-instance NOTIFY channels for any wh_outbox or wh_inbox rows
   /// whose <c>scheduled_for</c> retry timestamp has elapsed. Called periodically by
   /// <c>ScheduledRetryWorker</c> on a low-cadence (default 10 s) cycle so retry latency stays
