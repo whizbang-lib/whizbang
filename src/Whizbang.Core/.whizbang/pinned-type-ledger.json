@@ -472,6 +472,69 @@
       "formerNames": []
     },
     {
+      "pinnedId": "22d72d64-c5fc-43e9-9dda-20034a3064c2",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageChangePollDue",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "5eb2130f-db28-42cf-8aeb-00ab1c5888c9",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageContainerCreated",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "91c2354f-4870-4405-88f1-dbb5b73ab27f",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageContainerDeleted",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6d1b9f90-4081-48ea-b850-77253de67099",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageObjectContentUpdated",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "338f1d80-7dae-4393-81f5-d51001b2d7ba",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageObjectCreated",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "eebbcadc-3baa-42db-aafb-0f148104737d",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageObjectDeleted",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "78459064-f48a-4eb2-ab5e-2d2f657367e5",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageObjectPropertiesChanged",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "7a33bae5-d288-42e2-aa3e-18f62e959aa6",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageObjectRenamed",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "480eb77a-d795-4705-9d75-210af6d42958",
+      "clrTypeName": "Whizbang.Core.StorageChanges.StorageObjectWritten",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "9d574533-0ca6-4e83-a2ed-6519eab10257",
       "clrTypeName": "Whizbang.Core.SystemEvents.CommandAudited",
       "kind": "event",
