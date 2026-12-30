@@ -181,6 +181,46 @@ public partial class PerspectiveCoverageWalkBoundedWorkTests : EFCoreTestBase {
   }
 
   [Test]
+  [Arguments(9, 0)]
+  [Arguments(9, 8)]   // ephemeral: read, and owed to nobody
+  public async Task AStoreOfSmallStreams_IsReadAFullEventBoundAtATime_AndNoFurtherAsync(int perStream, int flags, CancellationToken cancellationToken) {
+    // #3382: at 50 streams a statement, streams of nine events left it at 450 of the 2000 events it may read.
+    const int STREAMS = 1_000;
+    await using var conn = await _openAsync(cancellationToken);
+    await _associateAsync(conn, PERSPECTIVE);
+    await _executeAsync(conn, $"""
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at, commit_sequence, flags)
+      SELECT gen_random_uuid(), s.id, s.id, 'Bulk', '{EVENT_TYPE}', v, NOW() - INTERVAL '3 days', nextval('wh_commit_seq'), {flags}
+      FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, {STREAMS})) s CROSS JOIN generate_series(1, {perStream}) AS v;
+      INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, processed_at)
+      SELECT stream_id, '{PERSPECTIVE}', event_id, 0, NOW() FROM wh_event_store WHERE version = {perStream};
+      ANALYZE wh_event_store;
+      ANALYZE wh_perspective_cursors;
+      """);
+    await using var ctx = CreateDbContext();
+    await using var tx = await ctx.Database.BeginTransactionAsync(cancellationToken);
+    var limits = new CoverageWalkLimits();
+    var gaps = new List<PerspectiveCoverageGap>();
+    var pages = new List<long>();
+    CoverageWalkPosition? from = null;
+
+    do {
+      var before = await _rowsReadAsync(ctx);
+      var page = await _coordinator(ctx).ReadCoverageWalkPageAsync(new CoverageWalkQuery(_settle, 100, null, from, limits), cancellationToken);
+      pages.Add(await _rowsReadAsync(ctx) - before);
+      gaps.AddRange(page.Gaps);
+      from = page.Next;
+    } while (from is not null);
+    await tx.RollbackAsync(cancellationToken);
+    Console.WriteLine($"walk over {STREAMS} streams of {perStream} events: {pages.Count} statement(s), at most {pages.Max()} rows and index entries read by one");
+
+    await Assert.That(gaps).IsEmpty();
+    await Assert.That(pages.Count).IsEqualTo(5).Because("nine thousand events are five statements of two thousand, not twenty of fifty streams");
+    await Assert.That(pages.Max()).IsBetween(limits.EventsPerQuery, (2L * limits.EventsPerQuery) + (2L * limits.StreamsPerQuery))
+      .Because("a statement still reads no more than its bound: an index entry and a row an event, and a step or two a stream (#3349)");
+  }
+
+  [Test]
   public async Task AStreamReadOverManyPages_IsJudgedOverAllItsEventsAsync(CancellationToken cancellationToken) {
     // One stream of three types over pages of seven events: a type two perspectives fold, one only one of them does, and
     // one none does, with ephemeral, unstamped and unsettled events and one with a pending work item in between. A second,

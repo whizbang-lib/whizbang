@@ -26,6 +26,14 @@ public sealed record CoverageWalkLimits {
   /// <summary>How long a walk rests, and how long a refused one waits (<see cref="StreamIntegrityOptions.CoverageWalkTurnWait"/>).</summary>
   public TimeSpan TurnWait { get; init; } = StreamIntegrityOptions.DefaultCoverageWalkTurnWait;
 
+  /// <summary>
+  /// How long the walk may go on (#3382), or null for a walk that runs until its report cap fills or the store ends. Not
+  /// read by <see cref="From"/>: only the audit's walk has one (<see cref="StreamIntegrityOptions.CoverageWalkBudgetPerAudit"/>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:AWalkWhoseBudgetIsSpent_EndsWithWhatItFound_AndWhereItStoppedAsync</tests>
+  public TimeSpan? Budget { get; init; }
+
   /// <summary>The limits <paramref name="options"/> configures; a count below one is read as one.</summary>
   /// <param name="options">The integrity options.</param>
   /// <returns>The limits.</returns>

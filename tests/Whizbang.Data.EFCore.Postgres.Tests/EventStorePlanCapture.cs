@@ -7,9 +7,12 @@ using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
-/// <summary>One executed scan of the event store: what it was, the index conditions that found its rows, the rows it
+/// <summary>One executed scan of a table (the event store unless others were asked for): what it was, the index conditions that found its rows, the rows it
 /// fetched (returned plus removed by its filter or a lossy recheck), and the start of the statement it ran in.</summary>
-internal sealed record EventStoreScan(string Node, string IndexConditions, long RowsFetched, string Statement = "");
+internal sealed record EventStoreScan(string Node, string IndexConditions, long RowsFetched, string Statement = "") {
+  /// <summary>The table scanned.</summary>
+  public string Relation { get; init; } = EventStorePlanCapture.EVENT_STORE;
+}
 
 /// <summary>
 /// Captures the executed plan of every statement a piece of code runs, nested statements inside functions included,
@@ -18,15 +21,21 @@ internal sealed record EventStoreScan(string Node, string IndexConditions, long 
 /// history walk to its type's own events (#2205, #2206).
 /// </summary>
 internal sealed class EventStorePlanCapture {
+  /// <summary>The event store's table.</summary>
+  public const string EVENT_STORE = "wh_event_store";
+
   private readonly List<string> _plans = [];
 
   /// <summary>A database connection whose every opened connection logs its plans into this capture.</summary>
-  public PostgresArchiveConnection Connection(string connectionString) =>
+  /// <param name="connectionString">The database.</param>
+  /// <param name="planCacheMode">Generic plans by default; <c>auto</c> for a caller that opens a connection per call, whose
+  /// statements are planned for the values they run with.</param>
+  public PostgresArchiveConnection Connection(string connectionString, string planCacheMode = "force_generic_plan") =>
     new(async ct => {
       var connection = new NpgsqlConnection(connectionString);
       await connection.OpenAsync(ct);
       await using (var setup = connection.CreateCommand()) {
-        setup.CommandText = """
+        setup.CommandText = $"""
           LOAD 'auto_explain';
           SET auto_explain.log_min_duration = 0;
           SET auto_explain.log_analyze = on;
@@ -34,7 +43,7 @@ internal sealed class EventStorePlanCapture {
           SET auto_explain.log_nested_statements = on;
           SET auto_explain.log_format = 'json';
           SET auto_explain.log_level = 'notice';
-          SET plan_cache_mode = force_generic_plan;
+          SET plan_cache_mode = {planCacheMode};
           """;
         await setup.ExecuteNonQueryAsync(ct);
       }
@@ -49,7 +58,10 @@ internal sealed class EventStorePlanCapture {
     }, "public");
 
   /// <summary>Every executed scan of the event store in the captured plans.</summary>
-  public List<EventStoreScan> Scans() {
+  public List<EventStoreScan> Scans() => Scans([EVENT_STORE]);
+
+  /// <summary>Every executed scan of the given tables in the captured plans.</summary>
+  public List<EventStoreScan> Scans(IReadOnlyCollection<string> relations) {
     var scans = new List<EventStoreScan>();
     lock (_plans) {
       foreach (var plan in _plans) {
@@ -57,7 +69,7 @@ internal sealed class EventStorePlanCapture {
         var statement = document.RootElement.TryGetProperty("Query Text", out var text)
           ? string.Join(' ', (text.GetString() ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
           : "";
-        _collectScans(document.RootElement.GetProperty("Plan"), scans, statement.Length > 400 ? statement[..400] : statement);
+        _collectScans(document.RootElement.GetProperty("Plan"), relations, scans, statement.Length > 400 ? statement[..400] : statement);
       }
     }
     return scans;
@@ -95,9 +107,9 @@ internal sealed class EventStorePlanCapture {
     await seed.ExecuteNonQueryAsync();
   }
 
-  private static void _collectScans(JsonElement node, List<EventStoreScan> scans, string statement) {
+  private static void _collectScans(JsonElement node, IReadOnlyCollection<string> relations, List<EventStoreScan> scans, string statement) {
     var loops = node.TryGetProperty("Actual Loops", out var l) ? l.GetDouble() : 0;
-    if (loops > 0 && node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "wh_event_store") {
+    if (loops > 0 && node.TryGetProperty("Relation Name", out var relation) && relations.Contains(relation.GetString()!)) {
       var conditions = new List<string>();
       _indexConditions(node, conditions);
       var fetched = (_number(node, "Actual Rows") + _number(node, "Rows Removed by Filter")
@@ -106,11 +118,11 @@ internal sealed class EventStorePlanCapture {
         $"{node.GetProperty("Node Type").GetString()} {(node.TryGetProperty("Index Name", out var i) ? i.GetString() : string.Empty)}",
         string.Join(" | ", conditions),
         (long)fetched,
-        statement));
+        statement) { Relation = relation.GetString()! });
     }
     if (node.TryGetProperty("Plans", out var children)) {
       foreach (var child in children.EnumerateArray()) {
-        _collectScans(child, scans, statement);
+        _collectScans(child, relations, scans, statement);
       }
     }
   }

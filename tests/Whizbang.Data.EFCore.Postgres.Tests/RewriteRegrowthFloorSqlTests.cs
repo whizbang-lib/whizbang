@@ -9,6 +9,7 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Capabilities;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Startup;
 using Whizbang.Core.Workers;
@@ -23,6 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// is higher. The ratios are set relative to the table's own estimate, so the test does not depend on how a page packs.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/430_BloatIsMeasuredWithItsToast.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Workers/OnlineTableRewriteStep.cs</code-under-test>
 /// <docs>operations/infrastructure/storage-maintenance#post-rewrite-floor</docs>
 [Category("Shard5")]
 public class RewriteRegrowthFloorSqlTests : EFCoreTestBase {
@@ -93,6 +95,179 @@ public class RewriteRegrowthFloorSqlTests : EFCoreTestBase {
     await _rewrittenToAsync(estimate * 1.8m / 2.8m, cancellationToken);
 
     await Assert.That(await _offeredAsync(cancellationToken)).IsTrue();
+  }
+
+  /// <summary>
+  /// #3368: a table whose file cannot shrink (a small table's new file is extended in blocks of pages) measures the same
+  /// after every rewrite. It is rewritten once: the ratio that rewrite reached is its floor, so detection does not queue
+  /// it on the next cycle, and once it has really regrown it is queued and rewritten again.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task ARewriteWithoutGain_RunsOnce_AndAgainOnlyOnceTheTableRegrowsAsync(CancellationToken cancellationToken) {
+    var estimate = await _bloatedUnderALowThresholdAsync(cancellationToken);
+    var rewriter = new NoGainRewriter((double)estimate);
+
+    await _maintenanceCycleAsync(rewriter, cancellationToken);
+    await _maintenanceCycleAsync(rewriter, cancellationToken);
+
+    await Assert.That(rewriter.Rewritten).IsEquivalentTo([SETTINGS])
+      .Because("the first cycle's rewrite brought no gain, so the second would copy the table for nothing");
+    await Assert.That(await _offeredAsync(cancellationToken)).IsFalse();
+
+    // Real regrowth: rows added and deleted again, which leave their pages behind under the same live rows.
+    await _executeAsync("""
+      INSERT INTO wh_settings (setting_key, setting_value, value_type)
+      SELECT 'regrown_' || g, repeat('x', 200), 'string' FROM generate_series(1, 40000) g;
+      DELETE FROM wh_settings WHERE setting_key LIKE 'regrown\_%';
+      ANALYZE wh_settings;
+      """, cancellationToken);
+    await _maintenanceCycleAsync(rewriter, cancellationToken);
+
+    await Assert.That(rewriter.Rewritten).IsEquivalentTo([SETTINGS, SETTINGS])
+      .Because("the table grew past the floor its last rewrite set, so it is owed a rewrite again");
+  }
+
+  /// <summary>#3368's other half: a rewrite that did not run keeps its request, so every cycle retries it.</summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task ARewriteThatDidNotRun_IsRetriedOnTheNextCycleAsync(CancellationToken cancellationToken) {
+    await _bloatedUnderALowThresholdAsync(cancellationToken);
+    var rewriter = new NoGainRewriter(null);
+
+    await _maintenanceCycleAsync(rewriter, cancellationToken);
+    await _maintenanceCycleAsync(rewriter, cancellationToken);
+
+    await Assert.That(rewriter.Rewritten).IsEquivalentTo([SETTINGS, SETTINGS]);
+  }
+
+  /// <summary>
+  /// #3368, the boot-time <c>VACUUM FULL</c>: it copies every dead row a transaction still open might see, so a truly
+  /// bloated table comes out as large as it went in. That rewrite keeps the request and sets no floor, and the next boot,
+  /// once the older transaction ended, reclaims the space.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task ABlockingRewrite_HeldByAnOlderTransaction_KeepsItsRequest_AndTheNextBootFinishesItAsync(CancellationToken cancellationToken) {
+    await using var older = await _olderTransactionAsync(cancellationToken);
+    await TableBloat.ManufactureAsync(ConnectionString, cancellationToken);
+    await _executeAsync("SELECT wh_request_table_rewrite('wh_settings')", cancellationToken);
+
+    var held = await _bootAsync(3.0, cancellationToken);
+
+    await Assert.That(held).IsEqualTo("rewrote 0 table(s); 1 left queued for the next boot");
+    await Assert.That(await _historyAsync(SETTINGS, cancellationToken)).IsEqualTo(0L)
+      .Because("a recorded ratio would be a floor, and hold back a table whose space was never reclaimed");
+    await Assert.That(await _offeredAsync(cancellationToken)).IsTrue();
+
+    // The older transaction's end is the signal: once the server confirms the rollback, its snapshot is gone.
+    await using (var rollback = new NpgsqlCommand("ROLLBACK", older)) {
+      await rollback.ExecuteNonQueryAsync(cancellationToken);
+    }
+    var finished = await _bootAsync(3.0, cancellationToken);
+
+    await Assert.That(finished).IsEqualTo("rewrote 1 table(s)");
+    await Assert.That(await _historyAsync(SETTINGS, cancellationToken)).IsEqualTo(1L);
+    await Assert.That(await _offeredAsync(cancellationToken)).IsFalse();
+  }
+
+  /// <summary>
+  /// #3368: an open transaction alone does not keep a request. A table with no dead rows that measures over the line (its
+  /// fillfactor leaves half of each page free) is rewritten once, brings no gain, and is not rewritten by the next boot.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task ABlockingRewrite_WithNoDeadRowsToKeep_EndsItsRequest_ThoughAnOlderTransactionIsOpenAsync(CancellationToken cancellationToken) {
+    const string table = "wh_half_full_pages";
+    await _executeAsync($"""
+      CREATE TABLE {table} (id int PRIMARY KEY, pad text NOT NULL) WITH (fillfactor = 50, autovacuum_enabled = false);
+      INSERT INTO {table} SELECT g, repeat('x', 100) FROM generate_series(1, 3000) g;
+      ANALYZE {table};
+      SELECT wh_request_table_rewrite('{table}');
+      """, cancellationToken);
+    await using var older = await _olderTransactionAsync(cancellationToken);
+
+    var first = await _bootAsync(1.5, cancellationToken);
+    var second = await _bootAsync(1.5, cancellationToken);
+
+    await Assert.That(first).IsEqualTo("rewrote 0 table(s); 1 brought no gain, not rewritten again until regrown");
+    await Assert.That(second).IsEqualTo("no rewrites owed");
+    await Assert.That(await _historyAsync(table, cancellationToken)).IsEqualTo(1L);
+  }
+
+  /// <summary>A connection holding a transaction whose snapshot is older than everything done after this returns.</summary>
+  private async Task<NpgsqlConnection> _olderTransactionAsync(CancellationToken cancellationToken) {
+    var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync(cancellationToken);
+    await using var begin = new NpgsqlCommand("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1", connection);
+    await begin.ExecuteNonQueryAsync(cancellationToken);
+    return connection;
+  }
+
+  /// <summary>One boot's <c>Rewrite</c> step with the real <c>VACUUM FULL</c>, over the real coordinator; returns its report.</summary>
+  private async Task<string?> _bootAsync(double threshold, CancellationToken cancellationToken) {
+    await using var ctx = CreateDbContext();
+    await using var services = new ServiceCollection().AddSingleton<IWorkCoordinator>(_coordinator(ctx)).BuildServiceProvider();
+    var options = Options.Create(new MaintenanceWorkerOptions {
+      TableRewriteStrategy = TableRewriteStrategy.VacuumFull,
+      AllowTableRewrite = true,
+      TableRewriteBloatThreshold = threshold,
+    });
+    var step = new TableRewriteStartupStep(services.GetRequiredService<IServiceScopeFactory>(),
+      [new VacuumFullTableRewriter(options)], options, null, NullLogger<TableRewriteStartupStep>.Instance);
+    return (await step.ExecuteAsync(cancellationToken)).Reason;
+  }
+
+  private Task<long> _historyAsync(string table, CancellationToken cancellationToken) =>
+    _scalarAsync<long>($"SELECT count(*) FROM wh_table_rewrite_history WHERE table_name = '{table}'", cancellationToken);
+
+  /// <summary>
+  /// One maintenance cycle over the real queue: detection records each offered table that is not queued yet, as
+  /// <c>table_rewrite_detection</c> does, then the online step rewrites the queue through <paramref name="rewriter"/>.
+  /// </summary>
+  private async Task _maintenanceCycleAsync(NoGainRewriter rewriter, CancellationToken cancellationToken) {
+    await using var ctx = CreateDbContext();
+    var coordinator = _coordinator(ctx);
+    foreach (var candidate in await coordinator.GetTablesNeedingRewriteAsync(cancellationToken)) {
+      if (!candidate.Requested) {
+        await coordinator.RequestTableRewriteAsync(candidate.TableName, cancellationToken);
+      }
+    }
+    var capabilities = new CapabilityRegistry([new ReadySqueeze()], NullLogger<CapabilityRegistry>.Instance);
+    await capabilities.RefreshAsync(cancellationToken);
+    var step = new OnlineTableRewriteStep([rewriter],
+      Options.Create(new MaintenanceWorkerOptions { TableRewriteStrategy = TableRewriteStrategy.PgSqueeze }),
+      capabilities, NullLogger<OnlineTableRewriteStep>.Instance);
+    await using var services = new ServiceCollection().AddSingleton<IWorkCoordinator>(coordinator).BuildServiceProvider();
+    await step.RunAsync(services, cancellationToken);
+  }
+
+  /// <summary>Stands in for pg_squeeze, which the test image lacks: leaves <c>wh_settings</c> as it was and answers one ratio, or none.</summary>
+  private sealed class NoGainRewriter(double? ratio) : ITableRewriter {
+    public List<string> Rewritten { get; } = [];
+    public string Strategy => TableRewriteStrategies.PG_SQUEEZE;
+    public bool CanRun => true;
+    public string CannotRunReason => string.Empty;
+
+    public Task<double?> RewriteAsync(IWorkCoordinator coordinator, string tableName, CancellationToken cancellationToken) {
+      if (tableName == SETTINGS) {
+        Rewritten.Add(tableName);
+      }
+      return Task.FromResult(ratio);
+    }
+  }
+
+  /// <summary>pg_squeeze, probed Ready.</summary>
+  private sealed class ReadySqueeze : ICapabilityProvider {
+    public string Name => RequiresPostgresExtensionAttribute.PROVIDER;
+    public IReadOnlyList<CapabilityDescriptor> Descriptors { get; } = [
+      new(new CapabilityId(RequiresPostgresExtensionAttribute.PROVIDER, "pg_squeeze"), "online rewrite", ["Online table rewrite"], true, [],
+        new Dictionary<CapabilityState, string>()),
+    ];
+    public IReadOnlyList<string> Scopes { get; } = ["db"];
+
+    public Task<IReadOnlyList<CapabilityStatus>> ProbeAsync(string scope, CancellationToken cancellationToken) =>
+      Task.FromResult<IReadOnlyList<CapabilityStatus>>([.. Descriptors.Select(d => new CapabilityStatus(d, scope, CapabilityState.Ready, "1.0", null, null))]);
   }
 
   [Test]

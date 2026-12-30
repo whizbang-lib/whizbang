@@ -38,7 +38,10 @@ public class StreamEndOfLifePolicySqlTests : EFCoreTestBase {
 
   // An instance declares its runs before anything is offered to a policy (#3359); this one has none.
   [Before(Test)]
-  public Task DeclareNoRunsAsync() => _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
+  public async Task DeclareNoRunsAsync() {
+    _ = await _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
+    await OpenStreamIndex.BuildAsync(ConnectionString);
+  }
 
   private PostgresStreamDispositionLedger _ledger() =>
     new(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
@@ -54,7 +57,7 @@ public class StreamEndOfLifePolicySqlTests : EFCoreTestBase {
     var conn = await _openAsync(ctx);
     var stream = await _streamAsync(conn);
     // The newest append was some time in the 09:00 hour: the stream is certainly idle only from 10:00 on.
-    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id = @s", ("b", _t0), ("s", stream));
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s", ("b", _t0), ("s", stream));
     var ttl = TimeSpan.FromDays(30);
     var boundary = _t0.AddHours(1) + ttl;
 
@@ -162,8 +165,8 @@ public class StreamEndOfLifePolicySqlTests : EFCoreTestBase {
     var archived = await _streamAsync(conn);
     await Assert.That((await new PostgresTableArchiveStore(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync)
       .WriteAsync(ArchiveBatch.WholeStream(archived))).Status).IsEqualTo(ArchiveStatus.ARCHIVED);
-    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b", ("b", _t0.AddDays(-60)));
-    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id = @s", ("b", _t0.AddDays(-50)), ("s", later));
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b)", ("b", _t0.AddDays(-60)));
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s", ("b", _t0.AddDays(-50)), ("s", later));
     var policies = new[] { _policy(idle: TimeSpan.FromDays(30), keep: 1) };
 
     var all = await _ledger().GetPolicyCandidatesAsync(policies, _t0, 10);
@@ -292,7 +295,7 @@ public class StreamEndOfLifePolicySqlTests : EFCoreTestBase {
     await using var ctx = CreateDbContext();
     var conn = await _openAsync(ctx);
     var stream = await _streamAsync(conn);
-    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b WHERE stream_id = @s", ("b", _t0), ("s", stream));
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET last_appended_bucket = @b, first_appended_at = LEAST(first_appended_at, @b) WHERE stream_id = @s", ("b", _t0), ("s", stream));
     var ttl = TimeSpan.FromDays(10);
     var lifecycle = new StreamLifecycleOptions { Enabled = true };
     lifecycle.Types[ORDER] = new StreamTypeLifecycleOptions { IdleTtl = ttl };
@@ -363,7 +366,7 @@ public class StreamEndOfLifePolicySqlTests : EFCoreTestBase {
   private static async Task<Guid> _ledgerRowAsync(NpgsqlConnection connection, string? tenant, long bytes, DateTimeOffset bucket) {
     var stream = await _streamAsync(connection);
     await using var c = connection.CreateCommand();
-    c.CommandText = "UPDATE wh_stream_lifecycle SET tenant = @t, approx_bytes = @b, last_appended_bucket = @at WHERE stream_id = @s";
+    c.CommandText = "UPDATE wh_stream_lifecycle SET tenant = @t, approx_bytes = @b, last_appended_bucket = @at, first_appended_at = LEAST(first_appended_at, @at) WHERE stream_id = @s";
     c.Parameters.Add(new NpgsqlParameter("t", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenant ?? DBNull.Value });
     c.Parameters.AddWithValue("b", bytes);
     c.Parameters.AddWithValue("at", bucket);

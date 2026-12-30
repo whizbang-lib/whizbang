@@ -13,9 +13,13 @@ namespace Whizbang.Core.Perspectives;
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveSnapshotAndRewindTests.cs:PerspectiveSnapshotOptions_CustomValues_ArePreservedAsync</tests>
 public class PerspectiveSnapshotOptions {
   /// <summary>
-  /// Create a snapshot every N events processed.
+  /// Create a snapshot every N events applied to a stream since its newest snapshot, however many drains, instances or
+  /// restarts they arrive across (#3360): the count is stored with the row. Events of one drain are never split, so a
+  /// drain that passes N takes one snapshot, at its last event.
   /// Default: 100 events.
   /// </summary>
+  /// <docs>fundamentals/perspectives/snapshots#the-interval</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseSnapshotIntervalTests.cs</tests>
   public int SnapshotEveryNEvents { get; set; } = 100;
 
   /// <summary>

@@ -109,7 +109,7 @@ public class GraphQLMutationSchemaTests {
   public async Task GeneratedMutations_RegisteredTwice_AreAddedOnceAsync() {
     var assembly = _compile();
     var registration = _registration(assembly);
-    var builder = new ServiceCollection().AddGraphQL().AddQueryType(assembly.GetType("MutationApp.Query", throwOnError: true)!);
+    var builder = new ServiceCollection().AddGraphQL().WithoutRequestTimeLimit().AddQueryType(assembly.GetType("MutationApp.Query", throwOnError: true)!);
     registration.Invoke(null, [builder]);
     registration.Invoke(null, [builder]);
 
@@ -123,7 +123,7 @@ public class GraphQLMutationSchemaTests {
     var assembly = _compile();
     var services = new ServiceCollection();
     services.AddSingleton(_ => DispatchProxy.Create<IDispatcher, RecordingDispatcher>());
-    var builder = services.AddGraphQL().AddQueryType(assembly.GetType("MutationApp.Query", throwOnError: true)!);
+    var builder = services.AddGraphQL().WithoutRequestTimeLimit().AddQueryType(assembly.GetType("MutationApp.Query", throwOnError: true)!);
     _registration(assembly).Invoke(null, [builder]);
     var executor = await builder.BuildRequestExecutorAsync();
     return ((Schema)executor.Schema, executor);

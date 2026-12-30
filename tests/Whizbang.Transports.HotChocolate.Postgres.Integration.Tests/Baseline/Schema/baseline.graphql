@@ -509,6 +509,14 @@ type PerspectiveMetadata {
   record written before life ids were recorded.
   """
   lifeId: String
+  """
+  The events applied to the stream since its newest snapshot was taken on the perspective's interval (#3360). The
+  runner carries it forward in each row write, which is what makes
+  SnapshotEveryNEvents hold across drains, instances and restarts
+  with no read or write of its own. Null on a record written before the count was recorded, or while the perspective
+  takes no snapshots: counting then starts at the stream's next event.
+  """
+  eventsSinceSnapshot: Int
 }
 
 """
@@ -1795,6 +1803,7 @@ input PerspectiveMetadataFilterInput {
   record written before life ids were recorded.
   """
   lifeId: StringOperationFilterInput
+  eventsSinceSnapshot: IntOperationFilterInput
 }
 
 """
@@ -1839,6 +1848,7 @@ input PerspectiveMetadataSortInput {
   record written before life ids were recorded.
   """
   lifeId: SortEnumType
+  eventsSinceSnapshot: SortEnumType
 }
 
 """

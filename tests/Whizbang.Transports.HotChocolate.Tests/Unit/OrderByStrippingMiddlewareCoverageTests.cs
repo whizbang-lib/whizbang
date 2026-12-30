@@ -30,7 +30,7 @@ public class OrderByStrippingMiddlewareCoverageTests {
 
   private static async Task<IRequestExecutor> _createExecutorAsync() {
     var services = new ServiceCollection();
-    services.AddGraphQLServer().AddQueryType<CoverageQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddQueryType<CoverageQuery>();
     var provider = services.BuildServiceProvider();
     return await provider.GetRequestExecutorAsync();
   }

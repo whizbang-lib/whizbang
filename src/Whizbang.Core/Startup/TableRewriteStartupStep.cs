@@ -41,8 +41,11 @@ namespace Whizbang.Core.Startup;
 /// gives, because an operator's job runs it. <c>VACUUM FULL</c> stays behind the operator permission
 /// (<see cref="MaintenanceWorkerOptions.AllowTableRewrite"/>), because the framework cannot know how
 /// large a consumer's table is, and taking that lock unattended must be opted into.
-/// A request is cleared only after the ratio is confirmed to have dropped; an interrupted or
-/// ineffective rewrite stays queued for the next boot instead of being silently forgotten.
+/// A request ends once the rewrite ran and the table was measured again. One that brought no gain ends it too, and
+/// records the ratio it reached, so the post-rewrite floor holds the table back until it has really regrown (#3368).
+/// A rewrite that had to keep dead rows, because an older transaction was still open, and left the table bloated proved
+/// nothing about it: the request stays, no floor is set, and the next boot tries once more. An interrupted rewrite, or one
+/// that did not run, stays queued for the next boot too, instead of being silently forgotten.
 /// A table offered only because its fillfactor was lowered (<see cref="TableRewriteReason.FillFactorDecrease"/>) is never
 /// taken by <c>VACUUM FULL</c>, whatever <see cref="MaintenanceWorkerOptions.AllowTableRewrite"/> says: when no online
 /// strategy is chosen, the step logs once which tables wait and what would rewrite them (#2300).
@@ -150,20 +153,27 @@ public sealed partial class TableRewriteStartupStep : IStartupStep {
     var meter = new RewriteMeter(scope.ServiceProvider.GetService<TableStatisticsMetrics>(),
       scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System);
     var rewritten = 0;
+    var withoutGain = 0;
     var leftQueued = 0;
     foreach (var candidate in candidates) {
       cancellationToken.ThrowIfCancellationRequested();
-      if (await _rewriteOneAsync(rewriter, coordinator, candidate, approxReady, meter, cancellationToken).ConfigureAwait(false)) {
-        rewritten++;
-      } else {
-        leftQueued++;
+      switch (await _rewriteOneAsync(rewriter, coordinator, candidate, approxReady, meter, cancellationToken).ConfigureAwait(false)) {
+        case TableRewriteMetricOutcome.Rewritten:
+          rewritten++;
+          break;
+        case TableRewriteMetricOutcome.NoGain:
+          withoutGain++;
+          break;
+        default:
+          leftQueued++;
+          break;
       }
     }
 
     return new StartupStepReport(StartupStepOutcome.Completed,
-      leftQueued == 0
-        ? $"rewrote {rewritten} table(s)"
-        : $"rewrote {rewritten} table(s); {leftQueued} ineffective, left queued for the next boot");
+      $"rewrote {rewritten} table(s)"
+      + (withoutGain == 0 ? "" : $"; {withoutGain} brought no gain, not rewritten again until regrown")
+      + (leftQueued == 0 ? "" : $"; {leftQueued} left queued for the next boot"));
   }
 
   /// <summary>
@@ -194,10 +204,9 @@ public sealed partial class TableRewriteStartupStep : IStartupStep {
     }
   }
 
-  // Rewrites one table and measures it again; true when it shrank. One that did not shrink keeps its request, so the
-  // next boot retries it, and says so rather than clearing it and reporting a success that was not achieved.
+  // Rewrites one table and measures it again, and says how it ended.
   // Each attempt is recorded on the rewrite meters (#2319): its outcome, how long it took and what it returned.
-  private async Task<bool> _rewriteOneAsync(
+  private async Task<TableRewriteMetricOutcome> _rewriteOneAsync(
       ITableRewriter rewriter, IWorkCoordinator coordinator, TableRewriteCandidate candidate, bool approxReady,
       RewriteMeter meter, CancellationToken cancellationToken) {
     var started = meter.Time.GetTimestamp();
@@ -220,7 +229,7 @@ public sealed partial class TableRewriteStartupStep : IStartupStep {
       metrics.RecordRewrite(new TableRewriteAttempt(
         candidate.TableName, rewriter.Strategy, candidate.Reason, outcome, meter.Time.GetElapsedTime(started), reclaimed));
     }
-    return outcome == TableRewriteMetricOutcome.Rewritten;
+    return outcome;
   }
 
   /// <summary>Where the boot step's rewrites are recorded and timed: the table statistics meter, when registered, and the host's clock.</summary>
@@ -229,22 +238,36 @@ public sealed partial class TableRewriteStartupStep : IStartupStep {
   private async Task<TableRewriteMetricOutcome> _attemptOneAsync(
       ITableRewriter rewriter, IWorkCoordinator coordinator, TableRewriteCandidate candidate, bool approxReady,
       CancellationToken cancellationToken) {
-    var ratio = await rewriter.RewriteAsync(coordinator, candidate.TableName, cancellationToken).ConfigureAwait(false);
+    var result = await rewriter.RewriteWithResultAsync(coordinator, candidate.TableName, cancellationToken).ConfigureAwait(false);
     var after = await ApproxBloatMeasurement.AfterRewriteAsync(
-      coordinator, candidate.TableName, ratio, approxReady, _logger, cancellationToken).ConfigureAwait(false);
-    var before = candidate.Method.ToValue();
-    var afterMethod = after?.Method.ToValue() ?? "none";
-    if (after is not { } measured || measured.Ratio >= candidate.BloatRatio) {
-      LogRewriteIneffective(_logger, candidate.TableName, candidate.BloatRatio, before, after?.Ratio ?? -1, afterMethod);
-      return after is null ? TableRewriteMetricOutcome.Failed : TableRewriteMetricOutcome.NoGain;
+      coordinator, candidate.TableName, result.BloatRatio, approxReady, _logger, cancellationToken).ConfigureAwait(false);
+    if (after is not { } measured) {
+      LogNotRewritten(_logger, candidate.TableName);
+      return TableRewriteMetricOutcome.Failed;
     }
-    LogRewriteDone(_logger, candidate.TableName, candidate.BloatRatio, before, measured.Ratio, afterMethod);
-    if (candidate.Requested) {
+    var before = candidate.Method.ToValue();
+    var afterMethod = measured.Method.ToValue();
+    // Dead rows an older open transaction might see were copied into the new file, so the ratio says what that transaction
+    // held, not what the table is. Recording it would set a floor under a table whose space was never reclaimed. Under
+    // the line it no longer matters: the table is not offered again whatever was left (#3368).
+    if (result.UnremovableDeadRows > 0 && measured.Ratio >= Math.Min(candidate.BloatRatio, candidate.RewriteThreshold)) {
+      LogDeadRowsKept(_logger, candidate.TableName, result.UnremovableDeadRows, candidate.BloatRatio, before, measured.Ratio, afterMethod);
+      return TableRewriteMetricOutcome.DeadRowsKept;
+    }
+    var noGain = measured.Ratio >= candidate.BloatRatio;
+    if (noGain) {
+      LogNoGain(_logger, candidate.TableName, candidate.BloatRatio, before, measured.Ratio, afterMethod);
+    } else {
+      LogRewriteDone(_logger, candidate.TableName, candidate.BloatRatio, before, measured.Ratio, afterMethod);
+    }
+    // A rewrite without gain is recorded even for a table nobody queued: the ratio it reached is the floor that keeps
+    // detection from queuing the table, and the next boot from rewriting it, before it regrows (#3368).
+    if (candidate.Requested || noGain) {
       await coordinator.CompleteTableRewriteAsync(
         new TableRewriteOutcome(candidate.TableName, rewriter.Strategy, candidate.Reason, candidate.BloatRatio, measured.Ratio),
         cancellationToken).ConfigureAwait(false);
     }
-    return TableRewriteMetricOutcome.Rewritten;
+    return noGain ? TableRewriteMetricOutcome.NoGain : TableRewriteMetricOutcome.Rewritten;
   }
 
   /// <summary>Logs once, naming them, the tables that wait for an online strategy to apply a lowered fillfactor.</summary>
@@ -282,7 +305,16 @@ public sealed partial class TableRewriteStartupStep : IStartupStep {
   static partial void LogRewriteDone(ILogger logger, string table, double before, string beforeMethod, double after, string afterMethod);
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Warning,
-    Message = "Rewrite step: {Table} rewrite did not reduce bloat ({Before}x ({BeforeMethod}) -> {After}x ({AfterMethod})); request left queued")]
-  static partial void LogRewriteIneffective(
+    Message = "Rewrite step: {Table} rewrite did not reduce bloat ({Before}x ({BeforeMethod}) -> {After}x ({AfterMethod})); the request ends, and the table is offered again once it regrows past its post-rewrite floor")]
+  static partial void LogNoGain(
       ILogger logger, string table, double before, string beforeMethod, double after, string afterMethod);
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Warning,
+    Message = "Rewrite step: {Table} was rewritten, but {DeadRows} dead row(s) could not be removed yet because an older transaction was still open ({Before}x ({BeforeMethod}) -> {After}x ({AfterMethod})); it stays owed a rewrite, and the next boot tries again")]
+  static partial void LogDeadRowsKept(
+      ILogger logger, string table, long deadRows, double before, string beforeMethod, double after, string afterMethod);
+
+  [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
+    Message = "Rewrite step: {Table} was not rewritten (the coordinator logged why); the request stays queued")]
+  static partial void LogNotRewritten(ILogger logger, string table);
 }
