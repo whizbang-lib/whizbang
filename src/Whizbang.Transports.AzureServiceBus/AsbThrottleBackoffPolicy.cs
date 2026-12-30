@@ -18,7 +18,7 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// <param name="baseDelay">First pause (the broker's own guidance is ~2 seconds).</param>
 /// <param name="maxDelay">Pause ceiling — an unbounded pause would turn a blip into an outage.</param>
 /// <param name="quietReset">A throttle after this much quiet is a NEW incident (streak resets).</param>
-/// <docs>transports/azure-service-bus</docs>
+/// <docs>messaging/transports/azure-service-bus</docs>
 /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AsbThrottleBackoffPolicyTests.cs</tests>
 public sealed class AsbThrottleBackoffPolicy(TimeSpan baseDelay, TimeSpan maxDelay, TimeSpan quietReset) {
   private readonly Lock _lock = new();

@@ -167,7 +167,7 @@ public sealed partial class InboxDrainWorker(
   /// per-stream loop-until-empty path so they don't get short-changed on the
   /// tail. Per-stream error isolation matches the prior foreach pattern.
   /// </summary>
-  /// <docs>fundamentals/work-coordinator/inbox-drain</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   /// <summary>
   /// The configured byte budget, or null when disabled. Non-positive is treated as "off" so a
   /// misconfigured zero cannot silently starve every fetch down to one row per stream.

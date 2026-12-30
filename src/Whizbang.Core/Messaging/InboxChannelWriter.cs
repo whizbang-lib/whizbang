@@ -15,7 +15,7 @@ namespace Whizbang.Core.Messaging;
 /// Tracks in-flight message IDs to prevent duplicate processing — same pattern as WorkChannelWriter.
 /// Thread-safe for concurrent writers and readers.
 /// </summary>
-/// <docs>messaging/inbox-channel</docs>
+/// <docs>fundamentals/work-coordinator/inbox-dispatch</docs>
 /// <tests>tests/Whizbang.Core.Integration.Tests/WorkCoordinatorStrategyChannelIntegrationTests.cs</tests>
 public class InboxChannelWriter : IInboxChannelWriter {
   private readonly Channel<InboxWork> _channel;
