@@ -65,31 +65,21 @@ public class HostedFailedReceptorRetryTests {
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
     var database = await PerTestDatabaseFactory.CreateAsync("hostedretry", cancellationToken: cancellationToken);
     var truncator = new ScriptedTruncator(failures: 1);
+    // The row's completion signal: its completion being queued, which the drain does once the row is done.
+    var completions = new RecordingCompletions(truncator);
     try {
       step.Name = "starting the host";
-      using var host = _buildHost(database.ConnectionString, truncator);
+      using var host = _buildHost(database.ConnectionString, truncator, out _, commits: null, completions: completions);
       await host.StartAsync(cancellationToken);
       await host.Services.GetRequiredService<IStartupReadySignal>().WaitForReadyAsync(cancellationToken);
       await _makeRetriesDueAtOnceAsync(database.ConnectionString, "wh_outbox", cancellationToken);
-
-      // The row's completion signal: raised once per row the drain publishes, immediately before its completion is queued.
-      var completions = 0;
-      var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-      var drain = host.Services.GetRequiredService<OutboxDrainWorker>();
-      drain.OnOutboxMessagePublished += published => {
-        // The receptor runs before the row can be published, so the occurrence's id is known by now.
-        if (truncator.OccurrenceId is { } occurrence && published.MessageId == occurrence) {
-          Interlocked.Increment(ref completions);
-          completed.TrySetResult();
-        }
-      };
 
       step.Name = "scheduling a prefix truncate and waiting for its occurrence's outbox row to complete";
       var stream = (Guid)TrackedGuid.New();
       await host.Services.GetRequiredService<IScheduleManager>().CreateAsync(PrefixTruncateSchedule.Recurring(
         "hosted-retry-" + stream.ToString("N"), (Guid)TrackedGuid.New(), new ScheduledPrefixTruncate(stream, ThroughVersion: 7, Archive: false),
         TimeSpan.FromDays(3650), (Guid)TrackedGuid.New()) with { StartAt = _alreadyDue }, cancellationToken);
-      await completed.Task.WaitAsync(cancellationToken);
+      await completions.OccurrenceCompleted.WaitAsync(cancellationToken);
 
       await Assert.That(truncator.Calls).IsEqualTo(2)
         .Because("the receptor threw on the first attempt, so the retry runs it again before the row completes");
@@ -100,7 +90,7 @@ public class HostedFailedReceptorRetryTests {
       await host.Services.GetRequiredService<IQueuedWritesLandedSignal>().WaitForAllLandedAsync(cancellationToken);
       var occurrenceId = truncator.OccurrenceId!.Value;
       await Assert.That(await _scalarAsync(database.ConnectionString,
-          "SELECT count(*) FROM wh_outbox WHERE message_id = @id AND processed_at IS NULL", occurrenceId, cancellationToken))
+          "SELECT count(*) FROM wh_outbox WHERE message_id = @id AND processed_at IS NULL AND published_at IS NULL", occurrenceId, cancellationToken))
         .IsEqualTo(0L).Because("the retried occurrence is completed, so it is not offered again");
       await Assert.That(await _scalarAsync(database.ConnectionString,
           "SELECT count(*) FROM wh_schedule_runs WHERE occurrence_id = @id AND status = 1", occurrenceId, cancellationToken))
@@ -109,7 +99,7 @@ public class HostedFailedReceptorRetryTests {
       step.Name = "stopping the host";
       await host.StopAsync(cancellationToken);
       await Assert.That(truncator.Calls).IsEqualTo(2).Because("a completed occurrence is never run a third time");
-      await Assert.That(Volatile.Read(ref completions)).IsEqualTo(1).Because("the row completes exactly once");
+      await Assert.That(completions.Count).IsEqualTo(1).Because("the row's completion is queued exactly once");
     } catch (OperationCanceledException) when (hang.IsCancellationRequested && !testToken.IsCancellationRequested) {
       throw new TimeoutException($"The test hung while {step.Name}.");
     } finally {
@@ -228,12 +218,9 @@ public class HostedFailedReceptorRetryTests {
     }
   }
 
-  private static IHost _buildHost(string connectionString, IStreamPrefixTruncator truncator) =>
-    _buildHost(connectionString, truncator, out _, commits: null);
-
   private static IHost _buildHost(
       string connectionString, IStreamPrefixTruncator truncator, out InMemoryWireTransport wire, RecordingCommits? commits,
-      RecordingFailures? failures = null) {
+      RecordingFailures? failures = null, RecordingCompletions? completions = null) {
     // Production, as a deployed service runs, whatever DOTNET_ENVIRONMENT the machine running the test has.
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:db"] = connectionString });
@@ -256,6 +243,13 @@ public class HostedFailedReceptorRetryTests {
       builder.Services.Replace(ServiceDescriptor.Singleton<IInboxHandlerCommitChannel>(sp => {
         commits.Inner = sp.GetRequiredService<InboxHandlerWorker>();
         return commits;
+      }));
+    }
+    if (completions is not null) {
+      // Every completion the outbox drain queues is handed to the host's own completion flush and then recorded.
+      builder.Services.Replace(ServiceDescriptor.Singleton<IOutboxCompletionChannel>(sp => {
+        completions.Inner = sp.GetRequiredService<OutboxCompletionFlushWorker>();
+        return completions;
       }));
     }
     if (failures is not null) {
@@ -358,6 +352,33 @@ public class HostedFailedReceptorRetryTests {
       // The receptor ran before its failure is reported, so the occurrence's id is known by now.
       if (category == WorkCategory.Outbox && failure.MessageId == truncator.OccurrenceId) {
         _occurrenceFailed.TrySetResult();
+      }
+    }
+  }
+
+  /// <summary>
+  /// Records that the completion of the occurrence the truncator ran for was queued, after handing it to the host's own
+  /// completion flush: the signal for "this row is done", and the count of how many times it was.
+  /// </summary>
+  private sealed class RecordingCompletions(ScriptedTruncator truncator) : IOutboxCompletionChannel {
+    private readonly TaskCompletionSource _occurrenceCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _count;
+
+    public IOutboxCompletionChannel? Inner { get; set; }
+
+    public Task OccurrenceCompleted => _occurrenceCompleted.Task;
+
+    public int Count => Volatile.Read(ref _count);
+
+    public ValueTask EnqueueAsync(Guid outboxMessageId, CancellationToken cancellationToken = default) =>
+      EnqueueAsync(outboxMessageId, sentWithoutPosition: false, cancellationToken);
+
+    public async ValueTask EnqueueAsync(Guid outboxMessageId, bool sentWithoutPosition, CancellationToken cancellationToken = default) {
+      await Inner!.EnqueueAsync(outboxMessageId, sentWithoutPosition, cancellationToken);
+      // The receptor ran before the row can be completed, so the occurrence's id is known by now.
+      if (outboxMessageId == truncator.OccurrenceId) {
+        Interlocked.Increment(ref _count);
+        _occurrenceCompleted.TrySetResult();
       }
     }
   }
