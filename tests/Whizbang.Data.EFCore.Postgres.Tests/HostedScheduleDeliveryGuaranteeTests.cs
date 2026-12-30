@@ -44,9 +44,10 @@ public class HostedScheduleDeliveryGuaranteeTests {
       await Assert.That(failed.Error!).Contains(FAILURE).Because("the outbox row carries the receptor's failure");
       await Assert.That(await _isKeptForARetryAsync(engine, occurrence, cancellationToken)).IsTrue()
         .Because("an at-least-once occurrence is released and rescheduled for a retry, later than its failure and not never");
-      await Assert.That((await engine.RunsAsync(id, cancellationToken))
-          .Count(r => r.OccurrenceId == occurrence && r.Status == TemporalEngineHost.RUN_FAILED && r.Note!.Contains(FAILURE, StringComparison.Ordinal)))
-        .IsEqualTo(1).Because("the run history records the failed run once, with its error");
+      var run = (await engine.RunsAsync(id, cancellationToken)).Single();
+      await Assert.That((run.OccurrenceId, run.Status)).IsEqualTo((occurrence, TemporalEngineHost.RUN_FAILED))
+        .Because("the occurrence's one row, written when it fired, is the one that says it failed");
+      await Assert.That(run.Note!).Contains(FAILURE).Because("the run history records the failed run with its error");
       await Assert.That(engine.Probe.CallsOf("retried").Count).IsEqualTo(1);
       await Assert.That((await engine.ScheduleAsync(id, cancellationToken)).Occurrences).IsEqualTo(1L)
         .Because("the retry is the same occurrence: the schedule fires no other for it");
@@ -74,9 +75,11 @@ public class HostedScheduleDeliveryGuaranteeTests {
       await Assert.That(parked.MessageId).IsEqualTo(failedCall.MessageId!.Value);
       await Assert.That(parked.ScheduledFor).IsEqualTo("infinity").Because("an at-most-once occurrence that failed is parked for good");
       await Assert.That(parked.Error!).Contains(FAILURE);
-      await Assert.That((await engine.RunsAsync(id, cancellationToken))
-          .Count(r => r.OccurrenceId == parked.MessageId && r.Status == TemporalEngineHost.RUN_FAILED && r.Note!.Contains(FAILURE, StringComparison.Ordinal)))
-        .IsEqualTo(1).Because("the failure is recorded in the run history, which is what makes not retrying it safe");
+      var failedRun = (await engine.RunsAsync(id, cancellationToken)).Single();
+      await Assert.That((failedRun.OccurrenceId, failedRun.Status)).IsEqualTo((parked.MessageId, TemporalEngineHost.RUN_FAILED))
+        .Because("the occurrence's one row, written when it fired, is the one that says it failed");
+      await Assert.That(failedRun.Note!).Contains(FAILURE)
+        .Because("the failure is recorded in the run history, which is what makes not retrying it safe");
 
       // A claim pass that takes a released row that is due, made after the occurrence was parked: it left the parked one.
       await engine.ClaimPassSentinelAsync(cancellationToken);
@@ -97,10 +100,13 @@ public class HostedScheduleDeliveryGuaranteeTests {
         .Because("draining the stream again delivers the new occurrence only; the failed one is never run again");
       await Assert.That((await engine.PendingOccurrencesAsync(id, cancellationToken)).Single()).IsEqualTo(parked)
         .Because("the parked occurrence is as the failure flush left it: not leased, not attempted again");
+      await Assert.That((await engine.RunsAsync(id, cancellationToken)).Select(r => (r.OccurrenceId, r.Status))).IsEquivalentTo(
+        [(parked.MessageId, TemporalEngineHost.RUN_FAILED), (next!.Value, TemporalEngineHost.RUN_SUCCEEDED)], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+        .Because("each occurrence has one row: the parked one still says failed, and the next one says it was delivered");
     }, testToken);
 
   // Fires an at-least-once one-shot whose receptor fails its first call, and returns its occurrence once the host's
-  // failure flush has recorded the failure: the run history's failed row, which is written with the outbox row's.
+  // failure flush has recorded the failure: the occurrence's run row says failed, which is written with the outbox row's.
   private static async Task<(Guid ScheduleId, Guid OccurrenceId)> _failOnceAsync(TemporalEngineHost engine, CancellationToken cancellationToken) {
     var retried = TemporalEngineHost.Definition("retried") with {
       StartAt = TemporalEngineHost.AlreadyDue,
@@ -117,12 +123,15 @@ public class HostedScheduleDeliveryGuaranteeTests {
     return (id, first.MessageId!.Value);
   }
 
-  // Whether the occurrence's outbox row waits, released, for a retry later than the time its failure was recorded at,
-  // and not for "never". Both times are stored, so the answer does not depend on when it is asked.
+  // Whether the occurrence's outbox row waits, released, for a retry no sooner than the engine's first backoff (thirty
+  // seconds) after the occurrence fired, and not for "never". The run row keeps the time it fired at (#3406: the
+  // failure is recorded on that row, not on a second one), and the failure came after it. Both times are stored, so the
+  // answer does not depend on when it is asked.
   private static Task<bool> _isKeptForARetryAsync(TemporalEngineHost engine, Guid occurrenceId, CancellationToken cancellationToken) =>
     engine.ScalarAsync<bool>("""
       SELECT EXISTS (SELECT 1 FROM wh_outbox o
                      JOIN wh_schedule_runs r ON r.occurrence_id = o.message_id AND r.status = 1
-                     WHERE o.message_id = $1 AND o.scheduled_for > r.fired_at AND o.scheduled_for < 'infinity' AND o.instance_id IS NULL)
+                     WHERE o.message_id = $1 AND o.scheduled_for >= r.fired_at + INTERVAL '30 seconds' AND o.scheduled_for < 'infinity'
+                       AND o.instance_id IS NULL)
       """, cancellationToken, occurrenceId);
 }

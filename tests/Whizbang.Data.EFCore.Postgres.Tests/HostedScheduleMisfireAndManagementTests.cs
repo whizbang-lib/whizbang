@@ -169,8 +169,11 @@ public class HostedScheduleMisfireAndManagementTests {
       await Assert.That(stored.Occurrences).IsEqualTo(0L).Because("an extra fire uses none of the schedule's occurrences");
       await Assert.That(stored.LastFireAt).IsNull();
       await Assert.That(stored.Status).IsEqualTo(TemporalEngineHost.PAUSED);
-      await Assert.That((await engine.RunsAsync(id, cancellationToken)).Select(r => r.OccurrenceId)).IsEquivalentTo([first!.Value, second!.Value])
-        .Because("the run history has each extra fire");
+      await engine.WhenAsync("waiting for the outcome of each extra fire to be recorded",
+        async () => (await engine.RunsAsync(id, cancellationToken)).Count(r => r.Status == TemporalEngineHost.RUN_SUCCEEDED) == 2, cancellationToken);
+      await Assert.That((await engine.RunsAsync(id, cancellationToken)).Select(r => (r.OccurrenceId, r.Status))).IsEquivalentTo(
+        [(first!.Value, TemporalEngineHost.RUN_SUCCEEDED), (second!.Value, TemporalEngineHost.RUN_SUCCEEDED)])
+        .Because("the run history has one row for each extra fire, which says it was delivered");
 
       await Assert.That(await engine.Schedules.CancelAsync(id, cancellationToken: cancellationToken)).IsTrue();
       await Assert.That(await engine.Schedules.TriggerNowAsync(id, cancellationToken)).IsNull().Because("a canceled schedule is terminal");
@@ -323,7 +326,10 @@ public class HostedScheduleMisfireAndManagementTests {
     await Assert.That(calls.Select(c => c.MessageId).Distinct().Count()).IsEqualTo(expected).Because("each delivery is a different occurrence");
     await Assert.That(calls.All(c => c.StreamId == definition.StreamId && c.UserId == definition.AuthorityPrincipalId.ToString())).IsTrue()
       .Because("each occurrence carries the schedule's payload and runs as its principal");
-    await Assert.That((await engine.RunsAsync(id, cancellationToken)).Select(r => r.OccurrenceId).Distinct())
-      .IsEquivalentTo(calls.Select(c => c.MessageId!.Value)).Because("the run history has each occurrence that fired, and no other");
+    await engine.WhenAsync($"waiting for the outcome of each occurrence of '{definition.Key}' to be recorded",
+      async () => (await engine.RunsAsync(id, cancellationToken)).Count(r => r.Status == TemporalEngineHost.RUN_SUCCEEDED) == expected, cancellationToken);
+    await Assert.That((await engine.RunsAsync(id, cancellationToken)).Select(r => (r.OccurrenceId, r.Status)))
+      .IsEquivalentTo(calls.Select(c => (c.MessageId!.Value, TemporalEngineHost.RUN_SUCCEEDED)))
+      .Because("the run history has one row for each occurrence that fired, which says it was delivered, and no other");
   }
 }

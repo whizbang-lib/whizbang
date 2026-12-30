@@ -65,6 +65,9 @@ public class HostedScheduleFireHookTests {
       await Assert.That(engine.Probe.CallsOf("deferred").Count).IsEqualTo(1).Because("it runs once, and is completed");
       var stored = await engine.ScheduleAsync(id, cancellationToken);
       await Assert.That(stored.Occurrences).IsEqualTo(1L).Because("a deferral creates no second occurrence");
+      await Assert.That(await engine.RunsAsync(id, cancellationToken))
+        .IsEquivalentTo([new TemporalEngineHost.StoredRun(asked.OccurrenceId, TemporalEngineHost.RUN_SUCCEEDED, null)])
+        .Because("the run history has one row for the occurrence: a deferral records nothing, and the delivery is its outcome");
     }, testToken);
 
   [Test]
@@ -82,7 +85,7 @@ public class HostedScheduleFireHookTests {
       var asked = await hook.AskAsync(id, 1).WaitAsync(cancellationToken);
       await engine.WhenAsync("waiting for the schedule to be canceled and the dropped occurrence to be completed", async () =>
         (await engine.ScheduleAsync(id, cancellationToken)).Status == TemporalEngineHost.CANCELED
-        && (await engine.RunsAsync(id, cancellationToken)).Any(r => r.OccurrenceId == asked.OccurrenceId && r.Status == TemporalEngineHost.RUN_SKIPPED)
+        && (await engine.RunsAsync(id, cancellationToken)).Any(r => r.OccurrenceId == asked.OccurrenceId && r.Status == TemporalEngineHost.RUN_CANCELED)
         && (await engine.PendingOccurrencesAsync(id, cancellationToken)).Count == 0, cancellationToken);
 
       // The schedule's next fire is put in the past: a schedule that could still fire would, on the claim the sentinel
@@ -97,9 +100,9 @@ public class HostedScheduleFireHookTests {
       var stored = await engine.ScheduleAsync(id, cancellationToken);
       await Assert.That(stored.Status).IsEqualTo(TemporalEngineHost.CANCELED);
       await Assert.That(stored.Occurrences).IsEqualTo(1L).Because("the overdue canceled schedule was not claimed again");
-      var note = (await engine.RunsAsync(id, cancellationToken)).Single(r => r.Status == TemporalEngineHost.RUN_SKIPPED);
-      await Assert.That(note.OccurrenceId).IsEqualTo(asked.OccurrenceId);
-      await Assert.That(note.Note).IsEqualTo("schedule canceled by pre-fire hook").Because("the run history says why the occurrence did not run");
+      await Assert.That(await engine.RunsAsync(id, cancellationToken))
+        .IsEquivalentTo([new TemporalEngineHost.StoredRun(asked.OccurrenceId, TemporalEngineHost.RUN_CANCELED, "schedule canceled by pre-fire hook")])
+        .Because("the occurrence's one row, written when it fired, says it was canceled and why it did not run");
       await Assert.That(await engine.Schedules.TriggerNowAsync(id, cancellationToken)).IsNull().Because("a canceled schedule is terminal");
       await Assert.That(await engine.Schedules.ResumeAsync(id, cancellationToken: cancellationToken)).IsFalse();
     }, testToken);

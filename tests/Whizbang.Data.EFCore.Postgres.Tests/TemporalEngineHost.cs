@@ -71,8 +71,11 @@ internal sealed class TemporalEngineHost {
   public const short COMPLETED = 2;
   public const short CANCELED = 3;
 
+  // wh_schedule_runs.status (#3406): one row per occurrence, written as fired and then given what became of it.
   public const short RUN_FAILED = 1;
   public const short RUN_SKIPPED = 2;
+  public const short RUN_SUCCEEDED = 4;
+  public const short RUN_CANCELED = 6;
 
   /// <summary>A first fire long before the database's now: due the moment it is stored.</summary>
   public static readonly DateTimeOffset AlreadyDue = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
