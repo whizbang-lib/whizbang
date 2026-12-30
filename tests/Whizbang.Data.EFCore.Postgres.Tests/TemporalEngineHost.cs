@@ -47,6 +47,12 @@ internal enum TemporalHostSetup {
   /// reports itself unconfigured, as a single service or a worker-only process does.
   /// </summary>
   NoTransport = 4,
+
+  /// <summary>
+  /// The service refuses a message with no security context (#3412), as a service with a strict message security policy
+  /// does; without this flag the host allows one, as a test host with no authentication does.
+  /// </summary>
+  StrictSecurity = 8,
 }
 
 /// <summary>
@@ -111,6 +117,19 @@ internal sealed class TemporalEngineHost {
 
   /// <summary>The service's own dispatcher, for a message the application sends.</summary>
   public IDispatcher Dispatcher => _host.Services.GetRequiredService<IDispatcher>();
+
+  /// <summary>The service's own services, for one the application resolves (#3412: the saga deadline scheduler).</summary>
+  public IServiceProvider Services => _host.Services;
+
+  /// <summary>
+  /// Registers a receptor of <see cref="HostedTemporalOccurrence"/> at <paramref name="stage"/> and returns it (#3412):
+  /// where an occurrence that is sent is received, as <see cref="Probe"/> is where one the drain delivers is.
+  /// </summary>
+  public OccurrenceProbe<HostedTemporalOccurrence> ListenAt(LifecycleStage stage) {
+    var probe = new OccurrenceProbe<HostedTemporalOccurrence> { Reported = _report };
+    _host.Services.GetRequiredService<IReceptorRegistry>().Register<HostedTemporalOccurrence>(probe, stage);
+    return probe;
+  }
 
   /// <summary>The service's publish strategy: the one a transport package registered, or the unconfigured one.</summary>
   public IMessagePublishStrategy PublishStrategy => _host.Services.GetRequiredService<IMessagePublishStrategy>();
@@ -207,8 +226,10 @@ internal sealed class TemporalEngineHost {
     if (withTransport) {
       _ = whizbang.AddTransportConsumer();
     }
-    // The occurrences carry no caller's token: allowed, as a test host with no authentication allows it.
-    builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
+    // The occurrences carry no caller's token: allowed, as a test host with no authentication allows it, unless the test
+    // is about a service that refuses them.
+    builder.Services.Replace(ServiceDescriptor.Singleton(
+      new MessageSecurityOptions { AllowAnonymous = !setup.HasFlag(TemporalHostSetup.StrictSecurity) }));
     if (hook is not null) {
       // The application's pre-fire hook, registered as an application registers it.
       builder.Services.AddSingleton(hook);

@@ -14,7 +14,7 @@ namespace Whizbang.Core.Temporal;
 /// and cancelling needs no bookkeeping on the caller's side.
 /// </para>
 /// </summary>
-/// <docs>fundamentals/sagas/continuations</docs>
+/// <docs>fundamentals/temporal/saga-deadlines</docs>
 public interface ISagaDeadlineScheduler {
   /// <summary>
   /// Arm (or move) a deadline: at <paramref name="at"/>, spawn <paramref name="eventType"/> on the saga's
@@ -32,6 +32,18 @@ public interface ISagaDeadlineScheduler {
     string? eventDataJson = null,
     string? scopeJson = null,
     CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Arm (or move) the deadline <paramref name="deadline"/> describes (#3412): the form that can say the deadline's
+  /// event is sent to a service, and that it runs as the system. Re-arming the same (saga, name) replaces the existing
+  /// deadline in place.
+  /// </summary>
+  /// <param name="deadline">The deadline.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The deadline's schedule.</returns>
+  /// <docs>fundamentals/temporal/saga-deadlines</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Temporal/SagaDeadlineDescriptionTests.cs:SetDeadline_FromADescription_CarriesItsAddressAndRunAs_OnTheKeyedOneShotAsync</tests>
+  Task<ScheduleHandle> SetDeadlineAsync(SagaDeadline deadline, CancellationToken cancellationToken = default);
 
   /// <summary>Cancel a deadline (the saga completed in time). Returns whether it was still cancellable.</summary>
   Task<bool> CancelDeadlineAsync(Guid sagaStreamId, string deadlineName, CancellationToken cancellationToken = default);

@@ -58,6 +58,29 @@ public sealed class SagaDeadlineScheduler(IScheduleManager manager) : ISagaDeadl
   }
 
   /// <inheritdoc />
+  public Task<ScheduleHandle> SetDeadlineAsync(SagaDeadline deadline, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(deadline);
+    ArgumentException.ThrowIfNullOrWhiteSpace(deadline.Name);
+    ArgumentException.ThrowIfNullOrWhiteSpace(deadline.EventType);
+
+    return _manager.CreateAsync(new ScheduleDefinition {
+      ScheduleId = DeadlineScheduleId(deadline.SagaStreamId, deadline.Name),
+      Key = _key(deadline.SagaStreamId, deadline.Name),
+      StreamId = deadline.SagaStreamId,
+      Kind = RecurrenceKind.OneShot,
+      StartAt = deadline.At,
+      EventType = deadline.EventType,
+      AuthorityPrincipalId = deadline.AuthorityPrincipalId,
+      AuthorityClaimsJson = deadline.AuthorityClaimsJson,
+      RunAs = deadline.RunAs,
+      EventDataJson = deadline.EventDataJson,
+      ScopeJson = deadline.ScopeJson,
+      Destination = deadline.Destination,
+      Target = deadline.Target,
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
   public Task<bool> CancelDeadlineAsync(Guid sagaStreamId, string deadlineName, CancellationToken cancellationToken = default) =>
     _manager.CancelAsync(DeadlineScheduleId(sagaStreamId, deadlineName), expectedVersion: null, cancellationToken);
 
