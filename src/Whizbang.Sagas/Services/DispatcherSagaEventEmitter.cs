@@ -10,11 +10,10 @@ namespace Whizbang.Sagas.Services;
 /// <summary>
 /// Default <see cref="ISagaEventEmitter"/> implementation that adapts
 /// <see cref="IDispatcher"/>. Registered automatically by
-/// <see cref="SagaServiceCollectionExtensions.AddWhizbangSagas"/>.
+/// <see cref="SagaServiceCollectionExtensions.AddWhizbangSagas"/>, for a host that has a dispatcher.
 /// </summary>
 /// <remarks>
-/// The primary constructor reads and releases claims in <c>claims</c>, the store <c>PublishOnceAsync</c> claims in;
-/// the container chooses it whenever a claim store is registered. <c>claims</c> may be <see langword="null"/>.
+/// The primary constructor reads and releases claims in <c>claims</c>, the store <c>PublishOnceAsync</c> claims in. <c>claims</c> may be <see langword="null"/>.
 /// </remarks>
 /// <param name="dispatcher">The dispatcher to publish through.</param>
 /// <param name="claims">The claim store, or <see langword="null"/> for none.</param>
@@ -34,7 +33,7 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
 
   /// <summary>
   /// An emitter that also reclaims closed runs' progress through <paramref name="reclaimer"/>, the driver's; the
-  /// container chooses it whenever the driver registers one.
+  /// default registration builds this one.
   /// </summary>
   /// <param name="dispatcher">The dispatcher to publish through.</param>
   /// <param name="claims">The claim store, or <see langword="null"/> for none.</param>
