@@ -26,9 +26,7 @@ public partial class GraphQLTestHostSourceGuardTests {
 
   [Test]
   public async Task EveryGraphQLHostATestBuilds_LiftsTheRequestTimeLimitAsync() {
-    var sources = Directory.EnumerateFiles(Path.Combine(_repoRoot, "tests"), "*.cs", SearchOption.AllDirectories)
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-        && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+    var sources = _writtenSources(new DirectoryInfo(Path.Combine(_repoRoot, "tests")))
       .Select(f => (Path: Path.GetRelativePath(_repoRoot, f).Replace('\\', '/'), Code: File.ReadAllText(f)))
       .Where(s => s.Path != SELF)
       .ToList();
@@ -60,6 +58,16 @@ public partial class GraphQLTestHostSourceGuardTests {
     [.. _registration().Matches(code)
       .Where(m => !m.Groups["lifted"].Success && !_isInComment(code, m.Index))
       .Select(m => $"{path}:{code.AsSpan(0, m.Index).Count('\n') + 1}")];
+
+  /// <summary>
+  /// The C# files people write. A build's folders are never entered: generated code copies this file's own examples, and
+  /// reading all of it takes minutes.
+  /// </summary>
+  private static IEnumerable<string> _writtenSources(DirectoryInfo directory) =>
+    directory.EnumerateFiles("*.cs").Select(f => f.FullName)
+      .Concat(directory.EnumerateDirectories()
+        .Where(d => d.Name is not ("bin" or "obj" or "TestResults") && !d.Name.StartsWith('.'))
+        .SelectMany(_writtenSources));
 
   private static bool _isInComment(string code, int index) {
     var lineStart = code.LastIndexOf('\n', Math.Max(0, index - 1)) + 1;

@@ -87,7 +87,7 @@ public sealed class GraphQLLensHost : IAsyncInitializer, IAsyncDisposable {
     builder.Services.AddScoped<IProfileLens, ProfileLens>();
     builder.Services.AddScoped<IProfileListLens, ProfileListLens>();
     builder.Services.AddScoped<IWholeProfileLens, WholeProfileLens>();
-    builder.Services.AddGraphQL()
+    builder.Services.AddGraphQL().WithoutRequestTimeLimit()
       // The generated lens fields extend the application's query type, so a host declares one.
       .AddQueryType<Query>()
       .AddWhizbangLenses()

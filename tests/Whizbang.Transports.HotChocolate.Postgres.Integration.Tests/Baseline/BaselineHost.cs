@@ -76,7 +76,7 @@ public abstract class BaselineHost(QueryEngine engine) : IAsyncInitializer, IAsy
     _addLenses(builder.Services);
     _replaceOrderLensQuery(builder.Services);
     // No query type of the host's own: the generated registration adds the one its fields extend (#3178).
-    builder.Services.AddGraphQL()
+    builder.Services.AddGraphQL().WithoutRequestTimeLimit()
       .AddWhizbangLenses()
       .AddWhizbangLensQueries()
       // The reason each error case fails today is part of the baseline.

@@ -54,7 +54,7 @@ internal static class NativeGraphQL {
     services.AddReceptors();
     services.AddWhizbangDispatcher();
     services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       // The expected-failure tests assert the exception a field fails with, so its message reaches the result.
       .ModifyRequestOptions(options => options.IncludeExceptionDetails = true)
       .AddNativeGraphQLTypes()

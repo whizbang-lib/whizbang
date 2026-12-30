@@ -71,7 +71,7 @@ public class PerspectiveRowStorageKeySchemaTests {
   private static async Task<IRequestExecutor> _executorAsync(GraphQLLensScopes scope) {
     try {
       return await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<KeyQuery>()
         .AddWhizbangLenses(options => options.DefaultScope = scope)
         .BuildRequestExecutorAsync();

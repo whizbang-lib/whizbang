@@ -26,7 +26,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveRow_ShouldBeUsableAsGraphQLReturnTypeAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<TestQuery>()
         .AddWhizbangLenses()
         .BuildSchemaAsync();
@@ -41,7 +41,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveRow_Schema_ShouldContainQueryFieldAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<TestQuery>()
         .AddWhizbangLenses()
         .BuildSchemaAsync();
@@ -55,7 +55,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveRow_WithDataOnly_ShouldExposeDataFieldAsync() {
     // Arrange
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<DataOnlyQuery>()
         .AddWhizbangLenses(options => options.DefaultScope = GraphQLLensScopes.DataOnly)
         .BuildSchemaAsync();
@@ -73,7 +73,7 @@ public class PerspectiveRowTypeTests {
   public async Task Schema_ShouldBePrintableAsync() {
     // Arrange
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<TestQuery>()
         .AddWhizbangLenses()
         .BuildSchemaAsync();
@@ -94,7 +94,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveMetadata_ShouldBeDefinedInSchemaAsync() {
     // Arrange
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<MetadataQuery>()
         .AddWhizbangLenses()
         .BuildSchemaAsync();
@@ -111,7 +111,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveScope_ShouldBeDefinedInSchemaAsync() {
     // Arrange
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<ScopeQuery>()
         .AddWhizbangLenses()
         .BuildSchemaAsync();
@@ -128,7 +128,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveRow_DataField_ShouldContainModelPropertiesAsync() {
     // Arrange
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<TestQuery>()
         .AddWhizbangLenses()
         .BuildSchemaAsync();
@@ -146,7 +146,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveRow_WithAllScope_ShouldBuildSchemaAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<TestQuery>()
         .AddWhizbangLenses(options => options.DefaultScope = GraphQLLensScopes.All)
         .BuildSchemaAsync();
@@ -159,7 +159,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveRow_WithNoDataScope_ShouldBuildSchemaAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<TestQuery>()
         .AddWhizbangLenses(options => options.DefaultScope = GraphQLLensScopes.NoData)
         .BuildSchemaAsync();
@@ -172,7 +172,7 @@ public class PerspectiveRowTypeTests {
   public async Task PerspectiveRow_WithCustomComposedScope_ShouldBuildSchemaAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType<TestQuery>()
         .AddWhizbangLenses(options => options.DefaultScope = GraphQLLensScopes.Data | GraphQLLensScopes.SystemFields)
         .BuildSchemaAsync();

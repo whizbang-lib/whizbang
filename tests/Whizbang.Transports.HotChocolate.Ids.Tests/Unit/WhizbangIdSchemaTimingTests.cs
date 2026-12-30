@@ -37,7 +37,7 @@ public class WhizbangIdSchemaTimingTests {
       .IsFalse();
 
     var executor = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<UntouchedIdQuery>()
       .AddWhizbangIds()
       .BuildRequestExecutorAsync();

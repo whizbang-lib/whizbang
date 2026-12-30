@@ -57,7 +57,7 @@ public class WhizbangIdSchemaRegistrationTests {
   [Test]
   public async Task AddWhizbangLenses_AddsTheIdScalarsAsync() {
     var executor = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<StrongIdQuery>()
       .AddWhizbangLenses()
       .BuildRequestExecutorAsync();
@@ -72,7 +72,7 @@ public class WhizbangIdSchemaRegistrationTests {
   public async Task AddWhizbangIds_WithAddWhizbangLensesAndTwice_AddsEachScalarOnceAsync() {
     var guid = Guid.CreateVersion7();
     var executor = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<StrongIdQuery>()
       .AddWhizbangLenses()
       .AddWhizbangIds()
@@ -90,8 +90,8 @@ public class WhizbangIdSchemaRegistrationTests {
   [Test]
   public async Task AddWhizbangIds_OnTwoNamedSchemas_AddsTheScalarsToEachAsync() {
     var services = new ServiceCollection();
-    services.AddGraphQL("first").AddQueryType<StrongIdQuery>().AddWhizbangIds();
-    services.AddGraphQL("second").AddQueryType<StrongIdQuery>().AddWhizbangIds();
+    services.AddGraphQL("first").WithoutRequestTimeLimit().AddQueryType<StrongIdQuery>().AddWhizbangIds();
+    services.AddGraphQL("second").WithoutRequestTimeLimit().AddQueryType<StrongIdQuery>().AddWhizbangIds();
     var provider = services.BuildServiceProvider();
     var resolver = provider.GetRequiredService<IRequestExecutorProvider>();
 
@@ -105,7 +105,7 @@ public class WhizbangIdSchemaRegistrationTests {
   [Test]
   public async Task HandWrittenId_WithNoGeneratedConversion_GetsNoScalarAsync() {
     var executor = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<HandWrittenIdQuery>()
       .AddWhizbangIds()
       .BuildRequestExecutorAsync();
@@ -122,7 +122,7 @@ public class WhizbangIdSchemaRegistrationTests {
     await Assert.That(WhizbangIdProviderRegistry.GetGuidConversions().ContainsKey(typeof(FrameworkStreamId))).IsTrue();
 
     var executor = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<FrameworkNamedIdQuery>()
       .AddWhizbangIds()
       .BuildRequestExecutorAsync();
@@ -147,7 +147,7 @@ public class WhizbangIdSchemaRegistrationTests {
   public async Task FrameworkId_TheSchemaTakes_GetsItsScalarAsync() {
     var guid = Guid.CreateVersion7();
     var executor = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<FrameworkIdQuery>()
       .AddWhizbangIds()
       .BuildRequestExecutorAsync();
