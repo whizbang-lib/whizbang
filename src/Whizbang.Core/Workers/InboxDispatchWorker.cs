@@ -1459,8 +1459,11 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     var runtimeType = typedEnvelope.Payload.GetType();
     var hasPre = _receptorRegistry.HasReceptors(LifecycleStage.PreInboxInline, work.MessageType)
       || RuntimeHasReceptors(runtimeType, LifecycleStage.PreInboxInline);
+    // #3427: a receptor with no [FireAt] handles the composite with the inline PostInbox stage, as it handles any
+    // received message. The registry lists it at neither inline stage, so the stage is entered for it.
     var hasPost = _receptorRegistry.HasReceptors(LifecycleStage.PostInboxInline, work.MessageType)
-      || RuntimeHasReceptors(runtimeType, LifecycleStage.PostInboxInline);
+      || RuntimeHasReceptors(runtimeType, LifecycleStage.PostInboxInline)
+      || DefaultReceptorRegistration.Any(_runtimeReceptorRegistry, runtimeType);
     if (!hasPre && !hasPost) {
       return default;
     }
@@ -1484,7 +1487,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     }
     if (hasPost) {
       await receptorInvoker.InvokeAsync(typedEnvelope, LifecycleStage.PostInboxInline,
-        baseContext with { CurrentStage = LifecycleStage.PostInboxInline }, ct);
+        baseContext with { CurrentStage = LifecycleStage.PostInboxInline, IsInboxHandling = true }, ct);
     }
     // A snapshot, and the collector is released with it: work a receptor started that outlives the hook is not part of
     // this commit, so a write it makes later goes through the outbox (#2944)
