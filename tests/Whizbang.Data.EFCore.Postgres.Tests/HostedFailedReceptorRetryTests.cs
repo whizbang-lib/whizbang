@@ -32,7 +32,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <summary>
 /// A message whose receptor throws is tried again by a service started the way a consumer starts it, and the retry runs
 /// the receptor again: a schedule occurrence the outbox drain delivers (#3364), and a message another service sent,
-/// handled at <see cref="LifecycleStage.PostInboxInline"/> (#3364). The host's own workers do everything: nothing here
+/// handled at <see cref="LifecycleStage.PostInboxInline"/> (#3364) or by a receptor with no <c>[FireAt]</c> (#3427).
+/// The host's own workers do everything: nothing here
 /// calls a claim, a worker or a receptor. The receptor's dependency throws exactly once, and each test waits on the
 /// row's own completion signal, so a row completed without its receptor having succeeded fails the count, never a
 /// timeout.
@@ -161,6 +162,67 @@ public class HostedFailedReceptorRetryTests {
       step.Name = "stopping the host";
       await host.StopAsync(cancellationToken);
       await Assert.That(truncator.Calls).IsEqualTo(2).Because("a completed message is never run a third time");
+      await Assert.That(commits.CountFor(messageId)).IsEqualTo(1).Because("the row's completion is queued exactly once");
+    } catch (OperationCanceledException) when (hang.IsCancellationRequested && !testToken.IsCancellationRequested) {
+      throw new TimeoutException($"The test hung while {step.Name}.");
+    } finally {
+      NpgsqlConnection.ClearAllPools();
+      await PerTestDatabaseFactory.DropAsync(database.Name, cancellationToken: CancellationToken.None);
+    }
+  }
+
+  [Test]
+  [Timeout(300_000)]
+  public async Task AReceivedMessageWhoseReceptorHasNoFireAt_AndThrowsOnce_IsRetried_RunsItsReceptorTwice_AndIsCommittedOnceAsync(CancellationToken testToken) {
+    // #3427: a receptor with no [FireAt], as the generator registers it for this assembly, handles a received message
+    // before its inbox row is completed. It once ran detached, after the completion: its failure was logged, the row was
+    // gone, and this test's second run never came.
+    using var hang = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    hang.CancelAfter(TimeSpan.FromSeconds(200)); // review-checks:allow: a hang detector only; see the first test
+    var cancellationToken = hang.Token;
+    var step = new Step { Name = "creating the database" };
+    await SharedPostgresContainer.InitializeAsync(cancellationToken);
+    var database = await PerTestDatabaseFactory.CreateAsync("hosteddefretry", cancellationToken: cancellationToken);
+    var commits = new RecordingCommits();
+    var messageId = (Guid)TrackedGuid.New();
+    HostedAttributeFreeReceptor.FailOnceFor(messageId);
+    try {
+      step.Name = "starting the host";
+      using var host = _buildHost(database.ConnectionString, new ScriptedTruncator(failures: 0), out var wire, commits);
+      await host.StartAsync(cancellationToken);
+      await host.Services.GetRequiredService<IStartupReadySignal>().WaitForReadyAsync(cancellationToken);
+      await _makeRetriesDueAtOnceAsync(database.ConnectionString, "wh_inbox_state", cancellationToken);
+
+      step.Name = "delivering an event from another service and waiting for its inbox row's completion to be queued";
+      var committed = commits.For(messageId);
+      var envelope = new MessageEnvelope<HostedAttributeFreeReceived> {
+        MessageId = MessageId.From(messageId),
+        Payload = new HostedAttributeFreeReceived((Guid)TrackedGuid.New()),
+        Hops = [
+          new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }
+        ],
+        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      };
+      var envelopeType =
+#pragma warning disable RS0030 // versioned on purpose: the envelope type a publisher writes on the wire
+        $"Whizbang.Core.Observability.MessageEnvelope`1[[{TypeNameFormatter.AssemblyQualifiedName(typeof(HostedAttributeFreeReceived))}]], Whizbang.Core";
+#pragma warning restore RS0030
+      await wire.PublishAsync(envelope, new TransportDestination(TOPIC), envelopeType, cancellationToken: cancellationToken);
+      await committed.WaitAsync(cancellationToken);
+
+      await Assert.That(HostedAttributeFreeReceptor.RunsFor(messageId)).IsEqualTo(2)
+        .Because("the receptor threw on the first attempt, so the row is not completed until its retry has run the receptor again");
+
+      step.Name = "waiting for the queued writes to land";
+      await host.Services.GetRequiredService<IQueuedWritesLandedSignal>().WaitForAllLandedAsync(cancellationToken);
+      await Assert.That(await _scalarAsync(database.ConnectionString,
+          "SELECT count(*) FROM wh_inbox WHERE message_id = @id", messageId, cancellationToken))
+        .IsEqualTo(0L).Because("the completed row is gone from the inbox, so it is not offered again");
+
+      step.Name = "stopping the host";
+      await host.StopAsync(cancellationToken);
+      await Assert.That(HostedAttributeFreeReceptor.RunsFor(messageId)).IsEqualTo(2)
+        .Because("the receptor runs once per attempt: never at both its inline position and the detached stage");
       await Assert.That(commits.CountFor(messageId)).IsEqualTo(1).Because("the row's completion is queued exactly once");
     } catch (OperationCanceledException) when (hang.IsCancellationRequested && !testToken.IsCancellationRequested) {
       throw new TimeoutException($"The test hung while {step.Name}.");
@@ -433,5 +495,45 @@ public class HostedFailedReceptorRetryTests {
     public Task<StreamTruncateResult> TruncateAsync(
         Guid streamId, long throughVersion, Disposition disposition, DestructionReason reason, CancellationToken cancellationToken = default) =>
       TruncateAsync(streamId, throughVersion, disposition, cancellationToken);
+  }
+}
+
+/// <summary>The event <see cref="HostedAttributeFreeReceptor"/> handles; nothing else in this assembly does.</summary>
+public sealed record HostedAttributeFreeReceived([property: StreamId] Guid Id) : IEvent;
+
+/// <summary>
+/// A receptor with no <c>[FireAt]</c>, discovered by this assembly's generator like any consumer's handler. It throws on
+/// the first run for a message a test asked it to fail once, and counts its runs by the message it is handling.
+/// </summary>
+public sealed class HostedAttributeFreeReceptor : IReceptor<HostedAttributeFreeReceived> {
+  private static readonly Lock _lock = new();
+  private static readonly Dictionary<Guid, int> _runs = [];
+  private static readonly HashSet<Guid> _failOnce = [];
+
+  /// <summary>The first run for <paramref name="messageId"/> throws.</summary>
+  public static void FailOnceFor(Guid messageId) {
+    lock (_lock) {
+      _failOnce.Add(messageId);
+    }
+  }
+
+  /// <summary>How many times the receptor ran for <paramref name="messageId"/>.</summary>
+  public static int RunsFor(Guid messageId) {
+    lock (_lock) {
+      return _runs.GetValueOrDefault(messageId);
+    }
+  }
+
+  /// <inheritdoc />
+  public ValueTask HandleAsync(HostedAttributeFreeReceived message, CancellationToken cancellationToken = default) {
+    // The message the receptor is handling, as the receptor invoker published it to this flow.
+    var messageId = MessageContextAccessor.CurrentContext?.MessageId.Value ?? Guid.Empty;
+    lock (_lock) {
+      _runs[messageId] = _runs.GetValueOrDefault(messageId) + 1;
+      if (_failOnce.Remove(messageId)) {
+        throw new InvalidOperationException("the attempt fails");
+      }
+    }
+    return ValueTask.CompletedTask;
   }
 }
