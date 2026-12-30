@@ -39,6 +39,11 @@ namespace Whizbang.Core.Tests.Workers;
 /// The worker, the receptor invoker and the stage tracker are the real ones and share one registry, as a host's do; the
 /// commit and failure channels record. Every assertion follows an awaited dispatch and the worker's detached work.
 /// </para>
+/// <para>
+/// The terminal stages (<see cref="LifecycleStage.PostAllPerspectivesInline"/>,
+/// <see cref="LifecycleStage.PostLifecycleInline"/>) are locked as at-most-once here as well: they fire after the
+/// completion is queued, and a failure there is recorded and not retried.
+/// </para>
 /// </remarks>
 /// <code-under-test>src/Whizbang.Core/Workers/InboxDispatchWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorInvoker.cs</code-under-test>
@@ -261,6 +266,40 @@ public class InboxDispatchWorkerDefaultReceptorRetryTests {
 
     await Assert.That(runs).IsEqualTo(0);
     await Assert.That(harness.Commits.All).Count().IsEqualTo(1);
+  }
+
+  // ========================================
+  // The terminal stages stay at-most-once (#3427, decision 2)
+  // ========================================
+
+  [Test]
+  [Arguments(LifecycleStage.PostAllPerspectivesInline, "PostAllPerspectives")]
+  [Arguments(LifecycleStage.PostLifecycleInline, "PostLifecycle")]
+  public async Task ATerminalStageReceptorThatThrows_IsReported_ButTheRowIsAlreadyCompleted_SoTheMessageIsNotRetriedAsync(
+      LifecycleStage stage, string stageName) {
+    // The documented choice: PostAllPerspectives and PostLifecycle fire after the message was handled and its row's
+    // completion queued, so a failure there is recorded and nothing runs the message again. Moving the completion after
+    // these stages, or withdrawing it on their failure, would make them at-least-once; this test fails if either happens.
+    var harness = new Harness();
+    var fired = new List<string>();
+    int? commitsSeenByTheTerminalReceptor = null;
+    harness.RegisterDefault("handler", _ => fired.Add("handler"));
+    harness.Register(stage, "terminal", h => {
+      fired.Add(stageName);
+      commitsSeenByTheTerminalReceptor = h.Commits.All.Count;
+      throw new InvalidOperationException("the terminal receptor failed");
+    });
+
+    await harness.DispatchAsync(attempt: 1);
+
+    await Assert.That(commitsSeenByTheTerminalReceptor).IsEqualTo(1)
+      .Because("the row's completion is queued before a terminal stage fires, so the stage's outcome cannot decide it");
+    await Assert.That(harness.Commits.All).Count().IsEqualTo(1)
+      .Because("the completed row is never offered again: a failed terminal stage is not retried");
+    await Assert.That(string.Join(",", fired)).IsEqualTo("handler," + stageName);
+    var failure = harness.Failures.All.Single();
+    await Assert.That(failure.Error).Contains($"Lifecycle stage {stageName} failed").And.Contains("the terminal receptor failed")
+      .Because("the failure is recorded, which is all that happens to it");
   }
 
   // ========================================
