@@ -14,7 +14,7 @@ namespace Whizbang.Core.Tests.Messaging;
 
 /// <summary>
 /// The lifecycle stage tracker stops one message's stage from firing twice in a process, and a stage that failed has
-/// not fired (#3419). A worker that retries a message whose receptor threw invokes the same stage for the same message
+/// not fired (#3364). A worker that retries a message whose receptor threw invokes the same stage for the same message
 /// id again: the receptor runs again, where it was once skipped as already fired and the retry completed the message
 /// with its receptor never having succeeded. A stage that succeeded stays claimed, and so does a stage still running.
 /// </summary>

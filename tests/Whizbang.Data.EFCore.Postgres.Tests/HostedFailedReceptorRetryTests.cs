@@ -31,8 +31,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// A message whose receptor throws is tried again by a service started the way a consumer starts it, and the retry runs
-/// the receptor again: a schedule occurrence the outbox drain delivers (#3419), and a message another service sent,
-/// handled at <see cref="LifecycleStage.PostInboxInline"/> (#3420). The host's own workers do everything: nothing here
+/// the receptor again: a schedule occurrence the outbox drain delivers (#3364), and a message another service sent,
+/// handled at <see cref="LifecycleStage.PostInboxInline"/> (#3364). The host's own workers do everything: nothing here
 /// calls a claim, a worker or a receptor. The receptor's dependency throws exactly once, and each test waits on the
 /// row's own completion signal, so a row completed without its receptor having succeeded fails the count, never a
 /// timeout.
@@ -183,7 +183,7 @@ public class HostedFailedReceptorRetryTests {
   [Test]
   [Timeout(300_000)]
   public async Task AnAtMostOnceOccurrenceWhoseReceptorThrows_IsParked_AndIsNotRunAgainAsync(CancellationToken testToken) {
-    // Unchanged by #3419: an at-most-once occurrence is never retried, so its failed stage is never invoked again.
+    // Unchanged by #3364: an at-most-once occurrence is never retried, so its failed stage is never invoked again.
     using var hang = CancellationTokenSource.CreateLinkedTokenSource(testToken);
     hang.CancelAfter(TimeSpan.FromSeconds(200)); // review-checks:allow: a hang detector only; see the first test
     var cancellationToken = hang.Token;

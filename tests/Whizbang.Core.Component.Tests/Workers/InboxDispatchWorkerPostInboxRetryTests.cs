@@ -20,13 +20,14 @@ using Whizbang.Testing.Workers;
 namespace Whizbang.Core.Tests.Workers;
 
 /// <summary>
-/// An inbox row is completed after its inline PostInbox receptors have run, and only when none of them failed (#3420).
-/// The completion was once queued before the PostInbox stages, so a receptor that threw there was reported failed
-/// while its row was already on its way to being deleted, and the message was never tried again. Now the failure is
-/// reported and nothing completes the row: it is offered again after its backoff and dead-lettered at its attempt cap,
-/// as any other failed inbox row is. The retry runs the receptor again (the stage tracker releases a failed stage,
-/// #3419) and the stages that already succeeded are not fired a second time. A detached stage never decides the row's
-/// completion, and a successful row is completed exactly once.
+/// An inbox row is completed after its inline receptors have run, and only when none of them failed (#3364). The
+/// completion was once queued whatever the PreInbox stage did and before the PostInbox stages ran, so a receptor that
+/// threw at either inline stage was reported failed while its row was on its way to being deleted, and the message was
+/// never tried again. Now the failure is reported and nothing completes the row: it is offered again after its backoff
+/// and dead-lettered at its attempt cap, as any other failed inbox row is. The retry runs the receptor again (the stage
+/// tracker releases a stage that threw) and the stages that already succeeded are not fired a second time. A detached
+/// stage never decides the row's completion, and a successful row is completed exactly once. A composite's inline
+/// receptors, which run before its fan-out, are retried the same way.
 /// </summary>
 /// <remarks>
 /// The worker, the receptor invoker and the stage tracker are the real ones; the commit and failure channels record.
@@ -38,6 +39,12 @@ namespace Whizbang.Core.Tests.Workers;
 [Category("Workers")]
 public class InboxDispatchWorkerPostInboxRetryTests {
   private sealed record ReserveStock(string Sku) : ICommand;
+
+  private sealed record ImportedRow(string Id) : IEvent;
+
+  private sealed class ImportedBatch : Whizbang.Core.Minting.ICompositeEvent {
+    public IEnumerable<IMessage> InnerEvents => [new ImportedRow("row-1")];
+  }
 
   [Test]
   public async Task APostInboxInlineReceptorThatThrows_IsReportedFailed_AndItsRowIsNotCompletedAsync() {
@@ -73,6 +80,67 @@ public class InboxDispatchWorkerPostInboxRetryTests {
     await Assert.That(commit.InboxCompletion.MessageId).IsEqualTo(harness.MessageId);
     await Assert.That(commit.InboxCompletion.Status).IsEqualTo((int)MessageProcessingStatus.EventStored)
       .Because("the retry that succeeded completes the row through its normal completion, once");
+  }
+
+  [Test]
+  public async Task APreInboxInlineReceptorThatThrows_IsReportedFailed_TheHandlerDoesNotRun_AndTheRowIsNotCompletedAsync() {
+    var harness = new Harness();
+    var handlerRuns = 0;
+    harness.Register(LifecycleStage.PreInboxInline, _ => throw new InvalidOperationException("validation failed"));
+    harness.Register(LifecycleStage.PostInboxInline, _ => handlerRuns++);
+
+    await harness.DispatchAsync(attempt: 1);
+
+    await Assert.That(harness.Commits.All).IsEmpty()
+      .Because("a row whose inline PreInbox receptor failed is not completed, so it is offered again after its backoff");
+    await Assert.That(handlerRuns).IsEqualTo(0)
+      .Because("the handler does not run on an attempt whose earlier inline stage failed");
+    var failure = harness.Failures.All.Single();
+    await Assert.That(failure.Error).Contains("PreInbox");
+    await Assert.That(failure.Error).Contains("validation failed");
+  }
+
+  [Test]
+  public async Task APreInboxInlineReceptorThatThrowsOnce_RunsAgainOnTheRetry_ThenTheHandlerRuns_AndTheRowIsCompletedOnceAsync() {
+    var harness = new Harness();
+    var fired = new List<string>();
+    var preRuns = 0;
+    harness.Register(LifecycleStage.PreInboxInline, _ => {
+      fired.Add("PreInbox");
+      if (++preRuns == 1) {
+        throw new InvalidOperationException("the first attempt fails");
+      }
+    });
+    harness.Register(LifecycleStage.PostInboxInline, _ => fired.Add("PostInbox"));
+
+    await harness.DispatchAsync(attempt: 1);
+    await harness.DispatchAsync(attempt: 2);
+
+    await Assert.That(string.Join(",", fired)).IsEqualTo("PreInbox,PreInbox,PostInbox");
+    await Assert.That(harness.Failures.All).Count().IsEqualTo(1);
+    await Assert.That(harness.Commits.All).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task ACompositesInlineReceptorThatThrowsOnce_FailsTheRowWithoutCompletingIt_AndRunsAgainOnTheRetryAsync() {
+    // The composite's inline receptors run before its fan-out; their exception is the dispatch's, which the worker
+    // routes to the failure channel. The retry found the stage already claimed and fanned out without the receptor.
+    var harness = new Harness(new ImportedBatch());
+    var runs = 0;
+    harness.Register(LifecycleStage.PostInboxInline, _ => {
+      if (++runs == 1) {
+        throw new InvalidOperationException("the first attempt fails");
+      }
+    });
+
+    await harness.DispatchQueuedAsync(attempt: 1);
+    await Assert.That(harness.Commits.All).IsEmpty().Because("the failed attempt completes nothing");
+    await Assert.That(harness.Failures.All).Count().IsEqualTo(1);
+
+    await harness.DispatchQueuedAsync(attempt: 2);
+    await Assert.That(runs).IsEqualTo(2).Because("the retry runs the composite's receptor again");
+    await Assert.That(harness.Failures.All.Count(f => f.Error!.Contains("the first attempt fails"))).IsEqualTo(1)
+      .Because("the receptor failed once; the fan-out that follows it is not what this test is about");
   }
 
   [Test]
@@ -116,7 +184,7 @@ public class InboxDispatchWorkerPostInboxRetryTests {
 
   [Test]
   public async Task APostInboxDetachedReceptorThatThrows_IsReportedFailed_AndTheRowIsStillCompletedAsync() {
-    // Unchanged by #3420: a detached stage is fire-and-forget and never decides the row's completion.
+    // Unchanged by #3364: a detached stage is fire-and-forget and never decides the row's completion.
     var harness = new Harness();
     harness.Register(LifecycleStage.PostInboxDetached, _ => throw new InvalidOperationException("the detached handler failed"));
 
@@ -156,10 +224,12 @@ public class InboxDispatchWorkerPostInboxRetryTests {
   // ========================================
 
   private sealed class Harness {
-    private readonly StageRegistry _registry = new();
+    private readonly StageRegistry _registry;
     public InboxDispatchWorker Worker { get; }
 
-    public Harness() {
+    public Harness(object? message = null) {
+      message ??= new ReserveStock("sku-1");
+      _registry = new StageRegistry(message.GetType());
       var services = new ServiceCollection();
       // One tracker for the process, as a host registers it: what a retry in the same process is deduplicated against.
       services.AddSingleton(new LifecycleStageTracker());
@@ -175,7 +245,7 @@ public class InboxDispatchWorkerPostInboxRetryTests {
         coordinatorOptions: Options.Create(new WorkCoordinatorOptions()),
         logger: NullLogger<InboxDispatchWorker>.Instance,
         integrityOptions: Options.Create(new StreamIntegrityOptions()),
-        lifecycleMessageDeserializer: new FixedDeserializer(new ReserveStock("sku-1")),
+        lifecycleMessageDeserializer: new FixedDeserializer(message),
         leaseHandleOptions: Options.Create(new LeaseHandleOptions()),
         leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
@@ -193,7 +263,7 @@ public class InboxDispatchWorkerPostInboxRetryTests {
     public RecordingCommitChannel Commits { get; } = new();
 
     public void Register(LifecycleStage stage, Action<Harness> body) =>
-      _registry.Add(stage, new ReceptorInfo(typeof(ReserveStock), "at-" + stage, (_, _, _, _, _) => {
+      _registry.Add(stage, new ReceptorInfo(_registry.MessageType, "at-" + stage, (_, _, _, _, _) => {
         body(this);
         return ValueTask.FromResult<object?>(null);
       }));
@@ -203,6 +273,17 @@ public class InboxDispatchWorkerPostInboxRetryTests {
     /// Returns once the dispatch and every detached stage it started have ended.
     /// </summary>
     public async Task DispatchAsync(int attempt, bool stateOnly = false) {
+      await Worker.ProcessOneInnerAsync(_work(attempt, stateOnly), CancellationToken.None);
+      await Worker.DetachedWork.DrainAsync(CancellationToken.None);
+    }
+
+    /// <summary>Dispatches the row as the worker's queue consumer does, which routes a dispatch that throws to the failure channel.</summary>
+    public async Task DispatchQueuedAsync(int attempt) {
+      await Worker.DispatchQueuedAsync(_work(attempt, stateOnly: false), CancellationToken.None);
+      await Worker.DetachedWork.DrainAsync(CancellationToken.None);
+    }
+
+    private InboxWork _work(int attempt, bool stateOnly) {
       var envelope = new MessageEnvelope<JsonElement> {
         MessageId = Whizbang.Core.ValueObjects.MessageId.From(MessageId),
         Payload = JsonElement.Parse("""{"Sku":"sku-1"}"""),
@@ -210,15 +291,13 @@ public class InboxDispatchWorkerPostInboxRetryTests {
         Hops = [],
         StateOnly = stateOnly,
       };
-      var work = new InboxWork {
+      return new InboxWork {
         MessageId = MessageId,
         Envelope = envelope,
         MessageType = "Tests.ReserveStock, Tests",
         Attempts = attempt,
         Status = MessageProcessingStatus.Stored,
       };
-      await Worker.ProcessOneInnerAsync(work, CancellationToken.None);
-      await Worker.DetachedWork.DrainAsync(CancellationToken.None);
     }
   }
 
@@ -229,8 +308,10 @@ public class InboxDispatchWorkerPostInboxRetryTests {
     public object DeserializeFromJsonElement(JsonElement jsonElement, string messageTypeName) => message;
   }
 
-  private sealed class StageRegistry : IReceptorRegistry {
+  private sealed class StageRegistry(Type messageType) : IReceptorRegistry {
     private readonly Dictionary<LifecycleStage, List<ReceptorInfo>> _byStage = [];
+
+    public Type MessageType => messageType;
 
     public void Add(LifecycleStage stage, ReceptorInfo receptor) {
       lock (_byStage) {
@@ -244,7 +325,7 @@ public class InboxDispatchWorkerPostInboxRetryTests {
 
     public IReadOnlyList<ReceptorInfo> GetReceptorsFor(Type messageType, LifecycleStage stage) {
       lock (_byStage) {
-        return messageType == typeof(ReserveStock) && _byStage.TryGetValue(stage, out var list) ? [.. list] : [];
+        return messageType == MessageType && _byStage.TryGetValue(stage, out var list) ? [.. list] : [];
       }
     }
 
