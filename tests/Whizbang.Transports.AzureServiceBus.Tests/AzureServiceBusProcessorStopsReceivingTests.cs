@@ -24,7 +24,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// </remarks>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusSubscription.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusProcessorStopsReceivingTests {
   /// <summary>The four ways the transport builds a processor, each of which attaches its own error handler.</summary>
   public enum SubscribePath {

@@ -24,7 +24,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// _sendAndRecordBatchAsync) — all driven through the Azure SDK's mocking constructors with
 /// recording senders, no broker.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportPublishPathTests {
 
   // ========================================

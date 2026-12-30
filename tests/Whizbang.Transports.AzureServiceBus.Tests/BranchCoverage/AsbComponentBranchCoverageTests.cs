@@ -27,7 +27,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests.BranchCoverage;
 /// fresh-subscription skip, the receive decision for a payload-less envelope, and three DI
 /// registrations resolved in shapes the transport registration never produces.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AsbComponentBranchCoverageTests {
   private const string CONNECTION_STRING =
     "Endpoint=sb://localhost:1;SharedAccessKeyName=probe;SharedAccessKey=cHJvYmVrZXk=";

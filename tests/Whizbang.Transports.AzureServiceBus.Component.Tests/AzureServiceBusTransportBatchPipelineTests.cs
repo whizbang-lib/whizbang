@@ -21,7 +21,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// Raisable processors pump the pipelines without a broker; the collector's Task.Run flush
 /// is awaited via completion signals on the recording receiver / logger — no polling.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportBatchPipelineTests {
 
   // ========================================

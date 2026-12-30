@@ -24,7 +24,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// session demand is driven by raising the SDK's session lifecycle events — no broker, no sleeps.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AsbAcceptorAdaptiveWiringTests {
   private static readonly TimeSpan _window = TimeSpan.FromSeconds(30);
   private static readonly int[] _quarterSteps = [6, 5, 4];

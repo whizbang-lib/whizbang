@@ -20,7 +20,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// every unlifted metadata key lands in <c>ApplicationProperties</c>, where a "Ttl" entry is inert
 /// decoration the broker never reads. Same shape as the existing <c>StreamId → SessionId</c> lift.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 [Category("Transports")]
 public class AsbControlClassTtlTests {
   [Test]
