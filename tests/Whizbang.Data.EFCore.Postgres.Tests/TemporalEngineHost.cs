@@ -41,6 +41,12 @@ internal enum TemporalHostSetup {
   /// has written it: see <see cref="LandedFailureChannel"/>.
   /// </summary>
   OutcomesLandInTheDrain = 2,
+
+  /// <summary>
+  /// The service registers no transport package and no stand-in for one (#3408): it gets the publish strategy that
+  /// reports itself unconfigured, as a single service or a worker-only process does.
+  /// </summary>
+  NoTransport = 4,
 }
 
 /// <summary>
@@ -83,12 +89,14 @@ internal sealed class TemporalEngineHost {
   private readonly Channel<byte> _reports = Channel.CreateUnbounded<byte>();
   private readonly string _connectionString;
   private readonly IHost _host;
+  private readonly HostLog _log;
   private string _step = "starting";
 
   private TemporalEngineHost(
-      string connectionString, IHost host, OccurrenceProbe<HostedTemporalOccurrence> probe, ScriptedFireHook? hook) {
+      string connectionString, IHost host, HostLog log, OccurrenceProbe<HostedTemporalOccurrence> probe, ScriptedFireHook? hook) {
     _connectionString = connectionString;
     _host = host;
+    _log = log;
     Probe = probe;
     Hook = hook;
   }
@@ -101,6 +109,17 @@ internal sealed class TemporalEngineHost {
 
   public IScheduleManager Schedules => _host.Services.GetRequiredService<IScheduleManager>();
 
+  /// <summary>The service's own dispatcher, for a message the application sends.</summary>
+  public IDispatcher Dispatcher => _host.Services.GetRequiredService<IDispatcher>();
+
+  /// <summary>The service's publish strategy: the one a transport package registered, or the unconfigured one.</summary>
+  public IMessagePublishStrategy PublishStrategy => _host.Services.GetRequiredService<IMessagePublishStrategy>();
+
+  /// <summary>
+  /// How many times the outbox drain has said it left a row because it needs a transport and none is registered (#3408).
+  /// </summary>
+  public int LeftForATransport => _log.LeftForATransport;
+
   /// <summary>Names what the test is doing, for a hang's report.</summary>
   public void Step(string name) => _step = name;
 
@@ -109,8 +128,17 @@ internal sealed class TemporalEngineHost {
   /// A hang detector covers the whole test inside its timeout: every step waits on its own signal, and nothing passes or
   /// fails on elapsed time unless the test hangs, when the failure names the step and what the database holds.
   /// </summary>
+  public static Task RunAsync(
+      string databasePrefix, TemporalHostSetup setup, Func<TemporalEngineHost, CancellationToken, Task> test, CancellationToken testToken) =>
+    RunAsync(databasePrefix, setup, settings: null, test, testToken);
+
+  /// <summary>
+  /// <see cref="RunAsync(string, TemporalHostSetup, Func{TemporalEngineHost, CancellationToken, Task}, CancellationToken)"/>,
+  /// with <paramref name="settings"/> added to the service's configuration as an application's own settings are.
+  /// </summary>
   public static async Task RunAsync(
-      string databasePrefix, TemporalHostSetup setup, Func<TemporalEngineHost, CancellationToken, Task> test, CancellationToken testToken) {
+      string databasePrefix, TemporalHostSetup setup, IReadOnlyDictionary<string, string?>? settings,
+      Func<TemporalEngineHost, CancellationToken, Task> test, CancellationToken testToken) {
     using var hang = CancellationTokenSource.CreateLinkedTokenSource(testToken);
     hang.CancelAfter(TimeSpan.FromSeconds(240)); // review-checks:allow: a hang detector only; see the summary above
     var cancellationToken = hang.Token;
@@ -123,9 +151,10 @@ internal sealed class TemporalEngineHost {
     try {
       var probe = new OccurrenceProbe<HostedTemporalOccurrence>();
       var hook = setup.HasFlag(TemporalHostSetup.Hook) ? new ScriptedFireHook() : null;
-      using var host = _buildHost(database.ConnectionString, hook, log, setup.HasFlag(TemporalHostSetup.OutcomesLandInTheDrain));
-      engine = new TemporalEngineHost(database.ConnectionString, host, probe, hook);
+      using var host = _buildHost(database.ConnectionString, hook, log, setup, settings);
+      engine = new TemporalEngineHost(database.ConnectionString, host, log, probe, hook);
       probe.Reported = engine._report;
+      log.Reported = engine._report;
       if (hook is not null) {
         hook.Reported = engine._report;
       }
@@ -146,29 +175,38 @@ internal sealed class TemporalEngineHost {
     }
   }
 
-  private static IHost _buildHost(string connectionString, IScheduleFireHook? hook, HostLog log, bool outcomesLandInTheDrain) {
+  private static IHost _buildHost(
+      string connectionString, IScheduleFireHook? hook, HostLog log, TemporalHostSetup setup, IReadOnlyDictionary<string, string?>? settings) {
+    var withTransport = !setup.HasFlag(TemporalHostSetup.NoTransport);
     // Production, as a deployed service runs, whatever DOTNET_ENVIRONMENT the machine running the test has.
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:db"] = connectionString });
+    if (settings is not null) {
+      builder.Configuration.AddInMemoryCollection(settings);
+    }
     builder.Logging.ClearProviders();
     builder.Logging.AddProvider(log);
     builder.Logging.SetMinimumLevel(LogLevel.Debug);
     builder.Services.Configure<SchemaInitializationOptions>(o => o.NonBlockingSchemaInit = false);
-    // Without a publish strategy a host's outbox drain is disabled; this is what a transport package registers.
-    builder.Services.AddDrainingInMemoryOutbox();
-    if (outcomesLandInTheDrain) {
+    if (withTransport) {
+      // What a transport package registers. Without it the host's outbox drain sends nothing (#3408).
+      builder.Services.AddDrainingInMemoryOutbox();
+    }
+    if (setup.HasFlag(TemporalHostSetup.OutcomesLandInTheDrain)) {
       // Registered first, so the framework's own registrations of the two channels keep these.
       builder.Services.AddSingleton<IFailureChannel>(sp => new LandedFailureChannel(sp.GetRequiredService<FailureFlushWorker>));
       builder.Services.AddSingleton<IOutboxCompletionChannel>(
         sp => new LandedCompletionChannel(sp.GetRequiredService<OutboxCompletionFlushWorker>));
     }
-    _ = builder.Services.AddWhizbang()
+    var whizbang = builder.Services.AddWhizbang()
       .WithRouting(static r => {
         r.Inbox.UseSharedTopic("inbox");
         r.Outbox.UseSharedTopic("inbox");
       })
-      .WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres
-      .AddTransportConsumer();
+      .WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
+    if (withTransport) {
+      _ = whizbang.AddTransportConsumer();
+    }
     // The occurrences carry no caller's token: allowed, as a test host with no authentication allows it.
     builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
     if (hook is not null) {
@@ -185,6 +223,8 @@ internal sealed class TemporalEngineHost {
     drain.OnOutboxMessagePublished += _ => _report();
     _host.Services.GetHostedWorkers().OfType<FailureFlushWorker>().Single().OnWorkProcessingIdle += _report;
     _host.Services.GetHostedWorkers().OfType<OutboxCompletionFlushWorker>().Single().OnWorkProcessingIdle += _report;
+    // A claim that returned work: what a test of a row the drain leaves alone reads the row's lease after.
+    _host.Services.GetHostedWorkers().OfType<ClaimWorker>().Single().OnBatchClaimed += _ => _report();
   }
 
   private void _report() => _reports.Writer.TryWrite(0);
@@ -410,27 +450,46 @@ internal sealed class LandedCompletionChannel(Func<OutboxCompletionFlushWorker> 
 
 /// <summary>
 /// Keeps what the host logs at warning and above, and each stage the receptor invoker says it skipped, for a hang's
-/// report.
+/// report; and counts each time the outbox drain says it left a row for a transport the host does not have (#3408),
+/// which is the drain's own word that a pass saw the row.
 /// </summary>
 internal sealed class HostLog : ILoggerProvider {
   private const string RECEPTOR_INVOKER = "Whizbang.Core.Messaging.ReceptorInvoker";
+  private const string OUTBOX_DRAIN = "Whizbang.Core.Workers.OutboxDrainWorker";
+
+  // OutboxDrainWorker.LogLeftForATransport.
+  private const int LEFT_FOR_A_TRANSPORT = 63;
+  private int _leftForATransport;
 
   public ConcurrentQueue<string> Entries { get; } = new();
 
-  public ILogger CreateLogger(string categoryName) => new Logger(categoryName, Entries);
+  /// <summary>How many times the outbox drain has said it left a row for a transport.</summary>
+  public int LeftForATransport => Volatile.Read(ref _leftForATransport);
+
+  /// <summary>Told each time the drain says so, after it is counted.</summary>
+  public Action? Reported { get; set; }
+
+  public ILogger CreateLogger(string categoryName) => new Logger(categoryName, this);
 
   public void Dispose() {
     // Nothing to release.
   }
 
-  private sealed class Logger(string category, ConcurrentQueue<string> entries) : ILogger {
+  private sealed class Logger(string category, HostLog owner) : ILogger {
+    private readonly ConcurrentQueue<string> entries = owner.Entries;
+
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
     public bool IsEnabled(LogLevel logLevel) =>
-      logLevel >= LogLevel.Warning || (logLevel >= LogLevel.Debug && category == RECEPTOR_INVOKER);
+      logLevel >= LogLevel.Warning || (logLevel >= LogLevel.Debug && category is RECEPTOR_INVOKER or OUTBOX_DRAIN);
 
     public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
       if (!IsEnabled(logLevel)) {
+        return;
+      }
+      if (category == OUTBOX_DRAIN && eventId.Id == LEFT_FOR_A_TRANSPORT) {
+        _ = Interlocked.Increment(ref owner._leftForATransport);
+        owner.Reported?.Invoke();
         return;
       }
       var text = formatter(state, exception);
