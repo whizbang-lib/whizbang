@@ -199,22 +199,20 @@ public class HostedScheduleOccurrenceTests {
   }
 
   /// <summary>
-  /// #3408: on a host with no transport, a row that needs one is left by the outbox drain as it is, however often the
-  /// claim leases it and the drain sees it, and a schedule occurrence on another stream is delivered all the same. The
-  /// application sends an ordinary event, which is stored in the outbox with a destination. Each round the row's lease
-  /// is made to expire on the database's clock, a schedule is fired, and the test waits for the claim to lease the row
-  /// again, for the drain to say it left it, and for the schedule's occurrence to reach its receptor. The service's
-  /// attempt limit is two, so the row is claimed more often than a row may be attempted: it is still pending, with no
-  /// failure recorded and no dead letter.
+  /// #3426: a host with no transport does not lease a row that needs one. The application sends an ordinary event,
+  /// which is stored in the outbox with a destination. Each round a schedule on a stream of its own is fired and its
+  /// occurrence awaited at its receptor: the outbox claim that leased that occurrence ran while the row was pending and
+  /// due, and passed it over. The row is read from the database after each round and is as it was stored: unleased,
+  /// with no attempt counted, pending, not failed, with no dead letter; the drain is never handed it, so it never has
+  /// to leave it. The service's attempt limit is two and the row is passed over more often than that.
   /// </summary>
   /// <remarks>
-  /// What the claim does to the row is asserted as it is, not as a goal: each claim of the row leases it and counts an
-  /// attempt, on a host with a transport or without, so the count grows by one each time its lease runs out. The drain
-  /// reads the count of no row it leaves, which is why the limit does not apply.
+  /// Before #3426 each claim leased the row and counted an attempt, so its count grew by one every time its lease ran
+  /// out, and an instance with a transport could not take it while the lease lived.
   /// </remarks>
   [Test]
   [Timeout(300_000)]
-  public async Task AHostWithNoTransport_LeavesARowThatNeedsOne_Pending_HoweverOftenItIsClaimed_AndDeliversItsOccurrencesAsync(CancellationToken testToken) =>
+  public async Task AHostWithNoTransport_LeavesARowThatNeedsOne_Unleased_AndDeliversItsOccurrencesAsync(CancellationToken testToken) =>
     await TemporalEngineHost.RunAsync("hostedoccleft", TemporalHostSetup.NoTransport,
       new Dictionary<string, string?> { ["Whizbang:Workers:OutboxDrain:MaxOutboxAttempts"] = "2" },
       async (engine, cancellationToken) => {
@@ -223,32 +221,27 @@ public class HostedScheduleOccurrenceTests {
           .Because("the host under test has no transport: nothing registered a publish strategy over one");
         var stream = (Guid)TrackedGuid.New();
 
-        engine.Step("sending a message that needs a transport and waiting for the drain to leave it");
+        engine.Step("sending a message that needs a transport");
         _ = await engine.Dispatcher.PublishAsync(new HostedTemporalOccurrence(stream, NEEDS_A_TRANSPORT));
-        await engine.WhenAsync("waiting for the drain to leave the message that needs a transport",
-          () => Task.FromResult(engine.LeftForATransport > 0), cancellationToken);
-        var observed = new List<string> { await _leftRowAsync(engine, stream, cancellationToken) };
+        await engine.WhenAsync("waiting for the message that needs a transport to be stored in the outbox",
+          async () => await engine.ScalarAsync<long>("SELECT count(*) FROM wh_outbox WHERE stream_id = $1", cancellationToken, stream) == 1L,
+          cancellationToken);
 
+        var observed = new List<string>();
         for (var round = 1; round <= ROUNDS; round++) {
-          await Assert.That(await engine.ExecuteAsync(
-            "UPDATE wh_outbox SET lease_expiry = NOW() - INTERVAL '1 second' WHERE stream_id = $1 AND instance_id IS NOT NULL",
-            cancellationToken, stream)).IsEqualTo(1).Because("the row is leased, and its lease is made to expire on the database's clock");
-          var left = engine.LeftForATransport;
-          // A schedule on a stream of its own: its fire wakes the claim, and its occurrence must reach the receptor.
+          // A schedule on a stream of its own: the outbox claim that leases its occurrence reads the outbox while the row
+          // that needs a transport is pending and due, and the occurrence must reach the receptor.
           await engine.SentinelAsync(cancellationToken);
-          await engine.WhenAsync($"waiting for the claim to lease the row again and the drain to leave it, round {round}", async () =>
-            engine.LeftForATransport > left
-            && await engine.ScalarAsync<bool>(
-              "SELECT instance_id IS NOT NULL AND lease_expiry > NOW() FROM wh_outbox WHERE stream_id = $1", cancellationToken, stream),
-            cancellationToken);
           observed.Add(await _leftRowAsync(engine, stream, cancellationToken));
         }
 
         await Assert.That(string.Join(Environment.NewLine, observed))
-          .IsEqualTo(string.Join(Environment.NewLine, Enumerable.Range(1, ROUNDS + 1).Select(_leftRow)))
-          .Because("the row is left as it was stored: pending, not failed, with no error and no retry time; each claim leases it and counts an attempt, and nothing else of it moves");
+          .IsEqualTo(string.Join(Environment.NewLine, Enumerable.Repeat(LEFT_ROW, ROUNDS)))
+          .Because("the row is left as it was stored for an instance that has a transport: not leased, no attempt counted, pending, not failed, with no error and no retry time");
+        await Assert.That(engine.LeftForATransport).IsEqualTo(0)
+          .Because("the claim does not lease the row, so the drain is never handed it and has nothing to leave");
         await Assert.That(await engine.ScalarAsync<long>("SELECT count(*) FROM wh_dead_letters", cancellationToken)).IsEqualTo(0L)
-          .Because("a row left for a transport is not dead-lettered, although it was claimed more often than the attempt limit");
+          .Because("a row left for a transport is not dead-lettered");
         await Assert.That(engine.Probe.CallsOf(NEEDS_A_TRANSPORT)).IsEmpty()
           .Because("the row is not handed to a receptor at an outbox stage: nothing of it is read");
         const string RUNS = "SELECT coalesce(string_agg(status::text, ',' ORDER BY run_id), 'none') FROM wh_schedule_runs";
@@ -263,16 +256,15 @@ public class HostedScheduleOccurrenceTests {
 
   private const string NEEDS_A_TRANSPORT = "needs-a-transport";
 
-  // The row as each read of it must find it: after the claim that followed its store, and after each claim that leased
-  // it again once its lease had run out.
-  private static string _leftRow(int claims) =>
-    $"attempts={claims} leased=true pending=true failed=false error=none due=now needs-a-transport=true occurrence=false";
+  // The row as each read of it must find it, however many claims have passed it over.
+  private const string LEFT_ROW =
+    "attempts=0 leased=false pending=true failed=false error=none due=now needs-a-transport=true occurrence=false";
 
   // The row of the message that needs a transport, as the database holds it.
   private static Task<string> _leftRowAsync(TemporalEngineHost engine, Guid stream, CancellationToken cancellationToken) =>
     engine.ScalarAsync<string>("""
       SELECT 'attempts=' || attempts::text
-          || ' leased=' || (instance_id IS NOT NULL AND lease_expiry > NOW())::text
+          || ' leased=' || (instance_id IS NOT NULL)::text
           || ' pending=' || (processed_at IS NULL AND published_at IS NULL)::text
           || ' failed=' || ((status & 32768) <> 0)::text
           || ' error=' || coalesce(error, 'none')
