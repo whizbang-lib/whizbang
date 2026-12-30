@@ -40,6 +40,9 @@ interface member is implemented on Dapper or allow-listed with a reason, and the
 - Wait on the transition's own signal. A test coordinator that derives from `DapperWorkCoordinator` and re-lists
   `IWorkCoordinator` can re-implement one member explicitly (`ReportFailuresAsync`, `CompleteOutboxPublishedAsync`,
   the handler commits) to signal after the driver's call returns; every other member stays the driver's.
+  Re-implement the overload the worker calls, not an earlier one: the driver implements every overload itself, so an
+  earlier overload's re-implementation is never reached and the test waits on a signal that never comes. The
+  completion flush calls the `CompleteOutboxPublishedAsync` overload that carries the occurrence outcomes (#3406).
 - A retry's backoff is written by SQL (30 seconds doubling, capped at five minutes). Do not wait it out and do not
   poll: make the row due on the database's clock (`scheduled_for`) after the failure's report has returned, and do it
   again for each failure recorded, because a failed row can be re-drained in process before its failure is flushed.
