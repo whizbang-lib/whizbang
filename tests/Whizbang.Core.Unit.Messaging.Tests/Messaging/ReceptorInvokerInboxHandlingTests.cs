@@ -186,6 +186,72 @@ public class ReceptorInvokerInboxHandlingTests {
     await Assert.That(InboxHandlingReceptors.HasDetached(registry, typeof(Received))).IsFalse();
   }
 
+  [Test]
+  public async Task AnAttributeFreeReceptor_ReachedByAnOccurrenceDeliveryAndByInboxHandling_RunsOncePerDelivery_OnEachPathAsync() {
+    // #3398 and #3427 read one registration two ways: a schedule occurrence's one delivery (the outbox drain) and a
+    // received message's handling (the inbox) each run the receptor that has no [FireAt]. The registry is the one the
+    // generator emits for this assembly, the stage tracker is the process's own, and every stage each worker invokes
+    // for a delivery is invoked here, the deciding one twice.
+    var registry = new Whizbang.Core.Unit.Messaging.Tests.Generated.GeneratedReceptorRegistry();
+    var stageBeingRun = new AsyncLocalLifecycleContextAccessor();
+    var receptor = new BothPathsProbeReceptor(stageBeingRun);
+    await using var services = new ServiceCollection()
+      .AddSingleton(new LifecycleStageTracker())
+      .AddSingleton<ILifecycleContextAccessor>(stageBeingRun)
+      .AddSingleton<IReceptor<BothPathsProbe>>(receptor)
+      .BuildServiceProvider();
+    var invoker = new ReceptorInvoker(registry, services);
+    var occurrence = MessageId.New();
+    var received = MessageId.New();
+    var notAnOccurrence = MessageId.New();
+    var notHandledByTheInbox = MessageId.New();
+
+    LifecycleStage[] outboxStages = [
+      LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline, LifecycleStage.PreOutboxInline,
+      LifecycleStage.PostOutboxDetached, LifecycleStage.PostOutboxInline,
+    ];
+    LifecycleStage[] inboxStages = [
+      LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline, LifecycleStage.PostInboxInline, LifecycleStage.PostInboxInline,
+      LifecycleStage.PostInboxDetached,
+    ];
+    async Task invokeAsync(MessageId messageId, LifecycleStage stage, MessageSource source, bool occurrenceDelivery, bool inboxHandling) =>
+      await invoker.InvokeAsync(
+        new MessageEnvelope<BothPathsProbe> {
+          MessageId = messageId,
+          Payload = new BothPathsProbe(messageId.Value),
+          Hops = [],
+          DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+        },
+        stage,
+        new LifecycleExecutionContext {
+          CurrentStage = stage,
+          MessageSource = source,
+          AttemptNumber = 1,
+          IsOccurrenceDelivery = occurrenceDelivery,
+          IsInboxHandling = inboxHandling,
+        }, CancellationToken.None);
+
+    foreach (var stage in outboxStages) {
+      await invokeAsync(occurrence, stage, MessageSource.Outbox, occurrenceDelivery: true, inboxHandling: false);
+      await invokeAsync(notAnOccurrence, stage, MessageSource.Outbox, occurrenceDelivery: false, inboxHandling: false);
+    }
+    foreach (var stage in inboxStages) {
+      await invokeAsync(received, stage, MessageSource.Inbox, occurrenceDelivery: false, inboxHandling: true);
+    }
+    // A caller of the PostInbox stages that is not the inbox's handling runs the detached stage's own receptors, as before.
+    await invokeAsync(notHandledByTheInbox, LifecycleStage.PostInboxInline, MessageSource.Inbox, occurrenceDelivery: false, inboxHandling: false);
+
+    await Assert.That(receptor.StagesFor(occurrence.Value)).IsEquivalentTo([LifecycleStage.PreOutboxInline])
+      .Because("an occurrence's delivery runs the receptor once, at the drain's inline hand-off, however often that stage is invoked");
+    await Assert.That(receptor.StagesFor(received.Value)).IsEquivalentTo([LifecycleStage.PostInboxInline])
+      .Because("a received message's handling runs it once, with the inline stage, and never again at the detached one");
+    await Assert.That(receptor.StagesFor(notAnOccurrence.Value)).IsEmpty()
+      .Because("an outbox row that is not a schedule occurrence was dispatched here, and its receptor ran then");
+    await Assert.That(receptor.StagesFor(notHandledByTheInbox.Value)).IsEmpty()
+      .Because("the receptor is registered at no inline PostInbox stage: only the inbox's handling runs it there");
+    await Assert.That(receptor.Runs).IsEqualTo(2).Because("one run per delivery, on each path");
+  }
+
   // ========================================
   // Helpers
   // ========================================
@@ -298,4 +364,44 @@ public sealed class InlineInboxProbeReceptor : IReceptor<InboxHandlingProbe> {
 public sealed class BothDefaultStagesInboxProbeReceptor : IReceptor<InboxHandlingProbe> {
   /// <inheritdoc />
   public ValueTask HandleAsync(InboxHandlingProbe message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+}
+
+/// <summary>The message <see cref="BothPathsProbeReceptor"/> handles; nothing else in this assembly does.</summary>
+/// <param name="Delivery">The id of the message that carried it.</param>
+public sealed record BothPathsProbe(Guid Delivery) : IMessage;
+
+/// <summary>
+/// A receptor with no <c>[FireAt]</c>, registered by this assembly's generator at the two default stages. It records the
+/// stage of each run by the delivery it ran for.
+/// </summary>
+/// <param name="stageBeingRun">Where the receptor invoker publishes the stage it is running.</param>
+public sealed class BothPathsProbeReceptor(ILifecycleContextAccessor stageBeingRun) : IReceptor<BothPathsProbe> {
+  private readonly Lock _lock = new();
+  private readonly List<(Guid Delivery, LifecycleStage Stage)> _runs = [];
+
+  /// <summary>How many times the receptor ran.</summary>
+  public int Runs {
+    get {
+      lock (_lock) {
+        return _runs.Count;
+      }
+    }
+  }
+
+  /// <summary>The stage of each run for <paramref name="delivery"/>, in order.</summary>
+  public IReadOnlyList<LifecycleStage> StagesFor(Guid delivery) {
+    lock (_lock) {
+      return [.. _runs.Where(run => run.Delivery == delivery).Select(run => run.Stage)];
+    }
+  }
+
+  /// <inheritdoc />
+  public ValueTask HandleAsync(BothPathsProbe message, CancellationToken cancellationToken = default) {
+    // A run outside a stage is recorded as the stage no worker invokes here, so it fails the test's stage lists
+    var stage = stageBeingRun.Current?.CurrentStage ?? LifecycleStage.LocalImmediateInline;
+    lock (_lock) {
+      _runs.Add((message.Delivery, stage));
+    }
+    return ValueTask.CompletedTask;
+  }
 }
