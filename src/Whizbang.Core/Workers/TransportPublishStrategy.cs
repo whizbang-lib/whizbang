@@ -378,7 +378,22 @@ public partial class TransportPublishStrategy(
         IReadOnlyDictionary<string, JsonElement>? itemMetadata = null;
 
         if (needsPreSerialize) {
-          var itemPreflight = await _runPostSerializeChainAsync(work, destination, cancellationToken);
+          PostSerializeOutcome itemPreflight;
+          try {
+            itemPreflight = await _runPostSerializeChainAsync(work, destination, cancellationToken);
+          } catch (Exception ex) when (ex is not OperationCanceledException) {
+            // One item that cannot be prepared fails alone. Thrown on, it would also report as failed what the broker has
+            // already confirmed in this call, and that would be sent twice (#3369).
+            itemPreflight = new PostSerializeOutcome {
+              Failure = new MessagePublishResult {
+                MessageId = work.MessageId,
+                Success = false,
+                CompletedStatus = work.Status,
+                Error = $"{TypeNameFormatter.ForLog(ex.GetType())}: {ex.Message}",
+                Reason = TransportFailureClassifier.Classify(ex),
+              }
+            };
+          }
           if (itemPreflight.Failure is { } failure) {
             // Oversized + no offload: per-item failure, skip adding to bulk.
             results.Add(failure);
@@ -405,6 +420,9 @@ public partial class TransportPublishStrategy(
         // Every item in this group failed pre-flight; nothing to send.
         continue;
       }
+
+      // Built once: a group can hold every stream of an address.
+      var statusByMessageId = groupItems.DistinctBy(g => g.Work.MessageId).ToDictionary(g => g.Work.MessageId, g => g.Work.Status);
 
       // In-memory throttle retry for the whole batch group. Broker throttling on bulk send
       // is namespace-wide (not per-item), so retrying the whole group is correct. We retry
@@ -448,11 +466,12 @@ public partial class TransportPublishStrategy(
           if (reason == MessageFailureReason.Throttled) {
             LogThrottleBudgetExhaustedBatch(bulkItems.Count, batchAttempt, _transportTag);
           }
-          foreach (var (work, _) in groupItems) {
+          // What was handed over; an item that failed before that has its own result already.
+          foreach (var messageId in bulkItems.Select(item => item.MessageId)) {
             results.Add(new MessagePublishResult {
-              MessageId = work.MessageId,
+              MessageId = messageId,
               Success = false,
-              CompletedStatus = work.Status,
+              CompletedStatus = statusByMessageId[messageId],
               Error = $"{TypeNameFormatter.ForLog(caught.GetType())}: {caught.Message}",
               Reason = reason,
             });
@@ -460,11 +479,10 @@ public partial class TransportPublishStrategy(
         } else {
           // Happy/mixed path — map per-item results.
           foreach (var batchResult in batchResults!) {
-            var originalWork = groupItems.First(g => g.Work.MessageId == batchResult.MessageId).Work;
             results.Add(new MessagePublishResult {
               MessageId = batchResult.MessageId,
               Success = batchResult.Success,
-              CompletedStatus = batchResult.Success ? MessageProcessingStatus.Published : originalWork.Status,
+              CompletedStatus = batchResult.Success ? MessageProcessingStatus.Published : statusByMessageId[batchResult.MessageId],
               Error = batchResult.Error,
               Reason = batchResult.Reason ?? MessageFailureReason.Unknown,
             });

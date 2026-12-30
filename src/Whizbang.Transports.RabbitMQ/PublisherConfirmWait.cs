@@ -5,8 +5,8 @@ namespace Whizbang.Transports.RabbitMQ;
 
 /// <summary>
 /// Bounds how long the publishes of one call wait for the broker to confirm them (#3369). The limit starts again at each
-/// <see cref="UntilConfirmedAsync"/>, so publishes sent together share it as "the broker confirmed nothing for this long",
-/// however many of them there are.
+/// confirm, in whatever order they come, so publishes sent together share it as "the broker confirmed nothing for this
+/// long", however many of them there are and however slow one of their queues is.
 /// </summary>
 /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:PublishAsync_NoConfirmInTime_FailsAsync</tests>
 /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:PublishBatchAsync_EachConfirmStartsTheWaitAgainAsync</tests>
@@ -29,6 +29,10 @@ internal sealed class PublisherConfirmWait : IDisposable {
 
   /// <summary>The token every publish of the call is made with; it ends the ones still unconfirmed at the limit.</summary>
   internal CancellationToken Token => _either.Token;
+
+  /// <summary>The broker confirmed one of the call's publishes, so it is not silent: the limit starts again.</summary>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:PublishBatchAsync_AConfirmOutOfOrder_StartsTheWaitAgainAsync</tests>
+  internal void Heard() => _silence.CancelAfter(_limit);
 
   /// <summary>Waits for one publish to be confirmed.</summary>
   /// <exception cref="TimeoutException">The broker confirmed nothing for the whole limit.</exception>
