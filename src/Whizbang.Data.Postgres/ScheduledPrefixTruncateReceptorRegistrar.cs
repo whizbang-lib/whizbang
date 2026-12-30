@@ -39,9 +39,12 @@ internal sealed class ScheduledPrefixTruncateReceptorRegistrar(
       return Task.CompletedTask;
     }
     var receptor = new ScheduledPrefixTruncateReceptor(scopeFactory, receptorLogger);
-    registry.Register<ScheduledPrefixTruncate>(receptor, LifecycleStage.LocalImmediateInline);
-    registry.Register<ScheduledPrefixTruncate>(receptor, LifecycleStage.PreOutboxInline);
-    registry.Register<ScheduledPrefixTruncate>(receptor, LifecycleStage.PostInboxInline);
+    // #3427: a truncate that archives uploads the stream's whole prefix and runs the destruction hooks, so it states its own maximum
+    var longRunning = BuiltInReceptorOptions.Declare(
+      BuiltInReceptorOptions.From(services).ScheduledPrefixTruncateMaxDuration, nameof(BuiltInReceptorOptions.ScheduledPrefixTruncateMaxDuration));
+    registry.Register<ScheduledPrefixTruncate>(receptor, LifecycleStage.LocalImmediateInline, longRunning);
+    registry.Register<ScheduledPrefixTruncate>(receptor, LifecycleStage.PreOutboxInline, longRunning);
+    registry.Register<ScheduledPrefixTruncate>(receptor, LifecycleStage.PostInboxInline, longRunning);
     return Task.CompletedTask;
   }
 

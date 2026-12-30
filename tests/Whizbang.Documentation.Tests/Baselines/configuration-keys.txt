@@ -72,6 +72,9 @@ Whizbang:BodyOffload:PassiveSweepMaxBatchesPerCycle
 Whizbang:BodyOffload:ProviderName
 Whizbang:BodyOffload:RequireSealedBodies
 Whizbang:BodyOffload:SizeThresholdBytes
+Whizbang:BuiltInReceptors:OffloadedBodyKeyRewrapMaxDuration
+Whizbang:BuiltInReceptors:ScheduledIntegritySweepMaxDuration
+Whizbang:BuiltInReceptors:ScheduledPrefixTruncateMaxDuration
 Whizbang:Capabilities:*:*:AutoProvision
 Whizbang:Capabilities:*:AutoProvision
 Whizbang:Capabilities:AutoProvision
