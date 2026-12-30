@@ -23,6 +23,13 @@ public enum AzureBlobChangeSource {
   /// new blob from an overwrite, so it reports both as a write.
   /// </summary>
   EventGrid = 2,
+
+  /// <summary>
+  /// Event Grid, posted straight to an HTTPS endpoint of the service (<c>MapWhizbangStorageChanges</c> in
+  /// <c>Whizbang.Hosting.AspNet</c>), with no queue between: reports what <see cref="EventGrid"/> does, and needs
+  /// <see cref="AzureBlobChangeOptions.Webhook"/> to say who may post.
+  /// </summary>
+  EventGridWebhook = 3,
 }
 
 /// <summary>Where the change feed source starts when no position was saved for it (#3241).</summary>
@@ -44,7 +51,7 @@ public enum AzureBlobChangeFeedStart {
 /// <docs>fundamentals/storage/azure-blob-change-events#configuration</docs>
 /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeConfigurationTests.cs</tests>
 public sealed class AzureBlobChangeOptions {
-  /// <summary>The source (<c>Source</c>: <c>ChangeFeed</c> or <c>EventGrid</c>); <see cref="AzureBlobChangeSource.None"/> by default.</summary>
+  /// <summary>The source (<c>Source</c>: <c>ChangeFeed</c>, <c>EventGrid</c> or <c>EventGridWebhook</c>); <see cref="AzureBlobChangeSource.None"/> by default.</summary>
   public AzureBlobChangeSource Source { get; set; }
 
   /// <summary>This feature's own Blob service endpoint (<c>ServiceUri</c>); the shared account's when unset.</summary>
@@ -82,6 +89,9 @@ public sealed class AzureBlobChangeOptions {
   /// </summary>
   public TimeSpan ReceiveWaitTime { get; set; } = TimeSpan.FromSeconds(30);
 
+  /// <summary>Who may post to the webhook source (<c>Webhook</c>); required for it, unused by the others.</summary>
+  public AzureBlobWebhookOptions Webhook { get; set; } = new();
+
   /// <summary>The key that named this feature's own account, or <see langword="null"/>.</summary>
   internal string? AccountSource { get; set; }
 
@@ -92,6 +102,9 @@ public sealed class AzureBlobChangeOptions {
       return $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(Source)} is {nameof(AzureBlobChangeSource.EventGrid)}, and "
         + $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(QueueName)} is not set. Name the Service Bus queue the Event Grid "
         + "subscription delivers the account's blob events to.";
+    }
+    if (Source == AzureBlobChangeSource.EventGridWebhook && Webhook.Refusal() is { } webhook) {
+      return webhook;
     }
     return ReceiveWaitTime <= TimeSpan.Zero
       ? $"{AzureBlobStorageOptions.CHANGES_SECTION}:{nameof(ReceiveWaitTime)} is '{ReceiveWaitTime}', which is not a positive time span."

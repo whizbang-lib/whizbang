@@ -100,6 +100,38 @@ public class StorageChangeWorkerTests {
   }
 
   [Test]
+  public async Task ASourceItsProviderCalls_IsNotRead_AndTakesNoLockAsync() {
+    var fleet = new Fleet();
+    using var worker = fleet.Worker(new CalledSource());
+    var reading = 0;
+    worker.ReadingStarted += _ => reading++;
+
+    await worker.StartAsync(default);
+    await worker.ExecuteTask!.WaitAsync(_deadline);
+
+    await Assert.That(reading).IsEqualTo(0).Because("any instance answers a call, so nothing reads it and nothing holds its lock");
+  }
+
+  /// <summary>A source with a watch and nothing to read.</summary>
+  private sealed class CalledSource : IStorageChangeWebhookSource {
+    public string Name => "called";
+    public string Provider => "p";
+    public string Account => "a";
+    public StorageChangeCapabilities Capabilities => StorageChangeCapabilities.AllKinds | StorageChangeCapabilities.Push;
+
+    public string DescribeFix(StorageChangeCapabilities missing) => "none";
+
+    public Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) =>
+      throw new NotSupportedException();
+
+    public Task AcknowledgeAsync(StorageChangeBatch batch, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task<StorageChangeWebhookResponse> HandleAsync(
+        StorageChangeWebhookRequest request, Func<StorageChangeBatch, CancellationToken, Task<StorageChangePass>> save, CancellationToken cancellationToken) =>
+      throw new NotSupportedException();
+  }
+
+  [Test]
   public async Task TheWorker_DispatchesWhatIsThere_ThenWaitsThePollIntervalBeforeReadingAgainAsync() {
     var fleet = new Fleet();
     var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time);

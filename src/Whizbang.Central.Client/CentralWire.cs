@@ -3,6 +3,7 @@
 
 using System.Text.Json.Serialization;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central.Client;
 
@@ -136,21 +137,6 @@ internal sealed record EnrollmentResponse(string Service, Guid CredentialId, IRe
 
 /// <summary>An external identity mapped to an enrolled service.</summary>
 internal sealed record ExternalIdentityRequest(string Issuer, string Subject, string Service);
-
-/// <summary>The public signing keys, as a JSON Web Key Set.</summary>
-internal sealed record JwksResponse([property: JsonPropertyName("keys")] IReadOnlyList<JwkWire> Keys);
-
-/// <summary>One public key of a JSON Web Key Set (EC P-256 or RSA).</summary>
-internal sealed record JwkWire(
-  [property: JsonPropertyName("kty")] string Kty,
-  [property: JsonPropertyName("kid")] string? Kid,
-  [property: JsonPropertyName("alg")] string? Alg,
-  [property: JsonPropertyName("use")] string? Use,
-  [property: JsonPropertyName("crv")] string? Crv,
-  [property: JsonPropertyName("x")] string? X,
-  [property: JsonPropertyName("y")] string? Y,
-  [property: JsonPropertyName("n")] string? N,
-  [property: JsonPropertyName("e")] string? E);
 
 [JsonSourceGenerationOptions(WriteIndented = false, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
   DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

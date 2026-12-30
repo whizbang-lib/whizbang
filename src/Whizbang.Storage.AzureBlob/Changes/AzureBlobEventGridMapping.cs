@@ -52,6 +52,24 @@ internal static class AzureBlobEventGridMapping {
     }
   }
 
+  /// <summary>
+  /// The code of an Event Grid subscription's handshake, an array of one <c>SubscriptionValidationEvent</c>, or
+  /// <see langword="null"/> when <paramref name="body"/> carries none.
+  /// </summary>
+  /// <param name="body">The delivery's body.</param>
+  /// <returns>The code.</returns>
+  internal static string? ValidationCode(BinaryData body) {
+    try {
+      using var document = JsonDocument.Parse(body.ToMemory());
+      var root = document.RootElement;
+      var first = root.ValueKind == JsonValueKind.Array ? root.EnumerateArray().FirstOrDefault() : default;
+      return first.ValueKind == JsonValueKind.Object && first.TryGetProperty("data", out var data) ? _string(data, "validationCode") : null;
+    } catch (JsonException) {
+      // Parse says why, for the log.
+      return null;
+    }
+  }
+
   // One event: added when it is one the source reports; false, with the reason, when it is not an event at all.
   private static bool _add(JsonElement item, string account, bool renames, List<StorageChange> changes, out string? error) {
     error = null;

@@ -129,8 +129,8 @@ public class AzureBlobChangeConfigurationTests {
   }
 
   [Test]
-  [Arguments("Whizbang:Storage:AzureBlob:Changes:Source", "Feed", "it is ChangeFeed or EventGrid")]
-  [Arguments("Whizbang:Storage:AzureBlob:Changes:Source", "1", "it is ChangeFeed or EventGrid")]
+  [Arguments("Whizbang:Storage:AzureBlob:Changes:Source", "Feed", "it is ChangeFeed, EventGrid or EventGridWebhook")]
+  [Arguments("Whizbang:Storage:AzureBlob:Changes:Source", "1", "it is ChangeFeed, EventGrid or EventGridWebhook")]
   [Arguments("Whizbang:Storage:AzureBlob:Changes:StartFrom", "Yesterday", "it is Now or Beginning")]
   [Arguments("Whizbang:Storage:AzureBlob:Changes:BlobVersioning", "yes", "not a valid value")]
   [Arguments("Whizbang:Storage:AzureBlob:Changes:ReceiveWaitTime", "soon", "not a valid value")]

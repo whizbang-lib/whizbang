@@ -29,8 +29,9 @@ public sealed record StorageChangeSaveServices(IStorageChangeLedger Ledger, ISto
 /// delivers the batch again, where its ids are found dispatched.
 /// </para>
 /// <para>
-/// This service's own handlers of a change run as it is published, before the save, and what they emit is saved with it. A
-/// handler is therefore run again when the save does not happen, as any handler is when its handling does not commit.
+/// This service's own handlers of a change run from its inbox, after the save, which stores the event there with everything
+/// else (<see cref="StorageChangeOutbox"/>). So one that fails is retried and dead-lettered by itself: it holds back neither
+/// its batch, nor the source's position, nor the acknowledgment.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/storage/storage-change-events#one-save</docs>
@@ -156,7 +157,7 @@ public sealed class StorageChangeSaveStep {
   }
 
   // Saves the changes published before the one that failed, without moving the position, then throws the failure. Not
-  // canceled with the caller: what was handled is kept, so the next attempt does not handle it again.
+  // canceled with the caller: the failure is one change's, and the changes before it are not held back by it.
   private async Task<StorageChangePass> _keepWhatWasPublishedAsync(List<HeldChange> held, Exception failure) {
     if (held.Count > 0) {
       try {
@@ -192,6 +193,6 @@ public sealed class StorageChangeSaveStep {
     _ = await _ledger.ForgetDispatchedAsync(Source.Name, now - _options.DeduplicationWindow, cancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>A published change and the outbox messages held for it: its event, and what this service's handlers of it emitted.</summary>
+  /// <summary>A published change and the outbox messages held for it.</summary>
   private sealed record HeldChange(string ProviderEventId, IReadOnlyList<OutboxMessage> Messages);
 }

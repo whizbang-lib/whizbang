@@ -60,6 +60,18 @@ public sealed record MessageDispatchContext {
   public bool LocalDeferred { get; init; }
 
   /// <summary>
+  /// True on an inbox message this service must finish handling before it is done with it (#3241): the inbox worker runs the
+  /// message's handlers, those with no <c>[FireAt]</c> included, and completes the row only once they all succeeded. A
+  /// handler that fails, or an instance that stops in the middle, leaves the row to be tried again, and dead-lettered when
+  /// its attempts run out. Any other inbox message is completed before its PostInbox handlers run.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#completed-after-handling</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerCompletesAfterHandlingTests.cs</tests>
+  [System.Text.Json.Serialization.JsonPropertyName("ca")]
+  [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+  public bool CompletesAfterHandling { get; init; }
+
+  /// <summary>
   /// The inbox handler this envelope is being dispatched for, when the dispatch is one handler row of an
   /// inbound message. Two handlers of the same message in one service run as separate rows; naming the
   /// handler here lets an emission derive an identity that cannot collide with the sibling handler's

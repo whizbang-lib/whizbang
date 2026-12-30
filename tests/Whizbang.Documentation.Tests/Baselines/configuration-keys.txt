@@ -510,6 +510,12 @@ Whizbang:Storage:AzureBlob:Changes:ReceiveWaitTime
 Whizbang:Storage:AzureBlob:Changes:ServiceUri
 Whizbang:Storage:AzureBlob:Changes:Source
 Whizbang:Storage:AzureBlob:Changes:StartFrom
+Whizbang:Storage:AzureBlob:Changes:Webhook:AllowedApplicationId
+Whizbang:Storage:AzureBlob:Changes:Webhook:Audience
+Whizbang:Storage:AzureBlob:Changes:Webhook:Authority
+Whizbang:Storage:AzureBlob:Changes:Webhook:PreviousSharedSecret
+Whizbang:Storage:AzureBlob:Changes:Webhook:SharedSecret
+Whizbang:Storage:AzureBlob:Changes:Webhook:TenantId
 Whizbang:Storage:AzureBlob:ConnectionName
 Whizbang:Storage:AzureBlob:ConnectionString
 Whizbang:Storage:AzureBlob:Offloads:ConnectionString

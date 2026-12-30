@@ -198,8 +198,10 @@ internal static class AzureBlobStorageConfiguration {
   internal static void BindChanges(IConfiguration section, string sectionName, AzureBlobChangeOptions options) {
     var source = section[nameof(AzureBlobChangeOptions.Source)];
     if (!string.IsNullOrWhiteSpace(source)) {
-      options.Source = _named(source, AzureBlobChangeSource.ChangeFeed, AzureBlobChangeSource.EventGrid) ?? throw new InvalidOperationException(
-        $"{sectionName}:{nameof(AzureBlobChangeOptions.Source)} is '{source}'; it is {nameof(AzureBlobChangeSource.ChangeFeed)} or {nameof(AzureBlobChangeSource.EventGrid)}.");
+      options.Source = _named(source, AzureBlobChangeSource.ChangeFeed, AzureBlobChangeSource.EventGrid, AzureBlobChangeSource.EventGridWebhook)
+        ?? throw new InvalidOperationException(
+          $"{sectionName}:{nameof(AzureBlobChangeOptions.Source)} is '{source}'; it is {nameof(AzureBlobChangeSource.ChangeFeed)}, "
+          + $"{nameof(AzureBlobChangeSource.EventGrid)} or {nameof(AzureBlobChangeSource.EventGridWebhook)}.");
     }
     if (_uri(section, sectionName, SERVICE_URI) is { } uri) {
       options.ServiceUri = uri;
@@ -226,7 +228,20 @@ internal static class AzureBlobStorageConfiguration {
         ? receiveWait
         : throw _unreadable(sectionName, nameof(AzureBlobChangeOptions.ReceiveWaitTime), wait);
     }
+    _bindWebhook(section.GetSection(nameof(AzureBlobChangeOptions.Webhook)), $"{sectionName}:{nameof(AzureBlobChangeOptions.Webhook)}", options.Webhook);
   }
+
+  private static void _bindWebhook(IConfiguration section, string sectionName, AzureBlobWebhookOptions options) {
+    options.TenantId = _text(section, nameof(AzureBlobWebhookOptions.TenantId)) ?? options.TenantId;
+    options.Audience = _text(section, nameof(AzureBlobWebhookOptions.Audience)) ?? options.Audience;
+    options.AllowedApplicationId = _text(section, nameof(AzureBlobWebhookOptions.AllowedApplicationId)) ?? options.AllowedApplicationId;
+    options.Authority = _uri(section, sectionName, nameof(AzureBlobWebhookOptions.Authority)) ?? options.Authority;
+    ConfigurationValueBinder.BindSensitive(section, nameof(AzureBlobWebhookOptions.SharedSecret), value => options.SharedSecret = value);
+    ConfigurationValueBinder.BindSensitive(section, nameof(AzureBlobWebhookOptions.PreviousSharedSecret), value => options.PreviousSharedSecret = value);
+  }
+
+  private static string? _text(IConfiguration section, string key) =>
+    section[key]?.Trim() is { Length: > 0 } text ? text : null;
 
   // An enum value by its name, in any case, among the values a key accepts; never by number.
   private static TEnum? _named<TEnum>(string text, params TEnum[] accepted) where TEnum : struct, Enum {

@@ -6,14 +6,17 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
-namespace Whizbang.Central.Client;
+namespace Whizbang.Core.Security;
 
 /// <summary>
-/// Compact JSON Web Tokens (RFC 7519) as the central service uses them (#2852): ES256 for what Whizbang signs (a service's
-/// assertion and the central service's access tokens), and RS256 or ES256 to verify a trusted external issuer's token.
-/// Written over <see cref="Utf8JsonWriter"/> and <see cref="JsonDocument"/>, so no reflection is involved.
+/// Compact JSON Web Tokens (RFC 7519) as Whizbang's own packages use them: ES256 for what Whizbang signs (a service's
+/// assertion and the central service's access tokens, #2852), and RS256 or ES256 to verify a trusted external issuer's token
+/// (the central service's, and the one a storage provider's web request carries, #3241). Written over
+/// <see cref="Utf8JsonWriter"/> and <see cref="JsonDocument"/>, so no reflection is involved.
 /// </summary>
+/// <tests>tests/Whizbang.Central.Client.Tests/CompactJwtTests.cs</tests>
 internal static class CompactJwt {
   internal const string ES256 = "ES256";
   internal const string RS256 = "RS256";
@@ -177,3 +180,18 @@ internal sealed class JwtToken : IDisposable {
   private static string? _string(JsonElement element, string name) =>
     element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
+
+/// <summary>The public signing keys, as a JSON Web Key Set.</summary>
+internal sealed record JwksResponse([property: JsonPropertyName("keys")] IReadOnlyList<JwkWire> Keys);
+
+/// <summary>One public key of a JSON Web Key Set (EC P-256 or RSA).</summary>
+internal sealed record JwkWire(
+  [property: JsonPropertyName("kty")] string Kty,
+  [property: JsonPropertyName("kid")] string? Kid,
+  [property: JsonPropertyName("alg")] string? Alg,
+  [property: JsonPropertyName("use")] string? Use,
+  [property: JsonPropertyName("crv")] string? Crv,
+  [property: JsonPropertyName("x")] string? X,
+  [property: JsonPropertyName("y")] string? Y,
+  [property: JsonPropertyName("n")] string? N,
+  [property: JsonPropertyName("e")] string? E);

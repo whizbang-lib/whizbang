@@ -30,8 +30,14 @@ public sealed record StorageChangeSave {
   /// <summary>When they were dispatched, on the caller's clock: what the deduplication window is measured from.</summary>
   public required DateTimeOffset DispatchedAt { get; init; }
 
-  /// <summary>The changes' events, and whatever this service's handlers of them emitted, as outbox messages.</summary>
+  /// <summary>The changes' events, as outbox messages.</summary>
   public IReadOnlyList<OutboxMessage> Messages { get; init; } = [];
+
+  /// <summary>
+  /// The events this service handles itself, as messages of its own inbox: saved with the rest, so an event is never saved
+  /// without its handling.
+  /// </summary>
+  public IReadOnlyList<InboxMessage> InboxMessages { get; init; } = [];
 
   /// <summary>The partition count the messages are stored with.</summary>
   public int PartitionCount { get; init; }
@@ -100,7 +106,8 @@ public interface IStorageChangeLedger {
   /// <param name="save">What to save.</param>
   /// <param name="storeMessages">
   /// Stores the save's messages, for a ledger with no transaction of its own to store them in. A ledger with a database
-  /// stores <see cref="StorageChangeSave.Messages"/> in its transaction and never calls it.
+  /// stores <see cref="StorageChangeSave.Messages"/> and <see cref="StorageChangeSave.InboxMessages"/> in its transaction
+  /// and never calls it.
   /// </param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>What it did.</returns>

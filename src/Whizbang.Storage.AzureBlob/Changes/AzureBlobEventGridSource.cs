@@ -40,8 +40,7 @@ public sealed partial class AzureBlobEventGridSource : IStorageChangeSource {
     _logger = logger ?? NullLogger<AzureBlobEventGridSource>.Instance;
     Account = account;
     Name = $"{AzureBlobArchiveObjectStore.PROVIDER_NAME}:{account}:event-grid:{receiver.EntityPath}";
-    Capabilities = StorageChangeCapabilities.ObjectWritten | StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.Push
-      | (options.HierarchicalNamespace ? StorageChangeCapabilities.ObjectRenamed : StorageChangeCapabilities.None);
+    Capabilities = AzureBlobEventGridCapabilities.For(options);
   }
 
   /// <inheritdoc />
@@ -57,29 +56,7 @@ public sealed partial class AzureBlobEventGridSource : IStorageChangeSource {
   public StorageChangeCapabilities Capabilities { get; }
 
   /// <inheritdoc />
-  public string DescribeFix(StorageChangeCapabilities missing) {
-    const string useTheChangeFeed = AzureBlobStorageOptions.CHANGES_SECTION + ":Source to ChangeFeed";
-    var fixes = new List<string>();
-    if ((missing & (StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.ObjectContentUpdated)) != 0) {
-      fixes.Add("Event Grid's BlobCreated cannot tell a new blob from an overwrite; set " + useTheChangeFeed
-        + ", with blob versioning enabled on the account and " + AzureBlobStorageOptions.CHANGES_SECTION + ":BlobVersioning set to true. "
-        + "Or watch ObjectWritten, which reports every write without telling them apart.");
-    }
-    if ((missing & StorageChangeCapabilities.ObjectPropertiesChanged) != 0) {
-      fixes.Add("Event Grid publishes no metadata, property or tag changes; set " + useTheChangeFeed + ".");
-    }
-    if ((missing & StorageChangeCapabilities.ObjectRenamed) != 0) {
-      fixes.Add("Event Grid reports renames only on an account with the hierarchical namespace: enable it and set "
-        + AzureBlobStorageOptions.CHANGES_SECTION + ":HierarchicalNamespace to true.");
-    }
-    if ((missing & (StorageChangeCapabilities.ContainerCreated | StorageChangeCapabilities.ContainerDeleted)) != 0) {
-      fixes.Add("No Azure Blob source reports container changes; remove ContainerCreated and ContainerDeleted from the watch.");
-    }
-    if ((missing & (StorageChangeCapabilities.Ordered | StorageChangeCapabilities.Replayable)) != 0) {
-      fixes.Add("Event Grid delivers unordered and keeps no history; set " + useTheChangeFeed + ", which is ordered per blob and replayable.");
-    }
-    return string.Join(" ", fixes);
-  }
+  public string DescribeFix(StorageChangeCapabilities missing) => AzureBlobEventGridCapabilities.DescribeFix(missing);
 
   /// <inheritdoc />
   /// <remarks>

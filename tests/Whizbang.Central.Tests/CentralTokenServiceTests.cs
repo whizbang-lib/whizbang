@@ -9,6 +9,7 @@ using TUnit.Core;
 using Whizbang.Central.Client;
 
 namespace Whizbang.Central.Tests;
+using Whizbang.Core.Security;
 
 /// <summary>
 /// #2852: the token issuer. An enrolled, unrevoked credential's fresh, unused assertion, or a trusted issuer's token for an

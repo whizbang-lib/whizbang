@@ -21,7 +21,8 @@ public static class StorageChangeServiceCollectionExtensions {
   /// <summary>
   /// Registers the watches (bound from <c>Whizbang:StorageChanges</c> and checked against the sources when the host
   /// starts), the in-process ledger unless a driver registered one, the dispatcher publisher, what every trigger's
-  /// save step saves through (<see cref="StorageChangeSaveServices"/>) and the worker, started at
+  /// save step saves through (<see cref="StorageChangeSaveServices"/>), what answers a provider that calls the service
+  /// (<see cref="StorageChangeWebhooks"/>) and the worker, started at
   /// <see cref="Startup.StartupStage.Running"/>. Safe to call more than once.
   /// </summary>
   /// <param name="services">The service collection.</param>
@@ -40,6 +41,7 @@ public static class StorageChangeServiceCollectionExtensions {
     services.TryAddSingleton<IStorageChangePublisher>(static sp => new DispatcherStorageChangePublisher(sp.GetRequiredService<IServiceScopeFactory>()));
     services.TryAddSingleton(static sp => new StorageChangeSaveServices(
       sp.GetRequiredService<IStorageChangeLedger>(), sp.GetRequiredService<IStorageChangePublisher>(), sp.GetRequiredService<IServiceScopeFactory>()));
+    services.TryAddSingleton(static sp => new StorageChangeWebhooks(sp));
     Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
     services.TryAddSingleton(static sp => new StorageChangeWorker(
       _sourcesFor(sp), sp.GetRequiredService<IOptions<StorageChangeOptions>>(),

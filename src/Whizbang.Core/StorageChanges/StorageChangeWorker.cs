@@ -32,7 +32,8 @@ internal abstract class StorageChangeReaderLock : ISessionLock {
 /// Reads every storage change source a watch names and dispatches its changes as events (#3241). Every instance runs the
 /// worker; for each source, the instance that holds the source's lock reads it and the others wait, asking again every
 /// <see cref="StorageChangeOptions.PollInterval"/>, so one instance of the fleet reads each source and another takes over
-/// when it stops. With no watch it does nothing and ends at once.
+/// when it stops. With no watch it does nothing and ends at once. A source its provider calls
+/// (<see cref="IStorageChangeWebhookSource"/>) is not read.
 /// </summary>
 /// <remarks>
 /// A read that fails (the provider cannot be reached, a publish fails) is logged and raised on <see cref="ReadFailed"/>,
@@ -90,7 +91,9 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+    // A source its provider calls has nothing to read: any instance answers a call, with no reader and no lock.
     List<StorageChangeReader> readers = [.. _sources
+      .Where(static source => source is not IStorageChangeWebhookSource)
       .Select(source => new StorageChangeReader(source, _options, _services, _time, _sources))
       .Where(static reader => reader.HasWatches)];
     if (readers.Count == 0) {

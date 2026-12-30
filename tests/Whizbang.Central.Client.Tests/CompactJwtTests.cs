@@ -9,12 +9,13 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
 namespace Whizbang.Central.Client.Tests;
+using Whizbang.Core.Security;
 
 /// <summary>
 /// #2852: the token format both sides share. A token that is not three base64url parts of JSON objects does not parse; a
 /// signature verifies only under its own algorithm and key, as an EC P-256 or RSA JSON Web Key.
 /// </summary>
-/// <code-under-test>src/Whizbang.Central.Client/CompactJwt.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Security/CompactJwt.cs</code-under-test>
 public class CompactJwtTests {
   private static string _part(string json) => Base64Url.EncodeToString(Encoding.UTF8.GetBytes(json));
 

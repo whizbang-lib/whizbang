@@ -13,15 +13,16 @@
 --                                 the deduplication window and then forgotten.
 --                wh_save_storage_changes        new: the save. It moves the position if it is still the one read, claims the
 --                                 provider ids, and stores the messages through store_outbox_messages, so an event reaches
---                                 the outbox and the event store as any published event does. It answers 'saved',
+--                                 the outbox and the event store as any published event does, and the events this service
+--                                 handles itself through store_inbox_messages, so none is saved without its handling. It answers 'saved',
 --                                 'position_moved' (another reader saved first; nothing of this call is kept) or
 --                                 'already_dispatched' with the ids another caller dispatched (nothing is kept, and the
 --                                 caller saves again without them).
 --                wh_read_storage_change_cursor, wh_find_dispatched_storage_changes, wh_forget_dispatched_storage_changes
 --                                 new: a source's position, which of some ids were dispatched, and the forgetting of old ids.
 --
---              Locking: the source's position row first, then the ids in id order, then store_outbox_messages' own order, so
---              two saves of one source take turns. A save waits for another that claims one of its ids, and reads its outcome:
+--              Locking: the source's position row first, then the ids in id order, then store_outbox_messages' and
+--              store_inbox_messages' own order, so two saves of one source take turns. A save waits for another that claims one of its ids, and reads its outcome:
 --              committed, the id is already dispatched; rolled back, it is free.
 --
 --              Cost: one row per dispatched change and one position per read that moved it; never on the claim, inbox or
@@ -35,7 +36,7 @@
 --
 -- Reversal: reversible (the down file drops the functions and the tables, and with them the saved positions: each
 --           source is then read again from its beginning)
--- Dependencies: 000 (drop_all_overloads), 927 (store_outbox_messages)
+-- Dependencies: 000 (drop_all_overloads), 927 (store_outbox_messages), 1264 (store_inbox_messages)
 -- Objects: wh_storage_change_cursors, wh_storage_change_dispatched, wh_storage_change_dispatched_age_idx,
 --          wh_read_storage_change_cursor, wh_find_dispatched_storage_changes, wh_save_storage_changes,
 --          wh_forget_dispatched_storage_changes
@@ -95,6 +96,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_save_storage_changes(
   p_provider_event_ids TEXT[],
   p_dispatched_at TIMESTAMPTZ,
   p_messages JSONB,
+  p_inbox_messages JSONB,
   p_now TIMESTAMPTZ,
   p_partition_count INTEGER
 ) RETURNS TABLE(outcome TEXT, already_dispatched TEXT[]) AS $$
@@ -146,12 +148,15 @@ BEGIN
   END;
 
   PERFORM __SCHEMA__.store_outbox_messages(p_messages, NULL::UUID, NULL::TIMESTAMPTZ, p_now, p_partition_count);
+  -- The same events, for this service's own handlers: under the same ids, so the inbox takes the copy that comes back from a
+  -- transport for the duplicate it is. After the outbox, as commit_handler_result stores the two.
+  PERFORM __SCHEMA__.store_inbox_messages(p_inbox_messages, NULL::UUID, NULL::TIMESTAMPTZ, p_now, p_partition_count);
   RETURN QUERY SELECT 'saved'::TEXT, ARRAY[]::TEXT[];
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_save_storage_changes(TEXT, TEXT, TEXT, TEXT[], TIMESTAMPTZ, JSONB, TIMESTAMPTZ, INTEGER) IS
-'1600 (#3241): saves a batch of storage changes in one transaction: their messages (store_outbox_messages), their provider ids and the source''s position, only while the position is the one the batch was read from. Answers saved, position_moved or already_dispatched (with the ids); on the last two nothing is kept.';
+COMMENT ON FUNCTION __SCHEMA__.wh_save_storage_changes(TEXT, TEXT, TEXT, TEXT[], TIMESTAMPTZ, JSONB, JSONB, TIMESTAMPTZ, INTEGER) IS
+'1600 (#3241): saves a batch of storage changes in one transaction: their messages (store_outbox_messages), the same events in this service''s inbox for its own handlers (store_inbox_messages), their provider ids and the source''s position, only while the position is the one the batch was read from. Answers saved, position_moved or already_dispatched (with the ids); on the last two nothing is kept.';
 
 -- <docs>fundamentals/storage/storage-change-events#checkpoints-and-deduplication</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StorageChangeLedgerSqlTests.cs:Dispatched_IsFoundPerSource_AndForgottenBeforeTheCutoffAsync</tests>

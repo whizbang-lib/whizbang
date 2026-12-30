@@ -6,6 +6,7 @@ using System.Text.Json;
 using Whizbang.Central.Client;
 
 namespace Whizbang.Central;
+using Whizbang.Core.Security;
 
 /// <summary>
 /// The trusted external issuers' signing keys (#2852): read from the configured JSON Web Key Set, inline or fetched from

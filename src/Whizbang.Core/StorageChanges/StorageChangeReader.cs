@@ -3,12 +3,15 @@
 
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core.Dispatch;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Core.StorageChanges;
 
 /// <summary>
 /// Publishes one storage change event (#3241). The default publishes it through the dispatcher. The save step calls it with
 /// the outbox writes it makes held, so what it publishes through the dispatcher is stored by the save, not by the publish.
+/// It must not run the service's own handlers: an event published to the outbox alone is handled from the inbox after the
+/// save.
 /// </summary>
 /// <docs>fundamentals/storage/storage-change-events#how-a-change-becomes-an-event</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/DispatcherStorageChangePublisherTests.cs</tests>
@@ -27,6 +30,11 @@ public interface IStorageChangePublisher {
 /// change, and the provider does not say whose it is, so a service that requires a caller of every message would otherwise
 /// refuse it. A handler that knows which tenant an object belongs to acts for that tenant.
 /// </summary>
+/// <remarks>
+/// It is published to the outbox alone (<see cref="Route.Outbox{T}(T)"/>), so none of the service's own handlers runs as it is
+/// published: the save gives them the event through the service's inbox. A service with no outbox has no inbox either, and
+/// its handlers run in process, as those of any event it publishes do.
+/// </remarks>
 /// <param name="scopes">Creates the scope each event is published in.</param>
 /// <docs>fundamentals/storage/storage-change-events#how-a-change-becomes-an-event</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/DispatcherStorageChangePublisherTests.cs</tests>
@@ -39,11 +47,13 @@ public sealed class DispatcherStorageChangePublisher(IServiceScopeFactory scopes
     var dispatcher = scope.ServiceProvider.GetService<IDispatcher>() ?? throw new InvalidOperationException(
       $"No {nameof(IDispatcher)} is registered, so the storage change {change.ProviderEventId} of {change.Location} cannot be published. "
       + "Register Whizbang with AddWhizbang().");
-    _ = await _publishAsync(dispatcher.AsSystem().ForAllTenants(), change).ConfigureAwait(false);
+    var system = dispatcher.AsSystem().ForAllTenants();
+    var hasOutbox = scope.ServiceProvider.GetService<IWorkCoordinatorStrategy>() is not null;
+    _ = await (hasOutbox ? system.PublishAsync(Route.Outbox(change)) : _publishInProcessAsync(system, change)).ConfigureAwait(false);
   }
 
   /// <summary>Publishes by the concrete type (no reflection), so routing and the event store see the real event.</summary>
-  private static Task<IDeliveryReceipt> _publishAsync(DispatcherSecurityBuilder dispatcher, IStorageChangeEvent change) => change switch {
+  private static Task<IDeliveryReceipt> _publishInProcessAsync(DispatcherSecurityBuilder dispatcher, IStorageChangeEvent change) => change switch {
     StorageObjectCreated e => dispatcher.PublishAsync(e),
     StorageObjectContentUpdated e => dispatcher.PublishAsync(e),
     StorageObjectWritten e => dispatcher.PublishAsync(e),

@@ -27,13 +27,16 @@ public class StorageChangeSaveStepTests {
   private sealed class Harness : IAsyncDisposable {
     private readonly ServiceProvider _provider;
 
-    public Harness() {
+    public Harness(IConsumerRegistry? consumers = null) {
       var services = new ServiceCollection();
       services.AddLogging();
       services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
       services.AddSingleton(new WorkCoordinatorOptions());
       services.Configure<Whizbang.Core.Workers.ClaimWorkerOptions>(options => options.PartitionCount = 7);
       services.AddSingleton<IWorkCoordinator>(Coordinator);
+      if (consumers is not null) {
+        services.AddSingleton(consumers);
+      }
       _provider = services.BuildServiceProvider();
       Options.Watches["w"] = new StorageChangeWatch();
       Step = new StorageChangeSaveStep(Source, Options,
@@ -57,18 +60,20 @@ public class StorageChangeSaveStepTests {
   private sealed class HoldingPublisher : IStorageChangePublisher {
     public List<string> Published { get; } = [];
     public Func<IStorageChangeEvent, Task>? BeforeHolding { get; set; }
+    public Func<string, OutboxMessage> Message { get; set; } = static id => _message(id);
 
     public async Task PublishAsync(IStorageChangeEvent change, CancellationToken cancellationToken) {
       Published.Add(change.ProviderEventId);
       if (BeforeHolding is { } before) {
         await before(change);
       }
-      DispatchOutboxCollector.Current!.Add(_message(change.ProviderEventId));
+      DispatchOutboxCollector.Current!.Add(Message(change.ProviderEventId));
     }
   }
 
   private sealed class RecordingCoordinator : IWorkCoordinator {
     public List<string> Stored { get; } = [];
+    public List<Guid> StoredIds { get; } = [];
     public int PartitionCount { get; private set; }
     public Func<Exception>? Fail { get; set; }
 
@@ -77,12 +82,16 @@ public class StorageChangeSaveStepTests {
         throw fail();
       }
       Stored.AddRange(messages.Select(m => m.MessageType));
+      StoredIds.AddRange(messages.Select(m => m.MessageId));
       PartitionCount = partitionCount;
       return Task.CompletedTask;
     }
 
-    public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException();
+    public List<InboxMessage> Inbox { get; } = [];
+    public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) {
+      Inbox.AddRange(messages);
+      return Task.CompletedTask;
+    }
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -91,12 +100,12 @@ public class StorageChangeSaveStepTests {
       throw new NotSupportedException();
   }
 
-  private static OutboxMessage _message(string type) {
+  private static OutboxMessage _message(string type, DispatchModes mode = DispatchModes.Outbox) {
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.New(),
       Payload = JsonElement.Parse("{}"),
       Hops = [],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      DispatchContext = new MessageDispatchContext { Mode = mode, Source = MessageSource.Outbox },
     };
     return new OutboxMessage {
       MessageId = envelope.MessageId.Value,
@@ -129,6 +138,41 @@ public class StorageChangeSaveStepTests {
     await Assert.That(harness.Coordinator.PartitionCount).IsEqualTo(7).Because("the messages are stored with the service's partition count");
     await Assert.That(harness.Source.Acknowledged.Count).IsEqualTo(1);
     await Assert.That(await harness.Ledger.ReadCursorAsync("fake", default)).IsEqualTo("1");
+  }
+
+  [Test]
+  public async Task Save_PutsEachEventInTheServicesOwnInbox_ToBeHandledOnceItIsSavedAsync() {
+    await using var harness = new Harness();
+
+    _ = await harness.Step.SaveAsync(_batch("1", "e1", "e2"), null, default);
+
+    var inbox = harness.Coordinator.Inbox;
+    await Assert.That(inbox.Select(m => m.MessageType)).IsEquivalentTo(["e1", "e2"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(inbox.Select(m => m.MessageId)).IsEquivalentTo(harness.Coordinator.StoredIds, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("it is the same message as the one sent out, so the copy that comes back is a duplicate");
+    await Assert.That(inbox.All(static m => m is { IsEvent: true, Envelope.DispatchContext: { LocalDeferred: true, CompletesAfterHandling: true } })).IsTrue();
+  }
+
+  [Test]
+  public async Task Save_LeavesTheInboxAlone_ForWhatTheServiceDoesNotHandle_OrAlreadyDidAsync() {
+    await using var unconsumed = new Harness(new Consumers("e2"));
+    await using var handled = new Harness();
+    await using var command = new Harness();
+    handled.Publisher.Message = static id => _message(id, DispatchModes.Both);
+    command.Publisher.Message = static id => _message(id) with { IsEvent = false };
+
+    _ = await unconsumed.Step.SaveAsync(_batch("1", "e1", "e2"), null, default);
+    _ = await handled.Step.SaveAsync(_batch("1", "e1"), null, default);
+    _ = await command.Step.SaveAsync(_batch("1", "e1"), null, default);
+
+    await Assert.That(unconsumed.Coordinator.Inbox.Select(m => m.MessageType)).IsEquivalentTo(["e2"]);
+    await Assert.That(handled.Coordinator.Inbox.Count).IsEqualTo(0).Because("a publisher that ran the service's handlers is not run after");
+    await Assert.That(command.Coordinator.Inbox.Count).IsEqualTo(0);
+    await Assert.That(handled.Coordinator.Stored).IsEquivalentTo(["e1"]);
+  }
+
+  private sealed class Consumers(string consumed) : IConsumerRegistry {
+    public bool HasAnyConsumer(string messageType) => messageType == consumed;
   }
 
   [Test]

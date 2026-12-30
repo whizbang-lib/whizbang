@@ -381,6 +381,23 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   };
 
   /// <summary>
+  /// The same message under another dispatch context (#3241): this service's own copy of a message it also sends out. It
+  /// shares the hops and carries no receptor invocations, since no receptor handled this copy.
+  /// </summary>
+  internal MessageEnvelope<TMessage> UnderContext(MessageDispatchContext context) => new() {
+    Version = Version,
+    DispatchContext = context,
+    MessageId = MessageId,
+    Payload = Payload,
+    Hops = Hops,
+    SourceServiceId = SourceServiceId,
+    SourceCommitSequence = SourceCommitSequence,
+    SourceStreamVersion = SourceStreamVersion,
+    Flags = Flags,
+    Priority = Priority,
+  };
+
+  /// <summary>
   /// Adds a hop to the message's journey.
   /// Called automatically during message processing to track where the message has been.
   /// </summary>

@@ -81,7 +81,7 @@ public class StorageChangeLedgerSqlTests : EFCoreTestBase {
     await other.OpenAsync(cancellationToken);
     await using var saving = await other.BeginTransactionAsync(cancellationToken);
     await using (var cmd = new NpgsqlCommand(
-        "SELECT outcome FROM wh_save_storage_changes('a', NULL, NULL, ARRAY['e1'], now(), '[]'::jsonb, now(), 4)", other, saving)) {
+        "SELECT outcome FROM wh_save_storage_changes('a', NULL, NULL, ARRAY['e1'], now(), '[]'::jsonb, '[]'::jsonb, now(), 4)", other, saving)) {
       await Assert.That((string)(await cmd.ExecuteScalarAsync(cancellationToken))!).IsEqualTo("saved");
     }
 

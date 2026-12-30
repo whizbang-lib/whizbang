@@ -44,6 +44,21 @@ public class DispatcherStorageChangePublisherTests {
   }
 
   [Test]
+  public async Task Publish_WithAnOutbox_GoesToItAlone_SoNoHandlerRunsBeforeTheSaveAsync() {
+    var dispatcher = new StorageEventRecordingDispatcher();
+    await using var services = new ServiceCollection().AddSingleton<IDispatcher>(dispatcher)
+      .AddSingleton<Whizbang.Core.Messaging.IWorkCoordinatorStrategy>(new UnusedStrategy()).BuildServiceProvider();
+    var publisher = new DispatcherStorageChangePublisher(services.GetRequiredService<IServiceScopeFactory>());
+    var e = new StorageChange { Kind = StorageChangeKind.ObjectDeleted, Location = _location, OccurredAt = default, ProviderEventId = "x" }.ToEvent("s");
+
+    await publisher.PublishAsync(e, default);
+
+    var routed = (Whizbang.Core.Dispatch.IRouted)dispatcher.Published.Single().Event!;
+    await Assert.That(routed.Mode).IsEqualTo(Whizbang.Core.Dispatch.DispatchModes.Outbox);
+    await Assert.That(routed.Value).IsSameReferenceAs(e);
+  }
+
+  [Test]
   public async Task Publish_IsTheSystemsAct_ForNoOneTenantAsync() {
     var dispatcher = new StorageEventRecordingDispatcher();
     await using var services = new ServiceCollection().AddSingleton<IDispatcher>(dispatcher).BuildServiceProvider();
@@ -74,6 +89,19 @@ public class DispatcherStorageChangePublisherTests {
 
     await Assert.That(() => publisher.PublishAsync(new ForeignStorageEvent(), default)).Throws<ArgumentException>();
   }
+}
+
+/// <summary>Marks a service with an outbox; the recording dispatcher never writes to it.</summary>
+internal sealed class UnusedStrategy : Whizbang.Core.Messaging.IWorkCoordinatorStrategy {
+  public void QueueOutboxMessage(Whizbang.Core.Messaging.OutboxMessage message) => throw new NotSupportedException();
+  public void QueueInboxMessage(Whizbang.Core.Messaging.InboxMessage message) => throw new NotSupportedException();
+  public void QueueOutboxCompletion(Guid messageId, Whizbang.Core.Messaging.MessageProcessingStatus completedStatus) => throw new NotSupportedException();
+  public void QueueInboxCompletion(Guid messageId, Whizbang.Core.Messaging.MessageProcessingStatus completedStatus) => throw new NotSupportedException();
+  public void QueueOutboxFailure(Guid messageId, Whizbang.Core.Messaging.MessageProcessingStatus completedStatus, string errorMessage) => throw new NotSupportedException();
+  public void QueueInboxFailure(Guid messageId, Whizbang.Core.Messaging.MessageProcessingStatus completedStatus, string errorMessage) => throw new NotSupportedException();
+  public Task FlushAsync(Whizbang.Core.Messaging.WorkBatchOptions flags, CancellationToken ct = default) => throw new NotSupportedException();
+  public Task<Whizbang.Core.Messaging.WorkBatch> FlushAndGetBatchAsync(Whizbang.Core.Messaging.WorkBatchOptions flags, CancellationToken ct = default) =>
+    throw new NotSupportedException();
 }
 
 /// <summary>A storage change event the framework does not define.</summary>
