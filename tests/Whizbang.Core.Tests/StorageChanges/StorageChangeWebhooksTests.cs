@@ -59,8 +59,8 @@ public class StorageChangeWebhooksTests {
     await using var provider = _provider(new RecordingStorageChangePublisher(), new FakeWebhookSource("one"), new FakeWebhookSource("two"));
     var webhooks = provider.GetRequiredService<StorageChangeWebhooks>();
 
-    await Assert.That(() => webhooks.HandleAsync(_request, default)).Throws<InvalidOperationException>().WithMessageMatching("*(one, two)*one endpoint*");
-    await Assert.That(() => webhooks.HandleAsync(null!, default)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await webhooks.HandleAsync(_request, default)).Throws<InvalidOperationException>().WithMessageMatching("*(one, two)*one endpoint*");
+    await Assert.That(async () => await webhooks.HandleAsync(null!, default)).Throws<ArgumentNullException>();
   }
 
   [Test]

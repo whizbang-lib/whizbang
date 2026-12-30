@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Cryptography;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central.Client;
-using Whizbang.Core.Security;
 
 /// <summary>
 /// The default <see cref="ICentralTokenSource"/> (#2852): proves possession of the service's enrolled key pair with a

@@ -36,8 +36,10 @@ internal sealed class SharedSecretAuthentication(SensitiveString secret, Sensiti
   /// <inheritdoc />
   public ValueTask<string?> RefusalAsync(string? bearer, CancellationToken cancellationToken) {
     var given = _hash(bearer ?? string.Empty);
-    var accepted = CryptographicOperations.FixedTimeEquals(given, _secret) | CryptographicOperations.FixedTimeEquals(given, _previous);
-    return ValueTask.FromResult(accepted ? null : "it does not carry the shared secret");
+    // Both are compared before either answer is used, so how long it takes does not say which one was close.
+    var isCurrent = CryptographicOperations.FixedTimeEquals(given, _secret);
+    var isPrevious = CryptographicOperations.FixedTimeEquals(given, _previous);
+    return ValueTask.FromResult(isCurrent || isPrevious ? null : "it does not carry the shared secret");
   }
 
   private static byte[] _hash(string value) => SHA256.HashData(Encoding.UTF8.GetBytes(value));
@@ -104,7 +106,7 @@ internal sealed partial class EntraTokenAuthentication(
       return "its token was issued to another application";
     }
     var now = time.GetUtcNow();
-    return token.Time("exp") is { } expires && expires + _clockSkew > now && !(token.Time("nbf") - _clockSkew > now)
+    return token.Time("exp") is { } expires && expires + _clockSkew > now && (token.Time("nbf") is not { } notBefore || notBefore - _clockSkew <= now)
       ? null
       : "its token is not in its lifetime";
   }

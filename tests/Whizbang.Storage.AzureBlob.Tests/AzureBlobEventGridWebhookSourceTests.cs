@@ -103,7 +103,7 @@ public class AzureBlobEventGridWebhookSourceTests {
     var harness = new Harness { SaveFails = new OperationCanceledException() };
     await harness.Caller.CancelAsync();
 
-    await Assert.That(() => harness.PostAsync(_array(Bodies))).Throws<OperationCanceledException>();
+    await Assert.That(async () => await harness.PostAsync(_array(Bodies))).Throws<OperationCanceledException>();
   }
 
   [Test]
@@ -217,8 +217,8 @@ public class AzureBlobEventGridWebhookSourceTests {
       | StorageChangeCapabilities.ObjectRenamed | StorageChangeCapabilities.Push);
     await Assert.That(flat.Capabilities.HasFlag(StorageChangeCapabilities.ObjectRenamed)).IsFalse();
     await Assert.That(read.Changes).IsEmpty();
-    await Assert.That(() => source.HandleAsync(null!, null!, default)).Throws<ArgumentNullException>();
-    await Assert.That(() => source.HandleAsync(new StorageChangeWebhookRequest("POST", static _ => null, Stream.Null), null!, default))
+    await Assert.That(async () => await source.HandleAsync(null!, null!, default)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await source.HandleAsync(new StorageChangeWebhookRequest("POST", static _ => null, Stream.Null), null!, default))
       .Throws<ArgumentNullException>();
   }
 }

@@ -131,7 +131,7 @@ internal sealed partial class AzureBlobEventGridWebhookSource : IStorageChangeWe
 
   // The whole body, or null once it passes the bound: no more than that is ever read.
   private static async Task<BinaryData?> _readBodyAsync(Stream body, CancellationToken cancellationToken) {
-    using var read = new MemoryStream();
+    await using var read = new MemoryStream();
     var buffer = ArrayPool<byte>.Shared.Rent(81920);
     try {
       int count;
@@ -139,7 +139,7 @@ internal sealed partial class AzureBlobEventGridWebhookSource : IStorageChangeWe
         if (read.Length + count > MAX_REQUEST_BYTES) {
           return null;
         }
-        read.Write(buffer, 0, count);
+        await read.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
       }
       return BinaryData.FromBytes(read.ToArray());
     } finally {
