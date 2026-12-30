@@ -364,8 +364,14 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// fired, so its claim is given back and the worker's retry of the message runs the stage again (#3364); a claim kept
   /// made the retry skip the stage and complete a message whose receptor never succeeded.
   /// </summary>
+  /// <remarks>
+  /// A stage whose receptors run in isolation reports a failure instead of throwing it, and it has not fired either: its
+  /// claim is given back the same way (#3427), so an invocation of the stage for the same message runs it again, whole.
+  /// A refusal is the message's outcome, not a failure (#2653), and keeps the claim.
+  /// </remarks>
   /// <docs>fundamentals/receptors/exactly-once-firing</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerStageRetryTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerIsolatedStageRetryTests.cs</tests>
   private async ValueTask _invokeClaimedStageAsync(
       IReadOnlyList<ReceptorInfo> receptors,
       ReceptorInvocationContext ctx,
@@ -375,6 +381,10 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     try {
       // As when a receptor's exception is thrown: tags are processed only once every receptor succeeded.
       if (!await _invokeEachReceptorAsync(receptors, ctx, failures, cancellationToken).ConfigureAwait(false)) {
+        if (!CommandRefusal.IsRefused(ctx.Envelope)) {
+          // #3427: a failure was reported to the sink; the stage has not fired
+          _stageTracker?.Release(ctx.Envelope.MessageId.Value, ctx.Stage, ctx.LifecycleContext?.PerspectiveType);
+        }
         return;
       }
 
