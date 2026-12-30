@@ -12,7 +12,9 @@ using TUnit.Core;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Tests.Observability;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Lifecycle;
@@ -37,6 +39,19 @@ public class StreamDispositionStepTests {
     public List<(Guid Stream, DateTimeOffset? Due)> Moved { get; } = [];
     public int? DueLimit { get; private set; }
     public IReadOnlyList<StreamCursorPosition> Cursors { get; init; } = [new("Orders", _cursorEvent)];
+
+    public List<(IReadOnlyList<RunStreamDeclaration> Runs, IReadOnlyList<RunStreamEvent> Events, int BatchSize)> Declared { get; } = [];
+    public Exception? DeclareFailure { get; init; }
+
+    public Task<int> DeclareRunStreamsAsync(
+        IReadOnlyList<RunStreamDeclaration> runs, IReadOnlyList<RunStreamEvent> events, int batchSize, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      if (DeclareFailure is not null) {
+        return Task.FromException<int>(DeclareFailure);
+      }
+      Declared.Add((runs, events, batchSize));
+      return Task.FromResult(0);
+    }
 
     public Task<int> ScheduleAsync(TimeSpan grace, int limit, DateTimeOffset now, CancellationToken cancellationToken = default) {
       Scheduled.Add((grace, limit, now));
@@ -75,6 +90,17 @@ public class StreamDispositionStepTests {
     public Task<IReadOnlyDictionary<Guid, StreamDispositionReadiness>> GetReadinessAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
       ReadinessQueries.Add(streamIds);
       return Task.FromResult<IReadOnlyDictionary<Guid, StreamDispositionReadiness>>(streamIds.ToDictionary(s => s, _ => CandidateReadiness));
+    }
+
+    // #3378: what still waits.
+    public StreamDispositionBacklog? Backlog { get; set; }
+    public Exception? BacklogFailure { get; set; }
+    public List<(int Policies, DateTimeOffset Now, int Cap)> BacklogQueries { get; } = [];
+
+    public Task<StreamDispositionBacklog?> GetBacklogAsync(
+        IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, int cap, CancellationToken cancellationToken = default) {
+      BacklogQueries.Add((policies.Count, now, cap));
+      return BacklogFailure is null ? Task.FromResult(Backlog) : Task.FromException<StreamDispositionBacklog?>(BacklogFailure);
     }
 
     public Task<bool> SealIfUnchangedAsync(Guid streamId, long lastVersion, string reason, DateTimeOffset now, CancellationToken cancellationToken = default) {
@@ -127,7 +153,8 @@ public class StreamDispositionStepTests {
     public Task<StreamPurgeReport> PurgeAsync(StreamPurgeRequest request, CancellationToken cancellationToken = default) {
       log.Add("purge");
       Requests.Add(request);
-      return Task.FromResult(new StreamPurgeReport(request.PurgeId, false, []));
+      return Task.FromResult(new StreamPurgeReport(request.PurgeId, false,
+        [new StreamPurgeBatch(0, request.StreamIds, Ran: true, new Dictionary<string, long>(StringComparer.Ordinal) { ["wh_event_store"] = 4 })]));
     }
   }
 
@@ -232,6 +259,39 @@ public class StreamDispositionStepTests {
     }
     configure?.Invoke(services);
     return new Harness(log, ledger, store, purger, new ListLogger(), services.BuildServiceProvider());
+  }
+
+  // ===== What a run is, first (#3359) =====
+
+  [Test]
+  public async Task EveryRun_DeclaresTheRunStreamsBeforeAnythingIsDecidedAsync() {
+    RunStreamDeclarations.Register(new RunStreamDeclaration("Whizbang.Tests.StepRun", "step-closed:"));
+    RunStreamDeclarations.RegisterEvents(new RunStreamEvent("Whizbang.Tests.StepRun", "Whizbang.Tests.StepRunCompleted"));
+    var h = _harness();
+
+    await h.RunAsync();
+
+    await Assert.That(h.Ledger.Declared).HasSingleItem();
+    await Assert.That(h.Ledger.Declared[0].Runs).Contains(new RunStreamDeclaration("Whizbang.Tests.StepRun", "step-closed:"));
+    await Assert.That(h.Ledger.Declared[0].Events).Contains(new RunStreamEvent("Whizbang.Tests.StepRun", "Whizbang.Tests.StepRunCompleted"));
+    await Assert.That(h.Ledger.Declared[0].BatchSize).IsEqualTo(25).Because("the walk over the existing rows is bounded by SweepBatchSize");
+  }
+
+  [Test]
+  public async Task WhenTheRunStreamsCannotBeDeclared_NothingIsScheduledOrEndedAsync() {
+    var log = new List<string>();
+    var ledger = new Ledger(log, new DueStreamDisposition(_stream, StreamDispositionReadiness.Ready)) { DeclareFailure = new InvalidOperationException("no database") };
+    var services = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(ledger)
+      .AddSingleton(Options.Create(new StreamLifecycleOptions()))
+      .AddSingleton(Options.Create(new MaintenanceWorkerOptions()))
+      .BuildServiceProvider();
+
+    await Assert.That(() => new StreamDispositionStep(new FakeTimeProvider(_now), new ListLogger()).RunAsync(services, CancellationToken.None))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(ledger.Scheduled).IsEmpty();
+    await Assert.That(log).IsEmpty().Because("which streams are runs is unknown, so this cycle ends none");
   }
 
   [Test]
@@ -770,6 +830,231 @@ public class StreamDispositionStepTests {
     await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(8 * BACKOFF_SECONDS))]);
   }
 
+  // ===== #3357: a version cap takes the snapshots it needs =====
+
+  private static readonly Guid _tip = new("0192f1a0-0000-7000-8000-0000000000e9");
+
+  /// <summary>A ledger that says which snapshots a cut needs, and whether the ones taken stand.</summary>
+  private sealed class CutLedger(IStreamDispositionLedger inner, List<string> log, IReadOnlyList<PrefixCutSnapshot> needed, bool stands = true, IReadOnlyList<UnclosedRun>? unclosed = null) : IStreamDispositionLedger {
+    public List<(int Policies, DateTimeOffset Now, TimeSpan Grace, int Limit)> RunsAsked { get; } = [];
+
+    public Task<IReadOnlyList<UnclosedRun>> GetUnclosedRunsAsync(
+        IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, TimeSpan grace, int limit, CancellationToken cancellationToken = default) {
+      RunsAsked.Add((policies.Count, now, grace, limit));
+      return Task.FromResult(unclosed ?? []);
+    }
+
+    public Task<int> DeclareRunStreamsAsync(IReadOnlyList<RunStreamDeclaration> runs, IReadOnlyList<RunStreamEvent> events, int batchSize, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+      inner.DeclareRunStreamsAsync(runs, events, batchSize, now, cancellationToken);
+    public Task<int> ScheduleAsync(TimeSpan grace, int limit, DateTimeOffset now, CancellationToken cancellationToken = default) => inner.ScheduleAsync(grace, limit, now, cancellationToken);
+    public Task<IReadOnlyList<DueStreamDisposition>> GetDueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) => inner.GetDueAsync(now, limit, cancellationToken);
+    public Task<IReadOnlyList<StreamCursorPosition>> GetCursorsAsync(Guid streamId, CancellationToken cancellationToken = default) => inner.GetCursorsAsync(streamId, cancellationToken);
+    public Task SetDueAsync(Guid streamId, DateTimeOffset? due, CancellationToken cancellationToken = default) => inner.SetDueAsync(streamId, due, cancellationToken);
+    public Task<IReadOnlyList<StreamPolicyCandidate>> GetPolicyCandidatesAsync(IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, int limit, CancellationToken cancellationToken = default) =>
+      inner.GetPolicyCandidatesAsync(policies, now, limit, cancellationToken);
+    public Task<IReadOnlyDictionary<Guid, StreamDispositionReadiness>> GetReadinessAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) => inner.GetReadinessAsync(streamIds, cancellationToken);
+    public Task<bool> SealIfUnchangedAsync(Guid streamId, long lastVersion, string reason, DateTimeOffset now, CancellationToken cancellationToken = default) => inner.SealIfUnchangedAsync(streamId, lastVersion, reason, now, cancellationToken);
+    public Task SetTruncatedThroughAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) => inner.SetTruncatedThroughAsync(streamId, throughVersion, cancellationToken);
+
+    public Task<IReadOnlyList<PrefixCutSnapshot>> GetPrefixCutSnapshotsAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) {
+      log.Add($"needed:{throughVersion}");
+      return Task.FromResult(needed);
+    }
+
+    public Task<bool> KeepPrefixCutSnapshotAsync(Guid streamId, string perspectiveName, Guid snapshotEventId, CancellationToken cancellationToken = default) {
+      log.Add($"keep:{perspectiveName}:{snapshotEventId}");
+      return Task.FromResult(stands);
+    }
+  }
+
+  /// <summary>A runner that says what its bootstrap did.</summary>
+  private sealed class ReportingRunner(SnapshotBootstrapOutcome outcome) : IPerspectiveRunner {
+    public Type PerspectiveType => typeof(object);
+    public Task<PerspectiveCursorCompletion> RunAsync(Guid streamId, string perspectiveName, Guid? lastProcessedEventId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<PerspectiveCursorCompletion> RewindAndRunAsync(Guid streamId, string perspectiveName, Guid triggeringEventId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task BootstrapSnapshotAsync(Guid streamId, string perspectiveName, Guid lastProcessedEventId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<SnapshotBootstrapOutcome> TryBootstrapSnapshotAsync(Guid streamId, string perspectiveName, Guid lastProcessedEventId, CancellationToken cancellationToken = default) => Task.FromResult(outcome);
+  }
+
+  private static async Task<Harness> _cutAsync(IReadOnlyList<PrefixCutSnapshot> needed, bool stands = true, IPerspectiveRunner? runner = null) {
+    var h = _harness(lifecycle: _policies(), due: [], candidates: [_candidate(StreamEndOfLifeTrigger.VersionCap, through: 9)],
+      runner: runner, truncatorFor: log => new Truncator(log));
+    var services = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(new CutLedger(h.Ledger, h.Log, needed, stands))
+      .AddSingleton(h.Services.GetRequiredService<IOptions<StreamLifecycleOptions>>())
+      .AddSingleton(h.Services.GetRequiredService<IOptions<MaintenanceWorkerOptions>>())
+      .AddSingleton(h.Services.GetRequiredService<IPerspectiveRunnerRegistry>())
+      .AddSingleton(h.Services.GetRequiredService<IStreamPrefixTruncator>())
+      .BuildServiceProvider();
+    await (h with { Services = services }).RunAsync();
+    return h;
+  }
+
+  private static readonly DateTimeOffset _retried = _now.AddSeconds(BACKOFF_SECONDS);
+
+  [Test]
+  public async Task TheVersionCap_TakesTheSnapshotsItNeeds_AtTheStreamsNewestEvent_ThenCutsAsync() {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", _tip, HoldsTheCut: true)]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", $"snapshot:Orders:{_tip}", $"keep:Orders:{_tip}", "truncate", "floor"],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the snapshot is durable, and known to stand, before the prefix goes");
+  }
+
+  [Test]
+  public async Task TheVersionCap_NeedingNoSnapshot_TakesNone_AndCutsAsync() {
+    var h = await _cutAsync([]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", "truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
+  public async Task TheVersionCap_APerspectiveBehind_DefersACutItsNewestSnapshotIsInAsync() {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", null, HoldsTheCut: true)]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", "defer"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_retried)]);
+    await Assert.That(h.Logger.Entries.Exists(e => e.Message.Contains(ArchiveStatus.SNAPSHOT_IN_RANGE, StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task TheVersionCap_APerspectiveThisHostCannotRun_IsLeftToTheTruncatesOwnRulesAsync() {
+    var h = await _cutAsync([new PrefixCutSnapshot("Retired", null, HoldsTheCut: true)]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", "truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("nothing here can ever bring it up to date, so it must not hold a purging cut for good; an archiving one still refuses it");
+  }
+
+  [Test]
+  public async Task TheVersionCap_APerspectiveBehindWithNoSnapshotInThePrefix_HoldsNothingBackAsync() {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", null, HoldsTheCut: false)]);
+
+    await Assert.That(h.Log).IsEquivalentTo(["needed:9", "truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the cut takes nothing of it, as before: a service with snapshots off is still trimmed while it is busy");
+  }
+
+  [Test]
+  [Arguments(true, false)]
+  [Arguments(false, true)]
+  public async Task TheVersionCap_ASnapshotThatDoesNotStand_DefersOnlyACutThePrefixHoldsOneForAsync(bool holds, bool cut) {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", _tip, holds)], stands: false);
+
+    await Assert.That(h.Log.Contains("truncate")).IsEqualTo(cut);
+    await Assert.That(h.Log.Contains("defer")).IsEqualTo(!cut);
+  }
+
+  [Test]
+  [Arguments(SnapshotBootstrapOutcome.Deferred, true, false)]
+  [Arguments(SnapshotBootstrapOutcome.Deferred, false, true)]
+  [Arguments(SnapshotBootstrapOutcome.Refused, true, false)]
+  [Arguments(SnapshotBootstrapOutcome.Refused, false, true)]
+  [Arguments(SnapshotBootstrapOutcome.RowMissing, true, true)]
+  [Arguments(SnapshotBootstrapOutcome.SnapshotsOff, true, true)]
+  public async Task TheVersionCap_ASnapshotNotWritten_DefersTheCutOnlyWhenOneIsStillToComeAsync(SnapshotBootstrapOutcome outcome, bool holds, bool cut) {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", _tip, holds)], runner: new ReportingRunner(outcome));
+
+    await Assert.That(h.Log.Contains("truncate")).IsEqualTo(cut)
+      .Because("a perspective with no row, or with snapshots off, will never have a newer one; the truncate's own rules decide");
+    await Assert.That(h.Log.Exists(l => l.StartsWith("keep:", StringComparison.Ordinal))).IsFalse().Because("nothing was written to keep");
+  }
+
+  [Test]
+  [Arguments(SnapshotBootstrapOutcome.Written, true)]
+  [Arguments(SnapshotBootstrapOutcome.Written, false)]
+  [Arguments(SnapshotBootstrapOutcome.NotReported, true)]
+  [Arguments(SnapshotBootstrapOutcome.NotReported, false)]
+  public async Task TheVersionCap_ASnapshotWritten_OrNotSaidToBe_IsKept_AndTheCutWaitsUnlessItStandsAsync(SnapshotBootstrapOutcome outcome, bool stands) {
+    var h = await _cutAsync([new PrefixCutSnapshot("Orders", _tip, HoldsTheCut: true)], stands, new ReportingRunner(outcome));
+
+    string[] expected = stands
+      ? ["needed:9", $"keep:Orders:{_tip}", "truncate", "floor"]
+      : ["needed:9", $"keep:Orders:{_tip}", "defer"];
+    await Assert.That(h.Log).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the ledger says whether the snapshot still stands for the stream; the runner only says it wrote one");
+  }
+
+  [Test]
+  public async Task TheVersionCap_WithNoRunnerRegistry_AsksForNoSnapshot_AndCutsAsync() {
+    var log = new List<string>();
+    var ledger = new Ledger(log) { Candidates = [_candidate(StreamEndOfLifeTrigger.VersionCap, through: 9)] };
+    var services = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(new CutLedger(ledger, log, [new PrefixCutSnapshot("Orders", null, HoldsTheCut: true)]))
+      .AddSingleton(Options.Create(_policies()))
+      .AddSingleton(Options.Create(new MaintenanceWorkerOptions { DestructionRetryBackoffSeconds = BACKOFF_SECONDS }))
+      .AddSingleton<IStreamPrefixTruncator>(new Truncator(log))
+      .BuildServiceProvider();
+
+    await new StreamDispositionStep(new FakeTimeProvider(_now), new ListLogger()).RunAsync(services, CancellationToken.None);
+
+    await Assert.That(log).IsEquivalentTo(["truncate", "floor"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  // ===== #3355: a run that ended before closed claims were taken =====
+
+  private static async Task<(List<string> Log, Ledger Inner, CutLedger Ledger, Store Store)> _runsAsync(
+      IReadOnlyList<StreamPolicyCandidate> picked, IReadOnlyList<UnclosedRun> unclosed, int batch = 25) {
+    var log = new List<string>();
+    var inner = new Ledger(log) { Candidates = picked };
+    var ledger = new CutLedger(inner, log, [], unclosed: unclosed);
+    var store = new Store(log);
+    var lifecycle = _policies();
+    lifecycle.SweepBatchSize = batch;
+    lifecycle.EndedRunGrace = TimeSpan.FromDays(3);
+    var services = new ServiceCollection()
+      .AddSingleton<IStreamDispositionLedger>(ledger)
+      .AddSingleton<IArchiveStore>(store)
+      .AddSingleton(Options.Create(lifecycle))
+      .AddSingleton(Options.Create(new MaintenanceWorkerOptions { DestructionRetryBackoffSeconds = BACKOFF_SECONDS }))
+      .BuildServiceProvider();
+    await new StreamDispositionStep(new FakeTimeProvider(_now), new ListLogger()).RunAsync(services, CancellationToken.None);
+    return (log, inner, ledger, store);
+  }
+
+  [Test]
+  public async Task ARunThatEnded_WithNoClosedClaim_IsEndedAsAPickedStreamIsAsync() {
+    var (_, inner, ledger, store) = await _runsAsync([], [new UnclosedRun(_candidate(), UnclosedRunState.Ended)]);
+
+    await Assert.That(store.Written).IsEquivalentTo([ArchiveBatch.WholeStream(_stream)]);
+    await Assert.That(inner.ReadinessQueries.SelectMany(q => q)).IsEquivalentTo([_stream]).Because("owed work and holds defer it like any other");
+    await Assert.That(ledger.RunsAsked).IsEquivalentTo([(1, _now, TimeSpan.FromDays(3), 25)]);
+  }
+
+  [Test]
+  [Arguments(UnclosedRunState.Open)]
+  [Arguments(UnclosedRunState.WorkPending)]
+  public async Task ARunStillOpen_OrWithWorkPending_Stays_AndIsAskedAgainInADayAsync(UnclosedRunState state) {
+    var (log, inner, _, store) = await _runsAsync([], [new UnclosedRun(_candidate(), state)]);
+
+    await Assert.That(store.Written).IsEmpty();
+    await Assert.That(log).IsEquivalentTo(["defer"]);
+    await Assert.That(inner.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddDays(1))])
+      .Because("runs that never end must not fill every batch the oldest-first pick takes");
+  }
+
+  [Test]
+  public async Task TheRunsAskedAbout_FillWhatIsLeftOfTheBatch_AndNoneWhenItIsFullAsync() {
+    var second = new StreamPolicyCandidate(new Guid("0192f1a0-0000-7000-8000-0000000000c2"), POLICY_TYPE, StreamEndOfLifeTrigger.IdleTtl, 1, null);
+
+    var (_, _, room, _) = await _runsAsync([_candidate()], [], batch: 2);
+    var (_, _, full, _) = await _runsAsync([_candidate(), second], [new UnclosedRun(_candidate(), UnclosedRunState.Ended)], batch: 2);
+
+    await Assert.That(room.RunsAsked.Select(a => a.Limit)).IsEquivalentTo([1]);
+    await Assert.That(full.RunsAsked).IsEmpty().Because("one cycle takes at most one batch");
+  }
+
+  [Test]
+  public async Task ALedgerThatSaysNothingOfSnapshotsOrRuns_NeedsNone_FindsNone_AndLetsATakenOneStandAsync() {
+    IStreamDispositionLedger ledger = new Ledger([]);
+
+    await using (var kept = ledger.KeepConnectionOpen()) {
+      await Assert.That(kept).IsNotNull().Because("a ledger that keeps no connection still has something to dispose");
+    }
+    await Assert.That(await ledger.GetUnclosedRunsAsync([], _now, TimeSpan.FromDays(7), 10)).IsEmpty();
+
+    await Assert.That(await ledger.GetPrefixCutSnapshotsAsync(_stream, 9)).IsEmpty();
+    await Assert.That(await ledger.KeepPrefixCutSnapshotAsync(_stream, "Orders", _tip)).IsTrue();
+  }
+
   [Test]
   public async Task APickedStreamThatFails_IsLoggedAndDeferred_AndTheNextPickStillRunsAsync() {
     var second = new Guid("0192f1a0-0000-7000-8000-0000000000c2");
@@ -926,5 +1211,174 @@ public class StreamDispositionStepTests {
     await Assert.That(changed.Ledger.Moved).IsEmpty()
       .Because("a stream appended to while its books were closing is picked again only if a trigger still holds next cycle");
     await Assert.That(changed.Logger.Entries.Exists(e => e.Message.Contains(nameof(BookCloseStatus.StreamChanged), StringComparison.Ordinal))).IsTrue();
+  }
+
+  // ===== What the step did and what still waits (#3378) =====
+
+  private const string METERS = "whizbang.maintenance.stream_disposition.";
+
+  private static MaintenanceMetrics _meters() =>
+    new(new WhizbangMetrics(new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+
+  // A passive counter that counted nothing reports one zero with no tags; only what was counted is read here.
+  private static List<string> _read(MaintenanceMetrics metrics, string name, string tag) =>
+    [.. ProbeMeterReader.ReadSeries(metrics.RowsAffected.Meter, METERS + name).Where(s => s.Tags.ContainsKey(tag)).Select(s => $"{s.Tags[tag]}|{s.Tags["trigger"]}|{s.Value}")];
+
+  [Test]
+  public async Task EachDisposition_CountsItsStreamAndEvents_ByOutcomeAndTriggerAsync() {
+    async Task<(List<string> Streams, List<string> Events)> CountedAsync(StreamLifecycleAction action, StreamPolicyCandidate? candidate, bool compactor = false) {
+      var metrics = _meters();
+      var h = _harness(lifecycle: _policies(action), due: candidate is null ? null : [], candidates: candidate is null ? [] : [candidate], withCompactor: compactor,
+        truncatorFor: log => new Truncator(log), configure: s => s.AddSingleton(metrics));
+      await h.RunAsync();
+      return (_read(metrics, "streams", "outcome"), _read(metrics, "events", "outcome"));
+    }
+
+    var sealedStream = await CountedAsync(StreamLifecycleAction.Archive, null);
+    var purged = await CountedAsync(StreamLifecycleAction.Purge, _candidate(StreamEndOfLifeTrigger.MaxAge));
+    var compacted = await CountedAsync(StreamLifecycleAction.Compact, _candidate(StreamEndOfLifeTrigger.TenantByteCap), compactor: true);
+    var truncated = await CountedAsync(StreamLifecycleAction.Archive, _candidate(StreamEndOfLifeTrigger.VersionCap, through: 5));
+
+    await Assert.That(sealedStream.Streams).IsEquivalentTo(["archived|FinalizeGrace|1"]);
+    await Assert.That(sealedStream.Events).IsEquivalentTo(["archived|FinalizeGrace|1"]);
+    await Assert.That(purged.Streams).IsEquivalentTo(["purged|MaxAge|1"]);
+    await Assert.That(purged.Events).IsEquivalentTo(["purged|MaxAge|4"]);
+    await Assert.That(compacted.Streams).IsEquivalentTo(["compacted|TenantByteCap|1"]);
+    await Assert.That(compacted.Events).IsEquivalentTo(["compacted|TenantByteCap|4"]);
+    await Assert.That(truncated.Streams).IsEquivalentTo(["truncated|VersionCap|1"]).Because("a cut leaves the stream, whatever became of the prefix");
+    await Assert.That(truncated.Events).IsEquivalentTo(["truncated|VersionCap|3"]);
+  }
+
+  [Test]
+  public async Task AStreamPutOff_IsCountedByItsReasonAsync() {
+    async Task<List<string>> PutOffAsync(StreamDispositionReadiness readiness = StreamDispositionReadiness.Ready, DestructionResult? decision = null,
+        string storeStatus = ArchiveStatus.ARCHIVED, IPerspectiveRunner? runner = null) {
+      var metrics = _meters();
+      var h = _harness(readiness, hookFor: log => new Hook(log, decision), storeStatus: storeStatus, runner: runner, configure: s => s.AddSingleton(metrics));
+      await h.RunAsync();
+      await Assert.That(_read(metrics, "streams", "outcome")).IsEmpty();
+      return _read(metrics, "put_off", "reason");
+    }
+
+    await Assert.That(await PutOffAsync(StreamDispositionReadiness.Blocked)).IsEquivalentTo(["blocked|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(StreamDispositionReadiness.Held)).IsEquivalentTo(["held|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(StreamDispositionReadiness.AwaitingReplay)).IsEquivalentTo(["awaiting_replay|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(decision: DestructionResult.Canceled)).IsEquivalentTo(["hook_canceled|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(decision: DestructionResult.Defer(_now.AddDays(3)))).IsEquivalentTo(["hook_deferred|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(decision: DestructionResult.Proceed(Disposition.CryptoShred))).IsEquivalentTo(["keys_live|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(decision: DestructionResult.Proceed(Disposition.Compact))).IsEquivalentTo(["unavailable|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(storeStatus: ArchiveStatus.AWAITING_SEAL)).IsEquivalentTo(["awaiting_seal|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(storeStatus: ArchiveStatus.NOTHING_TO_ARCHIVE)).IsEquivalentTo(["nothing_to_archive|FinalizeGrace|1"]);
+    await Assert.That(await PutOffAsync(runner: new Runner([], new InvalidOperationException("snapshot store down")))).IsEquivalentTo(["failed|FinalizeGrace|1"]);
+  }
+
+  [Test]
+  public async Task APickedStreamPutOff_IsCountedByItsReason_AndItsTriggerAsync() {
+    async Task<List<string>> PutOffAsync(StreamLifecycleAction action, StreamPolicyCandidate candidate, bool sealSucceeds = true,
+        Func<List<string>, IStreamPrefixTruncator>? truncatorFor = null, IBookClosingHandler? handler = null, IBookCloser? closer = null,
+        StreamDispositionReadiness readiness = StreamDispositionReadiness.Ready) {
+      var metrics = _meters();
+      var h = _harness(lifecycle: _policies(action), due: [], candidates: [candidate], candidateReadiness: readiness, sealSucceeds: sealSucceeds,
+        truncatorFor: truncatorFor, closingHandler: handler, closer: closer, configure: s => s.AddSingleton(metrics));
+      await h.RunAsync();
+      return _read(metrics, "put_off", "reason");
+    }
+    var idle = _candidate();
+    var capped = _candidate(StreamEndOfLifeTrigger.VersionCap, through: 5);
+
+    await Assert.That(await PutOffAsync(StreamLifecycleAction.Purge, idle, sealSucceeds: false)).IsEquivalentTo(["appended_since|IdleTtl|1"]);
+    await Assert.That(await PutOffAsync(StreamLifecycleAction.Archive, capped)).IsEquivalentTo(["unavailable|VersionCap|1"]);
+    await Assert.That(await PutOffAsync(StreamLifecycleAction.Archive, capped, truncatorFor: log => new Truncator(log, "no_carry_forward")))
+      .IsEquivalentTo(["no_carry_forward|VersionCap|1"]);
+    await Assert.That(await PutOffAsync(StreamLifecycleAction.CloseBooks, idle)).IsEquivalentTo(["unavailable|IdleTtl|1"]);
+    await Assert.That(await PutOffAsync(StreamLifecycleAction.CloseBooks, idle, handler: new ClosingHandler(), closer: new Closer(), readiness: StreamDispositionReadiness.AwaitingReplay))
+      .IsEquivalentTo(["awaiting_replay|IdleTtl|1"]);
+    await Assert.That(await PutOffAsync(StreamLifecycleAction.CloseBooks, idle, handler: new ClosingHandler(prepares: false), closer: new Closer()))
+      .IsEquivalentTo(["books_not_prepared|IdleTtl|1"]);
+    await Assert.That(await PutOffAsync(StreamLifecycleAction.CloseBooks, idle, handler: new ClosingHandler(), closer: new Closer(BookCloseStatus.StreamChanged)))
+      .IsEquivalentTo(["books_not_closed|IdleTtl|1"]);
+    await Assert.That(await PutOffAsync(StreamLifecycleAction.CloseBooks, idle, handler: new ClosingHandler(), closer: new Closer())).IsEmpty()
+      .Because("closed books are neither put off nor disposed of: the sealed stream's own disposition comes later");
+  }
+
+  [Test]
+  public async Task ACutThatWaitsForASnapshot_AndARunThatStays_AreCountedAsPutOffAsync() {
+    async Task<List<string>> PutOffAsync(StreamPolicyCandidate? candidate, IReadOnlyList<PrefixCutSnapshot> needed, IReadOnlyList<UnclosedRun> unclosed) {
+      var metrics = _meters();
+      var h = _harness(lifecycle: _policies(), due: [], candidates: candidate is null ? [] : [candidate], truncatorFor: log => new Truncator(log), configure: s => {
+        s.AddSingleton(metrics);
+        var inner = (IStreamDispositionLedger)s.Single(d => d.ServiceType == typeof(IStreamDispositionLedger)).ImplementationInstance!;
+        s.AddSingleton<IStreamDispositionLedger>(new CutLedger(inner, [], needed, unclosed: unclosed));
+      });
+      await h.RunAsync();
+      return _read(metrics, "put_off", "reason");
+    }
+
+    await Assert.That(await PutOffAsync(_candidate(StreamEndOfLifeTrigger.VersionCap, through: 5), [new PrefixCutSnapshot("Orders", null, HoldsTheCut: true)], []))
+      .IsEquivalentTo(["snapshot_in_range|VersionCap|1"]);
+    await Assert.That(await PutOffAsync(null, [], [new UnclosedRun(_candidate(), UnclosedRunState.Open)])).IsEquivalentTo(["run_open|IdleTtl|1"]);
+    await Assert.That(await PutOffAsync(null, [], [new UnclosedRun(_candidate(), UnclosedRunState.WorkPending)])).IsEquivalentTo(["run_work_pending|IdleTtl|1"]);
+  }
+
+  [Test]
+  public async Task AfterItsStreams_TheStepCountsWhatStillWaits_AndWithdrawsTheCountThatFailedAsync() {
+    var metrics = _meters();
+    var h = _harness(lifecycle: _policies(), configure: s => s.AddSingleton(metrics));
+    h.Ledger.Backlog = new StreamDispositionBacklog(new PendingRows(340_000, false), _now.AddDays(-30));
+    var without = _harness(lifecycle: _policies(enabled: false), configure: s => s.AddSingleton(_meters()));
+
+    await h.RunAsync();
+    await without.RunAsync();
+    var waiting = ProbeMeterReader.ReadSeries(metrics.RowsAffected.Meter, METERS + "waiting").Single().Value;
+    var oldest = ProbeMeterReader.ReadDoubleSeries(metrics.RowsAffected.Meter, METERS + "oldest_waiting_age_seconds").Single().Value;
+    h.Ledger.BacklogFailure = new InvalidOperationException("statement timeout");
+    await h.RunAsync();
+
+    await Assert.That(waiting).IsEqualTo(340_000L);
+    await Assert.That(oldest).IsEqualTo(TimeSpan.FromDays(30).TotalSeconds);
+    await Assert.That(h.Ledger.BacklogQueries[0]).IsEqualTo((1, _now, 100_000));
+    await Assert.That(without.Ledger.BacklogQueries.Single().Policies).IsEqualTo(0).Because("policies that are off make no stream wait; a finished grace does");
+    await Assert.That(ProbeMeterReader.ReadSeries(metrics.RowsAffected.Meter, METERS + "waiting")).IsEmpty()
+      .Because("a frozen count reads as cleanup that stopped");
+    await Assert.That(h.Logger.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.Contains("still wait", StringComparison.Ordinal))).IsEqualTo(1);
+    h.Ledger.BacklogFailure = new OperationCanceledException();
+    await Assert.That(h.RunAsync).Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task WithNoMeters_NothingIsCountedAsync() {
+    var h = _harness();
+
+    await h.RunAsync();
+
+    await Assert.That(h.Ledger.BacklogQueries).IsEmpty().Because("a count nobody reads is a query for nothing");
+    await Assert.That(h.Store.Written).Count().IsEqualTo(1);
+    await Assert.That(await ((IStreamDispositionLedger)new CutLedger(h.Ledger, [], [])).GetBacklogAsync([], _now, 10)).IsNull();
+  }
+
+  [Test]
+  public async Task ARunOfTheStep_RecordsHowLongItTook_AFailedOneTooAsync() {
+    var metrics = _meters();
+    using var recorded = new MetricAssertionHelper(metrics.RowsAffected.Meter);
+    var clock = new FakeTimeProvider(_now);
+    var h = _harness(hookFor: log => new Hook(log, throws: new OperationCanceledException()), configure: s => s.AddSingleton(metrics));
+    var slow = _harness(configure: s => {
+      s.AddSingleton(metrics);
+      s.AddSingleton<IDestructionHook>(new ClockMovingHook(clock, TimeSpan.FromMilliseconds(250)));
+    });
+
+    await new StreamDispositionStep(clock, slow.Logger).RunAsync(slow.Services, CancellationToken.None);
+    await Assert.That(() => new StreamDispositionStep(clock, h.Logger).RunAsync(h.Services, CancellationToken.None)).Throws<OperationCanceledException>();
+
+    await Assert.That(recorded.GetByName(METERS + "duration").Select(m => m.Value)).IsEquivalentTo([250d, 0d]);
+  }
+
+  private sealed class ClockMovingHook(FakeTimeProvider clock, TimeSpan by) : IDestructionHook {
+    public ValueTask<DestructionResult> OnBeforeDestructionAsync(DestructionContext context, CancellationToken cancellationToken = default) {
+      clock.Advance(by);
+      return ValueTask.FromResult(DestructionResult.Proceed());
+    }
+
+    public ValueTask OnAfterDestructionAsync(DestructionContext context, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
   }
 }

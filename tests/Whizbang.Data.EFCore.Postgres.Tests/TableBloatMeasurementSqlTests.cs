@@ -21,6 +21,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>operations/infrastructure/storage-maintenance#how-bloat-is-measured</docs>
 [Category("Shard4")]
 public class TableBloatMeasurementSqlTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private const string SETTINGS = "wh_settings";
 
   private static EFCoreWorkCoordinator<WorkCoordinationDbContext> _coordinator(WorkCoordinationDbContext ctx) =>

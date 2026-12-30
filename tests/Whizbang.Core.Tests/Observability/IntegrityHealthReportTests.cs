@@ -99,7 +99,7 @@ public class IntegrityHealthReportTests {
     await Assert.That((pinned.SealedThrough, pinned.LatestCommitSequence, pinned.UnverifiedSequences, pinned.VerifiedPercent))
       .IsEqualTo(((long?)51L, (long?)100L, (long?)50L, (double?)50.0));
     await Assert.That((pinned.UnhealableBuckets, pinned.ExhaustedBuckets, pinned.UnplacedHeldEvents, pinned.AwaitingOperator))
-      .IsEqualTo((2L, 3L, 7L, 0L));
+      .IsEqualTo((2L, 3L, (long?)7L, (long?)0L));
     await Assert.That((pinned.StreamsHeld, pinned.StreamsHeldCapped)).IsEqualTo(((long?)12L, false));
     var epoch = report.Pairs.Single(p => p.OriginServiceId == Epoch);
     await Assert.That((epoch.StopReason, epoch.StreamsHeld, epoch.StreamsHeldCapped))
@@ -108,6 +108,68 @@ public class IntegrityHealthReportTests {
     await Assert.That((report.VerifiedPercentAllOrigins.HasValue, report.RepairCloseRatioPercent, report.BacklogEtaSeconds))
       .IsEqualTo((true, (double?)120.0, (double?)3600.0));
     await Assert.That(report.CoverageGapStreams).IsEqualTo(3L);
+  }
+
+  /// <summary>
+  /// #3245: an instance that has just taken the maintainer duty has read no held count until its first position fill or a
+  /// reading that read them; it states them as not read, never as 0, which would read as nothing held.
+  /// </summary>
+  [Test]
+  public async Task AnInstanceThatHasReadNoHeldCount_StatesThemAsNotRead_NeverAsZeroAsync() {
+    var integrity = new StreamIntegrityMetrics(_whizbang());
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading { Reported = true, Pairs = [new IntegrityPairHealth(Awaiting, "shipping")] });
+
+    var pair = integrity.HealthReport().Pairs.Single();
+
+    await Assert.That((pair.UnplacedHeldEvents, pair.AwaitingOperator)).IsEqualTo(((long?)null, (long?)null))
+      .Because("a count this instance did not read is not 0");
+  }
+
+  /// <summary>
+  /// #3245: a health reading that read the held counts states them on an instance whose position fill has not run, and
+  /// publishes them to their gauges, so every number the report states is still a gauge's value.
+  /// </summary>
+  [Test]
+  public async Task AReadingThatReadTheHeldCounts_StatesThemBeforeAnyFill_AndPublishesThemToTheirGaugesAsync() {
+    var integrity = new StreamIntegrityMetrics(_whizbang());
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(Awaiting, "shipping"), new IntegrityPairHealth(Healthy, "catalog")],
+      UnfilledOriginPositions = [(Awaiting, 1606L)],
+      OriginPositionsAwaitingOperator = [(Awaiting, 560L)],
+    });
+
+    var report = integrity.HealthReport();
+
+    var held = report.Pairs.Single(p => p.OriginServiceId == Awaiting);
+    await Assert.That((held.UnplacedHeldEvents, held.AwaitingOperator)).IsEqualTo(((long?)1606L, (long?)560L));
+    await Assert.That(held.Reason).IsEqualTo(IntegrityPairReport.AWAITING_OPERATOR)
+      .Because("held events awaiting an operator make the pair unhealthy from the first report");
+    var clean = report.Pairs.Single(p => p.OriginServiceId == Healthy);
+    await Assert.That((clean.UnplacedHeldEvents, clean.AwaitingOperator)).IsEqualTo(((long?)0L, (long?)0L))
+      .Because("read, an origin the counts leave out holds none");
+    var gauges = GaugeValues.Read(integrity, new MaintenanceMetrics(_whizbang()));
+    await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.origin_positions_unfilled", Awaiting.ToString(), 1606L);
+    await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.origin_positions_awaiting_operator", Awaiting.ToString(), 560L);
+  }
+
+  [Test]
+  public async Task AReadingNotTaken_PublishesNoHeldCountAsync() {
+    var integrity = new StreamIntegrityMetrics(_whizbang());
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = false,
+      UnfilledOriginPositions = [(Awaiting, 5L)],
+      OriginPositionsAwaitingOperator = [(Awaiting, 2L)],
+    });
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading { Reported = true, Pairs = [new IntegrityPairHealth(Awaiting, "shipping")] });
+
+    var pair = integrity.HealthReport().Pairs.Single();
+
+    await Assert.That((pair.UnplacedHeldEvents, pair.AwaitingOperator)).IsEqualTo(((long?)null, (long?)null))
+      .Because("a reading that was not taken read nothing");
+
+    integrity.UpdateIntegrityHealth(null);
+    await Assert.That(integrity.HealthReport().Reported).IsFalse().Because("a withdrawn reading reports nothing and publishes nothing");
   }
 
   [Test]
@@ -229,8 +291,8 @@ public class IntegrityHealthReportTests {
       await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.seal_pinning_buckets", origin, pair.UnhealableBuckets, ("state", "unhealable"));
       await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.seal_pinning_buckets", origin, pair.ExhaustedBuckets, ("state", "exhausted"));
       await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.seal_pin_age_seconds", origin, pair.PinAgeSeconds);
-      await GaugeValues.AssertGaugedOrAbsentAsZeroAsync(gauges, "whizbang.stream_integrity.origin_positions_unfilled", origin, pair.UnplacedHeldEvents);
-      await GaugeValues.AssertGaugedOrAbsentAsZeroAsync(gauges, "whizbang.stream_integrity.origin_positions_awaiting_operator", origin, pair.AwaitingOperator);
+      await GaugeValues.AssertGaugedOrAbsentAsZeroAsync(gauges, "whizbang.stream_integrity.origin_positions_unfilled", origin, pair.UnplacedHeldEvents!.Value);
+      await GaugeValues.AssertGaugedOrAbsentAsZeroAsync(gauges, "whizbang.stream_integrity.origin_positions_awaiting_operator", origin, pair.AwaitingOperator!.Value);
       await GaugeValues.AssertGaugedOrAbsentAsZeroAsync(gauges, "whizbang.maintenance.eligible_not_yet_deleted_by_origin", origin, pair.StreamsHeld!.Value);
       if (pair.StopReason is { } stop) {
         await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.seal_stopped", origin, 1L, ("reason", stop));

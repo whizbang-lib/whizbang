@@ -115,6 +115,9 @@ public static class MessageEnvelopeExtensions {
       SourceCommitSequence = jsonEnvelope.SourceCommitSequence,
       SourceStreamVersion = jsonEnvelope.SourceStreamVersion,   // #2800
       DerivationFingerprint = jsonEnvelope.DerivationFingerprint,   // #2832
+      // #3216: an ordinary composite's child positions, which its fan-out reads from this envelope.
+      InnerSourceCommitSequences = jsonEnvelope.InnerSourceCommitSequences.AsPositionList(),
+      InnerSourceStreamVersions = jsonEnvelope.InnerSourceStreamVersions.AsPositionList(),
       CausedByServiceId = jsonEnvelope.CausedByServiceId,
       CausedByCommitSequence = jsonEnvelope.CausedByCommitSequence,
     };
@@ -162,6 +165,9 @@ public static class MessageEnvelopeExtensions {
       SourceCommitSequence = jsonEnvelope.SourceCommitSequence,
       SourceStreamVersion = jsonEnvelope.SourceStreamVersion,   // #2800
       DerivationFingerprint = jsonEnvelope.DerivationFingerprint,   // #2832
+      // #3216: an ordinary composite's child positions, which its fan-out reads from this envelope.
+      InnerSourceCommitSequences = jsonEnvelope.InnerSourceCommitSequences.AsPositionList(),
+      InnerSourceStreamVersions = jsonEnvelope.InnerSourceStreamVersions.AsPositionList(),
       CausedByServiceId = jsonEnvelope.CausedByServiceId,
       CausedByCommitSequence = jsonEnvelope.CausedByCommitSequence,
     };
@@ -178,4 +184,13 @@ public static class MessageEnvelopeExtensions {
     envelope.Priority = priority;
     return envelope;
   }
+
+  /// <summary>
+  /// #3216: a list of child positions an envelope carries, as the concrete list the envelope stores: the same list when it
+  /// is one, a copy otherwise, null for none.
+  /// </summary>
+  /// <param name="positions">The positions, or null.</param>
+  /// <returns>The list, or null.</returns>
+  internal static List<long>? AsPositionList(this IReadOnlyList<long>? positions) =>
+    positions is null ? null : positions as List<long> ?? [.. positions];
 }

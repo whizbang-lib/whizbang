@@ -102,14 +102,15 @@ public class WhizbangIdTypeMappingTests {
   }
 
   /// <summary>
-  /// A copy Entity Framework makes of the mapping (here with its store type restated) is still an id's mapping: the same
-  /// id type, store type and converter, rendering the same literal.
+  /// A copy Entity Framework makes of the mapping (here with a size given) is still an id's mapping: the same id type,
+  /// store type and converter, rendering the same literal. A size, because EF Core 11 returns the mapping itself when
+  /// nothing it is given differs (#3167), and so would never copy it.
   /// </summary>
   [Test]
   public async Task Clone_IsStillAnIdsMappingAsync() {
     var mapping = WhizbangIdTypeMapping.For(typeof(TestOrderId))!;
 
-    var clone = mapping.WithStoreTypeAndSize(WhizbangIdTypeMapping.STORE_TYPE, size: null);
+    var clone = mapping.WithStoreTypeAndSize(WhizbangIdTypeMapping.STORE_TYPE, size: 16);
 
     await Assert.That(clone).IsNotSameReferenceAs(mapping);
     await Assert.That(clone).IsTypeOf<WhizbangIdTypeMapping>();

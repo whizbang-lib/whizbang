@@ -21,6 +21,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>operations/infrastructure/storage-maintenance#how-bloat-is-measured</docs>
 [Category("Shard5")]
 public class ToastAwareBloatEstimateSqlTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private const string TOASTED = "wh_toast_probe";
   private const double THRESHOLD = 3.0;
 

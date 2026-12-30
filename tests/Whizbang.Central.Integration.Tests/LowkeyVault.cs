@@ -5,6 +5,7 @@ using Azure.Core;
 using Azure.Core.Pipeline;
 using Azure.Security.KeyVault.Keys;
 using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
 using Whizbang.Testing.Containers;
 
 namespace Whizbang.Central.Integration.Tests;
@@ -17,7 +18,6 @@ namespace Whizbang.Central.Integration.Tests;
 /// </summary>
 internal static class LowkeyVault {
   private const int PORT = 8443;
-  private static readonly SemaphoreSlim _gate = new(1, 1);
   private static Uri? _vault;
 
   /// <summary>A credential the emulator accepts: any token.</summary>
@@ -34,8 +34,8 @@ internal static class LowkeyVault {
   }
 
   /// <summary>Starts the emulator once, creates an RSA key of the test's own, and returns its identifier (without a version).</summary>
-  internal static async Task<Uri> CreateKeyAsync() {
-    var vault = await _startAsync();
+  internal static async Task<Uri> CreateKeyAsync(CancellationToken cancellationToken) {
+    var vault = await _startAsync(cancellationToken);
     var keys = new KeyClient(vault, Credential, Options(new KeyClientOptions { DisableChallengeResourceVerification = true }));
     var name = "central-" + Guid.NewGuid().ToString("N");
     // Wrap and unwrap are what the central service uses; the emulator also checks encrypt and decrypt for them.
@@ -44,7 +44,7 @@ internal static class LowkeyVault {
     options.KeyOperations.Add(KeyOperation.UnwrapKey);
     options.KeyOperations.Add(KeyOperation.Encrypt);
     options.KeyOperations.Add(KeyOperation.Decrypt);
-    await keys.CreateRsaKeyAsync(options);
+    await keys.CreateRsaKeyAsync(options, cancellationToken);
     return new Uri(vault, "keys/" + name);
   }
 
@@ -69,27 +69,35 @@ internal static class LowkeyVault {
     return names;
   }
 
-  private static async Task<Uri> _startAsync() {
-    await _gate.WaitAsync();
-    try {
-      if (_vault is not null) {
-        return _vault;
-      }
-      // Testcontainers applies the CI mirror prefix itself. The reaper removes the container after the run.
-      var container = new ContainerBuilder(CiImages.LOWKEY_VAULT)
+  /// <summary>
+  /// The emulator, started once on first use through <see cref="ReaperFreeContainers"/> (#3275): no resource reaper (a
+  /// reaper that failed its start under load failed this suite's every test on its name), ready only once the vault has
+  /// answered a request, and removed when the process exits. A failed start surfaces once, with its cause.
+  /// </summary>
+  private static readonly SharedTestResource<IContainer> _emulator = new("Lowkey Vault", cancellationToken =>
+    ReaperFreeContainers.StartAsync(
+      // Testcontainers applies the CI mirror prefix itself.
+      new ContainerBuilder(CiImages.LOWKEY_VAULT)
         .WithPortBinding(PORT, assignRandomHostPort: true)
         // The emulator serves its vault on any port, so the mapped one reaches it.
         .WithEnvironment("LOWKEY_ARGS", "--LOWKEY_VAULT_RELAXED_PORTS=true")
-        .WithWaitStrategy(Wait.ForUnixContainer().UntilMessageIsLogged("Started [A-Za-z]+App in"))
-        .Build();
-      await container.StartAsync();
-      // The default vault answers to localhost, so a loopback address is named that way.
-      var host = container.Hostname is "127.0.0.1" or "::1" ? "localhost" : container.Hostname;
-      _vault = new Uri($"https://{host}:{container.GetMappedPublicPort(PORT)}/");
-      return _vault;
-    } finally {
-      _gate.Release();
-    }
+        .WithWaitStrategy(Wait.ForUnixContainer().UntilMessageIsLogged("Started [A-Za-z]+App in")),
+      "Lowkey Vault",
+      static async (container, ready) => {
+        var keys = new KeyClient(_vaultOf(container), Credential, Options(new KeyClientOptions { DisableChallengeResourceVerification = true }));
+        // One page of the key listing: the vault answered over TLS with the placeholder credential.
+        await using var listing = keys.GetPropertiesOfKeysAsync(ready).GetAsyncEnumerator(ready);
+        _ = await listing.MoveNextAsync();
+      },
+      cancellationToken));
+
+  private static async Task<Uri> _startAsync(CancellationToken cancellationToken = default) =>
+    _vaultOf(await _emulator.GetAsync(cancellationToken));
+
+  /// <summary>The emulator's vault. The default vault answers to localhost, so a loopback address is named that way.</summary>
+  private static Uri _vaultOf(IContainer container) {
+    var host = container.Hostname is "127.0.0.1" or "::1" ? "localhost" : container.Hostname;
+    return _vault = new Uri($"https://{host}:{container.GetMappedPublicPort(PORT)}/");
   }
 
   private sealed class PlaceholderCredential : TokenCredential {

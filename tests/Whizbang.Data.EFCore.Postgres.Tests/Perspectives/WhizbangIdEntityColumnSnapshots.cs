@@ -202,3 +202,44 @@ internal sealed class NamesakeValueObjectSnapshot : ModelSnapshot {
     });
   }
 }
+
+/// <summary>
+/// #2717: <c>Route</c> from a snapshot, holding a complex type of one <c>{ Guid Value }</c> per member, each in the column
+/// given: a strongly-typed id, or a value object of the application's own stored the same way, which a snapshot cannot
+/// tell apart.
+/// </summary>
+internal sealed class RouteSnapshot(params (string Member, string Column)[] members) : ModelSnapshot {
+  protected override void BuildModel(ModelBuilder modelBuilder) {
+    modelBuilder
+      .HasAnnotation("ProductVersion", "10.0.15")
+      .HasAnnotation("Relational:MaxIdentifierLength", 63);
+
+    modelBuilder.UseIdentityByDefaultColumns();
+
+    modelBuilder.Entity("Whizbang.Data.EFCore.Postgres.Tests.Perspectives.WhizbangIdEntityColumnTests+TaLeg", b => {
+      b.Property<Guid>("Id")
+        .ValueGeneratedOnAdd()
+        .HasColumnType("uuid");
+
+      b.ComplexProperty<Dictionary<string, object>>("Route",
+        "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.WhizbangIdEntityColumnTests+TaLeg.Route#TaRoute", b1 => {
+          b1.IsRequired();
+
+          foreach (var (member, column) in members) {
+            b1.ComplexProperty<Dictionary<string, object>>(member,
+              $"Whizbang.Data.EFCore.Postgres.Tests.Perspectives.WhizbangIdEntityColumnTests+TaLeg.Route#TaRoute.{member}#TestOrderId", b2 => {
+                b2.IsRequired();
+
+                b2.Property<Guid>("Value")
+                  .HasColumnName(column)
+                  .HasColumnType("uuid");
+              });
+          }
+        });
+
+      b.HasKey("Id");
+
+      b.ToTable("legs");
+    });
+  }
+}

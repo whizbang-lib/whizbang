@@ -36,6 +36,7 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
   private const string DAY = "1 day";
   private const string REBOUNDING = "rebounding";
   private const string MAINTAINED = "maintained";
+  private const string SPLIT = "split";
 
   // pg_partman 5.5's signatures, recorded rather than acted on.
   private const string FAKE_PARTMAN = $"""
@@ -75,6 +76,7 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
       start_partition TEXT, default_table BOOLEAN, automatic_maintenance TEXT, jobmon BOOLEAN,
       time_encoder TEXT, time_decoder TEXT, retention TEXT, infinite_time_partitions BOOLEAN NOT NULL DEFAULT false);
     CREATE TABLE {{PARTMAN}}.calls (n SERIAL, fn TEXT NOT NULL, parent_table TEXT, jobmon BOOLEAN);
+    CREATE TABLE {{PARTMAN}}.default_held_at_create (held BOOLEAN NOT NULL);
     CREATE FUNCTION {{PARTMAN}}.create_parent(
       p_parent_table text, p_control text, p_interval text, p_type text DEFAULT 'range', p_epoch text DEFAULT 'none',
       p_premake integer DEFAULT 4, p_start_partition text DEFAULT NULL, p_default_table boolean DEFAULT true,
@@ -90,6 +92,11 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
       v_key_type REGTYPE;
       v_child TEXT;
     BEGIN
+      -- Whether this session already holds the default partition as pg_partman starts: what a split left locked.
+      INSERT INTO {{PARTMAN}}.default_held_at_create (held)
+      SELECT EXISTS (SELECT 1 FROM pg_locks l
+                     WHERE l.relation = to_regclass(p_parent_table || '_default') AND l.pid = pg_backend_pid()
+                       AND l.mode = 'AccessExclusiveLock' AND l.granted);
       INSERT INTO {{PARTMAN}}.calls (fn, parent_table, jobmon) VALUES ('create_parent', p_parent_table, p_jobmon);
       INSERT INTO {{PARTMAN}}.part_config (parent_table, control, partition_interval, premake, start_partition,
         default_table, automatic_maintenance, jobmon, time_encoder, time_decoder)
@@ -125,13 +132,14 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
   }
 
   private static async Task<List<(string Action, string Name)>> _passAsync(
-      NpgsqlConnection connection, string table = TABLE, int ahead = 3, string? partman = PARTMAN, string now = NOW) {
+      NpgsqlConnection connection, string table = TABLE, int ahead = 3, string? partman = PARTMAN, string now = NOW,
+      string interval = DAY) {
     var results = new List<(string Action, string Name)>();
     await using var command = connection.CreateCommand();
     command.CommandText =
       "SELECT action, partition_name FROM wh_partition_partman(@table, @interval::interval, @ahead, @partman, @now::timestamptz)";
     command.Parameters.AddWithValue(nameof(table), table);
-    command.Parameters.AddWithValue("interval", DAY);
+    command.Parameters.AddWithValue(nameof(interval), interval);
     command.Parameters.AddWithValue(nameof(ahead), ahead);
     command.Parameters.Add(new NpgsqlParameter(nameof(partman), NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)partman ?? DBNull.Value });
     command.Parameters.AddWithValue(nameof(now), now);
@@ -143,6 +151,16 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
   }
 
   private static List<string> _actions(List<(string Action, string Name)> results) => [.. results.Select(r => r.Action)];
+
+  // #3220: the passes a maintenance cycle runs: again while a pass split an interval out of the default partition (each
+  // pass its own statement, so each split commits on its own). Every pass's results, in order.
+  private static async Task<List<List<(string Action, string Name)>>> _passesAsync(NpgsqlConnection connection, string table) {
+    var passes = new List<List<(string Action, string Name)>>();
+    do {
+      passes.Add(await _passAsync(connection, table));
+    } while (passes.Count < 10 && passes[^1].Exists(r => r.Action == SPLIT));
+    return passes;
+  }
 
   // A plain table the conversion turns into a partitioned one whose oldest partition is bounded below by MINVALUE.
   private static async Task _convertedProbeAsync(NpgsqlConnection connection) {
@@ -344,7 +362,7 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
     await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default"))
       .IsEqualTo(1L).Because("before maintenance runs, today's row lands in the default partition");
 
-    var results = await _passAsync(connection, "wh_event_metadata_staging");
+    var results = (await _passesAsync(connection, "wh_event_metadata_staging")).SelectMany(p => p).ToList();
 
     await Assert.That(_actions(results)).Contains("registered").And.Contains(MAINTAINED);
     await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default"))
@@ -366,7 +384,7 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
     await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_receptor_handled_default"))
       .IsEqualTo(1L);
 
-    var results = await _passAsync(connection, "wh_receptor_handled");
+    var results = (await _passesAsync(connection, "wh_receptor_handled")).SelectMany(p => p).ToList();
 
     await Assert.That(_actions(results)).Contains("registered").And.Contains(MAINTAINED);
     await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_receptor_handled_default"))
@@ -414,7 +432,7 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
       """,
       new { e1 = Guid.CreateVersion7(), e2 = Guid.CreateVersion7(), r = Guid.NewGuid() });
 
-    var results = await _passAsync(connection, "wh_event_metadata_staging");
+    var results = (await _passesAsync(connection, "wh_event_metadata_staging")).SelectMany(p => p).ToList();
 
     await Assert.That(_actions(results)).Contains("registered").And.Contains(MAINTAINED);
     await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default"))
@@ -445,5 +463,75 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
       .IsEqualTo(1L).Because("rows older than today stay in _default without blocking create_parent");
     await Assert.That(await connection.ExecuteScalarAsync<string>($"SELECT start_partition FROM {PARTMAN}.part_config"))
       .IsEqualTo("2026-10-21 00:00:00+00");
+  }
+
+  /// <summary>
+  /// #3220: on an existing database, the split held ACCESS EXCLUSIVE on _default through every interval's move and
+  /// ATTACH, create_parent and run_maintenance, all one statement, blocking inserts for all of it. Each split is now a
+  /// pass of its own, which commits; pg_partman runs only in a pass that split nothing, with _default not held.
+  /// </summary>
+  [Test]
+  public async Task ASplit_CommitsOnItsOwn_AndCreateParentRunsInALaterPass_WithTheDefaultUnlockedAsync() {
+    await using var connection = await _openAsync();
+    await connection.ExecuteAsync(ATTACHING_PARTMAN);
+    await connection.ExecuteAsync(
+      """
+      INSERT INTO wh_event_metadata_staging (event_id, recorded_at, route_id, event_type, metadata) VALUES
+      (@e1, '2026-10-21 09:00:00+00'::timestamptz, @r, 'Test.Event', '{}'::jsonb),
+      (@e2, '2026-10-22 09:00:00+00'::timestamptz, @r, 'Test.Event', '{}'::jsonb)
+      """,
+      new { e1 = Guid.CreateVersion7(), e2 = Guid.CreateVersion7(), r = Guid.NewGuid() });
+
+    var first = await _passAsync(connection, "wh_event_metadata_staging");
+
+    await Assert.That(first).IsEquivalentTo([(SPLIT, "wh_event_metadata_staging_p20261021")])
+      .Because("a pass splits one interval and returns, so its statement commits and releases _default");
+    await Assert.That(await _callsAsync(connection, "create_parent")).IsEqualTo(0L)
+      .Because("pg_partman never runs in the statement that holds _default for a split");
+
+    var rest = await _passesAsync(connection, "wh_event_metadata_staging");
+
+    await Assert.That(rest.ConvertAll(p => string.Join(",", _actions(p)))).IsEquivalentTo([SPLIT, "registered," + MAINTAINED])
+      .Because("the second interval in a pass of its own, then pg_partman");
+    await Assert.That(await connection.ExecuteScalarAsync<bool>($"SELECT bool_or(held) FROM {PARTMAN}.default_held_at_create"))
+      .IsFalse().Because("create_parent starts with _default not held by the pass");
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default")).IsEqualTo(0L);
+    await Assert.That(await connection.ExecuteScalarAsync<long>(
+      "SELECT count(*) FROM wh_event_metadata_staging_p20261021") + await connection.ExecuteScalarAsync<long>(
+      "SELECT count(*) FROM wh_event_metadata_staging_p20261022")).IsEqualTo(2L).Because("no row is lost or left behind");
+    await Assert.That(await connection.ExecuteScalarAsync<long>(
+        "SELECT count(*) FROM pg_constraint WHERE conname LIKE 'wh_event_metadata_staging_p2026102%_bounds'"))
+      .IsEqualTo(0L).Because("the bounds constraint that spares ATTACH a scan is dropped once the partition constraint says the same");
+    await Assert.That(await connection.ExecuteScalarAsync<string>($"SELECT start_partition FROM {PARTMAN}.part_config"))
+      .IsEqualTo("2026-10-23 00:00:00+00");
+  }
+
+  /// <summary>
+  /// #3220: the interval steps were epoch seconds, which would misalign a calendar month. A month never reaches them:
+  /// the pass refuses an interval with a month part before anything moves (partition intervals are whole hours).
+  /// </summary>
+  [Test]
+  public async Task AMonthInterval_IsRefusedBeforeAnyRowMovesAsync() {
+    await using var connection = await _openAsync();
+    await connection.ExecuteAsync(ATTACHING_PARTMAN);
+    await connection.ExecuteAsync(
+      """
+      INSERT INTO wh_event_metadata_staging (event_id, recorded_at, route_id, event_type, metadata)
+      VALUES (@e, '2026-10-31 09:00:00+00'::timestamptz, @r, 'Test.Event', '{}'::jsonb)
+      """,
+      new { e = Guid.CreateVersion7(), r = Guid.NewGuid() });
+
+    PostgresException? refused = null;
+    try {
+      await _passAsync(connection, "wh_event_metadata_staging", interval: "1 month");
+    } catch (PostgresException ex) {
+      refused = ex;
+    }
+
+    await Assert.That(refused?.SqlState).IsEqualTo(PostgresErrorCodes.InvalidParameterValue)
+      .Because("a partition interval is a whole number of hours with no month part");
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default"))
+      .IsEqualTo(1L).Because("nothing moved");
+    await Assert.That(await _callsAsync(connection, "create_parent")).IsEqualTo(0L);
   }
 }

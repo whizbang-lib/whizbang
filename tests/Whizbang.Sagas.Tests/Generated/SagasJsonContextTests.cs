@@ -326,29 +326,54 @@ public class SagasJsonContextTests {
     await Assert.That(JsonContextRegistry.RegisteredCount).IsEqualTo(beforeCount);
   }
 
+  /// <summary>
+  /// <c>Initialize()</c>, the name earlier releases exposed, still puts the registration in place and, like
+  /// <c>Register()</c>, adds nothing when called again (#3248).
+  /// </summary>
   [Test]
-  public async Task EveryCatalogedFrameworkMessage_RegistersItsWireNames_FromTheCatalogListAsync() {
-    // #3221: the one list the catalog serves is the list the initializer registers wire names from.
-    var binder = new Whizbang.Core.Messaging.MultiPassMessageTypeBinder();
+  public async Task Initialize_TheEarlierName_LeavesTheRegistrationInPlace_AndAddsNothingWhenRepeatedAsync() {
+    Whizbang.Sagas.Generated.SagasJsonContextInitializer.Initialize();
+    var registered = JsonContextRegistry.RegisteredCount;
 
-    foreach (var message in SagasMessageTypeCatalog.Messages.Where(m => m.Entry.Type != typeof(SagaEventBase))) {
-      var envelopeType = typeof(MessageEnvelope<>).MakeGenericType(message.Entry.Type);
-      await Assert.That(binder.Bind(TypeNameFormatter.AssemblyQualifiedName(envelopeType))).IsEqualTo(envelopeType);
-    }
+    Whizbang.Sagas.Generated.SagasJsonContextInitializer.Initialize();
+
+    await Assert.That(JsonContextRegistry.RegisteredCount).IsEqualTo(registered)
+      .Because("a repeated call registers nothing twice");
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    await Assert.That(options.GetTypeInfo(typeof(SagaClosedEvent))).IsNotNull()
+      .Because("after Initialize() the Sagas messages resolve through the combined options");
   }
 
+  /// <summary>
+  /// Every message the Sagas assembly declares resolves on receive, found by scanning the assembly rather than by reading
+  /// a list (#3248): a message added to Sagas is registered by the build, so this fails only if the build stops
+  /// registering one.
+  /// </summary>
   [Test]
-  public async Task AFormerNameRecordedWithItsAssembly_RegistersAsRecorded_BareAndInItsEnvelopeAsync() {
-    // A former name with an assembly is a type that moved from another assembly: its old messages carry that name.
-    const string formerName = "Whizbang.Sagas.Tests.Moved.SagaCommittedEventBeforeTheMove, Whizbang.Sagas.Tests.MovedFrom";
-    var entry = SagasMessageTypeCatalog.Messages.Single(m => m.Entry.Type == typeof(SagaCommittedEvent)).Entry
-      with { FormerNames = [formerName] };
-
-    SagasJsonContextInitializer.RegisterWireNames<SagaCommittedEvent, IEvent>(entry);
-
+  public async Task EveryMessageTheSagasAssemblyDeclares_ResolvesOnReceive_BareEnvelopedAndPolymorphicallyAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
     var binder = new Whizbang.Core.Messaging.MultiPassMessageTypeBinder();
-    await Assert.That(binder.Bind(formerName)).IsEqualTo(typeof(SagaCommittedEvent));
-    await Assert.That(binder.Bind(Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(formerName)))
-      .IsEqualTo(typeof(MessageEnvelope<SagaCommittedEvent>));
+    var types = typeof(SagaClosedEvent).Assembly.GetExportedTypes()
+      // The default saga event base is never sent as itself: a consumer's generated context owns it with its derived types.
+      .Where(t => t is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false } && typeof(IMessage).IsAssignableFrom(t)
+        && t != typeof(SagaEventBase))
+      .ToList();
+    await Assert.That(types).Contains(typeof(SagaClosedEvent)).Because("the control: the scan finds the framework's own events");
+
+    foreach (var type in types) {
+      var envelopeType = typeof(MessageEnvelope<>).MakeGenericType(type);
+      var kind = typeof(ICommand).IsAssignableFrom(type) ? typeof(ICommand) : typeof(IEvent);
+      await Assert.That(binder.Bind(TypeNameFormatter.AssemblyQualifiedName(type))).IsEqualTo(type)
+        .Because($"{type.Name}'s bare wire name resolves");
+      await Assert.That(binder.Bind(TypeNameFormatter.AssemblyQualifiedName(envelopeType))).IsEqualTo(envelopeType)
+        .Because($"{type.Name}'s envelope resolves by name (#3206)");
+      await Assert.That(JsonContextRegistry.GetTypeInfoByName(TypeNameFormatter.Format(envelopeType), options)?.Type).IsEqualTo(envelopeType)
+        .Because($"{type.Name}'s envelope has JSON metadata a receiver reads it with");
+      var derived = kind == typeof(ICommand)
+        ? JsonContextRegistry.GetRegisteredDerivedTypes<ICommand>()
+        : JsonContextRegistry.GetRegisteredDerivedTypes<IEvent>();
+      await Assert.That(derived).Contains(type).Because($"a MessageEnvelope<{kind.Name}> read routes to {type.Name}");
+      await Assert.That(JsonContextRegistry.GetRegisteredDerivedTypes<IMessage>()).Contains(type);
+    }
   }
 }

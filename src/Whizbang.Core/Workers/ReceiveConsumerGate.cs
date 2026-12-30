@@ -104,6 +104,82 @@ internal static class ReceiveConsumerGate {
   }
 
   /// <summary>
+  /// The reason a received message of a namespace this service owns is stored settled as an echo, or
+  /// <see langword="null"/> when it is handled (#1720, #3246, #3295). The one rule both consumer workers apply.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// Only this service writes the events of its owned domains, so an owned event that arrives was written here: attributed
+  /// to another service, it was sent back by a service that only received it (<see cref="InboxReceiveDiscard.RETURNED_OWN_EVENT"/>,
+  /// <see cref="ReturnedOwnEvents"/>); otherwise it is a loopback of an event this service already stored and handled when
+  /// it published it (<see cref="InboxReceiveDiscard.OWNED_ECHO"/>). Whether the message is an event is read from its
+  /// payload's type: the envelope type a transport names wraps it (#3295). A command of an owned namespace may come from
+  /// any service, so only one whose last hop is this service is an echo (<see cref="InboxReceiveDiscard.SELF_ECHO"/>).
+  /// </para>
+  /// <para>
+  /// A copy whose local handling the publish deferred to its delivery (a scheduled publish) is handled here when it comes
+  /// back (#1401), so it is never an echo. A service with no owned domains owns nothing to echo.
+  /// </para>
+  /// </remarks>
+  /// <param name="envelope">The received envelope.</param>
+  /// <param name="envelopeType">The envelope type name the transport carried.</param>
+  /// <param name="ownedDomains">This service's owned domains.</param>
+  /// <param name="serviceName">This service's name, or null when it cannot know it.</param>
+  /// <param name="isKnownEvent">Whether a payload type name is one of the event types this service knows.</param>
+  /// <param name="localServiceId">This service's own id; <see cref="Guid.Empty"/> when it is not known.</param>
+  /// <returns>The reason, or <see langword="null"/>.</returns>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerStoresBeforeSkippingTests.cs:ALoopbackOfThisServicesOwnEvent_AsTheWireNamesIt_IsStoredSettledAsAnOwnedEchoAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerWorkerEchoTests.cs:ALoopbackOfThisServicesOwnEvent_IsStoredSettledAsAnOwnedEchoAsync</tests>
+  internal static string? EchoOnReceipt(
+      IMessageEnvelope envelope, string? envelopeType, IReadOnlyCollection<string> ownedDomains, string? serviceName,
+      Func<string, bool> isKnownEvent, Guid localServiceId) {
+    if (ownedDomains.Count == 0 || envelopeType is null || envelope.DispatchContext.LocalDeferred
+        || !OwnedNamespaceMatcher.IsOwned(TypeNameFormatter.GetPayloadNamespace(envelopeType), ownedDomains)) {
+      return null;
+    }
+    if (isKnownEvent(EnvelopeTypeNameHelper.ExtractInnerTypeName(envelopeType) ?? envelopeType)) {
+      return ReturnedOwnEvents.IsReturned(envelopeType, envelope.SourceServiceId, localServiceId, ownedDomains)
+        ? InboxReceiveDiscard.RETURNED_OWN_EVENT
+        : InboxReceiveDiscard.OWNED_ECHO;
+    }
+    return serviceName is not null && envelope.Hops.Count > 0
+        && string.Equals(envelope.Hops[^1].ServiceInstance.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase)
+      ? InboxReceiveDiscard.SELF_ECHO
+      : null;
+  }
+
+  /// <summary>
+  /// <see cref="InboxReceiveDiscard.FOREIGN_TARGET"/> for a message directed at another service, or <see langword="null"/>
+  /// for a broadcast, one directed here, or when this service cannot name itself (fail open, as the other target gates).
+  /// </summary>
+  /// <param name="target">The envelope's target service, or null for a broadcast.</param>
+  /// <param name="serviceName">This service's name, or null when it cannot know it.</param>
+  /// <returns>The reason, or <see langword="null"/>.</returns>
+  /// <docs>fundamentals/messaging/directed-messages</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerWorkerEchoTests.cs:AMessageDirectedAtAnotherService_IsStoredSettledAsAForeignTargetAsync</tests>
+  internal static string? ForeignTarget(string? target, string? serviceName) =>
+    target is null || serviceName is null || string.Equals(target, serviceName, StringComparison.Ordinal)
+      ? null
+      : InboxReceiveDiscard.FOREIGN_TARGET;
+
+  /// <summary>
+  /// The event types this service knows when it starts receiving, normalized: those it consumes (the consumer registry) and
+  /// those its perspectives fold (<see cref="IEventTypeProvider"/>), as the receive rules compare them.
+  /// </summary>
+  /// <param name="registry">The consumer registry.</param>
+  /// <param name="eventTypeProvider">The event type provider (the defaults register one that knows none).</param>
+  /// <returns>The normalized type names.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerWorkerEchoTests.cs:ALoopbackOfThisServicesOwnEvent_IsStoredSettledAsAnOwnedEchoAsync</tests>
+  internal static HashSet<string> KnownEventTypeNames(IConsumerRegistry registry, IEventTypeProvider eventTypeProvider) {
+    var known = new HashSet<string>(registry.GetConsumedEventTypes().Select(EventTypeMatchingHelper.NormalizeTypeName), StringComparer.Ordinal);
+    if (eventTypeProvider.IsAvailable) {
+      known.UnionWith(eventTypeProvider.GetEventTypes().Select(t => EventTypeMatchingHelper.NormalizeTypeName(TypeNameFormatter.Format(t))));
+    }
+    return known;
+  }
+
+  /// <summary>
   /// This service's name for the target gates, or <see langword="null"/> when it cannot know it: no instance provider,
   /// or the provider's unknown identity, which is not a name and must never make every targeted message look foreign.
   /// </summary>

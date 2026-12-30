@@ -126,6 +126,7 @@ public class ConsumerPriorityClassificationTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: new ServiceBusConsumerOptions { Subscriptions = [new TopicSubscription("test-topic", "test-sub")] });
 
     using var cts = new CancellationTokenSource();

@@ -117,6 +117,10 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
       // the dispatcher recorded for this payload under this id. Every stored and sent envelope is made here or in the
       // dispatcher's runtime-typed serialization, so no dispatch path has to remember it.
       DerivationFingerprint = envelope.DerivationFingerprint ?? DerivationFingerprints.Of(payload, envelope.MessageId.Value),
+      // #3216: an ordinary composite's child positions survive the conversion, or a typed receive stores every child
+      // unpositioned.
+      InnerSourceCommitSequences = envelope.InnerSourceCommitSequences.AsPositionList(),
+      InnerSourceStreamVersions = envelope.InnerSourceStreamVersions.AsPositionList(),
     };
 
     return new SerializedEnvelope(

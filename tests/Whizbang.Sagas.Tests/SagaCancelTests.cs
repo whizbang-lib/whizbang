@@ -373,8 +373,8 @@ public class SagaCancelTests {
   public async Task CanceledEvent_RoundTripsThroughTheFrameworkContextAsync() {
     var canceled = new SagaCanceledEvent { SagaName = "S", EntityId = Guid.CreateVersion7(), StreamId = Guid.CreateVersion7(), Reason = "r", RequestedAt = _start };
 
-    var json = System.Text.Json.JsonSerializer.Serialize(canceled, Whizbang.Sagas.Generated.SagasJsonContext.Default.SagaCanceledEvent);
-    var back = System.Text.Json.JsonSerializer.Deserialize(json, Whizbang.Sagas.Generated.SagasJsonContext.Default.SagaCanceledEvent)!;
+    var json = System.Text.Json.JsonSerializer.Serialize(canceled, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaCanceledEvent>());
+    var back = System.Text.Json.JsonSerializer.Deserialize(json, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaCanceledEvent>())!;
 
     await Assert.That((back.SagaName, back.EntityId, back.StreamId, back.Reason, back.RequestedAt))
       .IsEqualTo((canceled.SagaName, canceled.EntityId, canceled.StreamId, canceled.Reason, canceled.RequestedAt));
@@ -413,11 +413,11 @@ public class SagaCancelTests {
     var accepted = new SagaCancelAccepted { SagaName = "S", SagaId = sagaId, Status = SagaCancelStatus.AlreadyCanceled, IsClosed = true, StreamId = SagaCancelAccepted.StreamOf(sagaId) };
 
     var commandBack = System.Text.Json.JsonSerializer.Deserialize(
-      System.Text.Json.JsonSerializer.Serialize(command, Whizbang.Sagas.Generated.SagasJsonContext.Default.CancelSagaCommand),
-      Whizbang.Sagas.Generated.SagasJsonContext.Default.CancelSagaCommand);
+      System.Text.Json.JsonSerializer.Serialize(command, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<CancelSagaCommand>()),
+      Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<CancelSagaCommand>());
     var acceptedBack = System.Text.Json.JsonSerializer.Deserialize(
-      System.Text.Json.JsonSerializer.Serialize(accepted, Whizbang.Sagas.Generated.SagasJsonContext.Default.SagaCancelAccepted),
-      Whizbang.Sagas.Generated.SagasJsonContext.Default.SagaCancelAccepted);
+      System.Text.Json.JsonSerializer.Serialize(accepted, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaCancelAccepted>()),
+      Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaCancelAccepted>());
 
     await Assert.That(commandBack).IsEqualTo(command);
     await Assert.That(acceptedBack).IsEqualTo(accepted);

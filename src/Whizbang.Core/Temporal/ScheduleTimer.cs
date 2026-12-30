@@ -21,6 +21,9 @@ public sealed partial class ScheduleTimer(TimeProvider timeProvider, Func<ValueT
   private readonly TimeProvider _timeProvider = ArgumentGuard.NotNull(timeProvider);
   private readonly Func<ValueTask> _onDue = ArgumentGuard.NotNull(onDue);
   private readonly ILogger<ScheduleTimer> _logger = logger ?? NullLogger<ScheduleTimer>.Instance;
+  // The longest due time a timer takes: uint.MaxValue - 1 milliseconds, about 49.7 days. A fire further away is armed
+  // for this instead and wakes early, which the worker's claim answers with nothing due and a re-arm (#3167).
+  private static readonly TimeSpan _longestDueTime = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
   private readonly Lock _gate = new();
   private ITimer? _timer;
   private DateTimeOffset? _armedFor;
@@ -37,7 +40,8 @@ public sealed partial class ScheduleTimer(TimeProvider timeProvider, Func<ValueT
 
   /// <summary>
   /// Arm the wake for <paramref name="nextFireAt"/> (the authoritative next minimum), replacing any prior
-  /// arming. <c>null</c> disarms (no owned schedule is pending). A time already in the past wakes promptly.
+  /// arming. <c>null</c> disarms (no owned schedule is pending). A time already in the past wakes promptly; one further
+  /// away than a timer can be armed for (about 49.7 days) wakes at that limit, early, and is re-armed after the drain.
   /// </summary>
   public void ArmFor(DateTimeOffset? nextFireAt) {
     lock (_gate) {
@@ -52,6 +56,8 @@ public sealed partial class ScheduleTimer(TimeProvider timeProvider, Func<ValueT
       var delay = nextFireAt.Value - _timeProvider.GetUtcNow();
       if (delay < TimeSpan.Zero) {
         delay = TimeSpan.Zero;
+      } else if (delay > _longestDueTime) {
+        delay = _longestDueTime;
       }
       _timer ??= _timeProvider.CreateTimer(_onTick, state: null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
       _timer.Change(delay, Timeout.InfiniteTimeSpan);

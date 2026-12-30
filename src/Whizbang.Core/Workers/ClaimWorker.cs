@@ -95,6 +95,26 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// </summary>
   private long _doorbellsRung;
   private bool _lastClaimWasEmpty;
+
+  /// <summary>The streams in flight the last claim named to <c>claim_work</c> (#3194).</summary>
+  private ClaimInFlightStreams _lastClaimInFlight;
+
+  /// <summary>
+  /// The streams in flight the last EMPTY claim named (#3218). A claim that then offers only those streams again found
+  /// nothing new: it is the stream coming back once its drain ended, not work a doorbell should have announced.
+  /// </summary>
+  private ClaimInFlightStreams _emptyClaimInFlight;
+
+  /// <summary>
+  /// The drain lanes' in-flight streams the last claim was told of, the inbox work channel's dispatches left out (#3314):
+  /// a doorbell's claim owes each of them a claim once its drain ends. A dispatch in flight ends in a completion, which
+  /// already wakes the loop.
+  /// </summary>
+  private ClaimInFlightStreams _lastClaimDrainsInFlight;
+
+  private readonly StreamsOwedAClaim _owedOutbox;
+  private readonly StreamsOwedAClaim _owedInbox;
+  private readonly StreamsOwedAClaim _owedPerspective;
   private ISignalSubscription? _outboxSignalSub;
   private ISignalSubscription? _inboxSignalSub;
   private ISignalSubscription? _perspectiveSignalSub;
@@ -217,6 +237,13 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     _perspectiveDrainChannel = perspectiveDrainChannel;
     _outboxDrainChannel = outboxDrainChannel;
     _inboxDrainChannel = inboxDrainChannel;
+    // #3314: a doorbell whose claim found its stream in flight is answered when that stream's drain ends.
+    _owedOutbox = new StreamsOwedAClaim(outboxDrainChannel.IsInFlight, _wakeForDrainEnd);
+    _owedInbox = new StreamsOwedAClaim(inboxDrainChannel.IsInFlight, _wakeForDrainEnd);
+    _owedPerspective = new StreamsOwedAClaim(perspectiveDrainChannel.IsInFlight, _wakeForDrainEnd);
+    outboxDrainChannel.StreamDrained += _owedOutbox.Answer;
+    inboxDrainChannel.StreamDrained += _owedInbox.Answer;
+    perspectiveDrainChannel.StreamDrained += _owedPerspective.Answer;
     _pinnedPool = pinnedPool;
     _signalBus = signalBus;
     _busLiveness = busLiveness;
@@ -407,6 +434,20 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     }
   }
 
+  /// <summary>How many times a drain's end woke the loop for a doorbell whose claim passed its stream over (#3314).</summary>
+  internal int DrainEndWakes => Volatile.Read(ref _drainEndWakes);
+
+  private int _drainEndWakes;
+
+  /// <summary>
+  /// Wakes the loop for a doorbell whose claim passed a stream over while its drain was in flight, now that the drain has
+  /// ended (#3314). The doorbell announced new work, so the wake reaches a spacing nap as a doorbell does.
+  /// </summary>
+  private void _wakeForDrainEnd() {
+    Interlocked.Increment(ref _drainEndWakes);
+    _wakeNow();
+  }
+
   /// <summary>External wake — call from notification listener or local channel writer.</summary>
   public void RequestImmediatePoll() {
     if (_wake.CurrentCount == 0) {
@@ -521,7 +562,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // (instance_id = me AND lease_expiry > NOW() AND processed_at IS NULL), so a row that
         // is leased and awaiting its completion flush is re-emitted on every poll — by design,
         // because the in-memory in-flight filter that used to suppress it proved unrecoverable
-        // (see _distributeAsync). Treating "non-empty" as "there was work" therefore pins the
+        // (see _distributeAsync); since #3194 only a stream whose drain is in flight is held back, and
+        // only until its marker lapses (#3218). Treating "non-empty" as "there was work" therefore pins the
         // empty-poll streak at zero forever: the backoff never engages and the loop re-claims as
         // fast as the database can answer, a rate set by query latency rather than by workload.
         //
@@ -553,6 +595,14 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // resets the streak. Startup catch-up never counts: it requires a previously-observed
         // empty claim, and _lastClaimWasEmpty starts false.
         var doorbellRang = Interlocked.Exchange(ref _doorbellSinceLastClaim, 0) == 1;
+        // #3314: the doorbell that brought this claim may be for a stream the claim passed over because its drain is in
+        // flight, and that drain may have read the stream before the doorbell's work was visible. Each such stream is owed
+        // a claim when its drain ends; nothing else would run one.
+        if (doorbellRang) {
+          _owedOutbox.Owe(_lastClaimDrainsInFlight.Outbox);
+          _owedInbox.Owe(_lastClaimDrainsInFlight.Inbox);
+          _owedPerspective.Owe(_lastClaimDrainsInFlight.Perspective);
+        }
         var rangDuringClaim = Volatile.Read(ref _doorbellsRung) != doorbellsBeforeClaim;
         // A doorbell that lands DURING an empty claim raced past the claim it was meant to cause:
         // an empty batch cannot have served it. Consuming it here would both charge the NEXT
@@ -571,7 +621,11 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         if ((!hadWork || _lastClaimWasRepeat) && rangDuringClaim) {
           Volatile.Write(ref _doorbellSinceLastClaim, 1);
         }
+        // #3218: a claim is empty when every stream the instance holds is in flight, and the claim after the drains end
+        // offers those streams again. That return is no discovery and rings no doorbell, so it is not judged; a claim that
+        // also found a stream not in flight then is judged as before.
         if (_busLiveness is not null && _lastClaimWasEmpty && hadWork && !_lastClaimWasRepeat
+            && !_emptyClaimInFlight.OnlyReoffers(batch)
             && _signalingGate.IsAvailable) {
           if (doorbellRang) {
             _busLiveness.RecordDoorbellWake();
@@ -583,6 +637,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
           }
         }
         _lastClaimWasEmpty = !hadWork;
+        if (!hadWork) {
+          _emptyClaimInFlight = _lastClaimInFlight;
+        }
 
         if (hadWork) {
           if (_lastClaimWasRepeat) {
@@ -771,17 +828,21 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     }
     // Per-stream-drain emit: signal the drainer workers with stream_ids. The coordinator
     // populates WorkBatch.OutboxStreamIds / InboxStreamIds / PerspectiveStreamIds for us —
-    // we just forward every stream_id every poll. We deliberately do NOT consult IsInFlight
+    // we just forward every stream_id the claim returned. We deliberately do NOT consult IsInFlight
     // here — Phase H step 6 slice 5 / Part B introduced an IsInFlight write-time filter that
     // turned out to be unrecoverable in production: a drain task that hung past its try/finally
     // (or crashed before MarkDrained ran, or got canceled mid-`_drainStreamInnerAsync`) left
     // the in-memory flag stuck forever, and ClaimWorker silently discarded every subsequent
     // claim_work emit for that stream. Observed in production — thousands of inbox rows leased to a
-    // healthy instance with zero drain progress; only restart unstuck them. The reconciliation
-    // belt is in the SQL: claim_work's eligible_* CTEs filter `instance_id = me AND lease_expiry > NOW()
-    // AND processed_at IS NULL`, so they re-emit every leased row on every poll. The drainer's
-    // session-local seen-set + idempotent fetch_*_batch (filters processed_at IS NULL) make
-    // duplicate writes harmless — a second drain returns zero rows and exits.
+    // healthy instance with zero drain progress; only restart unstuck them.
+    //
+    // #3194 moved the in-flight test into the claim itself: _claimOnceAsync names the streams in flight
+    // and claim_work does not re-offer them. What keeps that recoverable is the markers' age (#3218):
+    // a marker no drain refreshes or clears lapses after ClaimWorkerOptions.InFlightDrainMaxAgeSeconds
+    // (default 120 s), and the stream is re-offered on the next claim, so a hung drain stalls its stream
+    // for at most that long, never for the life of the process. Every leased row whose stream is not in
+    // flight is still re-offered on every poll, and the drainer's session-local seen-set + idempotent
+    // fetch_*_batch (filters processed_at IS NULL) keep a duplicate write harmless.
     foreach (var streamId in batch.PerspectiveStreamIds) {
       await _perspectiveDrainChannel.WriteAsync(streamId, ct);
     }
@@ -1110,8 +1171,11 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     _reportInboxAcquisition(acquireInbox);
 
     var inFlightOutbox = _collectInFlightStreams(_outboxDrainChannel.InFlightStreams);
-    var inFlightInbox = _collectInFlightStreams(_inboxDrainChannel.InFlightStreams, _inboxChannel.InFlightStreams);
+    var drainsInFlightInbox = _collectInFlightStreams(_inboxDrainChannel.InFlightStreams);
+    var inFlightInbox = _collectInFlightStreams(drainsInFlightInbox ?? [], _inboxChannel.InFlightStreams);
     var inFlightPerspective = _collectInFlightStreams(_perspectiveDrainChannel.InFlightStreams);
+    _lastClaimInFlight = new ClaimInFlightStreams(inFlightOutbox, inFlightInbox, inFlightPerspective);
+    _lastClaimDrainsInFlight = new ClaimInFlightStreams(inFlightOutbox, drainsInFlightInbox, inFlightPerspective);
 
     var claimStarted = _time.GetTimestamp();
     var batch = await coordinator.ClaimWorkAsync(new ClaimWorkRequest(
@@ -1570,6 +1634,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
   /// <inheritdoc />
   public override void Dispose() {
+    _outboxDrainChannel.StreamDrained -= _owedOutbox.Answer;
+    _inboxDrainChannel.StreamDrained -= _owedInbox.Answer;
+    _perspectiveDrainChannel.StreamDrained -= _owedPerspective.Answer;
     _outboxSignalSub?.Dispose();
     _inboxSignalSub?.Dispose();
     _perspectiveSignalSub?.Dispose();
@@ -1810,9 +1877,10 @@ public sealed class ClaimWorkerOptions {
   /// <remarks>
   /// The oldest pending rows still choose which streams move; each chosen stream then leases up to this
   /// many of its next rows, as an even share of <see cref="MaxOutboxRowsPerBatch"/> when the chosen
-  /// streams cannot all have a full run. Ordering holds because one instance holds the stream lease for
-  /// the whole run and the drain publishes a stream's rows in order; a run stops at the first row it may
-  /// not take, so it never leaves a gap.
+  /// streams cannot all have a full run (or as many as it has among the oldest rows, when that is more).
+  /// Ordering holds because one instance holds the stream lease for the whole run and the drain publishes
+  /// a stream's rows in order. At any run length what a claim leases of a stream is a prefix of its pending
+  /// rows: it starts at the first one and stops at the first it may not take, so it never leaves a gap (#2995).
   /// </remarks>
   /// <docs>fundamentals/work-coordinator/configuration-reference</docs>
   public int OutboxRunLength { get; set; } = 100;
@@ -1942,6 +2010,32 @@ public sealed class ClaimWorkerOptions {
   public int PartitionCount { get; set; } = 10_000;
   /// <summary>Lease duration applied to claimed work. Default 300 s.</summary>
   public int LeaseSeconds { get; set; } = 300;
+
+  /// <summary>The default <see cref="InFlightDrainMaxAgeSeconds"/>: two minutes.</summary>
+  public const int DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS = 120;
+
+  /// <summary>
+  /// How long, in seconds, a stream whose drain marked it in flight stays out of the claim's re-offer while the drain
+  /// neither refreshes nor clears its marker (#3218). At least 1; default 120.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The claim tells <c>claim_work</c> which streams the outbox, inbox and perspective drains are working on, and those
+  /// are not re-offered (#3194). A drain marks its stream when it starts, refreshes the mark as it fetches again, and
+  /// clears it when it ends. A drain that hangs, or a task that dies before clearing its mark, leaves the stream out of
+  /// the re-offer until the mark lapses, so this is the longest such a stream waits to be offered again.
+  /// </para>
+  /// <para>
+  /// Too short costs little: a drain that runs past it has its stream re-offered on every poll, as every held stream was
+  /// before #3194, and the drain's own in-flight checks skip the rows it is already working on. Too long stalls a stream
+  /// behind a hung drain for the whole age. The default sits far above a healthy drain pass, which takes seconds, and
+  /// well inside the claim's lease.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ClaimWorkerOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InFlightDrainMaxAgeBindingTests.cs</tests>
+  public int InFlightDrainMaxAgeSeconds { get; set; } = DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS;
 
   /// <summary>The default <see cref="MinimumWorkShare"/>: a quarter.</summary>
   public const double DEFAULT_MINIMUM_WORK_SHARE = 0.25;

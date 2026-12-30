@@ -25,6 +25,7 @@ This directory contains focused documentation topics to help Claude Code underst
 - [efcore-test-parallelism.md](efcore-test-parallelism.md): the EF Core Postgres tests run in parallel by default; when a test serializes, on what, and the guards that enforce it
 - [dapper-test-parallelism.md](dapper-test-parallelism.md): the Dapper Postgres tests follow the same rules; the schema template every base-class test copies, the classification and the guards
 - [test-sharding.md](test-sharding.md) — how CI splits slow test projects across runners, and the guard that stops a class silently running in no shard
+- [test-containers.md](test-containers.md): the one policy for Testcontainers fixtures (no reaper, removal of a failed start, readiness by a round trip, WHIZ615)
 - [ci-image-mirror.md](ci-image-mirror.md): how CI pulls Docker Hub images from a GHCR mirror, the guard that fails on an unlisted image, and how to add one
 - [coverage-exclusions.md](coverage-exclusions.md) — when `[ExcludeFromCodeCoverage]` is right, when it hides real coverage, and how to pin the invariant that makes a guard unreachable
   - **When to use:** Tests pass sometimes but fail other times

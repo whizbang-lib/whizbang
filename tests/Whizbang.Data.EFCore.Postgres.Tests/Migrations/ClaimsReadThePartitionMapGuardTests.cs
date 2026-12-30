@@ -27,6 +27,14 @@ public partial class ClaimsReadThePartitionMapGuardTests {
     "wh_claim_multi_stream_work",
   ];
 
+  /// <summary>
+  /// The claim functions that decide no partition themselves and lease only through the acquisitions above. Since 1711
+  /// (#3002) <c>claim_work</c> is one: the renewal of the caller's lapsed inbox leases, the one place it tested a
+  /// partition, is the inbox acquisition's. It is still read for a bare modulo, and its definitions before 566 are the
+  /// positive control's, so it stays on the list above.
+  /// </summary>
+  private static readonly string[] _delegating = ["claim_work"];
+
   [GeneratedRegex(@"%\s*\(?\s*(p_active_instance_count|v_count)\b")]
   private static partial Regex _bareModulo();
 
@@ -48,6 +56,9 @@ public partial class ClaimsReadThePartitionMapGuardTests {
 
       await Assert.That(_bareModulo().IsMatch(body)).IsFalse()
         .Because($"{function} must test a partition through wh_partition_in_share, never a bare modulo against the rank");
+      if (_delegating.Contains(function)) {
+        continue;   // read for a bare modulo above; it has no partition test of its own to read the map with
+      }
       await Assert.That(body).Contains("wh_partition_in_share(")
         .Because($"{function} decides ownership by partition, so it must read the published map");
     }

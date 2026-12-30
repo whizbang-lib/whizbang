@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../tools/Whizbang.Migrate/Whizbang.Migrate.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.Schema/Whizbang.Data.Schema.csproj" />
   </ItemGroup>
 
   <ItemGroup>

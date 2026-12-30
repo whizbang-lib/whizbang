@@ -45,7 +45,7 @@ public class StartupStatusQueryTests {
     var services = new ServiceCollection();
     services.AddSingleton<IStartupPipelineState>(new StartupPipelineState());
     var result = await services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangStartupStatus()
       .ExecuteRequestAsync(QUERY);
@@ -62,7 +62,7 @@ public class StartupStatusQueryTests {
     // A field HotChocolate binds from a C# member at run time compiles its resolver by reflection, which native AOT
     // cannot run (#3142). The transport's own fields come from HotChocolate's source generator instead.
     var schema = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangStartupStatus()
       .BuildSchemaAsync();
@@ -83,7 +83,7 @@ public class StartupStatusQueryTests {
   [Test]
   public async Task WhizbangStartup_ReportEnums_AreInTheSchemaAsync() {
     var schema = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangStartupStatus()
       .BuildSchemaAsync();
@@ -98,7 +98,7 @@ public class StartupStatusQueryTests {
     // HotChocolate's implicit enum binding reads the values with Enum.GetValues(Type), which needs an array of the
     // enum that native AOT has no code for (#3142). The registered types declare each value themselves.
     var schema = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangStartupStatus()
       .BuildSchemaAsync();
@@ -137,7 +137,7 @@ public class StartupStatusQueryTests {
     var services = new ServiceCollection();
     services.AddSingleton<IStartupPipelineState>(await _stateWithFailedMigrateAsync());
     var builder = services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangStartupStatus(includeReasons: true);
     services.RemoveAll<WhizbangStartupStatusGraphOptions>();
@@ -154,7 +154,7 @@ public class StartupStatusQueryTests {
     var services = new ServiceCollection();
     services.AddSingleton<IStartupPipelineState>(await _stateWithFailedMigrateAsync());
     var terse = await services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangStartupStatus()
       .ExecuteRequestAsync(QUERY);
@@ -169,7 +169,7 @@ public class StartupStatusQueryTests {
     var verboseServices = new ServiceCollection();
     verboseServices.AddSingleton<IStartupPipelineState>(await _stateWithFailedMigrateAsync());
     var verbose = await verboseServices
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangStartupStatus(includeReasons: true)
       .ExecuteRequestAsync(QUERY);

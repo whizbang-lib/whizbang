@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/integrity-exclusions</docs>
 [Category("Integration")]
 [Category("Shard2")]
-public class IntegrityExclusionSqlTests : EFCoreTestBase {
+public partial class IntegrityExclusionSqlTests : EFCoreTestBase {
   private const string TYPE = "Contracts.ExcludedProbe, Contracts";
   private const string OTHER_TYPE = "Contracts.OtherProbe, Contracts";
   private const string TENANT = "tenant-e";
@@ -458,6 +458,62 @@ public class IntegrityExclusionSqlTests : EFCoreTestBase {
       .Because("both rules (digest and counted) disagree on the excluded received event and on nothing else");
     await Assert.That(differing).DoesNotContain(own);
     await Assert.That(differing).DoesNotContain(keptReceived);
+  }
+
+  /// <summary>
+  /// #3292: the deploy repair. A held mark whose event the origin answered lost is re-stated not held (2); a held mark
+  /// above its origin's seal with no surplus answer left to read is asked again (pending, never asked); a held mark the
+  /// origin confirmed, and one below the seal, are left alone. The origin's counts follow.
+  /// </summary>
+  [Test]
+  public async Task RestateLost_MakesALostHeldMarkNotHeld_AsksAgainAboutAnUnprovenOne_AndLeavesTheRestAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var lost = await _storeAsync(conn, origin, stream, seq: 20);
+    var unproven = await _storeAsync(conn, origin, stream, seq: 21);
+    var confirmed = await _storeAsync(conn, origin, stream, seq: 22);
+    var sealedBelow = await _storeAsync(conn, origin, stream, seq: 5);
+    _ = await _excludeAsync(conn, [lost, unproven, confirmed, sealedBelow]);
+    await _executeAsync(conn, """
+      INSERT INTO wh_origin_surplus_checks
+        (event_id, origin_service_id, scope_tenant, event_type, epoch_id, epoch_until, origin_commit_sequence, recorded_at, answer, answered_at)
+      VALUES ($1, $3, '', $4, 0, 30, 20, $5, 2, $5), ($2, $3, '', $4, 0, 30, 22, $5, 1, $5)
+      """, lost, confirmed, origin, TYPE, _t0);
+    await _executeAsync(conn, """
+      INSERT INTO wh_integrity_seals (origin_service_id, sealed_through, updated_at) VALUES ($1, 10, $2)
+      ON CONFLICT (origin_service_id) DO UPDATE SET sealed_through = 10
+      """, origin, _t0);
+
+    var changed = await _scalarAsync<int>(conn, "SELECT _wh_integrity_exclusion_restate_lost($1)", _t0);
+    var again = await _scalarAsync<int>(conn, "SELECT _wh_integrity_exclusion_restate_lost($1)", _t0);
+
+    await Assert.That(changed).IsEqualTo(2);
+    await Assert.That(again).IsEqualTo(0).Because("the repair is idempotent: a re-run changes nothing");
+    await Assert.That(await _marksAsync(conn)).IsEquivalentTo([
+      $"{lost}|2|20", $"{unproven}|0|21", $"{confirmed}|1|22", $"{sealedBelow}|1|5"]);
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_exclusions WHERE event_id = $1 AND asked_at IS NULL",
+      unproven)).IsEqualTo(1L).Because("the unproven mark is asked of its origin on the next fill");
+    await Assert.That(await _originCountsAsync(conn, origin)).IsEqualTo("4|1|1");
+  }
+
+  /// <summary>#3292: a mark of an event the origin answered lost is not held there, whatever position the copy carries.</summary>
+  [Test]
+  public async Task Exclude_AnEventTheOriginAnsweredLost_MarksItNotHeldThere_AndOneItHoldsHeldAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var lost = await _storeAsync(conn, origin, stream, seq: 20);
+    var held = await _storeAsync(conn, origin, stream, seq: 21);
+    await _executeAsync(conn, """
+      INSERT INTO wh_origin_surplus_checks
+        (event_id, origin_service_id, scope_tenant, event_type, epoch_id, epoch_until, origin_commit_sequence, recorded_at, answer, answered_at)
+      VALUES ($1, $2, '', $3, 0, 30, 20, $4, 2, $4)
+      """, lost, origin, TYPE, _t0);
+
+    _ = await _excludeAsync(conn, [lost, held]);
+
+    await Assert.That(await _marksAsync(conn)).IsEquivalentTo([$"{lost}|2|20", $"{held}|1|21"]);
   }
 
   private static string _rule(string text) =>

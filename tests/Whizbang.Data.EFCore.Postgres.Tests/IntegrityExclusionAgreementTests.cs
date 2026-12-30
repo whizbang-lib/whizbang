@@ -221,6 +221,120 @@ public class IntegrityExclusionAgreementTests : EFCoreTestBase {
       .Because("the settled mark is proven at its position, so the seal moves on to the event that never arrived");
   }
 
+  // ── #3289: a mark lives as long as the difference it records ──
+
+  /// <summary>
+  /// #3289: this service purges the stream of an event it excluded. The origin's sealed count still holds the event, so the
+  /// mark is what keeps the two sides agreeing: it survives the purge, and the window that held the event still compares
+  /// clean and seals.
+  /// </summary>
+  [Test]
+  public async Task AnExcludedEvent_WhoseStreamThisServicePurged_KeepsItsMark_AndThePairStillAgreesAsync() {
+    await using var h = await _pairAsync();
+    var stream = TrackedGuid.New().Value;
+    var untouched = TrackedGuid.New().Value;
+    var ids = await h.EmitAsync(_event(stream), _event(stream), _event(stream), _event(untouched));
+    await h.DeliverAsync(ids);
+    await h.CheckpointAsync();
+    _ = await _exclusions(h).ExcludeAsync(new IntegrityExclusionRequest { Reason = REASON, RequestedBy = OPERATOR, EventIds = [ids[1]] });
+
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "SELECT count(*) FROM wh_purge_streams(ARRAY[@s]::uuid[], FALSE, gen_random_uuid(), 0, 'operator-1', 'test')", ("s", stream));
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_event_store WHERE stream_id = @s", ("s", stream)))
+      .IsEqualTo(0L).Because("precondition: the purge removed the stream here");
+    await Assert.That(await _markStateAsync(h, ids[1])).IsEqualTo(1).Because("the mark outlives the purge: the origin still counts the event");
+    await _assertAgreedAsync(h, TwoServiceAudit.TypesWindowed);
+  }
+
+  // ── #3292: an event the origin lost is not held there ──
+
+  /// <summary>
+  /// #3292: the origin lost two events after delivering them, and answered so (the surplus check, answer 2). An operator
+  /// excludes them, and a third event the origin still holds. The lost ones are marked not held at the origin (state 2),
+  /// so the comparison removes them from this side's fold only; the held one stays held (state 1) and is still removed
+  /// from the origin's answer. The window then compares clean and the seal passes it.
+  /// </summary>
+  [Test]
+  public async Task EventsTheOriginLost_AreMarkedNotHeldThere_SoTheirEpochComparesClean_AndTheSealPassesItAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [TYPE],
+      configure: o => o.RepairMode = IntegrityRepairMode.ReportOnly);
+    var stream = TrackedGuid.New().Value;
+    var ids = await h.EmitAsync(_event(stream), _event(stream), _event(stream), _event(stream), _event(stream));
+    await h.DeliverAsync(ids);
+    var lost = new[] { ids[1], ids[3] };
+    var last = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT MAX(commit_sequence) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", ids));
+    await _loseOnTheOriginAsync(h, lost);
+    await _answerLostAsync(h, lost);
+    await h.CheckpointAsync();
+
+    var result = await _exclusions(h).ExcludeAsync(new IntegrityExclusionRequest {
+      Reason = REASON,
+      RequestedBy = OPERATOR,
+      EventIds = [.. lost, ids[2]],
+    });
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+
+    await Assert.That(result.Outcomes.Single()).IsEqualTo(new IntegrityExclusionOutcome(h.OriginId, "marked", 3));
+    await Assert.That(await _markStateAsync(h, lost[0])).IsEqualTo(2).Because("the origin answered it lost: it is not held there");
+    await Assert.That(await _markStateAsync(h, lost[1])).IsEqualTo(2);
+    await Assert.That(await _markStateAsync(h, ids[2])).IsEqualTo(1)
+      .Because("control: an event the origin holds stays held, and is still removed from the origin's answer");
+    await Assert.That(h.Tally().Reports).IsEqualTo(0).Because("the origin's answer is never reduced by events it never counted");
+    await Assert.That(await h.SealAsync()).IsGreaterThan(last).Because("the window that held the lost events compares clean and seals");
+  }
+
+  /// <summary>
+  /// #3292 positive control: the same loss, the lost events excluded as held marks (what 663 recorded). The adjustment
+  /// takes them out of an answer that never counted them, so the window cannot match.
+  /// </summary>
+  [Test]
+  public async Task PositiveControl_LostEventsMarkedHeld_LeaveTheWindowUnmatchedAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [TYPE],
+      configure: o => o.RepairMode = IntegrityRepairMode.ReportOnly);
+    var stream = TrackedGuid.New().Value;
+    var ids = await h.EmitAsync(_event(stream), _event(stream), _event(stream), _event(stream), _event(stream));
+    await h.DeliverAsync(ids);
+    var lost = new[] { ids[1], ids[3] };
+    var lostAt = await TwoServiceHarness.CountAsync(h.Origin,
+      "SELECT MIN(commit_sequence) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", lost));
+    await _loseOnTheOriginAsync(h, lost);
+    await h.CheckpointAsync();
+
+    _ = await _exclusions(h).ExcludeAsync(new IntegrityExclusionRequest { Reason = REASON, RequestedBy = OPERATOR, EventIds = lost });
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, TYPE);
+
+    await Assert.That(await _markStateAsync(h, lost[0])).IsEqualTo(1).Because("precondition: no lost answer, so the marks are held");
+    await Assert.That(await h.SealAsync()).IsLessThanOrEqualTo(lostAt).Because("the held marks are subtracted from an answer that lacks them");
+  }
+
+  /// <summary>The origin loses <paramref name="lost"/> after delivering them: its rows go, and its digest no longer counts them.</summary>
+  private static Task _loseOnTheOriginAsync(TwoServiceHarness h, Guid[] lost) =>
+    TwoServiceHarness.ExecuteAsync(h.Origin, $"""
+      SELECT _wh_fold_stream_digests(
+        array_agg(COALESCE(e.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid)),
+        array_agg(COALESCE(e.scope ->> 't', '')), array_agg(e.event_type), array_agg(e.stream_id), array_agg(e.event_id), 'unfold',
+        {FOLDED_AT})
+      FROM wh_event_store e WHERE e.event_id = ANY(@ids);
+      DELETE FROM wh_event_store WHERE event_id = ANY(@ids);
+      """, ("ids", lost));
+
+  /// <summary>What the consumer's surplus check records once the origin answers each lost event (#3266: answer 2).</summary>
+  private static Task _answerLostAsync(TwoServiceHarness h, Guid[] lost) =>
+    TwoServiceHarness.ExecuteAsync(h.Consumer, $"""
+      INSERT INTO wh_origin_surplus_checks
+        (event_id, origin_service_id, scope_tenant, event_type, epoch_id, epoch_until, origin_commit_sequence, recorded_at,
+         asked_at, answer, answered_at)
+      SELECT e.event_id, e.origin_service_id, COALESCE(e.scope ->> 't', ''), e.event_type, 0, e.origin_commit_sequence + 1,
+             e.origin_commit_sequence, {FOLDED_AT}, {FOLDED_AT}, 2, {FOLDED_AT}
+      FROM wh_event_store e WHERE e.event_id = ANY(@ids);
+      """, ("ids", lost));
+
   // ── unmark ──
 
   [Test]

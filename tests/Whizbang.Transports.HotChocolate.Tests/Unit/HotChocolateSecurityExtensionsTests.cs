@@ -23,7 +23,7 @@ public class HotChocolateSecurityExtensionsTests {
       bool preEnableExceptionDetails = false) {
     var services = new ServiceCollection();
     var builder = services
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => {
           d.Name("Query");
           d.Field("hello").Type<StringType>().Resolve("world");
@@ -74,7 +74,7 @@ public class HotChocolateSecurityExtensionsTests {
 
   [Test]
   public async Task AddWhizbangGraphQLSecurityDefaults_ReturnsBuilderForChainingAsync() {
-    var builder = new ServiceCollection().AddGraphQL();
+    var builder = new ServiceCollection().AddGraphQL().WithoutRequestTimeLimit();
 
     var returned = builder.AddWhizbangGraphQLSecurityDefaults(isProduction: true);
 
@@ -170,7 +170,7 @@ public class HotChocolateSecurityExtensionsTests {
   [Test]
   public async Task TheDepthLimit_CanBeSetByTheHostAsync() {
     var services = new ServiceCollection();
-    _ = services.AddGraphQL()
+    _ = services.AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => {
         d.Name("Query");
         d.Field("node").Type<NodeType>().Resolve(new Node());

@@ -40,8 +40,10 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     """;
 
   [Test]
-  public async Task TheClaim_TakesAStreamsWorkInItsVersionOrder_WhateverTheIdsAsync() {
-    await using var s = await _scenarioAsync();
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task TheClaim_TakesAStreamsWorkInItsVersionOrder_WhateverTheIdsAsync(bool indexesBuilt) {
+    await using var s = await _scenarioAsync(indexesBuilt);
     var rows = await s.QueueAsync(s.Stream, 1, 2, 3);
 
     var claimed = await s.ClaimAsync(maxRows: 1);
@@ -99,8 +101,10 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task TheRowBound_TakesAPrefixOfEachStream_NeverALaterEventWithoutAnEarlierOneAsync() {
-    await using var s = await _scenarioAsync();
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task TheRowBound_TakesAPrefixOfEachStream_NeverALaterEventWithoutAnEarlierOneAsync(bool indexesBuilt) {
+    await using var s = await _scenarioAsync(indexesBuilt);
     var other = (Guid)TrackedGuid.New();
     var first = await s.QueueAsync(s.Stream, 1, 2, 3);
     var second = await s.QueueAsync(other, 1, 2, 3);
@@ -115,9 +119,15 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     }
   }
 
+  /// <summary>
+  /// With the stream-order indexes built and without them (#3053): the immediate completion marks an applied row processed
+  /// and leaves its lease, and the query that ran before the indexes were built read that row as one still in flight.
+  /// </summary>
   [Test]
-  public async Task AnAppliedEarlierRow_DoesNotBlock_EvenWithItsLeaseStillLiveAsync() {
-    await using var s = await _scenarioAsync();
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task AnAppliedEarlierRow_DoesNotBlock_EvenWithItsLeaseStillLiveAsync(bool indexesBuilt) {
+    await using var s = await _scenarioAsync(indexesBuilt);
     // Ids in the stream's order here, so the row behind the applied one is not merely ahead of it by id.
     var applied = await s.QueueWithIdAsync(s.Stream, tail: 101, version: 1);
     var next = await s.QueueWithIdAsync(s.Stream, tail: 102, version: 2);
@@ -128,6 +138,27 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
 
     await Assert.That(claimed).IsEquivalentTo([next])
       .Because("a processed row (debug mode keeps it) was applied; it holds nothing back");
+  }
+
+  /// <summary>
+  /// The outbox's rule (1692): a failed row scheduled for <c>infinity</c> is never tried again, so nothing waits for it; a
+  /// failed row waiting out its backoff holds the rows behind it.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task ARowParkedForGood_HoldsBackNothing_AndARetryOnItsWayHoldsItsStreamAsync(bool indexesBuilt) {
+    await using var s = await _scenarioAsync(indexesBuilt);
+    var parked = await s.QueueAsync(s.Stream, 1, 2);
+    var other = (Guid)TrackedGuid.New();
+    var retrying = await s.QueueAsync(other, 1, 2);
+    await s.ExecAsync("UPDATE wh_perspective_events SET status = status | 32768, scheduled_for = 'infinity' WHERE event_work_id = @w", ("w", parked[1]));
+    await s.ExecAsync("UPDATE wh_perspective_events SET status = status | 32768, scheduled_for = NOW() + INTERVAL '1 minute' WHERE event_work_id = @w", ("w", retrying[1]));
+
+    var claimed = await s.ClaimAsync(maxRows: 10);
+
+    await Assert.That(claimed).IsEquivalentTo([parked[2]])
+      .Because("a retry that never comes holds nothing back, and one that will come holds the rows behind it");
   }
 
   [Test]
@@ -202,9 +233,10 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// #3155: with its indexes built the claim runs 1231's stream-order query, token for token, in the claim's latest
-  /// definition: 1430 removed the fallback around it and added a notice before it, and the no-index branch a later
-  /// migration put back beside it is a query of its own. So the indexed claim's cost is 1231's.
+  /// #3155: with its indexes built the claim chooses its rows by 1231's stream-order query, token for token, in the claim's
+  /// latest definition: 1430 removed the fallback around it and added a notice before it, and the no-index branch a later
+  /// migration put back beside it is a query of its own. 1712 changed what follows the choice (the rows are cut by read and
+  /// then locked in order) and one test: a row parked for good holds nothing back. So choosing costs what 1231's did.
   /// </summary>
   [Test]
   public async Task TheQueryTheIndexedClaimRuns_Is1231sStreamOrderQuery_TokenForTokenAsync() {
@@ -215,32 +247,50 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     var latest = migrations.Last(m => _definesTheClaim().IsMatch(m.Sql));
     var now = _streamOrderQuery(latest.Sql);
 
+    const string parkedForGood = " AND NOT ((earlier.status & 32768) <> 0 AND earlier.scheduled_for = 'infinity'::TIMESTAMPTZ)";
+    await Assert.That(now.Split(parkedForGood).Length - 1).IsEqualTo(2).Because("precondition: 1712's test is in the window's probe and in the walk's");
+    now = now.Replace(parkedForGood, "", StringComparison.Ordinal).Replace("c.c_perspective_name, ", "", StringComparison.Ordinal)
+      .Replace("pe.perspective_name AS c_perspective_name, ", "", StringComparison.Ordinal);
+    // The choice ends where the candidates are ranked for the cut.
+    const string ranked = "candidate_order AS (";
+    now = now[..now.IndexOf(ranked, StringComparison.Ordinal)];
+    earlier = earlier[..earlier.IndexOf(ranked, StringComparison.Ordinal)];
+
     await Assert.That(now.Length).IsGreaterThan(1000).Because($"precondition: the query was found in {latest.Name}");
-    await Assert.That(now).IsEqualTo(earlier).Because($"{latest.Name} runs 1231's query when the indexes are valid");
+    await Assert.That(now).IsEqualTo(earlier).Because($"{latest.Name} chooses its rows as 1231 did when the indexes are valid");
   }
 
   /// <summary>
-  /// #3155: measured, the indexed claim reads what 1231's did: one claim under 1231's definition, one under 1430's and one
-  /// under 1231's again, each rolled back and vacuumed after. Successive rolled-back claims on one table were seen to read
-  /// a few more probe entries each time (763, 773 and 783 rows for the three), so the 1430 reading is held between the two
-  /// 1231 readings rather than to one of them, and it raises no notice.
+  /// #3155: measured, the indexed claim reads exactly what 1231's did: one claim under 1231's definition, one under 1430's
+  /// and one under 1231's again, each on the same table state, and it raises no notice.
   /// </summary>
+  /// <remarks>
+  /// Each measured claim is rolled back, and its update is not a HOT update (the indexes cover the lease columns), so it
+  /// leaves dead entries in the indexes the next claim walks. A plain <c>VACUUM</c> skips index vacuuming when that few
+  /// pages hold dead rows, so the next measurement read them: 10 more probe entries each time, the primary key twice its
+  /// first reading, and the window's index 80 or 90 by where the dead entries fell. The readings then drifted by the
+  /// order they were taken in, and a band between the two 1231 readings failed whenever the drift did not rise steadily.
+  /// The measurement vacuums with <c>INDEX_CLEANUP ON</c>, which removes those entries, so every claim reads the same
+  /// state and the three readings are equal: the 1231 pair proves the measurement repeats, and 1430 is held to it exactly.
+  /// </remarks>
   [Test]
   public async Task WithTheIndexesBuilt_TheClaimReadsWhat1231Read_AndRaisesNoNoticeAsync() {
     await using var s = await _scenarioAsync();
     await s.QueueAsync(s.Stream, [.. Enumerable.Range(1, 300).Select(v => (long)v)]);
     await s.ExecAsync(BACKGROUND_QUEUE);
 
-    // The first measurement in a fresh schema reads differently from every later one; it is taken and discarded.
-    _ = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
     var before = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
     var after = await s.MeasureClaimAsync("1430_APerspectiveClaimKeepsTheStreamOrderWithoutItsIndexes", maxRows: 10);
+    var ordered = await s.MeasureClaimAsync("1712_APerspectiveClaimLocksItsRowsInOnePass", maxRows: 10);
     var beforeAgain = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
     Console.WriteLine($"indexed claim under 1231: {before}\nindexed claim under 1430: {after}\nindexed claim under 1231 again: {beforeAgain}");
 
-    await Assert.That(after.Total).IsGreaterThanOrEqualTo(Math.Min(before.Total, beforeAgain.Total))
-      .And.IsLessThanOrEqualTo(Math.Max(before.Total, beforeAgain.Total))
-      .Because($"1231: {before}; 1430: {after}; 1231 again: {beforeAgain}");
+    await Assert.That(beforeAgain.ToString()).IsEqualTo(before.ToString())
+      .Because($"a control: the same definition on the same state reads the same rows; 1231: {before}; 1231 again: {beforeAgain}");
+    await Assert.That(after.ToString()).IsEqualTo(before.ToString())
+      .Because($"1430 runs 1231's query, so it reads the same rows of each index; 1231: {before}; 1430: {after}");
+    await Assert.That(ordered.ToString()).IsEqualTo(before.ToString())
+      .Because($"1712 locks the rows it chose in order, each found by its key as before; 1231: {before}; 1712: {ordered}");
     await Assert.That(after.Total).IsGreaterThan(0).Because("a positive control: the measurement saw the claim");
     await Assert.That(s.Notices).DoesNotContain(PerspectiveClaimIndexNotices.UNINDEXED);
   }
@@ -417,8 +467,9 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
         await ExecAsync(MigrationConstants.Apply((await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal)));
       }
       // The whole schema: a measured claim is rolled back, and the rows its writes left dead in any table (the ledger too)
-      // would be read again by the next measurement (RowsRead).
-      await ExecAsync("VACUUM (ANALYZE)");
+      // would be read again by the next measurement (RowsRead). INDEX_CLEANUP ON, because by default a vacuum skips the
+      // indexes when few pages hold dead rows, as after one claim, and leaves the claim's dead index entries to be read.
+      await ExecAsync("VACUUM (ANALYZE, INDEX_CLEANUP ON)");
       return await RowsRead.MeasureAsync(conn, () => ClaimAsync(maxRows), commit: false, CancellationToken.None);
     }
 

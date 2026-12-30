@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
@@ -10,6 +11,7 @@ using Whizbang.Core;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
 
 #pragma warning disable CA1707 // Identifiers should not contain underscores (test method names use underscores by convention)
@@ -64,6 +66,26 @@ public class DispatcherEmissionIdentityTests {
 
     protected override Task CascadeToEventStoreOnlyAsync(IMessage message, Type messageType, IMessageEnvelope? sourceEnvelope = null, Guid? eventId = null) =>
       Task.CompletedTask;
+  }
+
+  /// <summary>
+  /// An <see cref="IMessageEnvelope"/> other than <see cref="MessageEnvelope{TMessage}"/> whose dispatch context is
+  /// absent: the interface does not forbid it, and <see cref="MessageEnvelope{TMessage}"/> no longer produces it.
+  /// </summary>
+  private sealed class NoDispatchContextEnvelope(MessageId messageId) : IMessageEnvelope {
+    public int Version => 1;
+    public MessageDispatchContext DispatchContext => null!;
+    public MessageId MessageId { get; } = messageId;
+    public object Payload { get; } = new ProbeSourceCommand("o");
+    public List<MessageHop> Hops { get; } = [];
+
+    public CorrelationId? GetCorrelationId() => null;
+    public MessageId? GetCausationId() => null;
+    public void AddHop(MessageHop hop) => Hops.Add(hop);
+    public DateTimeOffset GetMessageTimestamp() => DateTimeOffset.UnixEpoch;
+    public JsonElement? GetMetadata(string key) => null;
+    public ScopeContext? GetCurrentScope() => null;
+    public SecurityContext? GetCurrentSecurityContext() => null;
   }
 
   private sealed class FakeServiceInstanceProvider(string serviceName) : IServiceInstanceProvider {
@@ -147,23 +169,41 @@ public class DispatcherEmissionIdentityTests {
   }
 
   [Test]
-  public async Task CascadeMessageAsync_NoDispatchContext_StillDerivesAStableIdAsync() {
+  public async Task CascadeMessageAsync_EnvelopeWithNoDispatchContext_StillDerivesAStableIdAsync() {
     await using var sp = _buildProvider();
     var dispatcher = new ProbeDispatcher(sp, new FakeServiceInstanceProvider("orders"));
     var sourceMessageId = (Guid)TrackedGuid.New();
     var streamId = (Guid)TrackedGuid.New();
-    MessageEnvelope<object> bare() => new() {
+
+    await dispatcher.CascadeMessageAsync(new ProbeEvent(streamId), new NoDispatchContextEnvelope(MessageId.From(sourceMessageId)), DispatchModes.Outbox);
+    await dispatcher.CascadeMessageAsync(new ProbeEvent(streamId), new NoDispatchContextEnvelope(MessageId.From(sourceMessageId)), DispatchModes.Outbox);
+
+    await Assert.That(dispatcher.OutboxCascades[1].EventId).IsEqualTo(dispatcher.OutboxCascades[0].EventId)
+      .Because("an envelope implementation that carries no dispatch context derives from no handler name, the same way each time");
+  }
+
+  [Test]
+  public async Task CascadeMessageAsync_V1EnvelopeWithoutDispatchContext_DerivesAsAnEnvelopeWithNoHandlerNameAsync() {
+    await using var sp = _buildProvider();
+    var dispatcher = new ProbeDispatcher(sp, new FakeServiceInstanceProvider("orders"));
+    var sourceMessageId = (Guid)TrackedGuid.New();
+    var streamId = (Guid)TrackedGuid.New();
+    // A v1 envelope read without a dispatch context: the setter gives it the v1 context, which names no handler.
+    MessageEnvelope<object> v1() => new() {
       MessageId = MessageId.From(sourceMessageId),
       Payload = new ProbeSourceCommand("o"),
       Hops = [],
       DispatchContext = null!,
     };
 
-    await dispatcher.CascadeMessageAsync(new ProbeEvent(streamId), bare(), DispatchModes.Outbox);
-    await dispatcher.CascadeMessageAsync(new ProbeEvent(streamId), bare(), DispatchModes.Outbox);
+    await dispatcher.CascadeMessageAsync(new ProbeEvent(streamId), v1(), DispatchModes.Outbox);
+    await dispatcher.CascadeMessageAsync(new ProbeEvent(streamId), v1(), DispatchModes.Outbox);
+    await dispatcher.CascadeMessageAsync(new ProbeEvent(streamId), new NoDispatchContextEnvelope(MessageId.From(sourceMessageId)), DispatchModes.Outbox);
 
     await Assert.That(dispatcher.OutboxCascades[1].EventId).IsEqualTo(dispatcher.OutboxCascades[0].EventId)
-      .Because("an envelope deserialized without a dispatch context derives from no handler name, the same way each time");
+      .Because("a v1 envelope derives the same id each time it is read");
+    await Assert.That(dispatcher.OutboxCascades[2].EventId).IsEqualTo(dispatcher.OutboxCascades[0].EventId)
+      .Because("the v1 context names no handler, so it derives as an envelope with no dispatch context at all does");
   }
 
   [Test]

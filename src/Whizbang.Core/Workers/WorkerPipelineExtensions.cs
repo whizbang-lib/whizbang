@@ -279,6 +279,11 @@ public static class WorkerPipelineExtensions {
         sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>(),
         sp.GetService<Whizbang.Core.Capabilities.ICapabilityRegistry>(),
         sp.GetRequiredService<ILogger<OnlineTableRewriteStep>>())));
+    // #3358: the table a blue-green rebuild replaced is dropped once its retention has passed.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, KeptPerspectiveTableStep>(sp =>
+      new KeptPerspectiveTableStep(
+        sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>(),
+        sp.GetRequiredService<ILogger<KeptPerspectiveTableStep>>())));
     // #2314: rows purged before purge markers existed get their marker where the generator proves the purge.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, PurgeMarkerBackfillStep>(sp =>
       new PurgeMarkerBackfillStep(sp.GetRequiredService<ILogger<PurgeMarkerBackfillStep>>())));
@@ -505,6 +510,8 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<IIntegritySweepRunner>(sp => sp.GetRequiredService<IntegrityAuditWorker>());
     services.TryAddSingleton<IntegritySweepScheduleState>();
     services.TryAddSingleton<Whizbang.Core.Messaging.IntegrityGapTracker>();
+    // #3215: counts the integrity messages that could not be made to fit the transport, for the health report.
+    services.TryAddSingleton<Whizbang.Core.Messaging.IntegrityWireHealth>();
     // #2362: this service's eligibility rules, from the generated catalog and the stream lifecycle settings, and the pair
     // guard every integrity receptor asks before comparing, repairing or redelivering.
     services.TryAddSingleton<Whizbang.Core.Messaging.IRuleFingerprintSource>(sp => new Whizbang.Core.Messaging.CatalogRuleFingerprintSource(
@@ -533,6 +540,10 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<InboxDrainWorker>();
     services.TryAddSingleton<DeadLetterRecoveryWorker>();
     services.TryAddSingleton<TransportDeadLetterDrainWorker>();
+    // TURNKEY (#3290): on-demand runs of the maintenance cycle, the integrity checks and the other timed workers, claimed
+    // on the duty holder's maintenance tick; inert until a storage driver registers the run request store.
+    // <docs>operations/infrastructure/run-on-demand</docs>
+    Whizbang.Core.RunRequests.RunRequestServiceCollectionExtensions.AddWhizbangRunRequests(services);
     // Type-definition fingerprint reconciler (F-4): detect-by-default, act-by-opt-in. Inert without a
     // catalog (GetService returns null) or without the fingerprint tables (coordinator defaults no-op).
     services.AddOptions<Whizbang.Core.Configuration.EphemeralOptions>().ValidateOnStart();
@@ -783,16 +794,17 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<Whizbang.Core.Messaging.IPerspectiveChannelWriter, Whizbang.Core.Messaging.PerspectiveChannelWriter>();
 
     // Drain-mode channel: stream IDs that claim_work flagged for batched (RunWithEventsAsync) processing.
+    // #3218: a marker the drain neither refreshes nor clears lapses after Whizbang:Workers:Claim:InFlightDrainMaxAgeSeconds.
     services.TryAddSingleton<Whizbang.Core.Messaging.IPerspectiveDrainChannel>(
-      sp => new Whizbang.Core.Messaging.PerspectiveDrainChannel(sp.GetService<TimeProvider>()));
+      sp => new Whizbang.Core.Messaging.PerspectiveDrainChannel(sp.GetService<TimeProvider>(), _inFlightDrainMaxAge(sp)));
 
     // Per-stream-id outbox/inbox drain channels: ClaimWorker writes stream_ids; OutboxDrainWorker /
     // InboxDrainWorker read them and call FetchOutboxBatchAsync / FetchInboxBatchAsync to pull
     // payloads on demand. Restores archive design where the poller does not carry full bodies.
     services.TryAddSingleton<Whizbang.Core.Messaging.IOutboxDrainChannel>(
-      sp => new Whizbang.Core.Messaging.OutboxDrainChannel(sp.GetService<TimeProvider>()));
+      sp => new Whizbang.Core.Messaging.OutboxDrainChannel(sp.GetService<TimeProvider>(), _inFlightDrainMaxAge(sp)));
     services.TryAddSingleton<Whizbang.Core.Messaging.IInboxDrainChannel>(
-      sp => new Whizbang.Core.Messaging.InboxDrainChannel(sp.GetService<TimeProvider>()));
+      sp => new Whizbang.Core.Messaging.InboxDrainChannel(sp.GetService<TimeProvider>(), _inFlightDrainMaxAge(sp)));
 
     // NoOp notification listener by default — driver-specific extensions
     // (e.g., AddWhizbangPostgresNotifications) replace it with the real listener.
@@ -1524,6 +1536,13 @@ public static class WorkerPipelineExtensions {
   /// acquire deadline so a saturated gate logs and degrades instead of hanging every caller. A gate the
   /// consumer registered before the pipeline is kept.
   /// </summary>
+  /// <summary>
+  /// How long a drain channel's in-flight marker stays in force without its drain refreshing or clearing it (#3218), from
+  /// the bound <see cref="ClaimWorkerOptions.InFlightDrainMaxAgeSeconds"/>.
+  /// </summary>
+  private static TimeSpan _inFlightDrainMaxAge(IServiceProvider services) =>
+    TimeSpan.FromSeconds(services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ClaimWorkerOptions>>().Value.InFlightDrainMaxAgeSeconds);
+
   private static void _addWorkCoordinatorGate(IServiceCollection services) {
     services.AddOptions<WorkCoordinatorGateOptions>();
     services.AddSingleton<IConfigureOptions<WorkCoordinatorGateOptions>>(sp => {

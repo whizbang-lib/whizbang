@@ -236,7 +236,7 @@ jobs:
         if: env.HAS_POOL_APP == 'true'
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RUNNER_POOL_APP_ID }}
           private-key: ${{ secrets.RUNNER_POOL_APP_PRIVATE_KEY }}
@@ -311,7 +311,7 @@ jobs:
         if: env.HAS_POOL_APP == 'true'
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RUNNER_POOL_APP_ID }}
           private-key: ${{ secrets.RUNNER_POOL_APP_PRIVATE_KEY }}
@@ -1391,7 +1391,7 @@ jobs:
     # matrix, one capability each, and efcore-14 and 15 the rest of the convergence harness, #3010: its runs hold the
     # manifest receptors' per-process gates, so they run one at a time in a process) while
     # Dapper and Soak ride their own runners, as do the protected-event drain project (#2918) and the central service's
-    # (#2852), whose names keep them out of the EFCore and Dapper filters. Every tagged project appears in exactly one shard;
+    # (#2852) and the GraphQL lens baseline (#3166), whose names keep them out of the EFCore and Dapper filters. Every tagged project appears in exactly one shard;
     # ShardCoverageGuardTests fails the build if a class carries no shard category, which would
     # otherwise mean it silently runs in no shard at all. Classes are placed by measured cost, not
     # test count: scripts/Measure-TestShards.ps1 (ai-docs/test-sharding.md) proposes the moves, and
@@ -1457,10 +1457,15 @@ jobs:
           - shard: central
             projectFilter: 'Central\.Integration'
             testFilter: ''
+          - shard: graphql
+            projectFilter: 'HotChocolate\.Postgres'
+            testFilter: ''
     uses: ./.github/workflows/reusable-test-postgres.yml
     with:
       artifact-name: build-postgres-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
-      frameworks: ${{ needs.build.outputs.test-frameworks }}  # one leg per framework (#2427)
+      # One leg per framework (#2427). The EF Core suite targets every release framework on every branch, one EF Core
+      # line each (#3167), so its shards run net10.0 and net11.0 on a development build too.
+      frameworks: ${{ startsWith(matrix.shard, 'efcore-') && needs.build.outputs.release-test-frameworks || needs.build.outputs.test-frameworks }}
       coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.linux-docker }}
       runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
@@ -2157,7 +2162,9 @@ jobs:
     # no such proof fails, which is what a release PR once got through with no suite results (#905).
     # The rules live in .github/scripts/Test-CiResult.ps1, tested by script-tests.
     # Requiring only this check also means suites can be renamed or sharded without a ruleset change.
-    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, native-aot, native-aot-graphql, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks]
+    # noop-rebuild is in the needs so its failure fails the gate (#3302); skipped on a pull request into develop, it
+    # runs in the merge queue.
+    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, native-aot, native-aot-graphql, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks, noop-rebuild]
     if: always()
     runs-on: ubuntu-latest
     # Covers the wait for a yielded-to run's gate (90 minutes at most, usually minutes: Quality has
@@ -2364,7 +2371,7 @@ jobs:
       # and never reports its required checks.
       - name: Mint the release app token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -2515,7 +2522,7 @@ jobs:
       # a release that changed .github/workflows carries those files onto the sync branch.
       - name: Mint the release app token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -2671,7 +2678,7 @@ jobs:
       - name: Mint the release app token
         id: app-token
         if: steps.trx.outputs.have == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

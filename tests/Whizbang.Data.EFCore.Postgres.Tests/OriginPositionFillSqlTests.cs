@@ -1244,7 +1244,8 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
   private OriginPositionStore _store() => new(_connection());
 
   private ServiceProvider _services(StreamIntegrityOptions options, IntegrityWireTransport? transport, IntegrityGapTracker? tracker,
-      StreamIntegrityMetrics? metrics, Whizbang.Core.IMessageTypeCatalog? catalog = null, TimeProvider? clock = null) {
+      StreamIntegrityMetrics? metrics, Whizbang.Core.IMessageTypeCatalog? catalog = null, TimeProvider? clock = null,
+      OriginPositionFillProgress? progress = null) {
     var services = new ServiceCollection()
       .AddSingleton(_connection())
       .AddSingleton(Options.Create(options))
@@ -1265,6 +1266,9 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     }
     if (catalog is not null) {
       services.AddSingleton(catalog);
+    }
+    if (progress is not null) {
+      services.AddSingleton(progress);
     }
     return services.BuildServiceProvider();
   }

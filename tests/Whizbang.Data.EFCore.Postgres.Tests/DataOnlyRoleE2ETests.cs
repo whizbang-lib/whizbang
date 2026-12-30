@@ -18,6 +18,7 @@ using Whizbang.Core.Startup;
 using Whizbang.Core.Transports;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Data.Postgres;
 using Whizbang.Testing.Containers;
 using Whizbang.Testing.Workers;
@@ -36,15 +37,19 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Shard4")]
 public class DataOnlyRoleE2ETests {
   private const string PASSWORD = "data-only";
+  private const string ANOTHER_TESTS_FAILURE = "abandoned by another test";
 
   private PerTestDatabase _database;
+  private string _server = null!;
   private string _role = null!;
   private string _applicationConnection = null!;
 
   [Before(Test)]
   public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-    _database = await PerTestDatabaseFactory.CreateAsync("dataonly");
+    // The cleanup-horizon server: a test here manufactures bloat, which waits for deleted rows to become removable,
+    // and on the shared container any other test's transaction holds that back (#3257).
+    _server = await CleanupHorizonServer.ConnectionStringAsync(CancellationToken.None);
+    _database = await PerTestDatabaseFactory.CreateOnServerAsync(_server, "dataonly");
     _role = $"wh_app_{Guid.NewGuid():N}"[..30];
     var owner = new NpgsqlConnectionStringBuilder(_database.ConnectionString).Username;
     // Rights on what the owner creates later, granted up front: the role never gets them any other way.
@@ -65,8 +70,8 @@ public class DataOnlyRoleE2ETests {
   [After(Test)]
   public async Task TeardownAsync() {
     NpgsqlConnection.ClearAllPools();
-    await PerTestDatabaseFactory.DropAsync(_database.Name);
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
+    await PerTestDatabaseFactory.DropFromServerAsync(_server, _database.Name);
+    await using var admin = new NpgsqlConnection(_server);
     await admin.OpenAsync();
     await using var drop = new NpgsqlCommand($"DROP ROLE IF EXISTS {_role}", admin);
     await drop.ExecuteNonQueryAsync();
@@ -117,7 +122,8 @@ public class DataOnlyRoleE2ETests {
       : "none reported";
     return $"Startup stage: [{stage}]. "
       + $"Startup steps: [{string.Join("; ", steps)}]. "
-      + $"Errors logged: [{string.Join(" | ", errors?.Entries ?? [])}]";
+      + $"Errors logged: [{string.Join(" | ", errors?.Entries ?? [])}]. "
+      + $"Unobserved tasks reported, of any test: [{string.Join(" | ", errors?.UnobservedTasks ?? [])}]";
   }
 
   private static async Task<IReadOnlyList<StartupStepResult>> _startAsync(IHost host, CancellationToken cancellationToken) {
@@ -138,6 +144,11 @@ public class DataOnlyRoleE2ETests {
       IReadOnlyList<StartupStepResult> steps = [];
       await _phaseAsync("first start", async () => steps = await _startAsync(first, cancellationToken), first, errors);
       await Assert.That(steps.Where(s => s.Outcome == StartupStepOutcome.Failed).Select(s => $"{s.Name}: {s.Reason}")).IsEmpty();
+      // #3149: a task another test of this process abandoned, reported while this service runs, is not this service's
+      // error. Raised here on purpose, so the test holds that on every run instead of when a collection happens to land.
+      UnobservedTaskReports.Raise(ANOTHER_TESTS_FAILURE);
+      await Assert.That(errors.UnobservedTasks).Contains(e => e.Contains(ANOTHER_TESTS_FAILURE, StringComparison.Ordinal))
+        .Because("positive control: the running host was told of the other test's task");
       await Assert.That(errors.Entries).IsEmpty()
         .Because("nothing a starting service does may need schema rights from its application role");
       await _phaseAsync("first stop", () => first.StopAsync(cancellationToken), first, errors);
@@ -151,6 +162,12 @@ public class DataOnlyRoleE2ETests {
     // A rewrite owed between starts, as a migration or the bloat detector records one.
     await TableBloat.ManufactureAsync(_database.ConnectionString, cancellationToken);
     await _execAsync("SELECT wh_request_table_rewrite('wh_settings')");
+    // #3363: autovacuum may reach a table's VACUUM before its first ANALYZE, which leaves it a row count and no column
+    // statistics. Made here on purpose, on the one other table of a fresh service with enough rows to be measured, so the
+    // test holds on every run that such a table is not rewritten, instead of when autovacuum happens to land.
+    await _execAsync("ALTER TABLE wh_partition_ownership SET (autovacuum_enabled = false)");
+    await _execAsync("UPDATE wh_partition_ownership SET partition_number = partition_number");
+    await _execAsync("VACUUM wh_partition_ownership");
 
     // Second start: the rewrite step and every maintenance step run with the application role as the main connection.
     var restartErrors = new ErrorLog();
@@ -225,20 +242,26 @@ public class DataOnlyRoleE2ETests {
     public void SetExitCode(int exitCode) => Codes.Add(exitCode);
   }
 
-  /// <summary>Every log entry at Error or above, kept so a failure the service only logs still fails the test.</summary>
+  /// <summary>
+  /// Every log entry at Error or above, kept so a failure the service only logs still fails the test. The reports of
+  /// unobserved tasks are kept apart: they name any test's task, not this service's (<see cref="UnobservedTaskReports"/>).
+  /// </summary>
   private sealed class ErrorLog : ILoggerProvider {
     public ConcurrentQueue<string> Entries { get; } = new();
-    public ILogger CreateLogger(string categoryName) => new Logger(categoryName, Entries);
+
+    /// <summary>The unobserved tasks the host was told of, whichever test of the process abandoned them.</summary>
+    public ConcurrentQueue<string> UnobservedTasks { get; } = new();
+
+    public ILogger CreateLogger(string categoryName) => new Logger(categoryName, this);
     public void Dispose() { }
 
-    private sealed class Logger(string category, ConcurrentQueue<string> entries) : ILogger {
+    private sealed class Logger(string category, ErrorLog log) : ILogger {
       public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
       public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Error;
       public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
         if (IsEnabled(logLevel)) {
-          // The whole exception, stack and inner exceptions included: an entry from the process-wide unobserved-task
-          // hook names only "a Task threw", and the stack is what says which operation abandoned it.
-          entries.Enqueue($"{category}: {formatter(state, exception)} {exception}");
+          // The whole exception, stack and inner exceptions included, so the entry says which operation failed.
+          (UnobservedTaskReports.Is(category, eventId) ? log.UnobservedTasks : log.Entries).Enqueue($"{category}: {formatter(state, exception)} {exception}");
         }
       }
     }

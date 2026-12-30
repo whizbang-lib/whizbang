@@ -83,4 +83,7 @@
        this host proves continuously that they are enough for a consumer's native binary. -->
   <Import Project="../../src/Whizbang.Transports.HotChocolate/buildTransitive/SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets" />
 
+  <ItemGroup>
+    <Compile Include="../GraphQLTestHost.cs" Link="GraphQLTestHost.cs" />
+  </ItemGroup>
 </Project>

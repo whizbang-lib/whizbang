@@ -410,6 +410,10 @@ Import-Module $testRunVerdictModule -Force
 Import-Module (Join-Path $PSScriptRoot "lib" "ModuleTestResults.psm1") -Force
 # The test modules' own stall report (#2733): the settings that turn it on, and printing what the modules wrote.
 Import-Module (Join-Path $PSScriptRoot "lib" "StalledTestReport.psm1") -Force
+# Which run's reports a coverage gate counts, and a failed run's full output on disk (#3235)
+Import-Module (Join-Path $PSScriptRoot "lib" "RunCoverageReports.psm1") -Force
+$failedTestOutputModule = Join-Path $PSScriptRoot "lib" "FailedTestOutput.psm1"
+Import-Module $failedTestOutputModule -Force
 # How many test modules run at once: one at a time for an integration run on several frameworks
 Import-Module (Join-Path $PSScriptRoot "lib" "TestModuleParallelism.psm1") -Force
 
@@ -486,8 +490,8 @@ if ($useAiOutput) {
 # fail-fast collateral, every one cancelled at 0 ms. Measuring coverage with fail-fast on is
 # self-defeating: the flakier the suite, the less of it the number describes.
 #
-# Coverage is measured on one framework (#2135). Each framework compiles the library's async methods differently
-# (state machines on net10.0, runtime async on net11.0), so a merge of both builds' reports describes neither and the
+# Coverage is measured on one framework (#2135). Each framework is a compilation of its own, and with runtime async on
+# (it is off since #3384) their async methods differ too, so a merge of both builds' reports describes neither and the
 # whole-library gate misreads lines; a leg on another framework runs its tests without collecting.
 if ($ModuleCoverage -and $CoverageFramework -and $Framework -and $Framework -ne $CoverageFramework) {
     Write-Host "Coverage is measured on $CoverageFramework only; this $Framework leg runs its tests without collecting it."
@@ -575,10 +579,16 @@ if ($script:TestFrameworks.Count -eq 0) {
     Write-Error "Could not read TargetFrameworks from Directory.Build.props (dotnet msbuild -getProperty)."
     exit 1
 }
-# -Framework narrows the run to one of them: CI runs each framework of a release build as its own job (#2427).
+# -Framework narrows the run to one of them: CI runs each framework of a release build as its own job (#2427). It may
+# also name a release framework the development build does not target: a test project that always targets every
+# release framework (the EF Core suite, #3167) has a leg on each of them on every branch. Only projects that target
+# the framework are selected for it (Test-ProjectTargetsFramework), so nothing else runs on that leg.
 if ($Framework) {
-    if ($Framework -notin $script:TestFrameworks) {
-        Exit-RefusedParameters "-Framework $Framework is not one this build targets ($($script:TestFrameworks -join ';'))."
+    $releaseFrameworks = @(((& dotnet msbuild (Join-Path $repoRoot 'Directory.Build.props') -getProperty:WhizbangReleaseTargetFrameworks 2>$null) | Out-String).Trim() -split ';' |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $knownFrameworks = @($script:TestFrameworks + $releaseFrameworks | Select-Object -Unique)
+    if ($Framework -notin $knownFrameworks) {
+        Exit-RefusedParameters "-Framework $Framework is not one this build or a release targets ($($knownFrameworks -join ';'))."
     }
     $script:TestFrameworks = @($Framework)
 }
@@ -706,6 +716,15 @@ if ($includeIntegrationTests -or $onlyIntegrationTests) {
     if (-not $useAiOutput) {
         Write-Host ""
     }
+}
+
+# Pulls the images the fixtures of these test projects start and Docker does not have yet, before any test runs: a test
+# that waited on a container's first start could time out during the pull (#3309). A Unit run starts no container.
+function Install-RunFixtureImage {
+    param([string[]]$ProjectPath)
+    if (-not ($includeIntegrationTests -or $onlyIntegrationTests)) { return }
+    Import-Module (Join-Path $PSScriptRoot 'lib' 'TestFixtureImages.psm1')
+    Install-TestFixtureImage -Image @(Get-TestFixtureImage -RepoRoot $repoRoot -ProjectPath @($ProjectPath | Sort-Object -Unique))
 }
 
 # Ctrl+C handler — kill dotnet child processes cleanly
@@ -1088,6 +1107,9 @@ try {
         Set-Alias -Name Write-Host -Value Write-IndentedHost -Scope Script
     }
 
+    # The new-code coverage gate counts the reports collected since this (scripts/lib/RunCoverageReports.psm1, #3235).
+    if ($Coverage -or $ModuleCoverage) { Write-CoverageRunStart -RepoRoot $repoRoot -StartedUtc $script:runStartTime }
+
     # Build the dotnet test command
     $testArgs = @("test")
 
@@ -1224,6 +1246,8 @@ try {
             Write-Host "Unit tests: $($unitTestProjects.Count) (parallel), Integration tests: $($integrationTestProjects.Count) (sequential)" -ForegroundColor Gray
         }
 
+        Install-RunFixtureImage -ProjectPath $integrationTestProjects
+
         # Helper function to run a single test project with coverage
         # Extract test counts from dotnet test output (summary lines or progress indicators)
         function Get-TestCountsFromOutput {
@@ -1280,11 +1304,16 @@ try {
             Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
             # Parse test counts from full output before truncating
             $counts = Get-TestCountsFromOutput -FullOutput $output
+            $crashLines = @(Select-TestProcessCrashLine -Line ($output -split "`n"))
+            $outputFile = if ($proc.ExitCode -ne 0 -or $crashLines.Count -gt 0) {
+                Save-FailedTestOutput -Directory (Join-Path $projDir "bin" $Config $Framework "TestResults") -Name $projName -Output $output
+            }
             return [PSCustomObject]@{
                 ProjectName = if ($script:TestFrameworks.Count -gt 1) { "$projName ($Framework)" } else { $projName }
                 ExitCode = $proc.ExitCode
                 # From the full output, before it is cut down to the failure signal (#2231).
-                CrashLines = @(Select-TestProcessCrashLine -Line ($output -split "`n"))
+                CrashLines = $crashLines
+                OutputFile = $outputFile
                 Output = (_selectFailureSignal ($output -split "`n")) -join "`n"
                 TestsPassed = $counts.Passed
                 TestsFailed = $counts.Failed
@@ -1380,8 +1409,9 @@ try {
                     $reportTrx = $using:ReportTrx
                     $resultsBag = $using:results
                     $coverageSettingsPath = Join-Path $using:repoRoot "codecoverage.config"
-                    # A parallel runspace sees none of the script's functions or modules; this one it needs.
+                    # A parallel runspace sees none of the script's functions or modules; these it needs.
                     Import-Module $using:testRunVerdictModule -Force
+                    Import-Module $using:failedTestOutputModule -Force
 
                     if ($IsLinux -or $IsMacOS) {
                         $testExe = Join-Path $projectDir "bin" $config $framework $projectName
@@ -1441,11 +1471,16 @@ try {
                     }
 
                     $exitCode = $LASTEXITCODE
+                    $crashLines = @(Select-TestProcessCrashLine -Line ($fullOutput -split "`n"))
+                    $outputFile = if ($exitCode -ne 0 -or $crashLines.Count -gt 0) {
+                        Save-FailedTestOutput -Directory (Join-Path $projectDir "bin" $config $framework "TestResults") -Name $projectName -Output $fullOutput
+                    }
                     $resultsBag.Add([PSCustomObject]@{
                         ProjectName = $runName
                         ExitCode = $exitCode
                         # From the full output, before it is cut down to the failure signal (#2231).
-                        CrashLines = @(Select-TestProcessCrashLine -Line ($fullOutput -split "`n"))
+                        CrashLines = $crashLines
+                        OutputFile = $outputFile
                         Output = $failureSignal -join "`n"
                         TestsPassed = $tPassed
                         TestsFailed = $tFailed
@@ -1517,7 +1552,7 @@ try {
                 }
             } else {
                 $totalProjectsFailed++
-                $failedProjects += $result.ProjectName
+                $failedProjects += "$($result.ProjectName) (full output: $($result.OutputFile))"
                 # A project whose tests all ran and merely reported failures still produced a
                 # COMPLETE cobertura, and dropping it would discard real coverage. Only a project
                 # that was cut short mid-run produces a truncated one. Exit code 143 is the
@@ -1537,7 +1572,7 @@ try {
                     Write-Host "  ✗ $($result.ProjectName) FAILED" -ForegroundColor Red
                 }
                 # Always show output for failed projects (both AI and verbose modes)
-                Write-Host "    --- Output (last 30 lines) ---" -ForegroundColor DarkGray
+                Write-Host "    --- Output (cut down; all of it is in $($result.OutputFile)) ---" -ForegroundColor DarkGray
                 $result.Output -split "`n" | ForEach-Object { Write-Host "    $_" -ForegroundColor Gray }
                 Write-Host "    --- End output ---" -ForegroundColor DarkGray
             }
@@ -2051,6 +2086,9 @@ try {
 
     Build-RunProjects -ModulePaths $script:testModulePaths
 
+    # The images the integration projects' fixtures start, pulled here where no test's timeout runs (#3309).
+    Install-RunFixtureImage -ProjectPath @($script:testModulePaths | ForEach-Object { Get-CsprojForDll ([System.IO.FileInfo]::new($_)) } | Where-Object { $_ })
+
     # Each module's results (TRX, Cobertura, binary coverage, a hang dump) beside its own DLL, in
     # bin/<config>/<framework>/TestResults, where the CI uploads, Test-CoverageCollected.ps1 and the coverage report
     # below look. Since Testing Platform 2.5 `dotnet test` writes every module's results to TestResults under its
@@ -2078,6 +2116,10 @@ try {
 
     # FailFast tracking (declared at outer scope for finally block access)
     $failFastTriggered = $false
+
+    # Everything the run prints, kept when it fails (#3235): the summary below shows only what it can parse.
+    $script:runOutput = Start-RunOutput -Directory (Join-Path $repoRoot "TestResults")
+    $stderrContent = ""
 
     # Run tests
     if (-not $useAiOutput) {
@@ -2189,6 +2231,7 @@ try {
                 $readTask = $null  # Reset for next read
 
                 if ($null -eq $lineStr) { continue }
+                $script:runOutput.Writer.WriteLine($lineStr)
 
                 $lineCounter++
                 $lastOutputTime = Get-Date
@@ -2827,6 +2870,7 @@ try {
 
             # Stream ALL output in verbose mode (this is the key difference from AI mode)
             Write-Host $lineStr
+            $script:runOutput.Writer.WriteLine($lineStr)
 
             # Strip ANSI escape sequences for reliable regex matching
             # TUnit outputs color codes (e.g., \e[31m) that break summary line parsing
@@ -2995,6 +3039,7 @@ try {
         # Tee output for failure detection (dotnet test may return 0 despite test failures)
         & dotnet @testArgs | Tee-Object -Variable _testOutput
         $script:_normalModeOutput = $_testOutput -join "`n"
+        $script:runOutput.Writer.WriteLine($script:_normalModeOutput)
         # The totals the run history records, from the platform's summary of each module: this mode does not parse
         # the output as it goes, and left unset they stopped every run under strict mode (ScriptHalted).
         $totalPassed = 0; $totalFailed = 0; $totalSkipped = 0; $failedTests = @()
@@ -3050,6 +3095,8 @@ try {
             }
         }
     }
+
+    Complete-RunOutput -RunOutput $script:runOutput -Failed $hasErrors -StandardError $stderrContent
 
     # --- Coverage Report Generation (skipped when Run-PR handles it separately) ---
     if ($Coverage -and -not $NoReport) {

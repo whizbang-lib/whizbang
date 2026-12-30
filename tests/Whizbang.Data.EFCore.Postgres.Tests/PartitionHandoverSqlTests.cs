@@ -43,7 +43,7 @@ public class PartitionHandoverSqlTests : EFCoreTestBase {
     var role = await _mapModeAsync(conn);
     var before = await _ownershipAsync(conn, MOVED);
 
-    await _publishAsync(conn, role, [_a, _b]);
+    var (publishedFrom, publishedTo) = await _publishOnTheDatabaseClockAsync(conn, role, [_a, _b]);
 
     var after = await _ownershipAsync(conn, MOVED);
     await Assert.That(after.State).IsEqualTo("handing_over");
@@ -51,8 +51,9 @@ public class PartitionHandoverSqlTests : EFCoreTestBase {
     await Assert.That(after.Epoch).IsEqualTo(before.Epoch).Because("the epoch rises only at the flip");
     await Assert.That(after.Next).IsEqualTo(_b);
     await Assert.That(await _scalarAsync<bool>(conn,
-      "SELECT handover_deadline BETWEEN NOW() + INTERVAL '29 seconds' AND clock_timestamp() + INTERVAL '30 seconds' FROM wh_partition_ownership WHERE partition_number = @p",
-      ("p", MOVED))).IsTrue().Because("the deadline defaults to 30 seconds on the database's clock");
+      "SELECT handover_deadline BETWEEN @from + INTERVAL '30 seconds' AND @to + INTERVAL '30 seconds' FROM wh_partition_ownership WHERE partition_number = @p",
+      ("from", publishedFrom), ("to", publishedTo), ("p", MOVED))).IsTrue()
+      .Because("the deadline defaults to 30 seconds after the publish, on the database's clock, however late it is read");
     await Assert.That((await _ownershipAsync(conn, KEPT)).State).IsEqualTo("active").Because("a partition that does not move is untouched");
   }
 
@@ -61,11 +62,12 @@ public class PartitionHandoverSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var role = await _mapModeAsync(conn);
 
-    await _publishAsync(conn, role, [_a, _b], deadline: TimeSpan.FromSeconds(90));
+    var (publishedFrom, publishedTo) = await _publishOnTheDatabaseClockAsync(conn, role, [_a, _b], deadline: TimeSpan.FromSeconds(90));
 
     await Assert.That(await _scalarAsync<bool>(conn,
-      "SELECT handover_deadline > NOW() + INTERVAL '89 seconds' FROM wh_partition_ownership WHERE partition_number = @p",
-      ("p", MOVED))).IsTrue();
+      "SELECT handover_deadline BETWEEN @from + INTERVAL '90 seconds' AND @to + INTERVAL '90 seconds' FROM wh_partition_ownership WHERE partition_number = @p",
+      ("from", publishedFrom), ("to", publishedTo), ("p", MOVED))).IsTrue()
+      .Because("the deadline is the publish's own, counted from the publish, however late it is read");
   }
 
   // #2577 changed this contract: before 610 the partition moved at once. 571, 581 and the down scripts that restore
@@ -413,6 +415,18 @@ public class PartitionHandoverSqlTests : EFCoreTestBase {
       cmd.Parameters.AddWithValue(nameof(deadline), d);
     }
     await cmd.ExecuteNonQueryAsync();
+  }
+
+  /// <summary>
+  /// Publishes between two readings of the database's clock, so a deadline the publish set can be checked against when
+  /// the publish ran rather than when the check runs (#3304): on a loaded server the check can come seconds later.
+  /// </summary>
+  private static async Task<(DateTime From, DateTime To)> _publishOnTheDatabaseClockAsync(
+      NpgsqlConnection conn, long epoch, Guid[] members, TimeSpan? deadline = null) {
+    var from = await _scalarAsync<DateTime>(conn, "SELECT clock_timestamp()");
+    await _publishAsync(conn, epoch, members, deadline);
+    var to = await _scalarAsync<DateTime>(conn, "SELECT clock_timestamp()");
+    return (from, to);
   }
 
   /// <summary>A acknowledges every partition it is handing over, as its handover worker does once it has finished.</summary>

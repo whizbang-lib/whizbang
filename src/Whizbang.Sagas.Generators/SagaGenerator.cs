@@ -571,8 +571,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   /// <remarks>
   /// A module initializer rather than the DI extension, so the chain is registered even for a saga
   /// generated with <c>GenerateService = false</c>, and so it does not depend on the host remembering
-  /// to call an Add method. This is the same shape <c>SagasJsonContextInitializer</c> uses to register
-  /// the framework's own serialization context.
+  /// to call an Add method. This is the same shape the generated message registration of every Whizbang
+  /// package uses.
   /// </remarks>
   private static void _emitContinuationRegistration(StringBuilder sb, SagaInfo info) {
     sb.AppendLine();
@@ -678,8 +678,16 @@ public sealed class SagaGenerator : IIncrementalGenerator {
     sb.Append(INTERNAL_STATIC_CLASS).Append(info.ClassName).AppendLine("RunStreamRegistration {");
     sb.AppendLine(MODULE_INITIALIZER);
     sb.AppendLine("  internal static void RegisterRunStream() {");
-    sb.Append("    global::Whizbang.Sagas.SagaRunStreams.Register<").Append(info.ClassName).Append(".InitiatedEvent>(")
+    sb.Append("    global::Whizbang.Sagas.SagaRunStreams.Register<").Append(info.ClassName).Append(".InitiatedEvent, ")
+      .Append(info.ClassName).Append(".CompletedEvent, ").Append(info.ClassName).Append(".ResetEvent>(")
       .Append(info.ClassName).AppendLine(".SagaName);");
+    // #3359: every other event the declaration stores on the run's stream. Never an item event, which a consumer may store on
+    // a stream of the item's own.
+    string[] runEvents = info.IncludeHooks
+      ? ["ItemsDispatchedEvent", "CompletedEvent", "ResetEvent", "HookStartedEvent", "HookCompletedEvent"]
+      : ["ItemsDispatchedEvent", "CompletedEvent", "ResetEvent"];
+    sb.Append("    global::Whizbang.Sagas.SagaRunStreams.RegisterEvents<").Append(info.ClassName).Append(".InitiatedEvent>(")
+      .Append(string.Join(", ", runEvents.Select(e => $"typeof({info.ClassName}.{e})"))).AppendLine(");");
     sb.AppendLine("  }");
     sb.AppendLine("}");
   }

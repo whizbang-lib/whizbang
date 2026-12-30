@@ -17,12 +17,13 @@
     <LangVersion>14.0</LangVersion>
   </PropertyGroup>
 
-  <!-- Runtime async (#2135): on .NET 11 the runtime suspends and resumes async methods itself, instead of the
-       compiler emitting a state machine per method. Fewer allocations, and live stack traces show the real call
-       chain. It is opt-in on .NET 11 (default-on is planned for .NET 12) and needs no EnablePreviewFeatures on
-       net11.0. Only the net11.0 build gets it: net10.0 has no runtime support, and the netstandard2.0
-       generators and analyzers run inside the compiler. A project opts out with UseRuntimeAsync=false. -->
-  <PropertyGroup Condition="'$(TargetFramework)' != '' and '$(UseRuntimeAsync)' != 'false' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))">
+  <!-- Runtime async (#2135) is off (#3384): on .NET 11.0.0 and 11.0.1 the JIT can leave a local out of what a
+       runtime-async method saves when it suspends, so the local is null or zero after the await and nothing throws
+       (dotnet/runtime#137356, fixed on release/11.0 after 11.0.1). The packages run on whatever runtime a host has, so
+       they stay on compiler-generated state machines until the lowest supported .NET 11 runtime carries the fix.
+       A project opts in with UseRuntimeAsync=true, on net11.0 only: net10.0 has no runtime support, and the
+       netstandard2.0 generators and analyzers run inside the compiler. -->
+  <PropertyGroup Condition="'$(TargetFramework)' != '' and '$(UseRuntimeAsync)' == 'true' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))">
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 
@@ -94,6 +95,16 @@
       <_WhizbangOwnAnalyzer Include="@(TfmSpecificPackageFile)" Condition="'%(TfmSpecificPackageFile.PackagePath)' == 'analyzers/dotnet/cs/'" />
     </ItemGroup>
   </Target>
+
+  <!-- One implementation per Entity Framework Core line (#3167). A project keeps what differs between the lines in an
+       EntityFrameworkCoreLines folder, one EFCore<line> subfolder each, and compiles only the subfolder of the line its
+       target framework resolves (WhizbangEntityFrameworkCoreLine, Directory.Packages.props): net10.0 EFCore10, net11.0
+       EFCore11. The code then names no compiler symbol for EF Core, and each implementation builds against its own
+       packages. -->
+  <ItemGroup Condition="'$(TargetFramework)' != '' and '$(WhizbangEntityFrameworkCoreLine)' != '' and Exists('$(MSBuildProjectDirectory)/EntityFrameworkCoreLines')">
+    <Compile Remove="EntityFrameworkCoreLines/EFCore*/**" />
+    <Compile Include="EntityFrameworkCoreLines/EFCore$(WhizbangEntityFrameworkCoreLine)/**/*.cs" />
+  </ItemGroup>
 
   <!-- Custom task to add retry logic with exponential backoff for file locking issues -->
   <UsingTask TaskName="RetryFileOperation" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">

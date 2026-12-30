@@ -9,6 +9,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Performance;
@@ -48,6 +49,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Performance;
 [NotInParallel] // A measurement: runs alone so it measures the code, not its neighbors.
 [Category("Performance")]
 public class StreamLifecycleEmitCostScenarioTests : EFCoreTestBase {
+  /// <summary>
+  /// Waits for no older snapshot to see the rows before each vacuum, which is a wait on the server's cleanup horizon, so
+  /// it needs a horizon no other test holds (#3257).
+  /// </summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private const int EVENTS = 500;
   private const int WARM_STREAMS = 50;
   private const int ROUNDS = 3;
@@ -400,6 +407,7 @@ public class StreamLifecycleEmitCostScenarioTests : EFCoreTestBase {
   /// <param name="beforeVacuum">Called once the wait is over, just before the vacuum.</param>
   private static async Task _vacuumOnceNoOlderSnapshotSeesTheRowsAsync(
       NpgsqlConnection conn, CancellationToken cancellationToken, Func<Task>? onWaiting = null, Func<Task>? beforeVacuum = null) {
+    await CleanupHorizonServer.RefuseAnyOtherServerAsync(conn, cancellationToken);
     string horizon;
     await using (var next = conn.CreateCommand()) {
       next.CommandText = "SELECT pg_snapshot_xmax(pg_current_snapshot())::text";

@@ -26,6 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#cuts-carry-their-digest</docs>
 public partial class CutsCarryTheirDigestSqlTests {
   private const string UPGRADE = "1312_ABucketAnOlderRestoreCountedTwiceIsRepaired";
+  private const string WALK = "1520_TheDoubledBucketWalkVisitsOnlyRolledOffBuckets";
 
   [Test]
   public async Task AWhollyLiveStream_WhoseRolledOffBucketCountsTwice_IsMarkedByTheUpgradeAsync() {
@@ -186,11 +187,15 @@ public partial class CutsCarryTheirDigestSqlTests {
     await _applyAsync(conn, "Migrations.1321_ARestoreGivesBackEveryBucketThatCarriedAndFoldsBackOnlyTheShortOne.sql");
   }
 
-  /// <summary>The upgrade to the release that repairs: its migration applied to a store that never ran it.</summary>
+  /// <summary>
+  /// The upgrade to the release that repairs: its migration applied to a store that never ran it, then the walk of this
+  /// release over it (1520, #3223), as the store's later migrations leave it.
+  /// </summary>
   private static async Task _upgradeAsync(NpgsqlConnection conn) {
     await _executeAsync(conn,
       "DELETE FROM wh_settings WHERE setting_key IN ('doubled_digest_scan_version', 'doubled_digest_scan_cursor')");
     await _applyAsync(conn, $"Migrations.{UPGRADE}.sql");
+    await _applyAsync(conn, $"Migrations.{WALK}.sql");
   }
 
   private static async Task _applyAsync(NpgsqlConnection conn, string resource) {

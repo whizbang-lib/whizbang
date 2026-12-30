@@ -106,4 +106,16 @@ public sealed class GraphQLLensAttribute : Attribute {
   /// Default: 100
   /// </summary>
   public int MaxPageSize { get; set; } = 100;
+
+  /// <summary>
+  /// A filter the lens always applies, ANDed with whatever a request filters (#3180): a GraphQL object literal over the
+  /// lens's row filter type, for example <c>{ data: { deletedAt: { eq: null } } }</c> to leave deleted records out.
+  /// </summary>
+  /// <remarks>
+  /// The same on both query engines: the request's <c>where</c> is replaced by <c>{ and: [default, request] }</c> before
+  /// the engine reads it, so a request can narrow the lens's rows but never widen past the default. It needs
+  /// <see cref="EnableFiltering"/>; a lens that declares one with filtering off is a build error (WHIZ065).
+  /// </remarks>
+  /// <docs>apis/graphql/lens-integration#default-filter</docs>
+  public string? DefaultFilter { get; set; }
 }

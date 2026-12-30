@@ -25,4 +25,10 @@ public enum MaintenanceRunTrigger {
   /// test, a tool or an operator's command. No gate was asked.
   /// </summary>
   Direct,
+
+  /// <summary>
+  /// A pass a run request asked for (#3290): it runs only the tasks and steps the requests name, and is not one of the
+  /// interval's passes, so <see cref="MaintenanceRunContext.Pass"/> is the count of those so far.
+  /// </summary>
+  OnDemand,
 }

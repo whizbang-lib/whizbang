@@ -678,6 +678,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<global::Whizbang.Core.Archival.IArchiveStore>(PostgresArchiveStores.Create);
     // #2870: the replicas' repair step and the backfill command's receptor; nothing without replicas.
     services.AddWhizbangArchiveReplicas();
+    // #3290: on-demand runs: the request store and the receptor of the run-now commands.
+    Whizbang.Data.Postgres.RunRequests.RunRequestRegistration.AddWhizbangPostgresRunRequests(services);
     // The maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever archive store
     // is registered.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchiveRestoreRequestStep>(
@@ -693,6 +695,11 @@ public static class ServiceCollectionExtensions {
     // A store's legacy composite children by state, and the operator's cleanup of the duplicates among them (#3184), which
     // queues an integrity exclusion the step below applies.
     services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+    // The operator's cleanup of this service's own events stored as received from another service (#3246), which queues an
+    // integrity exclusion the step below applies. Never run by the framework itself.
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.IReturnedOwnEventCleanup>(PostgresReturnedOwnEventCleanup.FromServices);
+    // The drain sends an ordinary composite with each child's origin position, read from this store (#3216).
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
       IntegrityExclusionStep.FromServices));
     // #3184 into #3164: each cycle states the legacy duplicates an operator can clear in the integrity health report, as a
@@ -786,7 +793,8 @@ public static class ServiceCollectionExtensions {
       WrittenHereOriginRestorationStep.FromServices));
     // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.
     services.TryAddSingleton<global::Whizbang.Core.Lifecycle.IStreamDispositionLedger>(sp =>
-      new PostgresStreamDispositionLedger(sp.GetRequiredService<PostgresArchiveConnection>()));
+      new PostgresStreamDispositionLedger(
+        sp.GetRequiredService<PostgresArchiveConnection>(), sp.GetService<ILogger<PostgresStreamDispositionLedger>>()));
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Lifecycle.StreamDispositionStep>(
       global::Whizbang.Core.Lifecycle.StreamDispositionStep.FromServices));
     // The stream finalizer (WS-3 S4), on the host's clock: sealing a stream is a developer's call, and every write path
@@ -1003,8 +1011,11 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.ISyncEventTracker, Whizbang.Core.Perspectives.Sync.SyncEventTracker>();
     services.TryAddSingleton<IGenerationProvider, DefaultGenerationProvider>();
     services.TryAddSingleton<IPerspectiveChannelWriter, PerspectiveChannelWriter>();
+    // #3218: the in-flight marker's age is the claim's setting, as where the worker pipeline registers the channel.
     services.TryAddSingleton<IPerspectiveDrainChannel>(
-      sp => new PerspectiveDrainChannel(sp.GetService<TimeProvider>()));
+      sp => new PerspectiveDrainChannel(
+        sp.GetService<TimeProvider>(),
+        TimeSpan.FromSeconds(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.InFlightDrainMaxAgeSeconds)));
     services.TryAddSingleton<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>();
     services.TryAddSingleton<Whizbang.Core.Workers.FailureFlushWorker>();
     services.TryAddSingleton<Whizbang.Core.Workers.LeaseRenewalWorker>();

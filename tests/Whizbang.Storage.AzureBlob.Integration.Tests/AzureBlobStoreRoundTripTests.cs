@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Offloads;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Storage.AzureBlob.Integration.Tests;
 
@@ -28,8 +29,9 @@ namespace Whizbang.Storage.AzureBlob.Integration.Tests;
 public class AzureBlobStoreRoundTripTests {
 
   [Test]
-  public async Task UploadDownloadDelete_RoundTripsBodyAndHashAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task UploadDownloadDelete_RoundTripsBodyAndHashAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -44,7 +46,7 @@ public class AzureBlobStoreRoundTripTests {
     var expectedHash = "sha256-" + Convert.ToHexString(SHA256.HashData(body));
 
     // Upload — provider auto-creates the container on first call
-    var claim = await store.UploadAsync(body, "application/octet-stream");
+    var claim = await store.UploadAsync(body, "application/octet-stream", cancellationToken: cancellationToken);
 
     await Assert.That(claim.ProviderName).IsEqualTo("azurite");
     await Assert.That(claim.Size).IsEqualTo(64L * 1024L);
@@ -52,20 +54,21 @@ public class AzureBlobStoreRoundTripTests {
       .Because("Hash MUST match across emulator and live — the receive-side rehydrate relies on this exact equality to detect storage corruption / MITM.");
 
     // Download — verify byte-for-byte fidelity
-    var fetched = await store.DownloadAsync(claim);
+    var fetched = await store.DownloadAsync(claim, cancellationToken: cancellationToken);
     await Assert.That(fetched.ToArray()).IsEquivalentTo(body)
       .Because("Round-trip preserves every byte — claim-check pattern's whole point is the receiver gets exactly what the sender uploaded.");
 
     // Delete — provider returns successfully
-    await store.DeleteAsync(claim);
+    await store.DeleteAsync(claim, cancellationToken: cancellationToken);
 
     // Second delete is idempotent by default (IgnoreMissing = true)
-    await store.DeleteAsync(claim);
+    await store.DeleteAsync(claim, cancellationToken: cancellationToken);
   }
 
   [Test]
-  public async Task DownloadAsync_NonexistentBlob_ThrowsInvalidOperationExceptionAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DownloadAsync_NonexistentBlob_ThrowsInvalidOperationExceptionAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -77,7 +80,7 @@ public class AzureBlobStoreRoundTripTests {
 
     // Upload something so the container gets created, then craft a claim
     // referencing a different key in the same container.
-    var realClaim = await store.UploadAsync("seed"u8.ToArray(), "application/octet-stream");
+    var realClaim = await store.UploadAsync("seed"u8.ToArray(), "application/octet-stream", cancellationToken: cancellationToken);
     var bogusClaim = realClaim with {
       StorageKey = $"never-uploaded/{Guid.NewGuid():N}.bin",
       ContentHash = "sha256-DOESNTMATTER",
@@ -85,12 +88,13 @@ public class AzureBlobStoreRoundTripTests {
     };
 
     await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-      await store.DownloadAsync(bogusClaim));
+      await store.DownloadAsync(bogusClaim, cancellationToken: cancellationToken));
   }
 
   [Test]
-  public async Task DeleteAsync_StrictMode_NonexistentBlobThrowsAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DeleteAsync_StrictMode_NonexistentBlobThrowsAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -100,18 +104,19 @@ public class AzureBlobStoreRoundTripTests {
     await using var provider = services.BuildServiceProvider();
     var store = provider.GetRequiredKeyedService<IMessageBodyStore>("azurite");
 
-    var realClaim = await store.UploadAsync("seed"u8.ToArray(), "application/octet-stream");
+    var realClaim = await store.UploadAsync("seed"u8.ToArray(), "application/octet-stream", cancellationToken: cancellationToken);
     var bogusClaim = realClaim with {
       StorageKey = $"never-uploaded/{Guid.NewGuid():N}.bin"
     };
 
     await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-      await store.DeleteAsync(bogusClaim, new MessageBodyDeleteOptions { IgnoreMissing = false }));
+      await store.DeleteAsync(bogusClaim, new MessageBodyDeleteOptions { IgnoreMissing = false }, cancellationToken));
   }
 
   [Test]
-  public async Task DownloadAsync_OverMaxBytesCap_RefusesAsync() {
-    var connectionString = await AzuriteFixture.EnsureStartedAsync(CancellationToken.None);
+  [ContainerStartTimeout(300_000)]
+  public async Task DownloadAsync_OverMaxBytesCap_RefusesAsync(CancellationToken cancellationToken) {
+    var connectionString = await AzuriteFixture.EnsureStartedAsync(cancellationToken);
 
     var services = new ServiceCollection();
     services.AddAzuriteOffload("azurite", opts => {
@@ -123,10 +128,10 @@ public class AzureBlobStoreRoundTripTests {
     var store = provider.GetRequiredKeyedService<IMessageBodyStore>("azurite");
 
     var body = new byte[2_000];
-    var claim = await store.UploadAsync(body, "application/octet-stream");
+    var claim = await store.UploadAsync(body, "application/octet-stream", cancellationToken: cancellationToken);
 
     await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-      await store.DownloadAsync(claim))
+      await store.DownloadAsync(claim, cancellationToken: cancellationToken))
       .Because("Defensive MaxDownloadBytes cap refuses oversized claims pre-download — protects receivers from tampered claim tickets that would otherwise pull arbitrarily large blobs.");
   }
 }

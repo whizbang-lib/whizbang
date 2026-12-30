@@ -28,7 +28,7 @@ internal static class IntegrityEraDerivation {
   private static readonly ColumnEra _protection = _not("data protection's subject lookup (migration 932)");
   private static readonly ColumnEra _lifecycle = _not("lifecycle bookkeeping; the table's own era is StreamsBeforeLifecycleRows");
   private static readonly ColumnEra _archive = _not("archive bookkeeping that integrity reads through the manifest's position flags");
-  private static readonly ColumnEra _resequenceGuard = _not("the received-stream re-sequence's convergence guard (#3133, migration 1395); integrity reads no part of it");
+  private static readonly ColumnEra _resequenceGuard = _not("the received-stream re-sequence's convergence guard (#3133, migrations 1395 and 1570); integrity reads no part of it");
 
   /// <summary>Every column of every history table, classified.</summary>
   public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, ColumnEra>> Tables { get; } =
@@ -80,7 +80,8 @@ internal static class IntegrityEraDerivation {
         ("sealed_reason", _lifecycle), ("archive_deleted_at", _lifecycle), ("truncated_through_version", _lifecycle),
         ("first_event_at", _lifecycle), ("restored_at", _lifecycle),
         ("resequenced_at", _resequenceGuard), ("resequence_moved", _resequenceGuard), ("resequence_received_events", _resequenceGuard),
-        ("resequence_repeats", _resequenceGuard), ("resequence_held_at", _resequenceGuard)),
+        ("resequence_repeats", _resequenceGuard), ("resequence_held_at", _resequenceGuard),
+        ("resequence_positions_digest", _resequenceGuard)),
       ["wh_archive_manifest"] = _columns(
         ("stream_id", _archive), ("first_version", _archive), ("last_version", _archive), ("event_count", _archive), ("locator", _archive),
         ("byte_length", _archive), ("sha256", _archive), ("origin_generation", _archive), ("archived_at", _archive),

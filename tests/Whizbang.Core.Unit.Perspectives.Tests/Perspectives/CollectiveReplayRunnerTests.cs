@@ -69,6 +69,31 @@ public class CollectiveReplayRunnerTests {
       .Because("a collective folds into the row without moving its checkpoint");
   }
 
+  /// <summary>
+  /// #3256: what a rewind with no snapshot below its trigger replays. A re-sequence that moves a stream's first slot (its
+  /// creating event given version 1 by the origin-version fill) rewinds it with nothing below the trigger, so the replay
+  /// starts at the stream's start and folds every collective of the row's tenant again, each one counted as an event
+  /// replayed: a stream of a few events in a tenant of many collectives reports a replay of the tenant's collectives.
+  /// </summary>
+  [Test]
+  public async Task ARewindWithoutASnapshot_CountsEveryCollectiveOfTheTenantItFoldsAgain_AmongTheEventsReplayedAsync() {
+    var applier = new FakeCollectiveApplier();
+    var harness = new Harness(applier);
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 2, Permissions = "write" });
+    const int tenantCollectives = 25;
+    for (var i = 0; i < tenantCollectives; i++) {
+      applier.Add();
+    }
+
+    var completion = await harness.RewindAsync(userId);
+
+    await Assert.That(completion.EventsProcessed).IsEqualTo(2 + tenantCollectives)
+      .Because("the stream's own two events and every collective of its tenant are folded again from the stream's start");
+    await Assert.That(applier.Applied).IsEqualTo(tenantCollectives);
+  }
+
   [Test]
   public async Task ARewindFromASnapshot_FoldsTheCollectivesCommittedAfterTheSnapshotsEventAsync() {
     var applier = new FakeCollectiveApplier();

@@ -149,11 +149,11 @@ public class DispatcherSingletonTrackerTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
       singletonTracker,
       eventId,
-      () => awaiter.WaitForStreamAsync(
+      timeout => awaiter.WaitForStreamAsync(
         typeof(SingletonTestProjection),
         streamId,
         [typeof(SingletonTestStartedEvent)],
-        timeout: TimeSpan.FromSeconds(5)
+        timeout: timeout
       ),
       () => singletonTracker.MarkProcessedByPerspective([eventId], perspectiveName)
     );

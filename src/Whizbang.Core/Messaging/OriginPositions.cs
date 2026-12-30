@@ -53,7 +53,23 @@ public sealed record RequestOriginPositions : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
   public IReadOnlyList<HeldEvent>? HeldUnderAskedPrefixes { get; init; }
+
+  /// <summary>
+  /// #3345: for an ask about a sealed epoch's surplus, where the asker holds each asked event: its stream and its position
+  /// at the origin. The origin keeps nothing of an event a whole-stream purge removed before purges kept positions, so it can
+  /// tell that a purge covered the event only from these. Null for every other ask and from an asker that predates the field
+  /// (the origin answers as before); an origin that predates it ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  public IReadOnlyList<HeldPosition>? HeldPositions { get; init; }
 }
+
+/// <summary>#3345: where the asker holds a positioned event it asks about (<see cref="RequestOriginPositions.HeldPositions"/>).</summary>
+/// <param name="EventId">The event.</param>
+/// <param name="StreamId">Its stream.</param>
+/// <param name="CommitSequence">Its commit sequence at the origin, as the origin sent it.</param>
+/// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+public sealed record HeldPosition(Guid EventId, Guid StreamId, long CommitSequence);
 
 /// <summary>#2962: an event the asker holds under an asked composite prefix (<see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>).</summary>
 /// <param name="EventId">The asker's id for it.</param>
@@ -138,6 +154,16 @@ public sealed record OriginPositionsAnswer : ICommand, IControlPlaneMessage {
   public IReadOnlyList<Guid> Unknown { get; init; } = [];
 
   /// <summary>
+  /// #3345: of the <see cref="Unknown"/> events, those the origin proves from its own records that it removed on purpose: a
+  /// purge of their whole stream covered them, and it no longer counts them. Each stays in <see cref="Unknown"/> too, so an
+  /// asker that predates the field reads the answer as before. Null when the origin proved none, when the ask did not say
+  /// where the events are held (<see cref="RequestOriginPositions.HeldPositions"/>), and from an origin that predates the
+  /// field: the asker then has no purge evidence, and the events wait for an operator.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  public IReadOnlyList<Guid>? Purged { get; init; }
+
+  /// <summary>
   /// #2994: true from an origin whose release answers each position with the stream version it appended the event at
   /// (<see cref="OriginPosition.StreamVersion"/>). An origin of an earlier release sends none and leaves this false; the
   /// asker then asks that origin's history for its versions again later, so either service can be upgraded first.
@@ -149,8 +175,10 @@ public sealed record OriginPositionsAnswer : ICommand, IControlPlaneMessage {
   /// #3087: the answering instance's integrity capability level (<see cref="Whizbang.Core.Addressing.IntegrityCapability"/>),
   /// the same value its hello and its heartbeat carry. The asker accepts the answer as evidence only for the questions that
   /// level can answer: a composite child's unknown, and a placed child's origin id, need
-  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS"/>; a plain position needs none. An
-  /// answer from an instance that predates the field reads as <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/>.
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS"/>, and (#3264) the unknown of a legacy
+  /// twin's sibling needs <see cref="Whizbang.Core.Addressing.IntegrityCapability.SETS_ASIDE_LEGACY_TWINS"/>; a plain position
+  /// needs none. An answer from an instance that predates the field reads as
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/>.
   /// </summary>
   /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
   public int IntegrityLevel { get; init; }
@@ -171,7 +199,10 @@ public sealed class OriginPositionFillOptions {
   public int BatchSize { get; set; } = 500;
 
   /// <summary>Requests one maintenance cycle sends (<c>...:OriginPositionFill:MaxBatchesPerCycle</c>, default 10). At least 1.
-  /// With the batch size, it bounds the held rows one cycle reads to 5,000 index entries by default.</summary>
+  /// With the batch size, it bounds the held rows one cycle reads to 5,000 index entries by default. #3217: the position walk
+  /// and the re-ask sources (pending exclusions, place checks, placed children) each have this budget, so a re-ask backlog
+  /// never spends the walk's batches; the walk's grows to the catch-up budget while a backlog is caught up.</summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.WalkBudget.cs:Step_UnderDefaults_TheWalkAsksItsOwnBudget_WhileMorePlacedChildrenAreDueThanACycleSendsAsync</tests>
   public int MaxBatchesPerCycle { get; set; } = 10;
 
   /// <summary>
@@ -198,6 +229,20 @@ public sealed class OriginPositionFillOptions {
   /// </summary>
   /// <docs>resilience/stream-integrity#an-event-the-origin-never-stored-is-resolved</docs>
   public int UnknownAnswersBeforeResolution { get; set; } = 3;
+
+  /// <summary>
+  /// How many times an origin answers an event unknown before an audit may place it by digest
+  /// (<c>...:OriginPositionFill:UnknownAnswersBeforePlacement</c>, default 1, #3343). When a sealed epoch lacks exactly the
+  /// events held without a position, by count and 128-bit digest, that proves they belong there, and later answers, which
+  /// come <see cref="UnknownRecheckAfter"/> apart, add nothing to the proof. One answer still matters: until the origin has
+  /// said it cannot place an event, it may be about to position it. Excluding an event is not proven by a digest and keeps
+  /// <see cref="UnknownAnswersBeforeResolution"/>. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-digest-places-a-held-event-after-one-unknown-answer</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceHeldSealTests.OneAnswer.cs:ASealHeldByEventsTheirDigestPlaces_AnsweredUnknownOnce_ReachesTheHeadWithoutASecondAnswerAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_IsOnByDefault_WithTheDocumentedBoundsAsync</tests>
+  public int UnknownAnswersBeforePlacement { get; set; } = 1;
 
   /// <summary>
   /// How fast the wait before asking again grows once an event has been answered unknown
@@ -321,10 +366,10 @@ public sealed class OriginPositionFillOptions {
   public TimeSpan UnannouncedOriginWarnAfter { get; set; } = TimeSpan.FromDays(7);
 
   /// <summary>
-  /// The most held events of a (tenant, type) bucket the held-subset search considers (<c>...:OriginPositionFill:HeldSubsetMaxCandidates</c>,
+  /// The most held events of a (tenant, type) bucket the held-subset search tries in combinations (<c>...:OriginPositionFill:HeldSubsetMaxCandidates</c>,
   /// default 24, #3071, #3075). In a window that is one epoch, the subset of the bucket's held events whose size is the deficit
-  /// and whose digest is the difference is placed there by verification; a bucket holding more candidates than this is not
-  /// searched, places nothing and records why. At least 1.
+  /// and whose digest is the difference is placed there by verification. A bucket holding more candidates than this is
+  /// searched by digest instead, within <see cref="HeldSubsetMaxPairs"/> (#3243). At least 1.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Subset_MoreCandidatesThanTheCap_PlacesNothing_AndRecordsWhyAsync</tests>
@@ -333,13 +378,65 @@ public sealed class OriginPositionFillOptions {
 
   /// <summary>
   /// The most combinations the held-subset search evaluates for one bucket (<c>...:OriginPositionFill:HeldSubsetMaxCombinations</c>,
-  /// default 4,096, #3071, #3075). Only subsets of three or fewer events, or of all but three or fewer, are searched; past this
-  /// many combinations the search places nothing and records why. At least 1.
+  /// default 4,096, #3071, #3075). Only subsets of three or fewer events, or of all but three or fewer, are tried in
+  /// combinations; past this many the bucket is searched by digest instead, within <see cref="HeldSubsetMaxPairs"/>
+  /// (#3243). At least 1.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Match_MoreCombinationsThanTheCap_PicksNoneAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
   public int HeldSubsetMaxCombinations { get; set; } = 4096;
+
+  /// <summary>
+  /// The most pairs of held events one search by digest reads for a bucket (<c>...:OriginPositionFill:HeldSubsetMaxPairs</c>,
+  /// default 100,000, #3243). Past <see cref="HeldSubsetMaxCandidates"/> or <see cref="HeldSubsetMaxCombinations"/>, the
+  /// held-subset search looks through the bucket's whole held set for the one subset of the deficit's size whose digest is
+  /// the epoch's difference by hashing: one or two missing events read no pairs; three or four read every pair of held
+  /// events (n(n - 1) / 2), so the default allows about 450 held events in a bucket, measured at under 0.2 s per bucket.
+  /// A search past this many places nothing, records <c>search-over-bound</c> with the bucket's deficit and candidates,
+  /// logs a warning, and states the <c>held_subset_search_over_bound</c> health fact until a wider bound, a position or an
+  /// exclusion settles it. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.DigestSearch.cs:Subset_OverTheCap_PastTheWorkBound_PlacesNothing_RecordsWhy_AndStatesItAsAHealthFactAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public int HeldSubsetMaxPairs { get; set; } = DEFAULT_HELD_SUBSET_MAX_PAIRS;
+
+  /// <summary>
+  /// The most events of one (tenant, type) bucket of a sealed epoch the audit asks the origin about when this service holds
+  /// more of the bucket than the origin folded (<c>...:OriginPositionFill:SurplusAskMaxEventsPerBucket</c>, default 5,000,
+  /// #3266). The bucket's positioned events in the epoch are recorded once while its counts hold and asked as a re-ask of
+  /// the fill; an event the origin answers it does not hold is stated as the <c>origin_lost_positioned_events</c> health
+  /// fact, for an operator to exclude. A bucket holding more than this records none, and the audit logs that it did not ask.
+  /// At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public int SurplusAskMaxEventsPerBucket { get; set; } = DEFAULT_SURPLUS_ASK_MAX_EVENTS_PER_BUCKET;
+
+  /// <summary>
+  /// Exclude by rule the events of a sealed epoch's surplus that the origin proves it purged with their whole stream
+  /// (<c>...:OriginPositionFill:ExcludePurgedSurplus</c>, default true, #3345). The origin removed them on purpose and no
+  /// longer counts them, so the epoch cannot match while this service counts them. The exclusion is the reversible one an
+  /// operator makes, marked <c>integrity (by rule)</c>; nothing is deleted, and an event an operator unexcludes is never
+  /// excluded by the rule again. An event the origin does not hold and does not prove purged always waits for an operator.
+  /// Off leaves the purged ones to an operator too, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public bool ExcludePurgedSurplus { get; set; } = true;
+
+  /// <summary>
+  /// How long before a purge this service, as the origin, must have stored the events it still holds next after and next
+  /// before an asked position to answer that the purge covered the asked event
+  /// (<c>...:OriginPositionFill:PurgeEvidenceMargin</c>, default 1 hour, #3345). Positions are given in the order events are
+  /// committed, so an event at a lower position than one stored before the purge was itself stored before it. The margin
+  /// rules out a transaction open across the purge and the difference between the clocks of a service's instances. An event
+  /// written closer to the purge than this is not answered purged. Must be positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public TimeSpan PurgeEvidenceMargin { get; set; } = TimeSpan.FromHours(1);
 
   /// <summary>
   /// The share of unknown answers from which an origin is judged to answer unknown for nearly everything
@@ -360,8 +457,50 @@ public sealed class OriginPositionFillOptions {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_JudgesAnUnanswerableOrigin_AtNinetyPercentOverAThousandAnswers_AndBindsBothAsync</tests>
   public int UnknownHeavyMinAnswers { get; set; } = 1000;
 
+  /// <summary>
+  /// The position walk's requests on each maintenance tick (<c>...:OriginPositionFill:WalkBatchesPerTick</c>, default 10,
+  /// #3217). The walk asks on every tick, on the maintainer, also while the housekeeping idle gate defers the pass; on a
+  /// service that is never idle a pass is forced only once an hour, so asking in the pass alone kept a large unpositioned
+  /// history to about 5,000 events an hour. Each request names at most <see cref="BatchSize"/> events and reads at most
+  /// <see cref="MaxRowsReadPerBatch"/> index entries, so a tick reads at most this many times that. Applying the answers
+  /// (the fill, and the rewinds it flags) stays on the idle-gated integrity drain. Zero asks nothing on the tick; the pass
+  /// still asks. At least 0.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs</tests>
+  public int WalkBatchesPerTick { get; set; } = 10;
+
+  /// <summary>
+  /// The most walk requests that may wait for their answer to be filled before a tick asks no more
+  /// (<c>...:OriginPositionFill:MaxOutstandingWalkAsks</c>, default 200, #3217). A request is outstanding from when it is
+  /// sent until the integrity drain has applied its answer, so answers can never pile up faster than the gated drain fills
+  /// them: at most this many answers (100,000 events by default) wait for a drain pass. Counted on the maintainer, in
+  /// memory; a restart or a move of the maintainer duty starts from none, so at most this many more may be sent once. At
+  /// least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs</tests>
+  public int MaxOutstandingWalkAsks { get; set; } = 200;
+
+  /// <summary>
+  /// How long a walk request may wait for its answer to be filled before it no longer counts as outstanding
+  /// (<c>...:OriginPositionFill:OutstandingWalkAskExpiry</c>, default 4 hours, #3217). An answer can be lost (an origin of
+  /// an earlier release that does not echo the request id, or a delivery the drain dropped at its attempt bound); without
+  /// an expiry such requests would hold the bound for good. Longer than a busy round trip, in which both services' drains
+  /// are forced about once an hour. Must be positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs</tests>
+  public TimeSpan OutstandingWalkAskExpiry { get; set; } = TimeSpan.FromHours(4);
+
   /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
   public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;
+
+  /// <summary>The default of <see cref="SurplusAskMaxEventsPerBucket"/>.</summary>
+  public const int DEFAULT_SURPLUS_ASK_MAX_EVENTS_PER_BUCKET = 5_000;
+
+  /// <summary>The default of <see cref="HeldSubsetMaxPairs"/>, which is also the database's default when a call names none.</summary>
+  public const int DEFAULT_HELD_SUBSET_MAX_PAIRS = 100_000;
 }
 
 /// <summary>

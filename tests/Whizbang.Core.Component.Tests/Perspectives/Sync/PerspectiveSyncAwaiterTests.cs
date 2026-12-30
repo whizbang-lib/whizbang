@@ -241,7 +241,7 @@ public class PerspectiveSyncAwaiterTests {
     var awaiter = new PerspectiveSyncAwaiter(coordinator: coordinator, clock: clock, logger: NullLogger<PerspectiveSyncAwaiter>.Instance, syncEventTracker: syncEventTracker, tracker: tracker, lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
     var options = SyncFilter.All()
-        .WithTimeout(TimeSpan.FromSeconds(5))
+        .WithTimeout(SyncWaitSignals.HangGuard)
         .Build();
 
     // Act
@@ -327,7 +327,7 @@ public class PerspectiveSyncAwaiterTests {
     var awaiter = new PerspectiveSyncAwaiter(coordinator: coordinator, clock: clock, logger: NullLogger<PerspectiveSyncAwaiter>.Instance, syncEventTracker: new SyncEventTracker(), tracker: tracker, lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
     var options = SyncFilter.ForStream(targetStreamId)
-        .WithTimeout(TimeSpan.FromSeconds(5))
+        .WithTimeout(SyncWaitSignals.HangGuard)
         .Build();
 
     // Act
@@ -358,7 +358,7 @@ public class PerspectiveSyncAwaiterTests {
     var awaiter = new PerspectiveSyncAwaiter(coordinator: coordinator, clock: clock, logger: NullLogger<PerspectiveSyncAwaiter>.Instance, syncEventTracker: syncEventTracker, tracker: tracker, lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
     var options = SyncFilter.All()
-        .WithTimeout(TimeSpan.FromSeconds(30))
+        .WithTimeout(SyncWaitSignals.HangGuard)
         .Build();
 
     using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
@@ -450,7 +450,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: [typeof(string)], // Specify event types to wait for
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: null); // No explicit EventId - cross-scope scenario
 
     // Assert - no events tracked in SyncEventTracker for this stream → NoPendingEvents
@@ -475,7 +475,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: [typeof(string)],
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: eventId); // Explicit EventId provided
 
     // Assert - explicit event ID not tracked in SyncEventTracker → Synced immediately
@@ -624,7 +624,7 @@ public class PerspectiveSyncAwaiterTests {
     var awaiter = new PerspectiveSyncAwaiter(coordinator: coordinator, clock: clock, logger: NullLogger<PerspectiveSyncAwaiter>.Instance, syncEventTracker: new SyncEventTracker(), tracker: tracker, lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
     var options = SyncFilter.All()
-        .WithTimeout(TimeSpan.FromSeconds(5))
+        .WithTimeout(SyncWaitSignals.HangGuard)
         .Build();
 
     // Act
@@ -648,7 +648,7 @@ public class PerspectiveSyncAwaiterTests {
 
     // Act & Assert
     await Assert.ThrowsAsync<ArgumentNullException>(async () =>
-        await awaiter.WaitForStreamAsync(null!, Guid.NewGuid(), null, TimeSpan.FromSeconds(5)));
+        await awaiter.WaitForStreamAsync(null!, Guid.NewGuid(), null, SyncWaitSignals.HangGuard));
   }
 
   [Test]
@@ -664,7 +664,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: null,
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: null);
 
     // Assert - no events to wait for → NoPendingEvents
@@ -745,7 +745,7 @@ public class PerspectiveSyncAwaiterTests {
     var awaiter = new PerspectiveSyncAwaiter(coordinator: coordinator, clock: clock, logger: NullLogger<PerspectiveSyncAwaiter>.Instance, syncEventTracker: awaited, tracker: tracker, lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
     var options = SyncFilter.All()
-        .WithTimeout(TimeSpan.FromSeconds(5))
+        .WithTimeout(SyncWaitSignals.HangGuard)
         .Build();
 
     var result = await awaiter.WaitAsync(typeof(TestPerspective), options);
@@ -781,7 +781,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: null,
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: null);
 
     // Assert - event-driven wait should complete successfully
@@ -818,7 +818,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: [typeof(string)],
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: null);
 
     // Assert - only waited for the string event, which was processed
@@ -921,7 +921,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: [typeof(string)],
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: null);
 
     // Mark processed in singleton tracker
@@ -980,7 +980,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: [typeof(string)],
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: null);
 
     // Assert - no events tracked for this stream → NoPendingEvents
@@ -1017,7 +1017,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: null,
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: eventId);
 
     // Assert - only waited for explicit event, which was processed
@@ -1042,7 +1042,7 @@ public class PerspectiveSyncAwaiterTests {
 
     // Filter for int, but we only have string events
     var options = SyncFilter.ForEventTypes<int>()
-        .WithTimeout(TimeSpan.FromSeconds(5))
+        .WithTimeout(SyncWaitSignals.HangGuard)
         .Build();
 
     // Act
@@ -1067,7 +1067,7 @@ public class PerspectiveSyncAwaiterTests {
     var awaiter = new PerspectiveSyncAwaiter(coordinator: coordinator, clock: clock, logger: NullLogger<PerspectiveSyncAwaiter>.Instance, syncEventTracker: new SyncEventTracker(), tracker: NullScopedEventTracker.Instance, lifecycleContextAccessor: contextAccessor);
 
     await Assert.That(
-      () => awaiter.WaitForStreamAsync(typeof(TestPerspective), Guid.NewGuid(), null, TimeSpan.FromSeconds(5))
+      () => awaiter.WaitForStreamAsync(typeof(TestPerspective), Guid.NewGuid(), null, SyncWaitSignals.HangGuard)
     ).ThrowsExactly<InvalidOperationException>();
   }
 
@@ -1083,7 +1083,7 @@ public class PerspectiveSyncAwaiterTests {
     var awaiter = new PerspectiveSyncAwaiter(coordinator, clock, NullLogger<PerspectiveSyncAwaiter>.Instance,
       new SyncEventTracker(), tracker, lifecycleContextAccessor: contextAccessor);
 
-    var options = SyncFilter.All().WithTimeout(TimeSpan.FromSeconds(5)).Build();
+    var options = SyncFilter.All().WithTimeout(SyncWaitSignals.HangGuard).Build();
 
     await Assert.That(
       () => awaiter.WaitAsync(typeof(TestPerspective), options)
@@ -1144,7 +1144,7 @@ public class PerspectiveSyncAwaiterTests {
     var clock = new DebuggerAwareClock(new DebuggerAwareClockOptions { Mode = DebuggerDetectionMode.Disabled });
     var awaiter = new PerspectiveSyncAwaiter(coordinator: coordinator, clock: clock, logger: logger, syncEventTracker: syncEventTracker, tracker: tracker, lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
-    var options = SyncFilter.All().WithTimeout(TimeSpan.FromSeconds(5)).Build();
+    var options = SyncFilter.All().WithTimeout(SyncWaitSignals.HangGuard).Build();
 
     // Act
     var result = await awaiter.WaitAsync(typeof(TestPerspective), options);
@@ -1170,7 +1170,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: null,
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: eventId);
 
     // Assert
@@ -1200,7 +1200,7 @@ public class PerspectiveSyncAwaiterTests {
         typeof(TestPerspective),
         streamId,
         eventTypes: [typeof(string)],
-        timeout: TimeSpan.FromSeconds(5),
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: null);
     syncEventTracker.MarkProcessedByPerspective([eventId], perspectiveName);
     var result = await waitTask;

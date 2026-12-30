@@ -43,6 +43,7 @@
       "scrub": { "stream_type": "type", "tenant": "tenant", "state": "keep", "archive_locator": "key", "sealed_reason": "redact" }
     },
     { "name": "wh_stream_type_policies", "order": "stream_type", "scrub": { "stream_type": "type", "append_to_archived": "keep" }, "heartbeat": ["synced_at"] },
+    { "name": "wh_run_stream_declarations", "order": "stream_type, kind, name", "scrub": { "stream_type": "type", "kind": "keep", "name": "type" }, "heartbeat": ["declared_at"] },
     { "name": "wh_stream_purge_markers", "order": "stream_id, perspective_name", "scrub": { "perspective_name": "type" } },
     { "name": "wh_stream_purge_audit", "order": "purge_id, batch_index", "scrub": { "requested_by": "service", "reason": "redact", "row_counts": "keep" } },
     { "name": "wh_purged_event_positions", "order": "event_id", "scrub": { "tenant_scope": "tenant", "event_type": "type" } },
@@ -64,6 +65,7 @@
     },
     { "name": "wh_inbox_state", "order": "message_id", "scrub": { "error": "redact" }, "churn": ["instance_id", "lease_expiry", "attempts"] },
     { "name": "wh_consumed_types", "order": "event_type", "scrub": { "event_type": "type" }, "churn": ["backfill_requested_at"] },
+    { "name": "wh_integrity_answer_chunks", "order": "origin_service_id, answer_id", "churn": ["matched_chunks", "first_recorded_at"] },
     {
       "name": "wh_integrity_answer_progress", "order": "origin_service_id, answer_id",
       "scrub": { "lane_tenants": "tenantArray", "lane_types": "typeArray", "lane_states": "keep" }, "churn": ["last_touched"]
@@ -160,6 +162,9 @@
     { "name": "wh_placed_child_reasks", "order": "event_id", "churn": ["asks", "next_ask_at"] },
     { "name": "wh_origin_answers_ids", "order": "origin_service_id", "churn": ["recorded_at"] },
     { "name": "wh_place_checks", "order": "event_id", "churn": ["asked_at"] },
+    { "name": "wh_origin_purge_exclusions", "order": "event_id", "churn": ["excluded_at"] },
+    { "name": "wh_origin_surplus_buckets", "order": "origin_service_id, scope_tenant, event_type, epoch_id", "scrub": { "scope_tenant": "tenant", "event_type": "type", "outcome": "keep" }, "churn": ["recorded_at"] },
+    { "name": "wh_origin_surplus_checks", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["recorded_at", "asked_at", "answered_at"] },
     { "name": "wh_legacy_child_id_boundary", "order": "singleton" },
     {
       "name": "wh_verified_placements", "order": "event_id",
@@ -192,7 +197,8 @@
         "wh_collective_recaptures", "wh_collective_recapture_applies", "wh_collective_handler_fingerprints", "wh_collective_legacy_settles", "wh_collective_ordering_heads", "wh_row_eviction_journal", "wh_physical_column_fills",
         "wh_shared_vector_fields", "wh_event_vector_paths", "wh_packed_vector_paths", "wh_vector_unpack_request", "wh_stored_form_migrations",
         "wh_event_archive_cursors", "wh_event_archive_rows", "wh_replay_order_catch_up", "wh_superseded_events", "wh_superseding_history",
-        "wh_lifecycle_completions", "wh_receptor_handled", "wh_receptor_handled_coverage", "wh_receptor_handled_default", "wh_perspective_life_keys", "wh_soft_delete_backfills", "wh_perspective_archived_lives"
+        "wh_lifecycle_completions", "wh_receptor_handled", "wh_receptor_handled_coverage", "wh_receptor_handled_default", "wh_perspective_life_keys", "wh_soft_delete_backfills", "wh_perspective_archived_lives",
+        "wh_perspective_protected_forms", "wh_perspective_protected_form_declarations"
       ]
     },
     {
@@ -203,7 +209,7 @@
         "wh_notify_state", "wh_signal_cursors", "wh_signals", "wh_offload_claims", "wh_unique_emission_claims", "wh_request_response",
         "wh_sequences", "wh_multi_stream_runs", "wh_multi_stream_run_streams", "wh_schedules", "wh_schedule_runs", "wh_message_associations",
         "wh_routes", "wh_consumer_directory", "wh_subscription_backfills", "wh_sealed_epoch_touches", "wh_sealed_epoch_refold_queue",
-        "wh_mixed_stream_allowances", "wh_advisory_ledger"
+        "wh_mixed_stream_allowances", "wh_advisory_ledger", "wh_run_requests"
       ]
     },
     {
@@ -223,7 +229,7 @@
         "wh_type_definitions", "wh_definition_lineage", "wh_index_equivalents", "wh_index_statistics_pending", "wh_fillfactor_rewrite_requests",
         "wh_table_rewrite_history", "wh_table_rewrite_measurements", "wh_work_table_vacuums", "wh_queue_statistics_backoff",
         "wh_metadata_history_conversion", "wh_event_metadata_staging", "wh_event_metadata_staging_default", "wh_read_contracts",
-        "wh_read_contract_window", "wh_type_history_walks"
+        "wh_read_contract_window", "wh_type_history_walks", "wh_kept_perspective_tables"
       ]
     },
     {

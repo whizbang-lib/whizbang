@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using System.Net.Http;
 using TUnit.Core.Exceptions;
 
@@ -260,30 +259,20 @@ public static class SharedRabbitMqContainer {
   /// </summary>
   private static async Task<(int AmqpPort, int MgmtPort)> _createContainerWithDockerAsync(CancellationToken ct) {
     // Use docker run with --detach and --publish to create a persistent container
-    var psi = new ProcessStartInfo {
-      FileName = DockerExecutable.PathOrThrow,
-      Arguments = $"run --detach --name {CONTAINER_NAME} " +
-                  $"-e RABBITMQ_DEFAULT_USER={USERNAME} " +
-                  $"-e RABBITMQ_DEFAULT_PASS={PASSWORD} " +
-                  $"--publish 0:{AMQP_PORT} " +
-                  $"--publish 0:{MANAGEMENT_PORT} " +
-                  "--restart no " +
-                  CiImages.Resolve(IMAGE_NAME),
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
+    var arguments = $"run --detach --name {CONTAINER_NAME} " +
+      $"-e RABBITMQ_DEFAULT_USER={USERNAME} " +
+      $"-e RABBITMQ_DEFAULT_PASS={PASSWORD} " +
+      $"--publish 0:{AMQP_PORT} " +
+      $"--publish 0:{MANAGEMENT_PORT} " +
+      "--restart no " +
+      CiImages.Resolve(IMAGE_NAME);
 
-    using var process = Process.Start(psi)
-      ?? throw new InvalidOperationException("Failed to start docker process");
-
-    var stdOut = await process.StandardOutput.ReadToEndAsync(ct);
-    var stdErr = await process.StandardError.ReadToEndAsync(ct);
-    await process.WaitForExitAsync(ct);
-
-    if (process.ExitCode != 0) {
-      throw new InvalidOperationException($"Docker run failed: {stdErr}");
+    // A first run writes the image pull's progress to standard error; ProcessRunner reads both streams at once, so it
+    // cannot fill a pipe while the other stream is being read (#3310).
+    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, arguments, ct);
+    var stdOut = result.StandardOutput;
+    if (result.ExitCode != 0) {
+      throw new InvalidOperationException($"Docker run failed: {result.StandardError}");
     }
 
     Console.WriteLine($"[SharedRabbitMqContainer] Container created with ID: {stdOut.Trim()[..12]}");
@@ -341,70 +330,21 @@ public static class SharedRabbitMqContainer {
   }
 
   private static async Task<string?> _getContainerStateAsync(CancellationToken ct) {
-    var psi = new ProcessStartInfo {
-      FileName = DockerExecutable.PathOrThrow,
-      Arguments = $"inspect --format={{{{.State.Status}}}} {CONTAINER_NAME}",
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
-
-    using var process = Process.Start(psi);
-    if (process == null) {
-      return null;
-    }
-
-    var output = await process.StandardOutput.ReadToEndAsync(ct);
-    await process.WaitForExitAsync(ct);
-
-    if (process.ExitCode != 0) {
-      return null; // Container doesn't exist
-    }
-
-    return output.Trim();
+    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, $"inspect --format={{{{.State.Status}}}} {CONTAINER_NAME}", ct);
+    return result.ExitCode != 0 ? null : result.StandardOutput.Trim(); // null: the container doesn't exist
   }
 
-  private static async Task _startContainerAsync(CancellationToken ct) {
-    var psi = new ProcessStartInfo {
-      FileName = DockerExecutable.PathOrThrow,
-      Arguments = $"start {CONTAINER_NAME}",
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
-
-    using var process = Process.Start(psi);
-    if (process != null) {
-      await process.WaitForExitAsync(ct);
-    }
-  }
+  private static async Task _startContainerAsync(CancellationToken ct) =>
+    _ = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, $"start {CONTAINER_NAME}", ct);
 
   private static async Task<int?> _getPortAsync(int containerPort, CancellationToken ct) {
-    var psi = new ProcessStartInfo {
-      FileName = DockerExecutable.PathOrThrow,
-      Arguments = $"port {CONTAINER_NAME} {containerPort}",
-      RedirectStandardOutput = true,
-      RedirectStandardError = true,
-      UseShellExecute = false,
-      CreateNoWindow = true
-    };
-
-    using var process = Process.Start(psi);
-    if (process == null) {
-      return null;
-    }
-
-    var output = await process.StandardOutput.ReadToEndAsync(ct);
-    await process.WaitForExitAsync(ct);
-
-    if (process.ExitCode != 0) {
+    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, $"port {CONTAINER_NAME} {containerPort}", ct);
+    if (result.ExitCode != 0) {
       return null;
     }
 
     // Output is like "0.0.0.0:54321" or "[::]:54321"
-    var parts = output.Trim().Split(':');
+    var parts = result.StandardOutput.Trim().Split(':');
     if (parts.Length >= 2 && int.TryParse(parts[^1], out var port)) {
       return port;
     }

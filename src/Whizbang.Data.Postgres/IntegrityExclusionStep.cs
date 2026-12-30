@@ -112,6 +112,9 @@ public sealed partial class IntegrityExclusionStep : IMaintenanceStep {
     var rolledOff = await _rollOffAsync(connection, prefix, clock.GetUtcNow() - options.LogRetention, cancellationToken).ConfigureAwait(false);
     var summary = await exclusions.SummarizeAsync(null, cancellationToken).ConfigureAwait(false);
     metrics?.UpdateExclusions([.. summary.Origins.Select(o => (o.OriginServiceId, o.Excluded, o.Pending))]);
+    // #3289: the marks by state, so their growth shows up per origin (many exclusions point at an upstream defect).
+    metrics?.UpdateExclusionMarks([.. summary.Origins.Select(o =>
+      (o.OriginServiceId, o.Excluded - o.Pending - o.UnknownToOrigin, o.Pending, o.UnknownToOrigin))]);
     return new IntegrityExclusionCycle(batches, applied, refused, rolledOff);
   }
 

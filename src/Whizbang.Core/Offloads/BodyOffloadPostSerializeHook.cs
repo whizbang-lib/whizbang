@@ -215,6 +215,9 @@ public sealed partial class BodyOffloadPostSerializeHook(
       PredecessorType = original.PredecessorType,
       SourceStreamVersion = original.SourceStreamVersion,
       DerivationFingerprint = original.DerivationFingerprint,   // #2832: the claim replaces the body, not the identity
+      // #3216: nor a composite's child positions, which a large composite (the one that is offloaded) needs most.
+      InnerSourceCommitSequences = original.InnerSourceCommitSequences.AsPositionList(),
+      InnerSourceStreamVersions = original.InnerSourceStreamVersions.AsPositionList(),
       Priority = original.Priority,   // the claim replaces the body, not the scheduling decision
     };
   }

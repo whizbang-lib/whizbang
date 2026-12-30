@@ -51,6 +51,9 @@ public partial class PerspectiveWorker {
 
     /// <summary>Whether a write-behind hold of this pair has ended (#2247), so its scope is released once.</summary>
     public bool Released { get; set; }
+
+    /// <summary>#3256: the pair's repair rewind was left pending for a later claim; nothing was applied or reported.</summary>
+    public bool RepairDeferred { get; set; }
   }
 
   /// <summary>The events of a drain lap that one perspective applies, in stream order (the collective sink takes the collective events).</summary>
@@ -294,6 +297,8 @@ public partial class PerspectiveWorker {
       // under a new work row. Neither is a new inversion. Their rows are completed, with nothing applied; rewinding again
       // would replay the whole stream once per lap of the drain loop.
       var coveredEvents = _takeReplayedEvents(freshEvents, batchContext.RawByEventId, streamId, perspectiveName);
+      // #3350: covered or not, an event no drain has handled yet still has its stage to fire.
+      coveredEvents = await _firePostPerspectiveForStoredDuringReplayAsync(pair, coveredEvents, ct).ConfigureAwait(false);
       if (coveredEvents.Count > 0) {
         _signalCooldownSkippedEvents(
           coveredEvents, perspectiveName, streamId,
@@ -423,8 +428,29 @@ public partial class PerspectiveWorker {
       .Where(raw => string.Equals(raw.PerspectiveName, perspectiveName, StringComparison.Ordinal))
       .Max(raw => raw.CursorGeneration);
 
-  /// <summary>The rewind a drain pair's inversion asks for, counted and traced like every rewind.</summary>
+  /// <summary>
+  /// The rewind a drain pair's inversion asks for, counted and traced like every rewind. #3256: a repair rewind (a flag on
+  /// a stream with no new event for the perspective) runs only within the instance's budget of them; past it, the pair is
+  /// left pending for a later claim (<see cref="DrainPair.RepairDeferred"/>).
+  /// </summary>
   private async Task<PerspectiveCursorCompletion> _rewindDrainPairAsync(DrainPair pair, CancellationToken leaseCt) {
+    if (!_isRepairRewind(pair)) {
+      return await _rewindDrainPairNowAsync(pair, leaseCt).ConfigureAwait(false);
+    }
+    if (!_tryTakeRepairRewindSlot()) {
+      pair.RepairDeferred = true;
+      _deferRepairRewind(pair.StreamId, pair.PerspectiveName, pair.InversionAnchor!.Value);
+      return _repairRewindDeferred(pair.StreamId, pair.PerspectiveName);
+    }
+    try {
+      return await _rewindDrainPairNowAsync(pair, leaseCt).ConfigureAwait(false);
+    } finally {
+      _releaseRepairRewindSlot();
+    }
+  }
+
+  /// <summary>The rewind a drain pair's inversion asks for, run now.</summary>
+  private async Task<PerspectiveCursorCompletion> _rewindDrainPairNowAsync(DrainPair pair, CancellationToken leaseCt) {
     var (streamId, perspectiveName) = (pair.StreamId, pair.PerspectiveName);
     var inversionAnchor = pair.InversionAnchor!.Value;
     // Cache is stale, reset and let RewindAndRunAsync rebuild from snapshot/event-zero.
@@ -469,13 +495,62 @@ public partial class PerspectiveWorker {
     // covered, not a new inversion.
     if (result.Status == PerspectiveProcessingStatus.Completed) {
       _cursorCache.MarkReplayed(streamId, perspectiveName, pair.FilteredEvents.Select(e => e.MessageId.Value));
+      _recordReplayedPastCursor(result, streamId, perspectiveName, pair.LastProcessedCommitSequence);
     }
     return result;
+  }
+
+  /// <summary>#3350: remembers what a completed rewind read past the cursor it started from, when it reports how far it read.</summary>
+  private void _recordReplayedPastCursor(PerspectiveCursorCompletion result, Guid streamId, string perspectiveName, long? cursorBefore) {
+    if (result.ReplayedThroughCommitSequence is long through) {
+      _cursorCache.RecordReplayedPastCursor(streamId, perspectiveName, cursorBefore, through, result.PerspectiveType);
+    }
+  }
+
+  /// <summary>
+  /// #3350: fires PostPerspectiveInline for the covered events that were stored while a rewind ran. The rewind read the
+  /// stream to its end, so it applied them, but they were not in its batch: covering them without the stage lost it for
+  /// good. Returns the events whose rows may be completed: when a receptor throws, the events whose stage is owed are left
+  /// out and their rows are failed for the bounded retry, as a live drain fails them.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-rewind-covers-what-it-replayed</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.StoredDuringRewind.cs</tests>
+  private async Task<List<MessageEnvelope<IEvent>>> _firePostPerspectiveForStoredDuringReplayAsync(
+      DrainPair pair, List<MessageEnvelope<IEvent>> coveredEvents, CancellationToken ct) {
+    var (streamId, perspectiveName, rawByEventId) = (pair.StreamId, pair.PerspectiveName, pair.BatchContext.RawByEventId);
+    Type? perspectiveType = null;
+    var owed = coveredEvents.FindAll(e => {
+      var isOwed = _cursorCache.WasStoredDuringAReplay(
+        streamId, perspectiveName, e.MessageId.Value, _commitSequenceOf(rawByEventId, e.MessageId.Value, perspectiveName), out var type);
+      perspectiveType ??= type;
+      return isOwed;
+    });
+    if (owed.Count == 0) {
+      return coveredEvents;
+    }
+    try {
+      await _invokeLifecycleReceptorsForEventsAsync(
+        owed, new PerspectiveStreamContext(streamId, perspectiveName, pair.LastProcessedEventId, pair.Scope.ServiceProvider),
+        perspectiveType, owed[^1].MessageId.Value, LifecycleStage.PostPerspectiveInline, new LifecycleReplayOptions(null), ct).ConfigureAwait(false);
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      // Logged where it was thrown.
+      await _parkLeasedRowsAsync(
+        DrainCompletionWorkIds(perspectiveName, owed, rawByEventId), ex.Message, MessageFailureReason.Unknown, ct).ConfigureAwait(false);
+      return coveredEvents.FindAll(e => !owed.Contains(e));
+    }
+    _cursorCache.MarkReplayed(streamId, perspectiveName, owed.Select(e => e.MessageId.Value));
+    return coveredEvents;
   }
 
   /// <summary>What follows a drain pair's apply: stragglers, completion, report, sync, completions and metrics.</summary>
   private async Task _finishDrainModePerspectiveAsync(DrainPair pair, PerspectiveCursorCompletion result, CancellationToken leaseCt) {
     var (streamId, perspectiveName, batchContext) = (pair.StreamId, pair.PerspectiveName, pair.BatchContext);
+    if (pair.RepairDeferred) {
+      // #3256: nothing ran, so nothing is reported, marked or completed: the rows stay leased and a later claim offers the
+      // stream again. The group counts as handled in this batch, so a claimed copy of it does not run the rewind instead.
+      batchContext.AppliedGroups.TryAdd((streamId, perspectiveName), 0);
+      return;
+    }
     var filteredEvents = pair.FilteredEvents;
     // #1862: an ephemeral runner with no snapshot floor drops a late event instead of rewinding for it. What it
     // dropped is retired here, once, and the rest of the batch is handed back; otherwise the event's work stays

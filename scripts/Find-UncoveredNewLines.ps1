@@ -54,7 +54,14 @@
     every coverage-* artifact) or against a local coverage run.
 
 .PARAMETER CoverageRoot
-    Directory searched recursively for *.cobertura.xml.
+    Directory searched recursively for *.cobertura.xml and *.coverage. Over a working tree, whose test modules keep
+    every run's reports beside their DLLs, only the reports of the last run Run-Tests.ps1 collected coverage in are
+    counted (scripts/lib/RunCoverageReports.psm1). Reports gathered into a directory, as CI's artifacts are, are all
+    counted, whatever their file times.
+
+.PARAMETER RunStartedUtc
+    Over a working tree, counts the reports collected since this time instead: for tests run without Run-Tests.ps1,
+    or to count several runs together (the start of the first).
 
 .PARAMETER BaseRef
     The ref the branch is compared against, e.g. origin/develop. The three-dot diff is used, so the
@@ -112,7 +119,8 @@ param(
   [string]$SourceRoot,
   [string]$MergedOutFile,
   [string]$SummaryOutFile,
-  [string]$LibraryGapOutFile
+  [string]$LibraryGapOutFile,
+  [Nullable[datetime]]$RunStartedUtc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -558,11 +566,11 @@ $script:DotnetCoverageVersion = '18.12.0'
 
 <#
   Merges every binary report (*.coverage, written beside each Cobertura report by the collector) under
-  $CoverageRoot into one block-data XML at $OutFile and returns its path; $null when there are none. Binary
+  $CoverageRoot, or only $Binary when given, into one block-data XML at $OutFile and returns its path; $null when there are none. Binary
   reports that the tool is missing to read is an error, not a silent fall back to the weaker merge.
 #>
-function Get-BlockCoverageXml([string]$CoverageRoot, [string]$OutFile, [string]$Tool = 'dotnet-coverage') {
-  $binaries = @(Get-ChildItem -Path $CoverageRoot -Recurse -Filter '*.coverage' -File | ForEach-Object { $_.FullName })
+function Get-BlockCoverageXml([string]$CoverageRoot, [string]$OutFile, [string]$Tool = 'dotnet-coverage', [string[]]$Binary = $null) {
+  $binaries = if ($null -ne $Binary) { $Binary } else { @(Get-ChildItem -Path $CoverageRoot -Recurse -Filter '*.coverage' -File | ForEach-Object { $_.FullName }) }
   if ($binaries.Count -eq 0) { return $null }
   if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) {
     throw "Found $($binaries.Count) binary coverage report(s) under '$CoverageRoot' but '$Tool' is not on PATH, so outcomes taken in different test processes cannot be unioned. Install it: dotnet tool install --global dotnet-coverage --version $script:DotnetCoverageVersion"
@@ -982,8 +990,13 @@ if ($DownloadFromRun) {
   }
 }
 
-# 1. Merge every report.
-$reports = @(Get-ChildItem -Path $CoverageRoot -Recurse -Filter '*.cobertura.xml' -File)
+# 1. Merge every report of the run being checked (#3235).
+Import-Module (Join-Path $PSScriptRoot 'lib' 'RunCoverageReports.psm1') -Force
+$selected = Select-CoverageReport -CoverageRoot $CoverageRoot -RunStartedUtc $RunStartedUtc
+if ($selected.LeftOut -gt 0) {
+  Write-Host "Left out $($selected.LeftOut) coverage report(s) earlier runs left under '$CoverageRoot': the run being checked started at $($selected.RunStartedUtc.ToString('u')). To count earlier runs too, pass -RunStartedUtc."
+}
+$reports = $selected.Cobertura
 if ($reports.Count -eq 0) {
   Write-Error "No *.cobertura.xml under '$CoverageRoot'."
 }
@@ -994,13 +1007,13 @@ $readSource = {
   if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f } else { $null }
 }.GetNewClosure()
 
-$coverage = Read-CoberturaCoverage @($reports | ForEach-Object { $_.FullName }) -ReadSource $readSource
+$coverage = Read-CoberturaCoverage $reports -ReadSource $readSource
 if ($coverage.Count -eq 0) {
   Write-Error "The $($reports.Count) report(s) under '$CoverageRoot' measured no source file. The collector skipped every assembly."
 }
 
 # 1b. Union the outcomes taken in different test processes, from the binary reports' block data.
-$blockXml = Get-BlockCoverageXml -CoverageRoot $CoverageRoot -OutFile (Join-Path ([System.IO.Path]::GetTempPath()) "whizbang-blocks-$PID.xml")
+$blockXml = Get-BlockCoverageXml -CoverageRoot $CoverageRoot -Binary $selected.Binary -OutFile (Join-Path ([System.IO.Path]::GetTempPath()) "whizbang-blocks-$PID.xml")
 $blockUnion = $null -ne $blockXml
 if ($blockUnion) {
   $proven = Merge-BlockCoverage -Coverage $coverage -Blocks (Read-BlockCoverage $blockXml) -ReadSource $readSource

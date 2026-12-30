@@ -72,10 +72,10 @@ public class PerspectiveEntryKeyTests {
   public async Task EntriesAreKeyedByTableAsync() {
     var output = await _generatedAsync(COLLIDING_MODELS);
 
-    await Assert.That(output).Contains("(\"wh_per_first\", @\"", StringComparison.Ordinal)
+    await Assert.That(output).Contains("(\"wh_per_first\", global::System.Text.Encoding.UTF8.GetString(@\"", StringComparison.Ordinal)
       .Because("the table is the one name unique to a perspective within its schema");
-    await Assert.That(output).Contains("(\"wh_per_second\", @\"", StringComparison.Ordinal);
-    await Assert.That(output).DoesNotContain("(\"Model\", @\"", StringComparison.Ordinal)
+    await Assert.That(output).Contains("(\"wh_per_second\", global::System.Text.Encoding.UTF8.GetString(@\"", StringComparison.Ordinal);
+    await Assert.That(output).DoesNotContain("(\"Model\", global::System.Text.Encoding.UTF8.GetString(@\"", StringComparison.Ordinal)
       .Because("keyed by simple name, two models sharing it would share one hash row and never read as current");
   }
 }

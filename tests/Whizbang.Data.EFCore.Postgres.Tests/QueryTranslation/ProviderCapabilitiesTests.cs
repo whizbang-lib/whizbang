@@ -4,6 +4,7 @@
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Data.EFCore.Postgres.EntityFrameworkCoreLines;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
@@ -79,31 +80,33 @@ public class ProviderCapabilitiesTests {
     await Assert.That(description).Contains("verified");
   }
 
-  // ── The ranges themselves, against any pair (the loaded pair answers only one way) ──
+  // ── The ranges themselves, against any pair (the loaded pair answers only one way). The fixed cases are the EF Core
+  // line's own (EntityFrameworkCoreLines/EFCore10 and EFCore11, #3167); these hold on every line. ──
 
+  /// <summary>The verified ranges are the EF Core line this framework compiles (#3167), not one fixed range.</summary>
   [Test]
-  [Arguments("10.0.0", "10.0.0", true)]
-  [Arguments("10.9.9", "10.9.9", true)]
-  [Arguments("9.9.9", "10.0.0", false)]
-  [Arguments("11.0.0", "10.0.0", false)]
-  [Arguments("10.0.0", "9.9.9", false)]
-  [Arguments("10.0.0", "11.0.0", false)]
-  public async Task IsValidated_IsTrueOnlyWhenBothVersionsAreInsideTheirRangesAsync(string efCore, string npgsql, bool expected) {
-    await Assert.That(ProviderCapabilities.IsValidated(Version.Parse(efCore), Version.Parse(npgsql))).IsEqualTo(expected);
+  public async Task VerifiedRanges_AreTheCurrentEntityFrameworkCoreLinesAsync() {
+    var line = EntityFrameworkCoreLine.Current;
+
+    await Assert.That(ProviderCapabilities.ValidatedEfCoreMinimum).IsEqualTo(line.ValidatedEfCoreMinimum);
+    await Assert.That(ProviderCapabilities.ValidatedEfCoreExclusiveMaximum).IsEqualTo(line.ValidatedEfCoreExclusiveMaximum);
+    await Assert.That(ProviderCapabilities.ValidatedNpgsqlMinimum).IsEqualTo(line.ValidatedNpgsqlMinimum);
+    await Assert.That(ProviderCapabilities.ValidatedNpgsqlExclusiveMaximum).IsEqualTo(line.ValidatedNpgsqlExclusiveMaximum);
   }
 
   [Test]
   public async Task Describe_ForAnUnverifiedPairWithNoRewrite_SaysSoAsync() {
-    var description = ProviderCapabilities.Describe(new Version(11, 0, 0), new Version(10, 0, 0), rewriteRequired: false);
+    var efCore = ProviderCapabilities.ValidatedEfCoreMinimum;
+    var description = ProviderCapabilities.Describe(efCore, ProviderCapabilities.ValidatedNpgsqlExclusiveMaximum, rewriteRequired: false);
 
-    await Assert.That(description).Contains("EF Core 11.0.0");
+    await Assert.That(description).Contains($"EF Core {efCore}");
     await Assert.That(description).Contains("containment rewrite not required");
     await Assert.That(description).Contains("combination NOT verified");
   }
 
   [Test]
   public async Task Describe_ForAVerifiedPairNeedingTheRewrite_SaysSoAsync() {
-    var description = ProviderCapabilities.Describe(new Version(10, 0, 1), new Version(10, 0, 1), rewriteRequired: true);
+    var description = ProviderCapabilities.Describe(ProviderCapabilities.ValidatedEfCoreMinimum, ProviderCapabilities.ValidatedNpgsqlMinimum, rewriteRequired: true);
 
     await Assert.That(description).Contains("containment rewrite required");
     await Assert.That(description).Contains("combination verified");

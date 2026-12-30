@@ -11,6 +11,7 @@ using Whizbang.Core;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
+using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 
@@ -320,24 +321,35 @@ public class PerspectiveSqlShapeTests {
   }
 
   /// <summary>
-  /// Npgsql's own containment helpers do not translate here, because they need an operand mapped as
-  /// a scalar jsonb value and the data column is a structural type.
+  /// Npgsql's own containment helpers over the complex data property. The provider 10 does not translate them, because
+  /// they need an operand mapped as a scalar jsonb value and the data column is a structural type. The provider 11 does,
+  /// with the bare column on the left of the operator, the form a GIN index answers (#3167). Addressing the column by
+  /// name as a string does not translate on either line.
   /// </summary>
   [Test]
-  public async Task NpgsqlContainmentHelpers_DoNotTranslateOverTheComplexPropertyAsync() {
+  public async Task NpgsqlContainmentHelpers_OverTheComplexProperty_TranslateAsTheLineDoesAsync() {
     await using var db = _newContext();
     var rows = db.Set<PerspectiveRow<CatalogModel>>();
 
-    await Assert.That(() => rows.Where(r => EF.Functions.JsonContains(r.Data, "{\"Title\":\"abc\"}")).ToQueryString())
-      .Throws<InvalidOperationException>();
-
-    await Assert.That(() => rows.Where(r => EF.Functions.JsonExists(r.Data, "Title")).ToQueryString())
-      .Throws<InvalidOperationException>();
+    await _assertTranslatesAsLineDoesAsync(() => rows.Where(r => EF.Functions.JsonContains(r.Data, "{\"Title\":\"abc\"}")).ToQueryString(),
+      EntityFrameworkCoreLineExpectations.NpgsqlJsonContainsOverTheComplexProperty);
+    await _assertTranslatesAsLineDoesAsync(() => rows.Where(r => EF.Functions.JsonExists(r.Data, "Title")).ToQueryString(),
+      EntityFrameworkCoreLineExpectations.NpgsqlJsonExistsOverTheComplexProperty);
 
     await Assert.That(() => rows
         .Where(r => EF.Functions.JsonContains(EF.Property<string>(r, "data"), "{\"Title\":\"abc\"}"))
         .ToQueryString())
       .Throws<InvalidOperationException>();
+  }
+
+  // The SQL ends with the line's WHERE clause, or, when the line translates nothing, the query is refused.
+  private static async Task _assertTranslatesAsLineDoesAsync(Func<string> toQueryString, string? expectedWhere) {
+    if (expectedWhere is null) {
+      await Assert.That(toQueryString).Throws<InvalidOperationException>();
+      return;
+    }
+    var sql = toQueryString();
+    await Assert.That(sql.ReplaceLineEndings("\n")).EndsWith("\n" + expectedWhere, StringComparison.Ordinal).Because(sql);
   }
 
   /// <summary>
@@ -381,11 +393,18 @@ public class PerspectiveSqlShapeTests {
   /// </summary>
   [Test]
   public async Task TheDataColumn_IsNotAddressableAsAScalarAsync() {
-    // A second model element cannot share the column the complex property already owns.
-    await Assert.That(() => {
-      using var db = new SharedColumnDbContext(_sharedColumnOptions);
-      return db.Set<PerspectiveRow<CatalogModel>>().Where(r => r.Data.Title == "abc").ToQueryString();
-    }).Throws<ArgumentException>();
+    // A second model element cannot share the column the complex property already owns: EF Core 10 refuses the model,
+    // EF Core 11 the query's JSON reader (#3167).
+    Exception? shared = null;
+    try {
+      await using var db = new SharedColumnDbContext(_sharedColumnOptions);
+      _ = db.Set<PerspectiveRow<CatalogModel>>().Where(r => r.Data.Title == "abc").ToQueryString();
+    } catch (Exception e) {
+      shared = e;
+    }
+    await Assert.That(shared).IsNotNull();
+    await Assert.That(EntityFrameworkCoreLineExpectations.SharedDataColumnException.IsInstanceOfType(shared)).IsTrue()
+      .Because(shared!.ToString());
 
     await using var plain = _newContext();
     var rows = plain.Set<PerspectiveRow<CatalogModel>>();

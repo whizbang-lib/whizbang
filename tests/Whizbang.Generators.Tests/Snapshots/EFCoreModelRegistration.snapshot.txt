@@ -210,9 +210,18 @@ public static class GeneratedModelRegistration {
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.ItemModel)] = "wh_per_item__store"
           };
-          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.ItemModel>(lensFactory);
         });
+
+        // Register IPerspectiveQuerySource<global::TestApp.ItemModel> - TRANSIENT, the Whizbang SQL engine's reader (#3166): a context from
+        // the same pool as the lens, its connection used directly, so a read runs without Entity Framework's query pipeline.
+        services.AddTransient<global::Whizbang.Core.Querying.IPerspectiveQuerySource<global::TestApp.ItemModel>>(sp =>
+          new global::Whizbang.Data.EFCore.Postgres.EFCorePerspectiveQuerySource<global::TestApp.ItemModel, global::TestApp.TestDbContext>(
+            sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>(),
+            "wh_per_item__store",
+            sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>()));
 
         // Register IScopedLensQuery<global::TestApp.ItemModel> - singleton (auto-scoping for background services)
         services.AddSingleton<global::Whizbang.Core.Lenses.IScopedLensQuery<global::TestApp.ItemModel>>(sp => {
@@ -243,9 +252,18 @@ public static class GeneratedModelRegistration {
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.TicketModel)] = "wh_per_ticket__store"
           };
-          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.TicketModel>(lensFactory);
         });
+
+        // Register IPerspectiveQuerySource<global::TestApp.TicketModel> - TRANSIENT, the Whizbang SQL engine's reader (#3166): a context from
+        // the same pool as the lens, its connection used directly, so a read runs without Entity Framework's query pipeline.
+        services.AddTransient<global::Whizbang.Core.Querying.IPerspectiveQuerySource<global::TestApp.TicketModel>>(sp =>
+          new global::Whizbang.Data.EFCore.Postgres.EFCorePerspectiveQuerySource<global::TestApp.TicketModel, global::TestApp.TestDbContext>(
+            sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>(),
+            "wh_per_ticket__store",
+            sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>()));
 
         // Register IScopedLensQuery<global::TestApp.TicketModel> - singleton (auto-scoping for background services)
         services.AddSingleton<global::Whizbang.Core.Lenses.IScopedLensQuery<global::TestApp.TicketModel>>(sp => {
@@ -276,9 +294,18 @@ public static class GeneratedModelRegistration {
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.CaseModel)] = "wh_per_case__store"
           };
-          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.CaseModel>(lensFactory);
         });
+
+        // Register IPerspectiveQuerySource<global::TestApp.CaseModel> - TRANSIENT, the Whizbang SQL engine's reader (#3166): a context from
+        // the same pool as the lens, its connection used directly, so a read runs without Entity Framework's query pipeline.
+        services.AddTransient<global::Whizbang.Core.Querying.IPerspectiveQuerySource<global::TestApp.CaseModel>>(sp =>
+          new global::Whizbang.Data.EFCore.Postgres.EFCorePerspectiveQuerySource<global::TestApp.CaseModel, global::TestApp.TestDbContext>(
+            sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>(),
+            "wh_per_case__store",
+            sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>()));
 
         // Register IScopedLensQuery<global::TestApp.CaseModel> - singleton (auto-scoping for background services)
         services.AddSingleton<global::Whizbang.Core.Lenses.IScopedLensQuery<global::TestApp.CaseModel>>(sp => {
@@ -309,9 +336,18 @@ public static class GeneratedModelRegistration {
           var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
             [typeof(global::TestApp.OrderModel)] = "wh_per_order__store"
           };
-          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+          var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<global::TestApp.TestDbContext>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
           return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<global::TestApp.OrderModel>(lensFactory);
         });
+
+        // Register IPerspectiveQuerySource<global::TestApp.OrderModel> - TRANSIENT, the Whizbang SQL engine's reader (#3166): a context from
+        // the same pool as the lens, its connection used directly, so a read runs without Entity Framework's query pipeline.
+        services.AddTransient<global::Whizbang.Core.Querying.IPerspectiveQuerySource<global::TestApp.OrderModel>>(sp =>
+          new global::Whizbang.Data.EFCore.Postgres.EFCorePerspectiveQuerySource<global::TestApp.OrderModel, global::TestApp.TestDbContext>(
+            sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<global::TestApp.TestDbContext>>(),
+            "wh_per_order__store",
+            sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>()));
 
         // Register IScopedLensQuery<global::TestApp.OrderModel> - singleton (auto-scoping for background services)
         services.AddSingleton<global::Whizbang.Core.Lenses.IScopedLensQuery<global::TestApp.OrderModel>>(sp => {
@@ -501,7 +537,7 @@ public static class GeneratedModelRegistration {
           };
           var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
           var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
-          return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<global::TestApp.OrderModel, global::TestApp.ItemModel>(context, tableNames, scopeContextAccessor, whizbangOptions);
+          return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<global::TestApp.OrderModel, global::TestApp.ItemModel>(context, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
         });
 
         services.TryAddKeyedSingleton<global::Whizbang.Core.Capabilities.ICapabilityRequirementSource>(typeof(global::TestApp.TestDbContext), new global::Whizbang.Core.Capabilities.FixedCapabilityRequirementSource(global::TestApp.Generated.TestDbContextSchemaExtensions.GetCapabilityRequirements()));
@@ -600,7 +636,7 @@ public static class GeneratedModelRegistration {
           npgsqlOptions.UseVector();
           // Whizbang custom function translators (JsonbSet, etc.), required for collective-apply ExecuteUpdate.
           npgsqlOptions.UseWhizbangFunctions();
-          npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: new[] { global::Whizbang.Data.Postgres.ReadOnlySessionHeal.READ_ONLY_SQL_STATE });
+          npgsqlOptions.ExecutionStrategy(dependencies => new global::Whizbang.Data.EFCore.Postgres.WhizbangRetryingExecutionStrategy(dependencies));
         });
         options.UseWhizbangPhysicalFields();
       });
@@ -662,7 +698,7 @@ public static class GeneratedModelRegistration {
           npgsqlOptions.UseVector();
           // Whizbang custom function translators (JsonbSet, etc.), required for collective-apply ExecuteUpdate.
           npgsqlOptions.UseWhizbangFunctions();
-          npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: new[] { global::Whizbang.Data.Postgres.ReadOnlySessionHeal.READ_ONLY_SQL_STATE });
+          npgsqlOptions.ExecutionStrategy(dependencies => new global::Whizbang.Data.EFCore.Postgres.WhizbangRetryingExecutionStrategy(dependencies));
         });
         initOptionsBuilder.UseWhizbangPhysicalFields();
         var initOptions = initOptionsBuilder.Options;

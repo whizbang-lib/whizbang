@@ -199,13 +199,17 @@ public partial class EphemeralBlockerReportSqlTests : EFCoreTestBase {
     var mixed = (Guid)TrackedGuid.New();
     await _appendAsync(conn, mixed, TYPE);
     await _appendAsync(conn, mixed, OPENED);
+    // The walk starts under a definition: a type's first definition does not walk it again (#3248), a newer one does.
+    await _executeAsync(conn,
+      "SELECT * FROM register_type_definition(@n, sha256(convert_to('sourced', 'UTF8')), sha256(convert_to('{}', 'UTF8')), 0)",
+      ("n", TYPE_KEY));  // the definition registry is keyed by the bare name (#2254)
     var first = await _step(new ListLogger()).ReclassifyAsync(_services(), CancellationToken.None);
     await Assert.That(first.TypesFinished).IsEqualTo(1).Because("precondition: the first walk completed");
     await Assert.That((await _rowsAsync(conn))[0].Events).IsEqualTo(1L);
 
     await _executeAsync(conn,
       "SELECT * FROM register_type_definition(@n, sha256(convert_to('ephemeral', 'UTF8')), sha256(convert_to('{}', 'UTF8')), 0)",
-      ("n", TYPE_KEY));  // the definition registry is keyed by the bare name (#2254)
+      ("n", TYPE_KEY));
     var again = await _step(new ListLogger()).ReclassifyAsync(_services(), CancellationToken.None);
 
     await Assert.That(again.TypesFinished).IsEqualTo(1).Because("the newer definition walked the type again");

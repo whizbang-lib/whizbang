@@ -90,6 +90,25 @@ public interface IDeadLetterRecoveryService {
   /// <param name="ct">Cancellation token.</param>
   Task<int> ResetForGenerationAsync(string currentGeneration, int staggerMinutes, CancellationToken ct = default);
 
+  /// <summary>
+  /// The replay after a deploy for held dead letters whose failure a new build can fix (#3220): re-offers every held row of
+  /// one of <paramref name="reasons"/> that a build before <paramref name="currentGeneration"/> dead-lettered, with its
+  /// recovery attempts cleared and its due time staggered across <paramref name="staggerMinutes"/>, once per message: a row
+  /// already replayed on a later build than its own, and a row whose message dead-lettered for the same reason on another
+  /// build (a replay that failed the same way), are left held, as are rows an operator holds. The default, for a service
+  /// with no such replay, schedules nothing. Returns the number of rows re-offered.
+  /// </summary>
+  /// <param name="currentGeneration">The build identity being replayed onto.</param>
+  /// <param name="reasons">The failure reasons whose held rows are replayed.</param>
+  /// <param name="staggerMinutes">Window to spread re-offers across; 0 schedules all immediately.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>The number of rows re-offered.</returns>
+  /// <docs>operations/dead-letter-queue/recovery#a-missing-registration-is-replayed-after-a-deploy</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MissingRegistrationReplaySqlTests.cs</tests>
+  Task<int> ReplayHeldForGenerationAsync(
+      string currentGeneration, IReadOnlyList<MessageFailureReason> reasons, int staggerMinutes, CancellationToken ct = default)
+    => Task.FromResult(0);
+
   // -------------------- Held-cohort campaign surface (P1) --------------------
   // Backing for DeadLetterRecoveryOptions.RetryHeldOnStartup. Campaigns operate on
   // HELD rows grouped by error_fingerprint; the worker orchestrates, this surface

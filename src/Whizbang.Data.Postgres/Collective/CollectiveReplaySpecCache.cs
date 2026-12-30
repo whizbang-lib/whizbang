@@ -44,6 +44,12 @@ internal interface ICompiledCollectiveApply {
 internal interface ICompilingCollectiveInMemoryExecutor {
   /// <summary>Compiles <paramref name="spec"/>, a spec of the executor's model.</summary>
   ICompiledCollectiveApply Compile(object spec);
+
+  /// <summary>
+  /// Whether every value <paramref name="spec"/> sets is immutable, so rows may fold it from one copy of its event. Read
+  /// from the setters' expression tree; nothing is compiled.
+  /// </summary>
+  bool SharesValues(object spec);
 }
 
 /// <summary>
@@ -80,7 +86,20 @@ internal sealed class CollectiveReplaySpecCache {
   }
 
   /// <summary>How many compiled specs it keeps at most.</summary>
-  public int Capacity { get; }
+  public int Capacity { get; private set; }
+
+  /// <summary>
+  /// Raises the capacity to <paramref name="capacity"/>, never lowers it. The rows of a rebuild batch fold their tenant's
+  /// collectives in one order, so a cache that holds fewer evicts each before the next row asks for it and every fold
+  /// compiles again; the batch says how many its rows fold.
+  /// </summary>
+  /// <param name="capacity">How many compiled specs to keep at least.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayEventsTests.cs:ABatchWhoseRowsFoldMoreCollectivesThanTheSpecCacheHolds_CompilesEachOnceAsync</tests>
+  public void GrowTo(int capacity) {
+    lock (_gate) {
+      Capacity = Math.Max(Capacity, capacity);
+    }
+  }
 
   /// <summary>
   /// The compiled spec of <paramref name="eventId"/>'s collective under <paramref name="apply"/>, compiled by

@@ -16,7 +16,7 @@ internal static class ReplayOrderMoves {
     var stored = stream.OrderBy(e => e.Version).ToArray();
     var ordered = ReplayEventOrder.InOriginOrderWithinTheirSlots(
       (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion,
-      e => e.EventId, rule);
+      e => e.EventId, rule, e => e.CompositeId);
     return [.. stored
       .Select((slot, i) => (Event: ordered[i], Slot: slot))
       .Where(x => x.Event.EventId != x.Slot.EventId)

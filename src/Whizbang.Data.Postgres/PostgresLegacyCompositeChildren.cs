@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Frozen;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,13 +26,15 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
   private readonly PostgresArchiveConnection _database;
   private readonly IIntegrityExclusions _exclusions;
   private readonly LegacyCompositeChildOptions _options;
+  private readonly OriginPositionFillOptions _fill;
   private readonly ILogger _logger;
   private readonly string _prefix;
 
   /// <summary>Creates the legacy children over the service's store.</summary>
   /// <param name="database">How to reach the store.</param>
   /// <param name="exclusions">The exclusion path the cleanup goes through.</param>
-  /// <param name="options">The integrity options; <see cref="StreamIntegrityOptions.LegacyCompositeChildren"/> is read.</param>
+  /// <param name="options">The integrity options; <see cref="StreamIntegrityOptions.LegacyCompositeChildren"/> is read, and
+  /// <see cref="StreamIntegrityOptions.OriginPositionFill"/> says when a waiting child is asked again.</param>
   /// <param name="logger">Logs each cleanup.</param>
   public PostgresLegacyCompositeChildren(PostgresArchiveConnection database, IIntegrityExclusions exclusions,
       StreamIntegrityOptions options, ILogger logger) {
@@ -42,6 +45,7 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
     _database = database;
     _exclusions = exclusions;
     _options = options.LegacyCompositeChildren;
+    _fill = options.OriginPositionFill;
     _logger = logger;
     _prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
   }
@@ -65,24 +69,38 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
   public async Task<LegacyCompositeChildReport> IdentifyAsync(Guid? originServiceId = null, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      "SELECT origin_service_id, tenant_scope, event_type, state, event_count, sample_event_ids, truncated " +
-      $"FROM {_prefix}wh_legacy_composite_children($1, $2, $3)", connection);
+      "SELECT origin_service_id, tenant_scope, event_type, state, event_count, sample_event_ids, truncated, next_ask_at " +
+      $"FROM {_prefix}wh_legacy_composite_children($1, $2, $3, $4, $5, $6)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)originServiceId ?? DBNull.Value });
     command.Parameters.AddWithValue(_options.MaxRowsRead);
     command.Parameters.AddWithValue(_options.SampleSize);
+    // #3244: the fill's own backoff, so a waiting group says when it is next asked.
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = _fill.UnknownRecheckAfter });
+    command.Parameters.AddWithValue(_fill.UnknownAnswersBeforeResolution);
+    command.Parameters.AddWithValue(_fill.UnknownRecheckBackoffFactor);
     List<LegacyCompositeChildCount> counts = [];
+    // #3267: each origin is read to its own bound, and every row says whether its origin's read stopped there.
     var truncated = false;
+    var truncatedOrigins = new SortedSet<Guid>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      truncated |= reader.GetBoolean(6);
+      // An earlier definition's row that says only that a read stopped names no origin.
+      if (reader.GetBoolean(6)) {
+        truncated = true;
+        if (!reader.IsDBNull(0)) {
+          _ = truncatedOrigins.Add(reader.GetGuid(0));
+        }
+      }
       // A row with no state only says a read stopped at its bound; a state a newer release names is left out (#3184).
       if (reader.IsDBNull(3) || !TryParseState(reader.GetString(3), out var state)) {
         continue;
       }
       counts.Add(new LegacyCompositeChildCount(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), state, reader.GetInt64(4),
-        reader.GetFieldValue<Guid[]>(5)));
+        reader.GetFieldValue<Guid[]>(5)) {
+        NextAskAt = reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
+      });
     }
-    return new LegacyCompositeChildReport { Counts = counts, Truncated = truncated };
+    return new LegacyCompositeChildReport { Counts = counts, Truncated = truncated, TruncatedOrigins = [.. truncatedOrigins] };
   }
 
   /// <inheritdoc />
@@ -116,16 +134,20 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
   /// <param name="name">The state as the SQL names it.</param>
   /// <param name="state">The state.</param>
   /// <returns>Whether the name is a state this release knows.</returns>
-  internal static bool TryParseState(string name, out LegacyCompositeChildState state) {
-    (var known, state) = name switch {
-      "placed" => (true, LegacyCompositeChildState.Placed),
-      "excluded" => (true, LegacyCompositeChildState.Excluded),
-      "eligible_duplicate" => (true, LegacyCompositeChildState.EligibleDuplicate),
-      "waiting" => (true, LegacyCompositeChildState.Waiting),
-      _ => (false, default),
-    };
-    return known;
-  }
+  internal static bool TryParseState(string name, out LegacyCompositeChildState state) => _states.TryGetValue(name, out state);
+
+  // The states the SQL names. A table, not a string switch: a switch of many string cases compiles to length and character
+  // dispatch whose fall-through outcomes no name can take, so the one decision left is whether the name is known.
+  private static readonly FrozenDictionary<string, LegacyCompositeChildState> _states =
+    new Dictionary<string, LegacyCompositeChildState>(StringComparer.Ordinal) {
+      ["placed"] = LegacyCompositeChildState.Placed,
+      ["excluded"] = LegacyCompositeChildState.Excluded,
+      ["eligible_duplicate"] = LegacyCompositeChildState.EligibleDuplicate,
+      ["waiting"] = LegacyCompositeChildState.Waiting,
+      ["awaiting_operator"] = LegacyCompositeChildState.AwaitingOperator,
+      // #3267: held under an older id with no composite's structure, and answered unknown by the origin.
+      ["unknown_to_origin"] = LegacyCompositeChildState.UnknownToOrigin,
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
     Message = "Legacy duplicate cleanup queued as integrity exclusion request {RequestId} (origin {OriginServiceId}), asked by " +

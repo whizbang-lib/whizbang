@@ -24,7 +24,7 @@ public sealed class SqliteSchemaInitializerTests : IAsyncDisposable {
 
     await new SqliteSchemaInitializer(new SharedSqliteConnectionFactory(_connection)).InitializeSchemaAsync();
 
-    await Assert.That(await _tablesAsync()).IsEqualTo("whizbang_event_store,whizbang_request_response,whizbang_sequences");
+    await Assert.That(await _tablesAsync()).IsEqualTo("wh_event_store,wh_request_response,wh_sequences");
   }
 
   [Test]
@@ -35,7 +35,7 @@ public sealed class SqliteSchemaInitializerTests : IAsyncDisposable {
     await initializer.InitializeSchemaAsync();
     await initializer.InitializeSchemaAsync();
 
-    await Assert.That(await _tablesAsync()).IsEqualTo("whizbang_event_store,whizbang_request_response,whizbang_sequences");
+    await Assert.That(await _tablesAsync()).IsEqualTo("wh_event_store,wh_request_response,wh_sequences");
   }
 
   [Test]
@@ -52,7 +52,7 @@ public sealed class SqliteSchemaInitializerTests : IAsyncDisposable {
 
     await new SqliteSchemaInitializer(new SqliteConnectionFactory(connectionString)).InitializeSchemaAsync();
 
-    await Assert.That(await _tablesAsync()).IsEqualTo("whizbang_event_store,whizbang_request_response,whizbang_sequences");
+    await Assert.That(await _tablesAsync()).IsEqualTo("wh_event_store,wh_request_response,wh_sequences");
   }
 
   [Test]

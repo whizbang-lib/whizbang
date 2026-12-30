@@ -266,6 +266,7 @@ public class PerspectiveRebuilderBatchedReadTests {
   [Test]
   public async Task PerspectiveRebuildOptions_ReadsAHundredStreamsPerBatch_ByDefaultAsync() {
     await Assert.That(new PerspectiveRebuildOptions().StreamReadBatchSize).IsEqualTo(100);
+    await Assert.That(new PerspectiveRebuildOptions().MaxFoldedEventsHeld).IsEqualTo(20_000);
   }
 
   // ===== Fixtures =====

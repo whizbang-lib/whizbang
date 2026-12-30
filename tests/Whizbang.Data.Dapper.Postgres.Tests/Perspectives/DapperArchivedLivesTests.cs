@@ -81,6 +81,7 @@ public class DapperArchivedLivesTests : PostgresTestBase {
     var stream = Guid.CreateVersion7();
     var deleting = Guid.CreateVersion7();
     await _insertAsync(stream, deleting, _first, "archived");
+    await _executeAsync($"UPDATE {TABLE_NAME} SET metadata = jsonb_build_object('EventId', 'e', 'EventsSinceSnapshot', 42) WHERE id = '{stream}'");
     await _archiveAsync();
 
     var among = await store.DeletedAmongAsync([stream, Guid.CreateVersion7()]);
@@ -94,6 +95,7 @@ public class DapperArchivedLivesTests : PostgresTestBase {
     await Assert.That(latest!.DeletedId).IsEqualTo(deleting);
     await Assert.That(latest.Model.Name).IsEqualTo("archived");
     await Assert.That(latest.Read.Version.State).IsEqualTo(PerspectiveRowVersionState.Unchecked);
+    await Assert.That(latest.Read.Metadata!.EventsSinceSnapshot).IsEqualTo(42).Because("#3360: the count is read back from the archived record");
     await Assert.That((await store.GetByStreamIdAsync(stream))!.Name).IsEqualTo("restored");
     await Assert.That(await store.ReadArchivedLivesAsync(stream)).IsEmpty().Because("the undeleted record left the archive");
   }

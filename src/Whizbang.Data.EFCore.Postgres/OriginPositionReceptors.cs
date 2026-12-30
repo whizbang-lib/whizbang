@@ -51,12 +51,14 @@ public sealed partial class RequestOriginPositionsReceptor(
     // is answered not placed yet rather than unknown.
     // #2962: what the asker holds under the prefixes of the ids it asks again places a composite's children by an exact
     // correspondence with this service's copies, however the two sides numbered them.
-    var lookups = await new OriginPositionStore(database)
+    var store = new OriginPositionStore(database);
+    var lookups = await store
       .PositionsOfAsync(message.EventIds, services.GetService<IMessageTypeCatalog>(), message.TypeRenderings, message.HeldUnderAskedPrefixes,
         services.GetService<IArchiveStore>() as PostgresObjectArchiveStore, cancellationToken)
       .ConfigureAwait(false);
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
+    List<Guid> unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)];
     var answer = new OriginPositionsAnswer {
       OriginServiceId = originServiceId,
       OriginServiceName = instanceProvider?.ServiceName,
@@ -74,25 +76,33 @@ public sealed partial class RequestOriginPositionsReceptor(
           StreamVersion = l.StreamVersion,
         })],
       NotYetStamped = [.. lookups.Where(l => l.State == "unstamped").Select(l => l.EventId)],
-      Unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)],
+      Unknown = unknown,
+      // #3345: of those, the ones a purge of their whole stream covered, as this service's own records prove.
+      Purged = await _purgedAsync(store, message.HeldPositions, unknown, options.OriginPositionFill.PurgeEvidenceMargin, cancellationToken)
+        .ConfigureAwait(false),
       // #2994: this release answers each position with its stream version.
       AnswersStreamVersions = true,
       // #3087: this instance's level, from the one source its hello and heartbeat read.
       IntegrityLevel = IntegrityCapability.LevelOf(services.GetService<IntegrityCapabilityAnnouncement>()),
     };
-    var envelope = new MessageEnvelope<OriginPositionsAnswer> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = answer,
-      Hops = [ControlPlaneHop.Create(typeof(OriginPositionsAnswer), instanceProvider, DateTimeOffset.UtcNow)],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = message.RequesterService,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      IntegrityControlDestination.For(message.Topic, originServiceId, typeof(OriginPositionsAnswer), options),
-      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(answer,
+      new IntegrityWireAddress(message.RequesterService, message.Topic, originServiceId), cancellationToken).ConfigureAwait(false);
     LogAnswered(logger, message.RequesterService, answer.Positions.Count, answer.NotYetStamped.Count, answer.Unknown.Count);
+  }
+
+  /// <summary>
+  /// #3345: the unknown events this service proves it purged with their whole stream; null when the ask did not say where it
+  /// holds its events, or nothing is proven.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  private static async Task<IReadOnlyList<Guid>?> _purgedAsync(OriginPositionStore store, IReadOnlyList<HeldPosition>? held,
+      List<Guid> unknown, TimeSpan margin, CancellationToken cancellationToken) {
+    if (held is null) {
+      return null;
+    }
+    var purged = await store.PurgedOfAsync([.. held.Where(h => unknown.Contains(h.EventId))], margin, cancellationToken).ConfigureAwait(false);
+    return purged.Count > 0 ? purged : null;
   }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
@@ -154,8 +164,15 @@ public sealed partial class OriginPositionsAnswerReceptor(
     }
     message = await _resolveRepeatedUnknownAsync(services, store, message, unanswerable, now, cancellationToken).ConfigureAwait(false);
     var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
+    // #3217: the answer is applied, so the walk request it answers no longer holds the walk's bound of outstanding asks.
+    services.GetService<OriginPositionAskWindow>()?.Answered(message.RequestId);
     if (result.PlacedChildReasksGivenBack > 0) {
       _countIncompatible(services, INCOMPATIBLE_PLACED_CHILD_IDS);
+    }
+    // #3345: what the origin proved it purged is excluded by rule; only the rest is lost, and waits for an operator.
+    var lost = result.OriginLost - await _excludePurgedAsync(services, store, message, fill, now, cancellationToken).ConfigureAwait(false);
+    if (lost > 0) {
+      LogOriginLost(logger, lost, message.OriginServiceName, message.OriginServiceId);
     }
     // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
     if (message.Unknown.Count > 0) {
@@ -187,8 +204,36 @@ public sealed partial class OriginPositionsAnswerReceptor(
     // #2862: an unknown answer the fill did not record was recorded before: the origin answered it unknown again.
     LogFilled(logger, result.Filled, message.Positions.Count, message.OriginServiceName, message.OriginServiceId,
       message.NotYetStamped.Count, result.UnknownRecorded, message.Unknown.Count - result.UnknownRecorded,
-      result.StreamsReordered, result.PerspectivesRewound);
+      result.StreamsReordered, result.PerspectivesRewound, result.StreamVersionsFilled);
   }
+
+  /// <summary>
+  /// #3345: excludes by rule the surplus events the answer proves the origin purged with their whole stream, while
+  /// <see cref="OriginPositionFillOptions.ExcludePurgedSurplus"/> is on. Only an event the answer also calls unknown counts.
+  /// </summary>
+  /// <returns>How many events it excluded.</returns>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PurgedSurplus.cs:Fill_AnAnswerNamingPurgedEvents_ExcludesThemWhileTheRuleIsOn_CountsThem_AndWarnsOfTheRestAsync</tests>
+  private async Task<int> _excludePurgedAsync(IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message,
+      OriginPositionFillOptions fill, DateTimeOffset now, CancellationToken cancellationToken) {
+    if (!fill.ExcludePurgedSurplus || message.Purged is not { } purged) {
+      return 0;
+    }
+    var excluded = await store.ExcludePurgedSurplusAsync(message.OriginServiceId, [.. purged.Intersect(message.Unknown)],
+      services.GetService<IServiceInstanceProvider>()?.ServiceName, now, cancellationToken).ConfigureAwait(false);
+    if (excluded > 0) {
+      LogPurgedExcluded(logger, excluded, message.OriginServiceName, message.OriginServiceId);
+      services.GetService<StreamIntegrityMetrics>()?.PurgedSurplusExcluded.Add(excluded,
+        new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString()));
+    }
+    return excluded;
+  }
+
+  [LoggerMessage(EventId = 14, Level = LogLevel.Information,
+    Message = "{Count} event(s) this service holds at positions inside a sealed epoch were excluded from integrity by rule: " +
+              "'{OriginServiceName}' ({OriginServiceId}) purged their whole stream and no longer counts them. Nothing is " +
+              "deleted, and an operator can unexclude them (Whizbang:StreamIntegrity:OriginPositionFill:ExcludePurgedSurplus, #3345)")]
+  static partial void LogPurgedExcluded(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   /// <summary>
   /// #2994: says how many received events the answer gave their origin stream version, and, for an answer from an origin
@@ -219,19 +264,31 @@ public sealed partial class OriginPositionsAnswerReceptor(
   /// because the child cannot be placed: it is not evidence, counted in <c>incompatible_answers{kind=composite_child_unknown}</c>. Each such
   /// child it answered unknown is recorded as an unable answer, which the unknown-answer bound and its backoff do not count,
   /// and is left out of the answer that is resolved and filled. Once the origin answers as a release that can, its children
-  /// are asked again at once (<c>wh_record_origin_answers_ids</c>).
+  /// are asked again at once (<c>wh_record_origin_answers_ids</c>). #3264: likewise, an answer from an instance that names
+  /// composite child ids but cannot set a legacy twin aside (below <see cref="IntegrityCapability.SETS_ASIDE_LEGACY_TWINS"/>)
+  /// is not evidence about the siblings of a twin (<c>wh_origin_position_record_unable_twin_answers</c>); the twin's own
+  /// legacy copy, which every release answers unknown, still counts.
   /// </summary>
   /// <returns>The composite children set aside.</returns>
   /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <docs>resilience/legacy-composite-children#an-earlier-origin-cannot-set-a-twin-aside</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceOriginBeforeTwinSetAsideTests.cs:AConsumerUpgradedBeforeItsOrigin_NeverCountsTheOldOriginsUnknownForATwinsSiblings_AndSealsToTheHeadAsync</tests>
   private async Task<IReadOnlySet<Guid>> _setAsideUnableAnswersAsync(IServiceProvider services,
       OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now, CancellationToken cancellationToken) {
-    if (message.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS || message.Unknown.Count == 0) {
+    if (message.IntegrityLevel >= IntegrityCapability.SETS_ASIDE_LEGACY_TWINS || message.Unknown.Count == 0) {
       return _none;
     }
-    var unable = await store.RecordUnableAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false);
+    var namesIds = message.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS;
+    var unable = namesIds
+      ? await store.RecordUnableTwinAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false)
+      : await store.RecordUnableAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false);
     if (unable.Count > 0) {
-      LogUnableAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      if (namesIds) {
+        LogUnableTwinAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      } else {
+        LogUnableAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      }
       _countIncompatible(services, INCOMPATIBLE_COMPOSITE_CHILD_UNKNOWN);
     }
     return unable;
@@ -251,6 +308,12 @@ public sealed partial class OriginPositionsAnswerReceptor(
               "cannot place composite children: not counted toward the unknown-answer bound, asked again at the recheck " +
               "interval, and at once when it answers as a release that can (#3076)")]
   static partial void LogUnableAnswersSetAside(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
+  [LoggerMessage(EventId = 12, Level = LogLevel.Information,
+    Message = "{Count} legacy composite child event(s) beside a twin answered unknown by '{OriginServiceName}' ({OriginServiceId}), " +
+              "a release that cannot set the twin aside: not counted toward the unknown-answer bound, asked again at the " +
+              "recheck interval, and at once when it answers as a release that can (#3264)")]
+  static partial void LogUnableTwinAnswersSetAside(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   /// <summary>
   /// #2818: before the answer is filled, counts its unknown answers against the events already recorded unknown and
@@ -294,6 +357,14 @@ public sealed partial class OriginPositionsAnswerReceptor(
     return message with { Unknown = [.. message.Unknown.Where(id => !byRule.Contains(id))] };
   }
 
+  [LoggerMessage(EventId = 13, Level = LogLevel.Warning,
+    Message = "{Count} event(s) this service holds at positions inside a sealed epoch were answered unknown by " +
+              "'{OriginServiceName}' ({OriginServiceId}): the origin no longer holds them, in its store, its archive or any " +
+              "record of a purge, so the epoch cannot match and the seal stays below it. Nothing excludes them on its own: " +
+              "wh_origin_surplus_checks names each one (answer 2), and an operator who accepts the loss excludes them through " +
+              "the reversible exclusion path (origin_lost_positioned_events, #3266)")]
+  static partial void LogOriginLost(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "{Count} event(s) '{OriginServiceName}' ({OriginServiceId}) answered unknown went to the known origin their first " +
               "hop names, the service that wrote or answered them, which is asked for their position next (#2867)")]
@@ -317,9 +388,10 @@ public sealed partial class OriginPositionsAnswerReceptor(
     Message = "Filled {Filled} of {Answered} origin position(s) answered by '{OriginServiceName}' ({OriginServiceId}); " +
               "{NotYet} not stamped there yet (asked again next lap), {Unknown} newly unknown there, {Repeated} answered " +
               "unknown again (each asked again only after the recheck interval); " +
-              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544, #2862)")]
+              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound; {VersionsGiven} given their origin " +
+              "stream version, which a position already held does not stop (#2544, #2862, #3256)")]
   static partial void LogFilled(ILogger logger, int filled, int answered, string? originServiceName, Guid originServiceId,
-    int notYet, int unknown, int repeated, int reordered, int rewound);
+    int notYet, int unknown, int repeated, int reordered, int rewound, int versionsGiven);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
     Message = "Skipped {Count} rewind(s) the filled positions asked for: no event at or after the changed version that the " +

@@ -26,9 +26,14 @@ internal static class ReplayOrderMoves {
 
   private sealed record ProbeEvent : IEvent;
 
-  // A stored event as a replay reads it: its version here, and its origin's positions.
+  /// <summary>#3216: the type name a generated composite child is stored under, the probe's: a replay reads it as one.</summary>
+  public static readonly string ChildTypeName = TypeNameFormatter.Format(typeof(ProbeEvent));
+
+  // A stored event as a replay reads it: its version here, its origin's positions, and (#3216) for a composite's child the
+  // first hop naming its composite.
   private static MessageEnvelope<IEvent> _envelope(StoredStreamEvent e) =>
-    new(MessageId.From(e.EventId), new ProbeEvent(), []) {
+    new(MessageId.From(e.EventId), new ProbeEvent(),
+        e.CompositeId is { } composite ? [new MessageHop { ServiceInstance = ServiceInstanceInfo.Unknown, CausationId = MessageId.From(composite) }] : []) {
       LocalStreamVersion = e.Version,
       SourceServiceId = e.OriginServiceId,
       SourceCommitSequence = e.OriginCommitSequence,

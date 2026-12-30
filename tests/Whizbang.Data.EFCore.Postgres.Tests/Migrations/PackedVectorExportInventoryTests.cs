@@ -84,11 +84,12 @@ public partial class PackedVectorExportInventoryTests {
   private static readonly Dictionary<string, (int Count, Use Use, string Reason)> _sources = new(StringComparer.Ordinal) {
     ["src/Whizbang.Data.Postgres/ArchivedStreamHistorySql.cs"] = (1, Use.InProcess,
       "#3193: reads an archived event's commit sequence by id, never a body"),
-    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (7, Use.Export,
+    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (8, Use.Export,
       "the redelivery selection sends bodies to a peer (integrity repair) and to the audit rebuild, both onto the "
       + "transport, so it reads the wire form; its other reads are the orphaned-lifecycle probe, (#3034) the window "
-      + "fold that counts archived history, (#3054) its probe for archived rows without a place, and (#3200) the "
-      + "archived placed-child chunk fold, which read ids, flags, and positions, never a body"),
+      + "fold that counts archived history, (#3054) its probe for archived rows without a place, (#3200) the "
+      + "archived placed-child chunk fold, and (#2977) a backfill window's head, which read ids, flags, and positions, "
+      + "never a body"),
     ["src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.cs"] = (5, Use.InProcess,
       "the Dapper event store's reads and writes: typed through the generated readers, and its append writes through wh_append_event"),
     ["src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs"] = (1, Use.InProcess,
@@ -109,6 +110,9 @@ public partial class PackedVectorExportInventoryTests {
       "reads a restored event's subject id members, never a vector, to name its subjects again (#2980)"),
     ["src/Whizbang.Data.Postgres/PostgresObjectArchiveStore.cs"] = (3, Use.StorageCopy,
       "the archive tier: uploads wh_event_archive in the stored form and restores it, read back only through the typed readers"),
+    ["src/Whizbang.Data.Postgres/PostgresObjectArchiveStore.UploadAhead.cs"] = (2, Use.StorageCopy,
+      "#3379: the archive tier: reads a hot stream in the stored form, as the archive will stage it, to send its objects ahead of the "
+      + "move, and probes wh_event_archive for rows of it (SELECT 1)"),
     ["src/Whizbang.Data.Postgres/PostgresTableArchiveStore.cs"] = (1, Use.StorageCopy,
       "the archive tier's table reads, read back through the archive-aware event store, typed"),
     ["src/Whizbang.Data.Postgres/StreamPrefixTruncateSql.cs"] = (1, Use.StorageCopy, "reads the archived prefix for the archive tier"),

@@ -94,11 +94,21 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     // 1337 (#3087): the closure skips the lanes its cycle found blocked and answers the ones it finds, under a name of its
     // own (092's COMMENT ON names close_digest_epochs without its arguments, so it cannot take an overload).
     ["close_digest_epochs"] = "wh_close_digest_epochs",
+    // 1790 (#3359): the pick by recorded type, under a name of its own; the function checks that type before it returns one.
+    ["wh_stream_policy_candidates"] = "_wh_pick_policy_streams",
     // 1251 (#3024): the floor guard is the ranges guard with one range from the floor.
     ["wh_integrity_seal_guard"] = "wh_integrity_seal_guard_ranges",
     // 1203 (#2994): the re-sequence apply, which takes the rule its caller planned by; the wrapper is the call of an
     // earlier release, which plans by rule 1.
     ["wh_resequence_stream"] = "wh_resequence_stream_by_rule",
+    // 1671 (#3321): the held-subset search with the excluded events it settles as a seventh column, under a name of its own
+    // (1574 redefines the six-column function without dropping it, so its result cannot change); the wrapper is the call of an
+    // earlier release. Named before the entry below, whose body moved to this one first.
+    ["wh_verified_placement_place_subset_within"] = "wh_verified_placement_search_subset",
+    // 1560 (#3243): the held-subset placement with the pair bound of its search by digest, under a name of its own (1442
+    // redefines the thirteen-argument function without clearing overloads, so it cannot take a fourteenth argument); the
+    // wrapper is the call of an earlier release, at the default bound.
+    ["wh_verified_placement_place_subset"] = "wh_verified_placement_place_subset_within",
   };
 
   /// <summary>
@@ -112,6 +122,18 @@ public class RedefinedFunctionsCarryEveryBranchTests {
       ["915_AFanOutsProducerOrderReadsItsOriginStreamVersion", "1205_AFanOutsProducerOrderFollowsTheStreamOrderRuleInForce"],
       "#3132: copied from 1205, its pairwise comparison of two fan-outs (915's versions, 1205's rule 2 branch) replaced by "
       + "the one order, wh_received_stream_order, which carries both rules"),
+    ("wh_partition_partman", "1533_PgPartmanSplitsOneIntervalPerPass", ["1470_PgPartmanSplitsDefaultPartitionBeforeCreateParent"],
+      "#3220: copied from 1470, its loop over every conflicting interval in epoch-second steps replaced by one interval's "
+      + "split per pass in interval arithmetic"),
+    ("wh_record_origin_answers_ids", "1600_ATwinsCompositeIsAskedAgainInBoundedBatches", ["1571_AnOldOriginsUnknownBesideATwinDoesNotCount"],
+      "#3281: copied from 1571, its re-ask of every twinned composite's children inside the answer's transaction replaced by "
+      + "a cursor the same write records as due; wh_origin_position_twin_reask asks them again in bounded batches, by the same "
+      + "twin rule, and wakes the walk"),
+    ("wh_acknowledge_handover", "1713_BulkWritersLockTheirRowsInOrder", ["1141_AnInboxRowNamesItsIntakeOwner"],
+      "#3004: copied from 1141, both of its steps kept. The unbounded intake-owner rewrite is the same function's bounded one, "
+      + "which says whether it finished, and the flip's record also stores that, so wh_finish_intake_rewrites does the rest"),
+    ("wh_complete_expired_handovers", "1713_BulkWritersLockTheirRowsInOrder", ["1141_AnInboxRowNamesItsIntakeOwner"],
+      "#3004: as wh_acknowledge_handover: 1141's rewrite and flip record, bounded, with what is left recorded"),
   ];
 
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>

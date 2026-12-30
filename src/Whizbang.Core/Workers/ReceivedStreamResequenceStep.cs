@@ -90,6 +90,7 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMain
     _resumeAfter = report.ResumeAfterStreamId;
     _nextLapAt = _resumeAfter is null ? now + options.Interval : null;
     _log(report, options.MaxRewindsPerPass);
+    _logByPerspective(report);
     _warnOfRepeats(report, options.MaxRepeatsWithoutNewEvents);
     return report;
   }
@@ -113,9 +114,33 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMain
       return;
     }
     metrics.ReceivedStreamResequenceOutOfOrder.Add(report.Resequenced.Count, mode);
-    if (!report.DryRun) {
-      metrics.ReceivedStreamResequenceDeclared.Add(report.Rewinds);
+    if (report.DryRun) {
+      return;
     }
+    // #3256: per perspective, from the perspectives each stream's re-sequence flagged; a re-sequence that does not name
+    // them is counted untagged.
+    foreach (var (perspective, rewinds) in _rewindsByPerspective(report)) {
+      if (perspective is null) {
+        metrics.ReceivedStreamResequenceDeclared.Add(rewinds);
+      } else {
+        metrics.ReceivedStreamResequenceDeclared.Add(rewinds, new KeyValuePair<string, object?>("perspective_name", perspective));
+      }
+    }
+  }
+
+  // #3256: the rewinds a pass declared, by the perspective whose cursor each flagged, in name order; null collects those of
+  // a re-sequence that does not name its perspectives.
+  private static List<(string? Perspective, int Rewinds)> _rewindsByPerspective(ReceivedStreamResequenceReport report) {
+    var named = report.Resequenced.SelectMany(s => s.RewoundPerspectives)
+      .GroupBy(p => p, StringComparer.Ordinal)
+      .OrderBy(g => g.Key, StringComparer.Ordinal)
+      .Select(g => ((string?)g.Key, g.Count()))
+      .ToList();
+    var unnamed = report.Resequenced.Where(s => s.RewoundPerspectives.Count == 0).Sum(s => s.PerspectivesRewound);
+    if (unnamed > 0) {
+      named.Add((null, unnamed));
+    }
+    return named;
   }
 
   // #3133: each stream named once: the first time it repeats, and the first pass that holds it. A dry run records nothing,
@@ -176,6 +201,21 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMain
       + "Whizbang:ReceivedStreamResequence:MaxRepeatsWithoutNewEvents ({MaxRepeats}) re-sequence(s) in a row, so it is left "
       + "in its stored order and not rewound again until a new received event reaches it (#3133)")]
   static partial void LogHeld(ILogger logger, Guid streamId, int maxRepeats);
+
+  // #3256: one line naming the perspectives a declaring pass rewound, and how many rewinds each.
+  private void _logByPerspective(ReceivedStreamResequenceReport report) {
+    if (report.DryRun || report.Rewinds == 0 || !_logger.IsEnabled(LogLevel.Information)) {
+      return;
+    }
+    var parts = _rewindsByPerspective(report).Select(p => $"{p.Perspective ?? "unnamed"} {p.Rewinds}");
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
+    LogDeclaredByPerspective(_logger, report.Rewinds, string.Join(", ", parts));
+#pragma warning restore CA1873
+  }
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Information,
+    Message = "Received stream re-sequence declared {Rewinds} perspective rewind(s) this pass, by perspective: {ByPerspective} (#3256)")]
+  static partial void LogDeclaredByPerspective(ILogger logger, int rewinds, string byPerspective);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "{Report}")]
   static partial void LogRan(ILogger logger, string report);

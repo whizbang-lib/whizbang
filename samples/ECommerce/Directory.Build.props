@@ -68,6 +68,8 @@
   <!-- The default test timeout (#2733), as in the root Directory.Build.props, which this file does not import. -->
   <ItemGroup Condition="'$(WhizbangTestType)' != '' and '$(WhizbangTestType)' != 'Benchmark'">
     <Compile Include="$(MSBuildThisFileDirectory)../../tests/DefaultTestTimeout.cs" Link="DefaultTestTimeout.cs" />
+    <!-- The least hook timeout (#3306): no hook gives up before the container starts it waits on report their own failure. -->
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/DefaultHookTimeout.cs" Link="DefaultHookTimeout.cs" />
   </ItemGroup>
 
   <!-- Analyzers. This file does not import the parent Directory.Build.props, so the root's analyzer

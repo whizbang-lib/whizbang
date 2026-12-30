@@ -256,21 +256,10 @@ public sealed partial class IntegrityCheckpointWorker(
       return 0;
     }
 
-    var instanceProvider = services.GetService<IServiceInstanceProvider>();
-    var envelope = new MessageEnvelope<IntegrityCheckpoint> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = checkpoint,
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(IntegrityCheckpoint), instanceProvider, DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    foreach (var destination in destinations.Values) {
-      await transport.PublishAsync(serialized.JsonEnvelope, destination, serialized.EnvelopeType,
-        cancellationToken: cancellationToken).ConfigureAwait(false);
-    }
+    // #3215: measured against the transport's message size limit once, and sent to every topic; a checkpoint that cannot
+    // fit is not sent and is counted in the oversized_integrity_messages health fact.
+    await IntegrityWire.From(services, transport, serializer, _options)
+      .PublishAsync(checkpoint, target: null, destinations.Values, cancellationToken).ConfigureAwait(false);
     LogPublishedToTopics(_logger, destinations.Count, eventTypes.Count);
     return destinations.Count;
   }

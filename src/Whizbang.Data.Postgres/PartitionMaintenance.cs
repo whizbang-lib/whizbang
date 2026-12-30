@@ -21,7 +21,8 @@ namespace Whizbang.Data.Postgres;
 /// table was in use, so only truncated),
 /// <c>deferred</c> (a lock was not free), <c>kept</c> (debug mode), or <c>skipped</c> (the table is not partitioned,
 /// or another instance is maintaining it). A pg_partman pass (#1752) adds, per table, <c>rebounding</c> and
-/// <c>rebounded</c> (its oldest partition re-bounded from MINVALUE), <c>registered</c> (<c>create_parent</c>),
+/// <c>rebounded</c> (its oldest partition re-bounded from MINVALUE), <c>split</c> (one interval's rows moved out of the
+/// default partition into a partition of their own, #3220), <c>registered</c> (<c>create_parent</c>),
 /// <c>configured</c> (its pg_partman settings put back) and <c>maintained</c> (<c>run_maintenance</c>).
 /// </param>
 /// <param name="Partition">The partition, or the table itself for <c>converted</c> and <c>skipped</c>.</param>
@@ -54,11 +55,16 @@ internal static partial class PartitionMaintenance {
   private const string CONVERTED = "converted";
   private const string CREATED = "created";
   private const string REBOUNDING = "rebounding";
+  private const string SPLIT = "split";
   private const string MAINTAINED = "maintained";
   private const string DEFAULT_SUFFIX = "_default";
 
   // Re-bounding a converted table's oldest partition takes three steps, each committed on its own (#1752).
   private const int REBOUND_STEPS = 3;
+
+  // #3220: a pass splits at most one interval out of the default partition, so each split commits on its own; pg_partman
+  // attaches the intervals from the first uncovered one through CreateAhead + 2 more, so a cycle runs at most that many.
+  private const int SPLIT_WINDOW_PAST_AHEAD = 2;
 
   /// <summary>
   /// What this instance's cycle does: <see langword="null"/> when partitioning is off (or its options are not
@@ -125,22 +131,31 @@ internal static partial class PartitionMaintenance {
     return results;
   }
 
-  // One table's pg_partman pass, repeated while the oldest partition is being re-bounded. Returns whether pg_partman
-  // maintained the table, and what every pass did. Under Auto a pass that fails is reported and the built-in manager
-  // keeps the table this cycle.
+  // One table's pg_partman pass, repeated while the oldest partition is being re-bounded, and while it splits an
+  // interval out of the default partition (#3220: each its own statement, so each releases the default partition before
+  // the next, and pg_partman runs only in a pass that split nothing). Returns whether pg_partman maintained the table,
+  // and what every pass did. Under Auto a pass that fails is reported and the built-in manager keeps the table this cycle.
   private static async Task<(bool Maintained, List<PartitionMaintenanceResult> Results)> _partmanAsync(
       NpgsqlConnection connection, string quotedSchema, PartitionedTable table, PartitionMaintenancePlan plan,
       DateTimeOffset now, ILogger logger, CancellationToken cancellationToken) {
     var results = new List<PartitionMaintenanceResult>();
     try {
       List<PartitionMaintenanceResult> pass;
-      var steps = 0;
+      var rebounds = 0;
+      var splits = 0;
+      bool again;
       do {
         pass = await _partmanPassAsync(connection, quotedSchema, table, plan.CreateAhead, now, logger, cancellationToken)
           .ConfigureAwait(false);
         results.AddRange(pass);
-        steps++;
-      } while (steps < REBOUND_STEPS && pass.Exists(r => r.Action == REBOUNDING));
+        if (pass.Exists(r => r.Action == REBOUNDING)) {
+          again = ++rebounds < REBOUND_STEPS;
+        } else if (pass.Exists(r => r.Action == SPLIT)) {
+          again = ++splits < plan.CreateAhead + SPLIT_WINDOW_PAST_AHEAD;
+        } else {
+          again = false;
+        }
+      } while (again);
       return (pass.Exists(r => r.Action == MAINTAINED), results);
     } catch (PostgresException ex) when (plan.Manager.BuiltInOnFailure) {
       LogPgPartmanFailed(logger, ex, table.Table);

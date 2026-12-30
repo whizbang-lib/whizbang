@@ -45,6 +45,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "whizbang-lib contributors"
 SPDX-License-Identifier = "MIT"
 
+# GraphQL schemas the two-engine baseline pins (#3166): each is the printed schema, compared byte for byte, so it
+# can carry no header and the header lives here instead.
+[[annotations]]
+path = ["tests/**/Baseline/Schema/*.graphql"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "whizbang-lib contributors"
+SPDX-License-Identifier = "MIT"
+
 # Package-manager lock files: pnpm rewrites the whole file on every install and update (Dependabot
 # included) and drops any header, so the header lives here instead.
 [[annotations]]

@@ -44,6 +44,7 @@ public static class DataProtectionServiceCollectionExtensions {
         DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
         KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
         IndexKeyStore = sp.GetRequiredService<SubjectKeyStoreBacking>().Store,
+        Conversions = sp.GetRequiredService<ProtectedStorageConversions>(),
       };
       sp.GetRequiredService<SubjectDataProtectionMetrics>().ObserveKeyFetchWaits(() => leases.BlockingFetches);
       return leases;
@@ -125,6 +126,15 @@ public static class DataProtectionServiceCollectionExtensions {
       sp.GetService<TimeProvider>(), sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectRetentionWorker>>()));
     Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(
       services, Startup.StartupStage.AcceptingCommands, static sp => sp.GetRequiredService<SubjectRetentionWorker>());
+    // #3290: one sweep on demand, by name. The sweeper's lock keeps it to one instance at a time, as on its schedule.
+    RunRequests.RunRequestServiceCollectionExtensions.AddRunNowAction(services,
+      RunRequests.RunRequestKinds.WORKER, RunRequests.RunNowActionNames.SUBJECT_RETENTION, static async c => {
+        var result = await c.Services.GetRequiredService<ISubjectRetentionSweeper>().SweepAsync(cancellationToken: c.CancellationToken)
+          .ConfigureAwait(false);
+        return result.HeldElsewhere
+          ? RunRequests.RunNowActionResult.Skipped("another instance was sweeping")
+          : RunRequests.RunNowActionResult.Ran();
+      });
   }
 
   // #2980: the erase API, and the follower of the key store's erasure feed every instance runs. With a storage driver's
@@ -141,7 +151,8 @@ public static class DataProtectionServiceCollectionExtensions {
       sp.GetRequiredService<ISubjectStreamLocator>(), sp.GetRequiredService<ISubjectErasureRows>(),
       sp.GetRequiredService<IServiceScopeFactory>(),
       sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
-      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureCascade>>()));
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureCascade>>(),
+      sp.GetService<ProtectedStorageConversions>()));
     services.TryAddSingleton(sp => {
       var metrics = sp.GetRequiredService<SubjectDataProtectionMetrics>();
       var follower = new SubjectErasureFollower(
@@ -174,9 +185,12 @@ public static class DataProtectionServiceCollectionExtensions {
   internal static void AddProtectedPayloadDefaults(IServiceCollection services) {
     services.TryAddSingleton<IFieldCipher, AesGcmFieldCipher>();
     services.TryAddSingleton(sp => Options.Create(DataProtectionOptions.Read(sp.GetService<IConfiguration>())));
+    // #3186: the members not settled in the form this service writes, one set for the service, filled by the drivers.
+    services.TryAddSingleton(static _ => new ProtectedStorageConversions());
     services.TryAddSingleton(sp => new ProtectedPayloadLeases(sp.GetService<ISubjectKeyCache>(), sp.GetRequiredService<IFieldCipher>()) {
       DefaultProjectionStorage = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
       KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
+      Conversions = sp.GetRequiredService<ProtectedStorageConversions>(),
     });
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Startup.IStartupStep, SubjectKeyStoreStartupStep>(
       sp => new SubjectKeyStoreStartupStep(

@@ -240,6 +240,10 @@ public partial class PerspectiveWorker(
 
   private readonly IPerspectiveSnapshotStore _snapshotStore = snapshotStore;
   private readonly PerspectiveRewindOptions _rewindOptions = rewindOptions.Value;
+  // #3256: the repair rewinds this instance runs at a time (PerspectiveRewindOptions.MaxConcurrentRepairRewinds); null for no bound.
+  private readonly SemaphoreSlim? _repairRewindSlots = rewindOptions.Value.MaxConcurrentRepairRewinds > 0
+    ? new SemaphoreSlim(rewindOptions.Value.MaxConcurrentRepairRewinds, rewindOptions.Value.MaxConcurrentRepairRewinds)
+    : null;
   // A second logger, deliberately on its own category so an operator can turn the startup scan's
   // chatter up or down without touching the worker's own level.
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Minor Code Smell", "S6669:Logger fields should be named \"logger\"", Justification = "The name distinguishes this logger from the worker's own _logger; the rule assumes one logger per type.")]
@@ -379,14 +383,18 @@ public partial class PerspectiveWorker(
   }
 
   /// <inheritdoc />
-  /// <remarks>Once the worker has stopped it waits for the detached lifecycle stages it started (#1721).</remarks>
+  /// <remarks>
+  /// Once the worker has stopped it waits, for as long as the host's shutdown timeout allows, for the detached lifecycle
+  /// stages (#1721) and the terminal stages of every batch (#3149) it started.
+  /// </remarks>
   public override async Task StopAsync(CancellationToken cancellationToken) {
     foreach (var wake in _collectiveHoldWakes.Values) {
       wake.Timer.Dispose();
     }
     _collectiveHoldWakes.Clear();
     await base.StopAsync(cancellationToken).ConfigureAwait(false);
-    // #2247: the loops have stopped, so the held models are flushed before the detached stages are waited for.
+    // #2247: the loops have stopped, so the held models are flushed before the stages still running, the flush's own
+    // among them, are waited for.
     await _stopWriteBehindAsync(cancellationToken).ConfigureAwait(false);
     await DetachedWork.DrainAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -1512,7 +1520,7 @@ public partial class PerspectiveWorker(
         });
     }
 
-    await _startBatchPostLifecycleAsync(
+    await StartBatchPostLifecycleAsync(
       batchProcessedEvents, groupedWork, batchIsNewByEventId, lifecycleCoordinator, cancellationToken).ConfigureAwait(false);
 
     _logBatchSummary([], [], workBatch);
@@ -1528,7 +1536,17 @@ public partial class PerspectiveWorker(
   /// Starts the batch-level post-lifecycle stages of the events a batch (or a write-behind flush, #2247) processed, after
   /// the previous batch's have ended, so they keep the order the batches applied in.
   /// </summary>
-  private async Task _startBatchPostLifecycleAsync(
+  /// <remarks>
+  /// Every batch's stages are recorded in <see cref="DetachedWork"/>, which the stop drains (#3149). The one pending task
+  /// is not enough for that: drain consumers get here concurrently, so a batch that waited for the previous one stores its
+  /// task over that of a batch that started meanwhile, and a write-behind flush starts stages while the worker stops,
+  /// after the consumer loops have ended. Stages the stop did not wait for ran on into a disposed service provider.
+  /// </remarks>
+  /// <docs>fundamentals/lifecycle/lifecycle-stages#detached-stages-at-host-stop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.StopWaits.cs:Stop_WaitsForTheTerminalStagesOfEveryBatch_NotOnlyTheLastStartedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.StopWaits.cs:Stop_WaitsForTerminalStagesStartedOutsideTheConsumerLoopsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.StopWaits.cs:Stop_WithATerminalStageThatOutlastsTheShutdownLimit_EndsAtTheLimitAsync</tests>
+  internal async Task StartBatchPostLifecycleAsync(
       ConcurrentDictionary<Guid, (MessageEnvelope<IEvent> Envelope, Guid StreamId)> batchProcessedEvents,
       List<IGrouping<(Guid StreamId, string PerspectiveName), PerspectiveWork>> groupedWork,
       ConcurrentDictionary<Guid, bool> batchIsNewByEventId,
@@ -1545,13 +1563,15 @@ public partial class PerspectiveWorker(
         LogPriorPostLifecycleFaulted(_logger, ex);
       }
     }
-    _pendingPostLifecycle = BackgroundStageDispatch.StartLongRunning(async () => {
+    var stages = BackgroundStageDispatch.StartLongRunning(async () => {
       await using var bgScope = _scopeFactory.CreateAsyncScope();
       var bgReceptorInvoker = bgScope.ServiceProvider.GetService<IReceptorInvoker>();
       await FirePostLifecycleDetachedAsync(
         batchProcessedEvents, lifecycleCoordinator, bgReceptorInvoker, groupedWork,
         bgScope.ServiceProvider, cancellationToken, batchIsNewByEventId);
     }, cancellationToken);
+    DetachedWork.Track(stages);
+    _pendingPostLifecycle = stages;
   }
 
   /// <summary>
@@ -5735,6 +5755,13 @@ public partial class PerspectiveWorker(
   }
 
   // LoggerMessage definitions
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Repair rewind of {PerspectiveName} stream {StreamId} (trigger {TriggerEventId}) left for a later claim: "
+      + "{MaxConcurrentRepairRewinds} repair rewind(s) already run on this instance "
+      + "(Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds), and live work comes first (#3256)")]
+  private static partial void LogRepairRewindDeferred(ILogger logger, string perspectiveName, Guid streamId, Guid triggerEventId,
+    int maxConcurrentRepairRewinds);
+
   [LoggerMessage(
     EventId = 1,
     Level = LogLevel.Information,

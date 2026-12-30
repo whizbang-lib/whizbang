@@ -69,7 +69,7 @@ public class IntegrityHealthLogTests {
     await Assert.That(pinned).Contains("50 sequences unverified").Because("the unverified lag");
     await Assert.That(pinned).Contains("(pinned)");
     await Assert.That(pinned).Contains("2 unhealable and 3 exhausted");
-    await Assert.That(pinned).Contains("7 events are held without the origin's position (0 awaiting an operator)");
+    await Assert.That(pinned).Contains("7 events are held without the origin's position (0 awaiting an operator; ");
     await Assert.That(pinned).Contains("holds 12 streams from archiving");
     await Assert.That(pinned).Contains("3 coverage-gap streams");
     await Assert.That(pinned).Contains(IntegrityHealthReport.DOCS_LINK).Because("the line says where to read what to do");
@@ -100,6 +100,49 @@ public class IntegrityHealthLogTests {
       .Contains("matches only with events held without the origin's position that could not be placed in it (held_events)");
   }
 
+  /// <summary>
+  /// #3293: an epoch whose answer came in more than one chunk and could not be certified is named as such, with what an
+  /// operator can do about it.
+  /// </summary>
+  [Test]
+  public async Task AnEpochAnswerOverOneChunkStop_IsNamedAsSuch_WithWhatToRaiseAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") { StopReason = IntegritySealStops.EPOCH_ANSWER_OVER_ONE_CHUNK }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single().Message;
+    await Assert.That(line).Contains("The seal stops because").And.Contains("(epoch_answer_over_one_chunk)");
+    await Assert.That(line).Contains("more than one manifest chunk");
+    await Assert.That(line).Contains("Whizbang:StreamIntegrity:MaxDigestsPerManifest")
+      .Because("the line names the option an operator raises while the origin cannot send an answer the consumer assembles");
+  }
+
+  /// <summary>
+  /// #3293: "the seal stops because" names only a recorded stop or a pin. A pair unhealthy for a fact alone says the fact
+  /// makes it unhealthy and that no recorded stop holds the seal, so an operator does not chase a fact that stops nothing.
+  /// </summary>
+  [Test]
+  public async Task AFactAlone_IsNotCalledWhatStopsTheSeal_ARecordedStopIsAsync() {
+    var (log, logger) = _log();
+
+    log.Observe(_unhealthy(), _start);
+
+    var fact = logger.Entries.Single(e => e.Message.Contains(IntegrityHealthReportTests.WithFact.ToString(), StringComparison.Ordinal)).Message;
+    await Assert.That(fact).DoesNotContain("The seal stops because");
+    await Assert.That(fact).Contains($"No recorded stop holds the seal; the pair is unhealthy because the health fact '{IntegrityHealthReportTests.LEGACY_FACT}' is above zero");
+    var awaiting = logger.Entries.Single(e => e.Message.Contains(IntegrityHealthReportTests.Awaiting.ToString(), StringComparison.Ordinal)).Message;
+    await Assert.That(awaiting).Contains("No recorded stop holds the seal; the pair is unhealthy because events held");
+    var stopped = logger.Entries.Single(e => e.Message.Contains(IntegrityHealthReportTests.Epoch.ToString(), StringComparison.Ordinal)).Message;
+    await Assert.That(stopped).Contains("The seal stops because its first unproven position lies inside one of the origin's sealed epochs");
+    var pinned = logger.Entries.Single(e => e.Message.Contains(IntegrityHealthReportTests.Pinned.ToString(), StringComparison.Ordinal)).Message;
+    await Assert.That(pinned).Contains("The seal stops because repair gave up on a discrepancy at or above it (pinned)");
+  }
+
   [Test]
   public async Task EligibleLegacyDuplicates_AreNamedAsSuch_AndPointAtClearingThemAsync() {
     var (integrity, _) = IntegrityHealthReportTests.Readings();
@@ -118,6 +161,136 @@ public class IntegrityHealthLogTests {
     await Assert.That(line).Contains(IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK)
       .Because("the line points at the docs section that says how to clear them (#3184)");
     await Assert.That(line).Contains("facts: legacy_child_eligible_duplicates=3").Because("the count is stated with the reason");
+  }
+
+  /// <summary>#3245: a held count this instance has not read is left blank in the line and said to be not read, never 0.</summary>
+  [Test]
+  public async Task AHeldCountNotReadYet_IsStatedAsNotRead_NeverAsZeroAsync() {
+    var integrity = new StreamIntegrityMetrics(new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") { StopReason = IntegritySealStops.SEALED_EPOCH }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("seal;  events are held without the origin's position ( awaiting an operator; a blank count was not read yet, never 0)")
+      .Because("a count not read is left blank and said to be not read");
+    await Assert.That(line).DoesNotContain("0 events are held").Because("a count not read is never stated as 0");
+  }
+
+  /// <summary>#3321: a seal stopped at an epoch short by excluded events names them, and the setting that bounds the search.</summary>
+  [Test]
+  public async Task ASealStoppedByExcludedEvents_NamesThemAsTheCauseAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") { StopReason = IntegritySealStops.EXCLUDED_EVENTS }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("The seal stops because").And.Contains("events an operator excluded as unknown to the origin")
+      .And.Contains("HeldSubsetMaxPairs").And.Contains("(excluded_events)");
+  }
+
+  /// <summary>#3243: a held-subset search stopped at its work bound is named as such, with the setting that bounds it.</summary>
+  [Test]
+  public async Task AHeldSubsetSearchPastItsBound_IsNamedAsSuch_AndNamesTheSettingAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+        Facts = [new IntegrityHealthFact(IntegrityHealthFacts.HELD_SUBSET_SEARCH_OVER_BOUND, 2, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("stopped at its work bound").And.Contains("HeldSubsetMaxPairs")
+      .And.Contains("(held_subset_search_over_bound)");
+    await Assert.That(line).Contains("facts: held_subset_search_over_bound=2").Because("the epochs stopped are counted with the reason");
+  }
+
+
+  /// <summary>
+  /// #3266: a seal stopped at a sealed epoch whose surplus the origin answered it lost names the loss and the operator's
+  /// reversible remedy, with the count from the fact's reading; and the fact alone is a reason of its own.
+  /// </summary>
+  [Test]
+  public async Task EventsTheOriginLost_AreNamedWithTheOperatorsReversibleRemedy_WhateverStopsTheSealAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [
+        new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") {
+          StopReason = IntegritySealStops.SEALED_EPOCH,
+          Facts = [new IntegrityHealthFact("origin_lost_positioned_events", 502, IntegrityHealthReportTests.RecordedAt)],
+        },
+        new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+          Facts = [new IntegrityHealthFact("origin_lost_positioned_events", 3, IntegrityHealthReportTests.RecordedAt)],
+        },
+      ],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var lines = logger.Entries.Where(e => e.EventId == UNHEALTHY_PAIR).Select(e => e.Message).ToList();
+    var stopped = lines.Single(l => l.Contains("'billing'", StringComparison.Ordinal));
+    var alone = lines.Single(l => l.Contains("'orders'", StringComparison.Ordinal));
+    await Assert.That(stopped).Contains("(sealed_epoch)").And.Contains("the origin answered it no longer holds")
+      .And.Contains("reversible exclusion path").And.Contains("stream-integrity#an-event-the-origin-lost")
+      .And.Contains("facts: origin_lost_positioned_events=502")
+      .Because("the stop says where the seal stands, the loss says why the epoch cannot match and what an operator does");
+    await Assert.That(alone).Contains("reversible exclusion path").And.Contains("(origin_lost_positioned_events)")
+      .And.DoesNotContain("; and ").Because("the loss named as the reason is not named twice");
+  }
+
+  /// <summary>#3266: an origin-lost fact recorded at zero says nothing was lost, so the line names no loss.</summary>
+  [Test]
+  public async Task AnOriginLostFactAtZero_NamesNoLossAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Epoch, "billing") {
+        StopReason = IntegritySealStops.SEALED_EPOCH,
+        Facts = [new IntegrityHealthFact("origin_lost_positioned_events", 0, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("(sealed_epoch)").And.DoesNotContain("no longer holds");
+  }
+
+  /// <summary>#3244: legacy children escalated to an operator are named as such, with what to read next.</summary>
+  [Test]
+  public async Task LegacyChildrenAwaitingAnOperator_AreNamedAsSuch_AndPointAtTheLegacyChildrenPageAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+        Facts = [new IntegrityHealthFact("legacy_child_awaiting_operator", 2, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("were escalated to an operator, and no answer from the origin will change them")
+      .And.Contains("(legacy_child_awaiting_operator)");
+    await Assert.That(line).Contains(IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK);
   }
 
   [Test]
@@ -225,7 +398,42 @@ public class IntegrityHealthLogTests {
     var entry = logger.Entries.Single();
     await Assert.That((entry.EventId, entry.Level)).IsEqualTo((UNHEALTHY_SERVICE, LogLevel.Warning));
     await Assert.That(entry.Message).Contains("5 coverage-gap streams");
+    await Assert.That(entry.Message).DoesNotContain("at least 5").Because("a completed lap's count is exact");
     await Assert.That(entry.Message).Contains(IntegrityHealthReport.DOCS_LINK);
+  }
+
+  [Test]
+  public async Task AServiceWhoseCoverageLapIsInProgress_SaysTheCountIsAFloorAsync() {
+    // #3294: mid-lap the coverage-gap count is what the lap has found so far, so the service has at least that many.
+    var (log, logger) = _log();
+    log.Observe(_healthy(), _start);
+    logger.Entries.Clear();
+    var (integrity, maintenance) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.Healthy, "catalog")],
+      ServiceFacts = [
+        new IntegrityHealthFact(IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 100, IntegrityHealthReportTests.RecordedAt),
+        new IntegrityHealthFact(IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS, 1, IntegrityHealthReportTests.RecordedAt),
+      ],
+    });
+    var report = integrity.HealthReport(maintenance);
+
+    log.Observe(report, _start + TimeSpan.FromMinutes(10));
+
+    await Assert.That(report.CoverageGapStreamsAtLeast).IsTrue();
+    await Assert.That(logger.Entries.Single().Message).Contains("at least 100 coverage-gap streams");
+    await Assert.That(IntegrityHealthReport.FirstFactAboveZero(report.ServiceFacts)).IsEqualTo(IntegrityHealthFacts.COVERAGE_GAP_STREAMS)
+      .Because("the flag orders after the count, so the count names the reason");
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      ServiceFacts = [
+        new IntegrityHealthFact(IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 250, IntegrityHealthReportTests.RecordedAt),
+        new IntegrityHealthFact(IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS, 0, IntegrityHealthReportTests.RecordedAt),
+      ],
+    });
+    await Assert.That(integrity.HealthReport(maintenance).CoverageGapStreamsAtLeast).IsFalse()
+      .Because("a completed lap records the flag at 0, and its count is exact");
   }
 
   [Test]

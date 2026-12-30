@@ -42,7 +42,7 @@ public static class PerspectiveLifeSql {
     }
     await using var command = new WhizbangNpgsqlCommand(
       "SELECT xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text, "
-      + "deleted_id, deleted_at, data::text, metadata->>'LifeId' FROM " + table
+      + "deleted_id, deleted_at, data::text, metadata->>'LifeId', metadata->>'EventsSinceSnapshot' FROM " + table
       + " WHERE id = @id AND deleted_id <> " + PerspectiveLifeKeys.LiveKeyLiteral
       + " ORDER BY deleted_at DESC, deleted_id DESC LIMIT 1", connection, transaction);
     command.Parameters.AddWithValue("id", streamId);
@@ -242,7 +242,7 @@ public static class PerspectiveLifeSql {
     await using var command = new WhizbangNpgsqlCommand(
       "SELECT s.data::text" + physical + ", s.deleted_id, s.deleted_at, s.wh_archived_at, "
       + "'0'::xid, s.metadata->>'EventId', s.metadata->>'EventType', s.metadata->>'CommitSequence', s.scope::text, "
-      + "s.metadata->>'LifeId' "
+      + "s.metadata->>'LifeId', s.metadata->>'EventsSinceSnapshot' "
       + "FROM (SELECT (jsonb_populate_record(NULL::" + store + ", a.row_data)).*, a.archived_at AS wh_archived_at FROM "
       + ArchiveTableBeside(store) + " a WHERE a.stream_id = @id AND a.table_name = @t) s "
       + "ORDER BY s.deleted_at DESC, s.deleted_id DESC" + (latestOnly ? " LIMIT 1" : ""), connection, transaction);

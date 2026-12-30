@@ -68,6 +68,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
   // spells them inline as @p_..., because a parameter marker inside a query string is
   // part of the query, not a value.
   private const string P_EVENT_IDS = "p_event_ids";
+  private const string P_LOCAL_LOS = "p_local_los";
+  private const string P_LOCAL_HIS = "p_local_his";
+  private const string P_WINDOW_FROM = "p_window_from";
+  private const string P_WINDOW_UNTIL = "p_window_until";
   private const string P_IDS = "p_ids";
   private const string P_KEY = "p_key";
   private const string P_TENANT_SCOPES = "p_tenant_scopes";
@@ -88,6 +92,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_EVENT_TYPES = "p_event_types";
   private const string P_SINCE = "p_since";
   private const string P_UNTIL = "p_until";
+  private const string P_COUNT = "p_count";
   private const string P_STREAMS = "p_streams";
   private const string P_FROM = "p_from";
   private const string P_TO = "p_to";
@@ -363,7 +368,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     return await Whizbang.Data.Postgres.LapsedLeaseSweep.RunAsync(
         scope.Connection, BuildSchemaQualifiedName(schema, Whizbang.Data.Postgres.LapsedLeaseSweep.FUNCTION_NAME),
-        BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), grace, _logger, cancellationToken).ConfigureAwait(false);
+        BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME),
+        BuildSchemaQualifiedName(schema, IntakeRewrite.FUNCTION_NAME), grace, _logger, cancellationToken).ConfigureAwait(false);
   }
 
   public async ValueTask<ServiceBacklog?> CountServiceBacklogAsync(CancellationToken cancellationToken = default) {
@@ -602,6 +608,11 @@ public class EFCoreWorkCoordinator<TDbContext>(
       while (await reader.ReadAsync(cancellationToken)) {
         flipped.Add(reader.GetInt32(0));
       }
+    }
+    if (flipped.Count > 0) {
+      // #3004: the rest of a large flip's rewrite, before the new owners are rung.
+      _ = await IntakeRewrite.FinishAsync(
+        __scope.Connection, BuildSchemaQualifiedName(schema, IntakeRewrite.FUNCTION_NAME), _logger, cancellationToken).ConfigureAwait(false);
     }
     await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), _logger, cancellationToken).ConfigureAwait(false);
     return flipped;
@@ -991,10 +1002,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = observations.Select(o => o.OriginHi).ToArray()
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = observations.Select(o => o.LocalLo).ToArray()
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = observations.Select(o => o.LocalHi).ToArray()
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_is_deficits", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Boolean) {
@@ -1055,8 +1066,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
       _bindDivergenceKeyArrays(cmd, originServiceId, keys);
-      cmd.Parameters.AddWithValue("p_window_from", windowFrom);
-      cmd.Parameters.AddWithValue("p_window_until", windowUntil);
+      cmd.Parameters.AddWithValue(P_WINDOW_FROM, windowFrom);
+      cmd.Parameters.AddWithValue(P_WINDOW_UNTIL, windowUntil);
       // #2861: the origin's digest of the window, per key; null (a caller that does not say) records none.
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.OriginLo).ToArray() ?? DBNull.Value
@@ -1072,10 +1083,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
         Value = (object?)reportedAt ?? DBNull.Value
       });
       // #2861 (979): this service's digest of the window, per key, so each window the row joins keeps its own state.
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.LocalLo).ToArray() ?? DBNull.Value
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.LocalHi).ToArray() ?? DBNull.Value
       });
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
@@ -2198,8 +2209,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = typeKeys.Select(k => k.EventType).ToArray()
         });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_from", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_until", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_FROM, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX_ATTEMPTS, NpgsqlTypes.NpgsqlDbType.Integer) { Value = maxRepairAttempts });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -2214,6 +2225,59 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning disable CA1848 // Rare error path; the next comparison reports the window again.
       _log.LogWarning(ex,
         "Integrity ledger wh_integrity_rearm_type_lanes_for_window failed for origin {OriginServiceId}; its type lanes keep the window they held until the next comparison.",
+        originServiceId);
+#pragma warning restore CA1848
+      return 0;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_redecide_type_lanes</c> (migration 1521), only for observations it can decide.
+  /// 0 on any failure (logged): the rows stay as recorded until the next comparison.</remarks>
+  public async Task<int> IntegrityRedecideTypeLanesAsync(
+      Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations, long? windowFrom, long windowUntil,
+      DateTimeOffset now, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(observations);
+    if (observations.Count == 0) {
+      return 0;
+    }
+    try {
+      return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_redecide_type_lanes")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_origin_los,@p_origin_his,@p_local_los,@p_local_his,@p_differences,@p_window_from,@p_window_until,@p_now)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = observations.Select(o => o.Key.TenantScope ?? string.Empty).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = observations.Select(o => o.Key.EventType).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.OriginLo).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.OriginHi).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.LocalLo).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.LocalHi).ToArray()
+        });
+        // An observation that is a deficit, or whose size is unknown, is not one this can decide: it carries no difference.
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_differences", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.IsDeficit ? long.MaxValue : o.DeficitEvents ?? long.MaxValue).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_FROM, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next comparison decides the rows again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_redecide_type_lanes failed for origin {OriginServiceId}; its type lanes keep the deficit they recorded until the next comparison.",
         originServiceId);
 #pragma warning restore CA1848
       return 0;
@@ -2378,7 +2442,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", differenceHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", differenceCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, differenceCount));
       return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }, cancellationToken);
 
@@ -2454,8 +2518,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       });
       cmd.Parameters.Add(_bigintArray(P_ORIGIN_LOS, originDigests.Select(d => d.DigestLo)));
       cmd.Parameters.Add(_bigintArray(P_ORIGIN_HIS, originDigests.Select(d => d.DigestHi)));
-      cmd.Parameters.Add(_bigintArray("p_local_los", originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestLo ?? 0L)));
-      cmd.Parameters.Add(_bigintArray("p_local_his", originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestHi ?? 0L)));
+      cmd.Parameters.Add(_bigintArray(P_LOCAL_LOS, originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestLo ?? 0L)));
+      cmd.Parameters.Add(_bigintArray(P_LOCAL_HIS, originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestHi ?? 0L)));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, windowUntil));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
@@ -2495,7 +2559,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", differenceHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", differenceCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, differenceCount));
       return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }, cancellationToken);
 
@@ -2704,8 +2768,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
       _bindDivergenceKeyArrays(cmd, originServiceId, keys);
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_from", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_until", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowUntil ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_FROM, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowUntil ?? DBNull.Value });
       cmd.Parameters.AddWithValue(P_NOW, now);
       cmd.Parameters.AddWithValue("p_timeout_secs", _wholeSeconds(timeout));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_walk_request_id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)walkRequestId ?? DBNull.Value });
@@ -2994,6 +3058,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_record_bundle_answer_healing_archived");
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+      if (answeredWindow is { MoreRemains: true, Part: { WholeType: true } part }) {
+        await _recordAnswerLeftSomethingOutAsync(__scope.Connection, originServiceId, answeredWindow.Value, part.AnswerId, now, cancellationToken)
+          .ConfigureAwait(false);
+      }
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
       cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
@@ -3066,6 +3134,25 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
     _recordClosed(closed, Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_HEALED);
     return new IntegrityBundleAnswer(children, present, absent, refused, adoptable, markedRefused, markedUnchanged) { Healed = healed };
+  }
+
+  /// <summary>
+  /// #2977 (1680): the whole-type answer this bundle ends left something it was asked for behind, recorded before the bundle
+  /// itself, so the answer settles its type lanes without marking one as repair cannot change.
+  /// </summary>
+  private async Task _recordAnswerLeftSomethingOutAsync(
+      Npgsql.NpgsqlConnection connection, Guid originServiceId, RedeliveryAnswerWindow window, Guid answerId, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "wh_integrity_answer_left_something_out");
+    await using var cmd = connection.CreateCoordinatorCommand();
+    cmd.Parameters.AddWithValue(P_ORIGIN_SERVICE_ID, originServiceId);
+    cmd.Parameters.AddWithValue("p_answer_id", answerId);
+    _bindAnsweredWindow(cmd, window);
+    cmd.Parameters.AddWithValue(P_NOW, now);
+#pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
+    cmd.CommandText = $"SELECT {qualified}(@p_origin_service_id,@p_answer_id,@p_answer_from,@p_answer_to,@p_now)";
+#pragma warning restore S2077
+    _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>Binds the bundle's place in its answer (#2340, 530); all null, and not whole-type, when it names none.</summary>
@@ -3635,6 +3722,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  public async Task<double?> RewriteTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+    (await RewriteTableWithResultAsync(tableName, cancellationToken).ConfigureAwait(false)).BloatRatio;
+
+  /// <inheritdoc />
   /// <remarks>
   /// VACUUM FULL cannot be parameterised and cannot run inside a transaction, so the table name is
   /// validated against the framework's own naming rule and quoted before interpolation, and the
@@ -3645,7 +3736,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// least-privilege application role cannot rewrite a table it does not own.
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TableRewriteUnderDataOnlyRoleTests.cs</tests>
-  public async Task<double?> RewriteTableAsync(string tableName, CancellationToken cancellationToken = default) {
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RewriteRegrowthFloorSqlTests.cs:ABlockingRewrite_HeldByAnOlderTransaction_KeepsItsRequest_AndTheNextBootFinishesItAsync</tests>
+  public async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) {
     TableMaintenanceSql.RequireFrameworkTable(tableName);
 
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
@@ -3659,18 +3751,20 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // have, and Postgres does not refuse them: it warns and skips the table. So when a schema-initialization
     // connection is configured, the role startup migrations use runs them; otherwise the application role
     // runs them only on a table it owns, and a table it does not own is reported, not rewritten (#1351).
+    long unremovable;
     if (_schemaInitConnectionString() is { } initConnectionString) {
       await using var initConnection = new Npgsql.NpgsqlConnection(initConnectionString);
       await initConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
-      await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(initConnection, qualified, cancellationToken).ConfigureAwait(false);
+      unremovable = await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(initConnection, qualified, cancellationToken).ConfigureAwait(false);
     } else if (await TableMaintenanceSql.NotOwnedReasonAsync(conn, qualified, tableName, cancellationToken).ConfigureAwait(false) is { } notOwned) {
       EFCoreWorkCoordinatorLog.TableNotRewritten(_log, tableName, notOwned);
-      return null;
+      return default;
     } else {
-      await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
+      unremovable = await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
     }
 
-    return await TableMaintenanceSql.MeasureRatioAsync(conn, tableName, _resolveSchema(typeof(OutboxRecord)), cancellationToken).ConfigureAwait(false);
+    var ratio = await TableMaintenanceSql.MeasureRatioAsync(conn, tableName, _resolveSchema(typeof(OutboxRecord)), cancellationToken).ConfigureAwait(false);
+    return new TableRewriteResult(ratio, unremovable);
   }
 
   /// <inheritdoc />
@@ -4244,6 +4338,31 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>One call to <c>wh_drain_sealed_epoch_refolds</c> (migration 1505), which also records the
+  /// <c>sealed_epoch_refolds_undrained</c> health fact.</remarks>
+  public Task<SealedEpochRefoldDrain> DrainSealedEpochRefoldsAsync(
+      int maxEpochs, TimeSpan staleAfter, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT d.epochs_drained, d.epochs_refolded, d.epochs_waiting, d.oldest_age_seconds, d.epochs_undrained " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_drain_sealed_epoch_refolds")}(@p_max, @p_stale_after) d";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxEpochs));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stale_after", NpgsqlTypes.NpgsqlDbType.Interval) { Value = staleAfter });
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      // A function returning one row answers exactly one.
+      _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      return new SealedEpochRefoldDrain {
+        Reported = true,
+        Drained = reader.GetInt32(0),
+        Refolded = reader.GetInt32(1),
+        Waiting = reader.GetInt64(2),
+        OldestAgeSeconds = await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetDouble(3),
+        Undrained = reader.GetInt64(4),
+      };
+    }, cancellationToken);
+
+  /// <inheritdoc />
   public Task SetCutGatesAsync(bool waitForSeal, bool waitForConsumers, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
       // #2363: one statement for both settings, and a row is rewritten only when its value changed, so a maintenance
@@ -4455,8 +4574,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // a window comparison, so windowed folds naturally exclude unsequenced rows — matching the
       // answer side; a null window includes them (full history).
       var digestId = DigestRuleSql.DigestIdEs(schema);
-      // #2363: an unwindowed (full history) fold adds what cuts carried, as the bucket does; a window never reaches below
-      // a cut, which removes only sealed, verified history.
+      // #2363: an unwindowed (full history) fold adds what cuts carried, as the bucket does. #2978: a window adds the carried
+      // events the position fill placed inside it, which a cut of received history without positions holds nowhere else.
       cmd.CommandText = $"""
         SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
         FROM (
@@ -4480,6 +4599,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
                  COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval), @p_streams)
           UNION ALL
           {CarriedDigestSql(schema, "d.origin_service_id = @p_origin AND d.stream_id = ANY(@p_streams::uuid[]) AND (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL", byType: false)}
+          UNION ALL
+          {PlacedCarriedWindowSql(schema, "COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval)")}
           UNION ALL
           SELECT COALESCE(p.scope_tenant, ''), p.event_type, p.stream_id,
                  {schema}._wh_digest_lane(p.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
@@ -4523,9 +4644,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>
-  /// The chunk fold of <see cref="ComputeStreamDigestsForChunkAsync"/> over the window, plus the events of the origin this
-  /// store holds in its archive table at their origin positions (read through <c>idx_event_archive_received_position</c>,
-  /// migration 1221). A chunk stream with an object-archive manifest row here, with a superseding event in its archive
+  /// The chunk fold of <see cref="ComputeStreamDigestsForChunkAsync"/> over the window (with the carried events placed
+  /// inside it, #2978), plus the events of the origin this store holds in its archive table at their origin positions (read
+  /// through <c>idx_event_archive_received_position</c>, migration 1221). A chunk stream with an object-archive manifest row here, with a superseding event in its archive
   /// table, or with an archived event that has neither an origin nor a position (#3054), is returned unfoldable and
   /// contributes no digest.
   /// </remarks>
@@ -4584,6 +4705,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
           UNION ALL
           SELECT c_tenant, c_type, c_stream, c_l0, c_l1, 0, c_l2, c_l3
           FROM {schema}._wh_placed_child_corrections(@p_origin, @p_since, @p_until, NULL, NOW() - @p_settle::interval, @p_streams)
+          UNION ALL
+          {PlacedCarriedWindowSql(schema, "NOW() - @p_settle::interval")}
           UNION ALL
           SELECT COALESCE(a.scope->>'t', ''), a.event_type::text, a.stream_id,
                  {schema}._wh_digest_lane(a.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
@@ -4921,6 +5044,55 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call of <c>wh_carried_unplaced_type_digests</c> (migration 1574) on the database clock, as the held-subset
+  /// search it routes to reads it.</remarks>
+  public async Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    if (eventTypes.Count == 0) {
+      return [];
+    }
+    return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT scope_tenant, event_type, digest_lo, digest_hi, event_count FROM " +
+        $"{BuildSchemaQualifiedName(schema, "wh_carried_unplaced_type_digests")}(@p_origin, @p_types, NOW(), @p_settle)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = eventTypes.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
+      return await _readStreamDigestsAsync(cmd, hasUpdatedAt: false, typeLevel: true, cancellationToken).ConfigureAwait(false);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_integrity_exclusion_unknown_buckets</c> (migration 1671): one index probe per bucket.</remarks>
+  public Task<IReadOnlyList<(string TenantScope, string EventType)>> IntegrityBucketsWithUnknownExclusionsAsync(
+      Guid originServiceId, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(buckets);
+    return _withCoordinatorCommandAsync<IReadOnlyList<(string TenantScope, string EventType)>>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT scope_tenant, event_type FROM {BuildSchemaQualifiedName(schema, "wh_integrity_exclusion_unknown_buckets")}" +
+        "(@p_origin, @p_tenants, @p_types)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANTS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.EventType).ToArray()
+      });
+      var found = new List<(string TenantScope, string EventType)>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        found.Add((reader.GetString(0), reader.GetString(1)));
+      }
+      return found;
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
   /// <remarks>One call of <c>wh_verified_placement_place_window</c> (migration 1220), which checks the window, the held
   /// set and the origin's digests in one transaction.</remarks>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldInWindowAsync, whose parameters are the window, the origin's digests, the bound and the settle horizon.")]
@@ -4952,19 +5124,21 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  /// <remarks>One call of <c>wh_verified_placement_place_subset</c> (migration 1311), which searches, proves, places and
-  /// records each bucket in one transaction.</remarks>
+  /// <remarks>One call of <c>wh_verified_placement_search_subset</c> (migration 1671: 1311's placement, since 1560 searching by
+  /// digest past a cap within the pair bound, and now the excluded events the origin answered unknown), which searches, proves, places and records each bucket in one
+  /// transaction.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.DigestSearch.cs:Coordinator_PassesThePairBound_AndReadsEachBucketsCandidatesAndDeficit_NoneOutsideOneEpochAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldSubsetsInWindowAsync, whose parameters are the window, the origin's digests, the bound, the settle horizon and the two caps.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldSubsetsInWindowAsync, whose parameters are the window, the origin's digests, the bound, the settle horizon and the three search bounds.")]
   public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
       Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
-      int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+      int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(originBuckets);
     return _withCoordinatorCommandAsync<IReadOnlyList<HeldSubsetOutcome>>(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, placed FROM {BuildSchemaQualifiedName(schema, "wh_verified_placement_place_subset")}" +
-        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_lo, @p_hi, @p_counts, @p_bound, @p_settle, @p_candidates, @p_combinations, NOW())";
+      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, placed, candidates, deficit, excluded FROM {BuildSchemaQualifiedName(schema, "wh_verified_placement_search_subset")}" +
+        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_lo, @p_hi, @p_counts, @p_bound, @p_settle, @p_candidates, @p_combinations, NOW(), @p_pairs)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
@@ -4982,10 +5156,49 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_candidates", maxCandidates));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_combinations", maxCombinations));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_pairs", maxPairs));
       var outcomes = new List<HeldSubsetOutcome>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        outcomes.Add(new HeldSubsetOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+        // #3243: candidates and deficit are null when the window was not one epoch.
+        outcomes.Add(new HeldSubsetOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3),
+          await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? 0 : reader.GetInt32(4),
+          await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt32(5), reader.GetInt32(6)));
+      }
+      return outcomes;
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_origin_surplus_record</c> (migration 1578), which records each surplus bucket's events in the
+  /// epoch to ask the origin about, in one transaction.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.SurplusCoordinator.cs:Coordinator_RecordsEachSurplusBucket_AndReadsItsOutcomeAsync</tests>
+  public Task<IReadOnlyList<SurplusAskOutcome>> IntegrityRecordSurplusAsync(
+      Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<SurplusBucket> buckets, int maxEventsPerBucket,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(buckets);
+    return _withCoordinatorCommandAsync<IReadOnlyList<SurplusAskOutcome>>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, recorded FROM {BuildSchemaQualifiedName(schema, "wh_origin_surplus_record")}" +
+        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_origin_counts, @p_held_counts, @p_max_events, NOW())";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANTS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = buckets.Select(b => b.EventType).ToArray()
+      });
+      // The counts of one epoch of one bucket: well within an integer.
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin_counts", buckets.Select(b => (int)b.OriginCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held_counts", buckets.Select(b => (int)b.HeldCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_events", maxEventsPerBucket));
+      var outcomes = new List<SurplusAskOutcome>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        outcomes.Add(new SurplusAskOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
       }
       return outcomes;
     }, cancellationToken);
@@ -5077,7 +5290,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_GENERATION, generation));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
 
@@ -5162,7 +5375,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_seal", pin.Seal));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", pin.FoldLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", pin.FoldHi));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", pin.FoldCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, pin.FoldCount));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xlo", pin.ExclusionLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xhi", pin.ExclusionHi));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xcount", pin.ExclusionCount));
@@ -5175,9 +5388,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// Syncs pin timestamps (<c>wh_integrity_sync_seal_pins</c>, migration 1481) and reads
   /// <c>wh_integrity_health_findings</c> (migration 1420, extended in 1481): one row per audited origin, then the
-  /// service's own facts under the empty id. A failure propagates, so the maintenance tick logs what failed and
-  /// withdraws the reading; a swallowed failure would read as a healthy service.
+  /// service's own facts under the empty id. #3245: then the held counts per origin, from the same functions the gauges and
+  /// the SQL report read (<c>wh_origin_positions_unfilled</c>, <c>wh_origin_positions_awaiting_operator</c>), so the report
+  /// states them on an instance whose position fill has not run yet. A failure propagates, so the maintenance tick logs
+  /// what failed and withdraws the reading; a swallowed failure would read as a healthy service.
   /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs:AHealthReportOnANewMaintainer_BeforeItsFirstFillCycle_StatesTheHeldCountsTheDatabaseHoldsAsync</tests>
   public Task<Whizbang.Core.Observability.IntegrityHealthReading> GetIntegrityHealthAsync(
       int maxRepairAttempts, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
@@ -5213,8 +5429,36 @@ public class EFCoreWorkCoordinator<TDbContext>(
             : reader.GetDouble(9),
         });
       }
-      return new Whizbang.Core.Observability.IntegrityHealthReading { Reported = true, Pairs = pairs, ServiceFacts = serviceFacts };
+      await reader.CloseAsync().ConfigureAwait(false);
+      var unfilled = await _countsPerOriginAsync(cmd,
+        $"SELECT origin_service_id, unfilled FROM {BuildSchemaQualifiedName(schema, "wh_origin_positions_unfilled")}()", cancellationToken)
+        .ConfigureAwait(false);
+      var awaiting = await _countsPerOriginAsync(cmd,
+        $"SELECT origin_service_id, awaiting FROM {BuildSchemaQualifiedName(schema, "wh_origin_positions_awaiting_operator")}()", cancellationToken)
+        .ConfigureAwait(false);
+      return new Whizbang.Core.Observability.IntegrityHealthReading {
+        Reported = true,
+        Pairs = pairs,
+        ServiceFacts = serviceFacts,
+        UnfilledOriginPositions = unfilled,
+        OriginPositionsAwaitingOperator = awaiting,
+      };
     }, cancellationToken);
+
+  // #3245: one (origin, count) row per origin from a per-origin count function, on the reading's command.
+  private static async Task<List<(Guid OriginServiceId, long Count)>> _countsPerOriginAsync(
+      System.Data.Common.DbCommand cmd, string sql, CancellationToken cancellationToken) {
+#pragma warning disable S2077 // Schema-qualified function names built from validated schema constants
+    cmd.CommandText = sql;
+#pragma warning restore S2077
+    cmd.Parameters.Clear();
+    var counts = new List<(Guid, long)>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      counts.Add((reader.GetGuid(0), reader.GetInt64(1)));
+    }
+    return counts;
+  }
 
   // The facts one findings row carries, three arrays of one length in name order.
   private static Whizbang.Core.Observability.IntegrityHealthFact[] _healthFacts(string[] names, long[] values, DateTimeOffset[] at) {
@@ -5237,11 +5481,35 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reason", reason));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
   }
+
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_integrity_record_answer_chunk</c> (migration 1640): the answer's row read and written by
+  /// primary key under its row lock, and the origin's day-old rows pruned.</remarks>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "Implements IWorkCoordinator.IntegrityRecordAnswerChunkAsync, whose parameters are one chunk of one answer.")]
+  public Task<IntegrityAnswerChunkRecorded> IntegrityRecordAnswerChunkAsync(
+      Guid originServiceId, Guid answerId, int chunkIndex, int chunkCount, long from, long until, DateTimeOffset at,
+      CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT completed, earlier_incomplete FROM {BuildSchemaQualifiedName(schema, "wh_integrity_record_answer_chunk")}(@p_origin, @p_answer, @p_index, @p_count, @p_from, @p_until, @p_at)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_answer", answerId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_index", chunkIndex));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_COUNT, chunkCount));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      return new IntegrityAnswerChunkRecorded(reader.GetBoolean(0), reader.GetBoolean(1));
+    }, cancellationToken);
 
   /// <inheritdoc />
   /// <remarks>One upsert of <c>wh_integrity_health_facts</c> (<c>wh_integrity_record_health_fact</c>, migration 1420).</remarks>
@@ -7068,16 +7336,24 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken).ConfigureAwait(false);
 
   /// <inheritdoc />
-  /// <remarks>One index probe per type (a lateral over idx_event_store_type_commit_sequence, once the concurrent
-  /// framework index build has made it valid), never a scan of the type.</remarks>
+  /// <remarks>
+  /// One index probe per type and table (a lateral over idx_event_store_type_commit_sequence,
+  /// idx_event_archive_written_type_commit and idx_archived_event_positions_type_commit, once the concurrent framework
+  /// index build has made them valid), never a scan of the type. The two archive tables count since #2977: an origin whose
+  /// newest events of a type are archived otherwise reported a head below them, or none.
+  /// </remarks>
   public Task<long?> GetRedeliveryHeadCommitSequenceAsync(IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(eventTypes);
     return _withCoordinatorCommandAsync<long?>(async (cmd, schema) => {
       var normalize = BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION);
       cmd.CommandText =
         "SELECT max(h.head) FROM unnest(@p_types::text[]) AS t CROSS JOIN LATERAL (" +
-        $"SELECT max(es.commit_sequence) AS head FROM {schema}.wh_event_store es " +
-        $"WHERE es.event_type = {normalize}(t) AND es.commit_sequence IS NOT NULL) AS h";
+        "SELECT GREATEST(" +
+        $"(SELECT max(es.commit_sequence) FROM {schema}.wh_event_store es WHERE es.event_type = n.name AND es.commit_sequence IS NOT NULL), " +
+        $"(SELECT max(a.commit_sequence) FROM {schema}.wh_event_archive a WHERE a.event_type = n.name " +
+        "AND a.origin_service_id IS NULL AND a.commit_sequence IS NOT NULL), " +
+        $"(SELECT max(p.commit_sequence) FROM {schema}.wh_archived_event_positions p WHERE p.event_type = n.name)) AS head " +
+        $"FROM (SELECT {normalize}(t) AS name) AS n) AS h";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
         Value = eventTypes.ToArray()
       });
@@ -7213,69 +7489,84 @@ public class EFCoreWorkCoordinator<TDbContext>(
     int maxGaps,
     PerspectiveCoverageGap? after,
     CancellationToken cancellationToken = default) =>
-    GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, PerspectiveCoverageGapSql.DEFAULT_STREAMS_PER_STATEMENT,
+    GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, new CoverageWalkLimits().StreamsPerQuery,
       cancellationToken);
 
   /// <inheritdoc />
-  public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+  public async Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
     TimeSpan settleWindow,
     int maxGaps,
     PerspectiveCoverageGap? after,
     int maxStreamsPerQuery,
-    CancellationToken cancellationToken = default) =>
-    _withCoordinatorCommandAsync<IReadOnlyList<PerspectiveCoverageGap>>(async (cmd, schema) => {
-      // A gap = settled non-ephemeral events + a registered perspective association + NO cursor for
-      // that (stream, perspective) + no pending work item — the pipeline is not on it, and never was.
-      // #3087: each statement walks one page of streams; the next starts where it stopped, until the report cap is
-      // filled or the store is walked through, so no statement's work grows with the store.
-      var max = Math.Max(1, maxGaps);
-      var results = new List<PerspectiveCoverageGap>();
-      // The empty uuid and the empty name order before every pair: a walk from the beginning.
-      var page = new CoverageWalkPage(settleWindow, Math.Max(1, maxStreamsPerQuery),
-        after?.StreamId ?? Guid.Empty, after?.PerspectiveName ?? string.Empty);
-      while (true) {
-        var next = await _readCoverageGapPageAsync(cmd, schema, page, max - results.Count, results, cancellationToken)
-          .ConfigureAwait(false);
-        if (results.Count >= max || next is not { } nextStream) {
-          return results;
-        }
-        // The next page starts at the first stream this one did not visit, with every perspective of it.
-        page = page with { AfterStream = nextStream, AfterPerspective = string.Empty };
-      }
+    CancellationToken cancellationToken = default) {
+    // #3349: the same walk every caller runs, a page at a time under the service's cap, holding nothing between pages.
+    await using var walk = new Whizbang.Core.Workers.PerspectiveCoverageWalk(this,
+      new CoverageWalkLimits { StreamsPerQuery = Math.Max(1, maxStreamsPerQuery) }, "coverage-gaps", admission: null);
+    var found = await walk.RunAsync(settleWindow, maxGaps, after, from: null, cancellationToken).ConfigureAwait(false);
+    return found.Gaps;
+  }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// A gap is a settled, durable, stamped event, a registered perspective association for its type, no cursor for that
+  /// (stream, perspective) and no pending work item: the pipeline is not on it, and never was. Each page takes its own
+  /// connection and gives it back (#3349).
+  /// </remarks>
+  public Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(query);
+    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+      // The empty uuid, the lowest version and the empty name order before every event and pair: a walk from the beginning.
+      var from = query.From
+        ?? new CoverageWalkPosition(query.After?.StreamId ?? Guid.Empty, null, query.After?.PerspectiveName ?? string.Empty, []);
+      cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)query.SettleWindow.TotalSeconds} seconds"));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, query.MaxGaps));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_streams", query.Limits.StreamsPerQuery));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_events", query.Limits.EventsPerQuery));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_slots", query.Limits.MaxConcurrent));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_slot_key", PerspectiveCoverageGapSql.SlotKeyBase(schema)));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_from_stream", from.StreamId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_version", from.AfterVersion ?? int.MinValue));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_perspective", from.AfterPerspective));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held_types", from.Held.Select(h => h.EventType).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held_counts", from.Held.Select(h => h.EventCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held_through", from.Held.Select(h => h.FoldsThrough).ToArray()));
+      return await _readCoverageWalkPageAsync(cmd, from, cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
+  }
 
-  /// <summary>One page of the coverage walk (#3087): its settle window, its stream cap, and the pair it starts after.</summary>
-  private readonly record struct CoverageWalkPage(TimeSpan SettleWindow, int MaxStreams, Guid AfterStream, string AfterPerspective);
-
-  /// <summary>
-  /// Runs one page of the coverage walk (#3087), adding its gaps to <paramref name="results"/>, and answers the stream the
-  /// next page starts at, or null when the page reached the end of the store or the report cap.
-  /// </summary>
-  private static async Task<Guid?> _readCoverageGapPageAsync(
-      System.Data.Common.DbCommand cmd, string schema, CoverageWalkPage page, int maxGaps,
-      List<PerspectiveCoverageGap> results, CancellationToken cancellationToken) {
-    cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
-    cmd.Parameters.Clear();
-    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)page.SettleWindow.TotalSeconds} seconds"));
-    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxGaps));
-    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_streams", page.MaxStreams));
-    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_stream", page.AfterStream));
-    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_perspective", page.AfterPerspective));
-
-    Guid? next = null;
+  /// <summary>Runs one page of the coverage walk (#3087, #3349) and reads its rows, each a <see cref="PerspectiveCoverageGapSql.RowKind"/>.</summary>
+  private static async Task<CoverageWalkPage> _readCoverageWalkPageAsync(
+      System.Data.Common.DbCommand cmd, CoverageWalkPosition from, CancellationToken cancellationToken) {
+    var gaps = new List<PerspectiveCoverageGap>();
+    var held = new List<CoverageWalkHeldType>();
+    CoverageWalkPosition? next = null;
+    var refused = false;
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      if (await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)) {
-        next = reader.GetGuid(0);
-        continue;
+      switch ((PerspectiveCoverageGapSql.RowKind)reader.GetInt32(0)) {
+        case PerspectiveCoverageGapSql.RowKind.Gap:
+          gaps.Add(new PerspectiveCoverageGap {
+            StreamId = reader.GetGuid(1),
+            PerspectiveName = reader.GetString(2),
+            EventCount = (int)reader.GetInt64(3)
+          });
+          break;
+        case PerspectiveCoverageGapSql.RowKind.Next:
+          var stream = reader.GetGuid(1);
+          int? version = await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : (int)reader.GetInt64(3);
+          // Still inside the stream it started in, a page reports only the perspectives it was asked to; any later stream, all.
+          next = new CoverageWalkPosition(stream, version, stream == from.StreamId ? from.AfterPerspective : string.Empty, held);
+          break;
+        case PerspectiveCoverageGapSql.RowKind.Held:
+          held.Add(new CoverageWalkHeldType(reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4)));
+          break;
+        default:
+          refused = true;
+          break;
       }
-      results.Add(new PerspectiveCoverageGap {
-        StreamId = reader.GetGuid(0),
-        PerspectiveName = reader.GetString(1),
-        EventCount = reader.GetInt32(2)
-      });
     }
-    return next;
+    return new CoverageWalkPage(gaps, next, refused);
   }
 
   /// <inheritdoc />
@@ -7462,6 +7753,35 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <summary>
+  /// #2978: the carried events of the chunk's streams from <c>@p_origin</c> that the position fill placed inside a window
+  /// <c>[@p_since, @p_until)</c>, each folded by the id its digest counts (<c>digest_id</c>) at its placed position. A
+  /// stream archived here whose received events had no origin position when it was cut holds them only so, and a window
+  /// fold that left them out read the stream as missing every event the origin counts there. Nothing when the window is
+  /// the whole history (both bounds null): that fold adds what the cut carried from the bucket instead
+  /// (<see cref="CarriedDigestSql"/>), which already counts them. Read by stream and placed position
+  /// (<c>idx_unplaced_carried_events_placed</c>, migration 1173).
+  /// </summary>
+  /// <param name="schema">The validated schema name.</param>
+  /// <param name="settledCutoff">The SQL the stored events' settle filter compares <c>created_at</c> with: a carried event
+  /// is settled by when it was received, as the stored event it was.</param>
+  /// <returns>The SELECT, ready to UNION ALL with the chunk fold.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-the-carried-events-placed-in-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedCarriedWindowFoldSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceArchivedStreamWindowTests.cs:AStreamArchivedHere_ItsCarriedEventsPlacedInTheWindow_IsNeverRecordedAsADeficit_AcrossAuditsAsync</tests>
+#pragma warning disable S2077, RCS1158 // Validated schema constant, every value bound; shared by every generic instantiation.
+  internal static string PlacedCarriedWindowSql(string schema, string settledCutoff) =>
+    "SELECT u.scope_tenant, u.event_type, u.stream_id, " +
+    $"{schema}._wh_digest_lane(u.digest_id, 0), {schema}._wh_digest_lane(u.digest_id, 1), 1, " +
+    $"{schema}._wh_digest_lane(u.digest_id, 2), {schema}._wh_digest_lane(u.digest_id, 3) " +
+    $"FROM {schema}.wh_unplaced_carried_events u " +
+    "WHERE u.origin_service_id = @p_origin AND u.stream_id = ANY(@p_streams::uuid[]) " +
+    "AND NOT ((@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL) " +
+    "AND u.placed_position >= COALESCE(@p_since::bigint, 0) " +
+    "AND u.placed_position < COALESCE(@p_until::bigint, 9223372036854775807) " +
+    $"AND u.created_at < {settledCutoff}";
+#pragma warning restore S2077, RCS1158
+
+  /// <summary>
   /// The carried part of the stream digest buckets a recomputed fold adds to its live events (#2363): what cuts removed
   /// here, which the bucket's digest still counts. One row per bucket that carries anything, in the recomputed fold's
   /// columns (tenant, type, stream, the four lanes as lo, hi, ilo, ihi, and the count as n).
@@ -7589,39 +7909,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
     int partitionCount,
     CancellationToken cancellationToken = default) {
     var schema = _resolveSchema(typeof(OutboxRecord));
-    var functionName = BuildSchemaQualifiedName(schema, "recompute_partition_numbers");
-
-    long inbox = 0;
-    long outbox = 0;
-    long active = 0;
-
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
-    var connection = __scope.Connection;
-    await using var cmd = connection.CreateCoordinatorCommand();
-#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-    cmd.CommandText = $"SELECT table_name, rows_recomputed FROM {functionName}(@p_partition_count)";
-#pragma warning restore S2077
-    var p = cmd.CreateParameter();
-    p.ParameterName = "p_partition_count";
-    p.Value = partitionCount;
-    cmd.Parameters.Add(p);
-    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-    while (await reader.ReadAsync(cancellationToken)) {
-      var name = reader.GetString(0);
-      var count = reader.GetInt64(1);
-      switch (name) {
-        case "wh_inbox": inbox = count; break;
-        case OUTBOX_TABLE: outbox = count; break;
-        case "wh_active_streams": active = count; break;
-      }
-    }
-
-    return new PartitionRecomputeResult {
-      InboxRowsRecomputed = inbox,
-      OutboxRowsRecomputed = outbox,
-      ActiveStreamsRowsRecomputed = active
-    };
+    return await PartitionRecompute.RunAsync(
+      __scope.Connection, BuildSchemaQualifiedName(schema, PartitionRecompute.FUNCTION_NAME), partitionCount, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

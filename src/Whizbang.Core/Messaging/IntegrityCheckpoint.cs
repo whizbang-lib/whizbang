@@ -417,6 +417,16 @@ public sealed class StreamIntegrityOptions {
   public int ControlMessageTimeToLiveMinutes { get; set; } = 60;
 
   /// <summary>
+  /// #3215: bytes kept free under the transport's message size limit (<c>ITransport.MaxMessageSizeBytes</c>) for what the
+  /// broker sends beside a directed integrity control message's body: its headers and the destination's properties. Every
+  /// manifest ask and answer, origin-position ask and answer and redelivery request is measured serialized and split until
+  /// each part fits the limit less this; a part that cannot fit is not sent and is counted in the
+  /// <c>oversized_integrity_messages</c> health fact. Default 16 KiB. Ignored for a transport with no limit.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-messages-fit-the-transport</docs>
+  public int ControlMessageHeadroomBytes { get; set; } = 16_384;
+
+  /// <summary>
   /// Phase S: when the consumed-type set GROWS (a later boot adds event types), broadcast a
   /// state-only re-delivery request for the new types' history (default true). Disabling still
   /// RECORDS the expansion as Pending — the audit reports "pending backfill", not divergence.
@@ -719,17 +729,110 @@ public sealed class StreamIntegrityOptions {
   public int MaxCoverageGapReportsPerAudit { get; set; } = 100;
 
   /// <summary>
-  /// Phase L: the streams one query of the coverage walk visits (default 50, at least 1; host start fails otherwise). The
-  /// audit still walks the whole store up to <see cref="MaxCoverageGapReportsPerAudit"/>, but in queries of this many
-  /// streams each, the next starting after the last stream the previous one visited (#3087). One unbounded query read every
+  /// Phase L: the most streams one query of the coverage walk visits (default 500, at least 1; host start fails otherwise).
+  /// The audit walks the store up to <see cref="MaxCoverageGapReportsPerAudit"/> in queries of at most this many streams
+  /// each, the next starting after the last stream the previous one visited (#3087). One unbounded query read every
   /// stream of a store with no gap, its events and a work-item probe per event, which at production volume was a hundred
   /// passes over the event table in one statement. Smaller pages make each statement cheaper and the audit run more of
-  /// them; the audit's total work and how soon a gap is reported do not change.
+  /// them. <see cref="MaxCoverageWalkEventsPerQuery"/> bounds the same query, and whichever fills first ends it: at the
+  /// default, streams of four events or more end it on its events (#3382). At 50 streams, a query over streams of nine
+  /// events read 450 of the 2000 events it may, and a walk took four times the queries.
   /// </summary>
   /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerGapEligibilityTests.cs:TheGapQuery_AsksPagesOfTheConfiguredStreamsAsync</tests>
-  public int MaxCoverageWalkStreamsPerQuery { get; set; } = 50;
+  public int MaxCoverageWalkStreamsPerQuery { get; set; } = DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY;
+
+  /// <summary>
+  /// Phase L (#3349): the events one query of the coverage walk reads (default 2000, at least 1; host start fails
+  /// otherwise), beside the streams <see cref="MaxCoverageWalkStreamsPerQuery"/> lets it visit. A query that reaches it
+  /// inside a stream ends there, and the next goes on after the last event read, so a stream of any size is read in
+  /// pieces and judged once, over all its events. Bounded by streams alone, one page read a stream of 114,016 events in one
+  /// 28-second statement. A smaller bound makes each statement shorter and the walk run more of them.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageWalkBoundedWorkTests.cs:AStreamOfManyEphemeralEvents_IsReadInBoundedStatements_AndTheGapAfterItIsFoundAsync</tests>
+  public int MaxCoverageWalkEventsPerQuery { get; set; } = DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY;
+
+  /// <summary>
+  /// Phase L (#3349): the queries of the coverage walk this service runs at once, across all its instances (default 1, at
+  /// least 1; host start fails otherwise). The audit and every bulk catch-up walk the store, on any instance; past this
+  /// many, a walk waits <see cref="CoverageWalkTurnWait"/> and asks again, holding no connection while it waits. Set it
+  /// below the server connections a transaction pooler gives the service, so a walk can never take the last one.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageWalkBoundedWorkTests.cs:CatchUpsOfSeveralPerspectives_OnSeveralInstances_WaitForTheServicesOneWalk_HoldingNoConnectionAsync</tests>
+  public int MaxConcurrentCoverageWalks { get; set; } = DEFAULT_CONCURRENT_COVERAGE_WALKS;
+
+  /// <summary>
+  /// Phase L (#3349): the queries a coverage walk runs before it rests for <see cref="CoverageWalkTurnWait"/> (default 50,
+  /// at least 1; host start fails otherwise), so another walk of the service that waits for its turn gets one long before
+  /// this one has read the whole store. Each turn costs the rest and a new admission as heavy work, which a busy server
+  /// makes wait: a turn of 20 queries was a fraction of a second of reading, and most of a long walk went between them
+  /// (#3382).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:AWalk_RestsAfterItsTurn_HoldingNoLeaseAsync</tests>
+  public int CoverageWalkQueriesPerTurn { get; set; } = DEFAULT_COVERAGE_WALK_QUERIES_PER_TURN;
+
+  /// <summary>
+  /// Phase L (#3349): how long, on average, a coverage walk rests after its turn, and how long one refused a turn waits
+  /// before it asks again (default 250 milliseconds, more than zero; host start fails otherwise). Each wait is drawn from
+  /// half to one and a half times this, so walks that wait together part.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:ARefusedWalk_WaitsHoldingNoLease_AndAsksTheSamePageAgainAsync</tests>
+  public TimeSpan CoverageWalkTurnWait { get; set; } = DefaultCoverageWalkTurnWait;
+
+  /// <summary>
+  /// Phase L (#3382): how long one audit walks the store for coverage gaps (default 5 minutes, more than zero; host start
+  /// fails otherwise). When it is spent, the audit reports what the walk found and ends, and the next audit goes on from
+  /// the position the walk stopped at, so a lap of a large store is spread over several audits. A page is always read
+  /// before the budget is checked, so every audit moves the walk on. A healthy service has few gaps to fill
+  /// <see cref="MaxCoverageGapReportsPerAudit"/>, so without a budget each audit walked the whole store, and on a store of
+  /// 1.8 million streams it held the maintenance lane's heavy slot for hours. The default is half of the 10 minutes another
+  /// heavy borrower waits for that slot before it gives up. A bulk catch-up is not bound by it: a catch-up keeps no
+  /// position, so one cut short would start over and might never reach the end of the store.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs</tests>
+  public TimeSpan CoverageWalkBudgetPerAudit { get; set; } = DefaultCoverageWalkBudgetPerAudit;
+
+  internal static readonly TimeSpan DefaultCoverageWalkBudgetPerAudit = TimeSpan.FromMinutes(5);
+  internal const int DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY = 500;
+  internal const int DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY = 2000;
+  internal const int DEFAULT_CONCURRENT_COVERAGE_WALKS = 1;
+  internal const int DEFAULT_COVERAGE_WALK_QUERIES_PER_TURN = 50;
+  internal static readonly TimeSpan DefaultCoverageWalkTurnWait = TimeSpan.FromMilliseconds(250);
+
+  /// <summary>
+  /// Phase L (#3294): a perspective whose coverage gaps in the current lap of the walk pass this many (default 50) is
+  /// repaired by one bulk catch-up instead of <see cref="MaxAutoRebuildsPerAudit"/> streams an audit. The catch-up is one
+  /// operation of the rebuild queue (<see cref="Perspectives.RebuildMode.CoverageCatchUp"/>): it walks the store for the
+  /// perspective's gap streams and rebuilds them in batches of <see cref="CoverageCatchUpBatchStreams"/>, each batch
+  /// admitted as heavy work. Only gaps a rebuild could still repair count: a state-based stream or a gap an earlier rebuild
+  /// left unchanged does not. Applies at <see cref="IntegrityRepairMode.AutoRepairCapped"/> only; 0 or negative turns the
+  /// bulk path off, so every gap takes the per-stream path. At the default an audit repaired 5 gaps an hour, about 120 a
+  /// day, so a backlog of hundreds of thousands would have taken years.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:AStoreWithFarMoreGapsThanTheBudget_IsFullyRepaired_WithinABoundedNumberOfAuditsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:ASmallGapCount_StillTakesThePerStreamPathAsync</tests>
+  public int CoverageCatchUpThreshold { get; set; } = 50;
+
+  /// <summary>
+  /// Phase L (#3294): the coverage gaps one batch of a bulk catch-up reads from the walk (default 500, at least 1; host
+  /// start fails otherwise), and so the most streams one of its rebuilds names: the rebuild command's own size guidance
+  /// (<see cref="Commands.System.RebuildPerspectiveCommand.DEFAULT_STREAMS_PER_COMMAND"/>). Each batch is one heavy-work
+  /// admission, so a busy server defers the rest to a later catch-up instead of starving live work.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageCatchUpBatchBelowOneStream_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageCatchUpTests.cs:ACatchUp_RebuildsThePerspectivesGapStreams_InBatchesOfTheConfiguredSize_UntilTheWalkEndsAsync</tests>
+  public int CoverageCatchUpBatchStreams { get; set; } = Commands.System.RebuildPerspectiveCommand.DEFAULT_STREAMS_PER_COMMAND;
 
   /// <summary>
   /// Hard cap on divergence REPORTS published per manifest comparison (default 100). The sibling

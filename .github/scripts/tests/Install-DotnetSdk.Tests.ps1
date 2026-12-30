@@ -114,6 +114,25 @@ Describe 'Get-ExtraRuntimeChannels (#2135)' {
   }
 }
 
+Describe 'Get-TestedTargetFrameworks (#3167)' {
+  It 'includes the release frameworks on a development build, because the EF Core suite tests every release framework on every branch' {
+    $read = { param($Property) if ($Property -eq 'TargetFrameworks') { 'net11.0' } else { 'net10.0;net11.0' } }
+    Get-TestedTargetFrameworks -ReadProperty $read | Should -Be @('net11.0', 'net10.0')
+  }
+
+  It 'reads both TargetFrameworks and WhizbangReleaseTargetFrameworks' {
+    $script:asked = [System.Collections.Generic.List[string]]::new()
+    $read = { param($Property) $script:asked.Add($Property); '' }
+    $null = Get-TestedTargetFrameworks -ReadProperty $read
+    $script:asked | Should -Be @('TargetFrameworks', 'WhizbangReleaseTargetFrameworks')
+  }
+
+  It 'asks for the .NET 10 runtime on a development build with SDK 11' {
+    $read = { param($Property) if ($Property -eq 'TargetFrameworks') { 'net11.0' } else { 'net10.0;net11.0' } }
+    Get-ExtraRuntimeChannels -TargetFrameworks (Get-TestedTargetFrameworks -ReadProperty $read) -SdkVersion '11.0.100' | Should -Be @('10.0')
+  }
+}
+
 Describe 'Invoke-SdkInstall with an exact version (#2135)' -Skip:$IsWindows {
   It 'passes --version, not --channel, for a prerelease SDK version' {
     $log = Join-Path $TestDrive 'args.txt'

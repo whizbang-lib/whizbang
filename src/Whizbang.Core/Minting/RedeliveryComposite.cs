@@ -214,6 +214,15 @@ public sealed class RedeliveryComposite
   /// <docs>resilience/stream-integrity#a-whole-type-answer-is-judged-as-a-whole</docs>
   public bool AnswerContinues { get; init; }
 
+  /// <summary>
+  /// #2977: on an answer's last bundle, that the answer left something it was asked for behind: it stopped at the origin's
+  /// event cap or archive read budget, or an event could not be read or sent. The receiver then never marks a type lane
+  /// from it. False on every other bundle, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-that-left-something-out</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.MoreRemains.cs:AnswerMoreRemains_RoundTripsOnTheWire_AndIsFalseFromAnOlderOriginAsync</tests>
+  public bool AnswerMoreRemains { get; init; }
+
   /// <summary>#2365: the id of the request this answers, echoed from it; null when the request named none.</summary>
   /// <docs>resilience/stream-integrity#integrity-traces</docs>
   public Guid? RequestId { get; init; }
@@ -285,6 +294,7 @@ public sealed class RedeliveryComposite
       ? new RedeliveryAnswerWindow(AnsweredFromCommitSequence, AnsweredToCommitSequence) {
         PartialStreamIds = AnsweredPartialStreamIds,
         Continues = AnswerContinues,
+        MoreRemains = AnswerMoreRemains,
         // #2340, #2341: the bundle's place in its answer; none from an origin that predates it.
         Part = _answerPart(),
       }

@@ -291,4 +291,23 @@ public class StreamIntegrityObservabilityMetricsTests {
     await Assert.That(after.ConvertAll(s => ((string)s.Tags["level"]!, s.Value))).IsEquivalentTo([("1", 4L)])
       .Because("once the last instance of an earlier release is gone, level 0 is no longer reported");
   }
+
+  /// <summary>
+  /// #3237: the removed-row walk's groups left are published after each pass that reads them, and nothing while they are not
+  /// known (before a pass, or while another instance holds the walk).
+  /// </summary>
+  [Test]
+  public async Task RemovedRowCheckGroupsLeft_ReportsWhatAPassRead_AndNothingWhileItIsNotKnownAsync() {
+    const string groupsLeft = "whizbang.stream_integrity.removed_row_check_groups_left";
+    var metrics = new StreamIntegrityMetrics(_root());
+
+    await Assert.That(ProbeMeterReader.ReadSeries(_meterOf(metrics), groupsLeft)).IsEmpty().Because("no pass has read it yet");
+
+    metrics.UpdateRemovedRowCheckGroupsLeft(12);
+    await Assert.That(ProbeMeterReader.ReadSeries(_meterOf(metrics), groupsLeft).ConvertAll(s => s.Value)).IsEquivalentTo([12L]);
+
+    metrics.UpdateRemovedRowCheckGroupsLeft(null);
+    await Assert.That(ProbeMeterReader.ReadSeries(_meterOf(metrics), groupsLeft)).IsEmpty()
+      .Because("while another instance holds the walk, what is left is not known, so no reading is published");
+  }
 }

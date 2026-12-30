@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Microsoft.Extensions.Logging;
@@ -113,13 +114,16 @@ public sealed partial class IntegrityHealthLog {
     if (!_logger.IsEnabled(_options.Level)) {
       return;
     }
-    var why = _why(pair.Reason!);
+    var why = _why(pair);
+    var verdict = _verdict(pair);
     var facts = _facts(pair.Facts);
+    var marks = _marks(pair.ExclusionMarks);
     var coverageGaps = report.CoverageGapStreams;
+    var bound = _bound(report);
     LogPairUnhealthy(_logger, _options.Level, pair.OriginServiceName, pair.OriginServiceId, pair.SealedThrough,
-      pair.LatestCommitSequence, pair.UnverifiedSequences, pair.VerifiedPercent, why, pair.UnhealableBuckets,
+      pair.LatestCommitSequence, pair.UnverifiedSequences, pair.VerifiedPercent, verdict, why, pair.UnhealableBuckets,
       pair.ExhaustedBuckets, pair.UnplacedHeldEvents, pair.AwaitingOperator, pair.StreamsHeld, pair.StreamsHeldCapped,
-      coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
+      bound, coverageGaps, facts, marks, IntegrityHealthReport.DOCS_LINK);
   }
 
   private void _logService(IntegrityHealthReport report) {
@@ -128,25 +132,85 @@ public sealed partial class IntegrityHealthLog {
     }
     var facts = _facts(report.ServiceFacts);
     var coverageGaps = report.CoverageGapStreams;
-    LogServiceUnhealthy(_logger, _options.Level, coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
+    var bound = _bound(report);
+    LogServiceUnhealthy(_logger, _options.Level, bound, coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
   }
 
   private void _logHealthy(IntegrityHealthReport report) =>
     LogAllHealthy(_logger, report.VerifiedPercentAllOrigins, report.RepairCloseRatioPercent, _options.Interval);
 
-  // Why a pair is not healthy, in words, with the reason's code an operator can search for.
-  private static string _why(string reason) => reason switch {
-    IntegrityPairReport.PINNED => "repair gave up on a discrepancy at or above it (pinned)",
-    IntegritySealStops.SEALED_EPOCH =>
+  // Why a pair is not healthy, in words, with the reason's code an operator can search for. A table, not a switch: a
+  // string switch of seven or more cases compiles to length and character dispatch whose fall-through outcomes no
+  // reason can take, so the one decision left here is whether the reason is known.
+  private static readonly FrozenDictionary<string, string> _reasons = new Dictionary<string, string>(StringComparer.Ordinal) {
+    [IntegrityPairReport.PINNED] = "repair gave up on a discrepancy at or above it (pinned)",
+    [IntegritySealStops.SEALED_EPOCH] =
       "its first unproven position lies inside one of the origin's sealed epochs, which no narrower window can compare (sealed_epoch)",
-    IntegritySealStops.HELD_EVENTS =>
+    [IntegritySealStops.EXCLUDED_EVENTS] =
+      "the origin's sealed epoch it stands at is short here, and events an operator excluded as unknown to the origin are among " +
+      "what it lacks: the origin can count an event it can no longer name. Those a digest proved were taken out of its answer, " +
+      "and wh_verified_placement_subset_outcomes names each bucket still short, with search-over-bound where more of them fit " +
+      "than Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs lets the search read (excluded_events)",
+    [IntegritySealStops.HELD_EVENTS] =
       "the window above it matches only with events held without the origin's position that could not be placed in it (held_events)",
-    IntegrityPairReport.AWAITING_OPERATOR => "events held without the origin's position were escalated to an operator and are still unsettled (awaiting_operator)",
-    IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES =>
+    [IntegritySealStops.EPOCH_ANSWER_OVER_ONE_CHUNK] =
+      "the window it stands at matched, but the origin's answer for it came in more than one manifest chunk and could not be " +
+      "certified from them: the origin predates answers assembled across chunks, a chunk was split further to fit the " +
+      "transport, or an earlier answer for the window never had every chunk compared; upgrade the origin, or raise " +
+      "Whizbang:StreamIntegrity:MaxDigestsPerManifest on it above the epoch's digest count (logged when the stop is recorded) " +
+      "while one answer still fits a transport message (epoch_answer_over_one_chunk)",
+    [IntegrityPairReport.AWAITING_OPERATOR] = "events held without the origin's position were escalated to an operator and are still unsettled (awaiting_operator)",
+    [IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES] =
       "legacy composite children held without the origin's position have the origin's copy beside them in their streams: " +
       "duplicates an operator can clear now (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_eligible_duplicates)",
-    _ => string.Create(CultureInfo.InvariantCulture, $"the health fact '{reason}' is above zero"),
-  };
+    [IntegrityHealthFacts.HELD_SUBSET_SEARCH_OVER_BOUND] =
+      "the search by digest for the events a sealed epoch lacks among those held without the origin's position, or excluded as " +
+      "unknown to it, stopped at its " +
+      "work bound (Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs); wh_verified_placement_subset_outcomes " +
+      "names each epoch with its deficit and candidates (held_subset_search_over_bound)",
+    [IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR] =
+      "legacy composite children held without the origin's position were escalated to an operator, and no answer from the " +
+      "origin will change them (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_awaiting_operator)",
+    [IntegrityHealthFacts.ORIGIN_LOST_POSITIONED_EVENTS] = ORIGIN_LOST,
+  }.ToFrozenDictionary(StringComparer.Ordinal);
+
+  // #3266: why a sealed epoch cannot match when the origin lost what it delivered, and the operator's remedy.
+  private const string ORIGIN_LOST =
+    "this service holds events at positions inside sealed epochs that the origin answered it no longer holds, in its store, " +
+    "its archive or any record of a purge, so those epochs cannot match; wh_origin_surplus_checks names each one lost with its " +
+    "epoch, nothing excludes them on its own, and an operator who accepts the loss excludes them through the " +
+    "reversible exclusion path (" + IntegrityHealthReport.ORIGIN_LOST_DOCS_LINK + ") (origin_lost_positioned_events)";
+
+  // Why the pair is not healthy, in words. #3266: an origin's lost events explain a seal that stops for another reason too
+  // (a sealed epoch they sit in), so their remedy is named whatever the first reason is.
+  private static string _why(IntegrityPairReport pair) {
+    var reason = pair.Reason!;
+    var why = _reasons.TryGetValue(reason, out var known)
+      ? known
+      : string.Create(CultureInfo.InvariantCulture, $"the health fact '{reason}' is above zero");
+    return reason != IntegrityHealthFacts.ORIGIN_LOST_POSITIONED_EVENTS
+           && pair.Facts.Any(f => f.Name == IntegrityHealthFacts.ORIGIN_LOST_POSITIONED_EVENTS && f.Value > 0)
+      ? why + "; and " + ORIGIN_LOST
+      : why;
+  }
+
+  // #3289: the pair's exclusion marks by state, or that they were not read yet (never 0 for a count not read).
+  private static string _marks(IntegrityExclusionMarks? marks) =>
+    marks is null
+      ? "exclusion marks not read yet"
+      : string.Create(CultureInfo.InvariantCulture,
+        $"{marks.Total} exclusion marks ({marks.Held} held at the origin, {marks.Pending} pending its answer, {marks.Unknown} unknown to it)");
+
+  // #3293: how the reason is introduced. Only a pin or a recorded stop holds the seal, so only they are "why the seal stops";
+  // a pair unhealthy for anything else says so, and that no recorded stop holds the seal, so an operator does not chase a
+  // fact that stops nothing.
+  private static string _verdict(IntegrityPairReport pair) =>
+    pair.Reason == IntegrityPairReport.PINNED || pair.StopReason is not null
+      ? "The seal stops because"
+      : "No recorded stop holds the seal; the pair is unhealthy because";
+
+  // #3294: the coverage-gap count is a floor while the walk's lap is in progress.
+  private static string _bound(IntegrityHealthReport report) => report.CoverageGapStreamsAtLeast ? "at least " : "";
 
   // The facts as name=value, in the order recorded; "none" when there are none.
   private static string _facts(IReadOnlyList<IntegrityHealthFact> facts) =>
@@ -158,21 +222,24 @@ public sealed partial class IntegrityHealthLog {
   [LoggerMessage(EventId = 31640,
     Message = "Integrity health: data from origin '{OriginServiceName}' ({OriginServiceId}) is not verified past its seal, which " +
               "stands at {SealedThrough} against the origin's last checkpoint at {LatestCommitSequence}: {UnverifiedSequences} " +
-              "sequences unverified ({VerifiedPercent}% verified). The seal stops because {Reason}. Repair gave up on " +
+              "sequences unverified ({VerifiedPercent}% verified). {Verdict} {Reason}. Repair gave up on " +
               "{UnhealableBuckets} unhealable and {ExhaustedBuckets} exhausted discrepancies at or above the seal; " +
-              "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator); " +
+              "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator; a " +
+              "blank count was not read yet, never 0); " +
               "the seal holds {StreamsHeld} streams from archiving (capped: {StreamsHeldCapped}); this service has " +
-              "{CoverageGapStreams} coverage-gap streams; facts: {Facts}. What to do: {DocsLink} (#3164)")]
+              "{CoverageGapStreamsBound}{CoverageGapStreams} coverage-gap streams; facts: {Facts}; {ExclusionMarks}. What to do: {DocsLink} (#3164)")]
   static partial void LogPairUnhealthy(ILogger logger, LogLevel level, string originServiceName, Guid originServiceId,
-    long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string reason,
-    long unhealableBuckets, long exhaustedBuckets, long unplacedHeldEvents, long awaitingOperator, long? streamsHeld,
-    bool streamsHeldCapped, long coverageGapStreams, string facts, string docsLink);
+    long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string verdict, string reason,
+    long unhealableBuckets, long exhaustedBuckets, long? unplacedHeldEvents, long? awaitingOperator, long? streamsHeld,
+    bool streamsHeldCapped, string coverageGapStreamsBound, long coverageGapStreams, string facts, string exclusionMarks,
+    string docsLink);
 
   [LoggerMessage(EventId = 31641,
-    Message = "Integrity health: this service is not healthy: {CoverageGapStreams} coverage-gap streams (settled history a " +
-              "registered perspective never folded, as the audit's last coverage walk found); facts: {Facts}. What to do: " +
-              "{DocsLink} (#3164)")]
-  static partial void LogServiceUnhealthy(ILogger logger, LogLevel level, long coverageGapStreams, string facts, string docsLink);
+    Message = "Integrity health: this service is not healthy: {CoverageGapStreamsBound}{CoverageGapStreams} coverage-gap " +
+              "streams (settled history a registered perspective never folded, as the last full lap of the audit's coverage " +
+              "walk found, or at least that many while a lap is in progress); facts: {Facts}. What to do: {DocsLink} (#3164)")]
+  static partial void LogServiceUnhealthy(ILogger logger, LogLevel level, string coverageGapStreamsBound, long coverageGapStreams,
+    string facts, string docsLink);
 
   [LoggerMessage(EventId = 31642, Level = LogLevel.Information,
     Message = "Integrity health: every origin pair is healthy: no seal is pinned or stopped, no held event awaits an operator, " +

@@ -1141,9 +1141,10 @@ Coverage is measured on `net11.0` alone, on every branch: `Build · Compile` nam
 output, `WhizbangDevelopmentTargetFramework` in `Directory.Build.props`), and only the leg on it collects and uploads
 coverage (`Run-Tests.ps1 -CoverageFramework`). A release build's `net10.0` legs run every test and upload their TRX, and
 gate on their tests passing; their coverage is not collected, so Quality, Sonar, Codecov and the whole-library gate read
-the one compilation develop reads. Merging both was wrong: `net10.0` compiles the library's async methods to state
-machines and `net11.0` to runtime async, and the merged reports made the whole-library gate report a `net11.0` line as
-never run on a release pull request (#2135). Quality expects one coverage artifact per suite (per shard), whatever its legs
+the one compilation develop reads. Merging both was wrong: `net10.0` compiled the library's async methods to state
+machines and `net11.0` to runtime async (off since #3384), and the merged reports made the whole-library gate report a
+`net11.0` line as never run on a release pull request (#2135). The two are still separate compilations, against
+different framework packages. Quality expects one coverage artifact per suite (per shard), whatever its legs
 (`.github/scripts/expected-coverage.jq`).
 The samples target `net11.0` alone on every branch (`samples/ECommerce/Directory.Build.props`): a `-Framework` leg skips
 a test project that does not target its framework, and a leg that selects only sample tests (InMemory, the Service
@@ -1189,4 +1190,8 @@ extra test job.
 analyzers must sit in exactly the two versioned folders, with the same files in each, and each assembly must reference the
 Roslyn its folder names. Move the latest with the SDK in `global.json`; move the baseline only when the packages stop
 supporting the SDK it serves.
+
+Each pack step is followed by `.github/scripts/Test-BuildTransitivePackageLayout.ps1` (#3391): every file a project keeps
+in `buildTransitive` must be in its package, with one named `<package id>.targets` or `.props`, the only names NuGet
+imports. It reads `src/`, so it runs where the packages are packed and not in `verify-packages`.
 

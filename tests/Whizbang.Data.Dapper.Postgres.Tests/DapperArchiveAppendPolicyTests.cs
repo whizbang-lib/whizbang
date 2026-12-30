@@ -101,6 +101,17 @@ public class DapperArchiveAppendPolicyTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task AddWhizbangPostgres_RegistersTheCompositeChildPositionLookupAsync() {
+    var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
+    services.AddLogging();
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<global::Whizbang.Core.Messaging.ICompositeChildPositions>())
+      .IsTypeOf<PostgresCompositeChildPositions>()
+      .Because("the drain sends an ordinary composite's child positions on either driver (#3216)");
+  }
+
+  [Test]
   public async Task AddWhizbangPostgres_RegistersTheLegacyChildren_AndTheStepThatStatesThemInTheHealthReportAsync() {
     var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
     services.AddLogging();

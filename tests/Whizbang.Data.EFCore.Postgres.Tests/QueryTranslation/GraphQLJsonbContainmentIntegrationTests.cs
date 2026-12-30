@@ -72,7 +72,7 @@ public class GraphQLJsonbContainmentIntegrationTests {
     var capture = new PhysicalJsonbContainmentIntegrationTests.CommandCapture();
     var services = new ServiceCollection();
     services.AddScoped(_ => PhysicalJsonbContainmentIntegrationTests.Context(_connectionString, capture));
-    services.AddGraphQLServer().AddWhizbangLenses().AddQueryType<GraphQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangLenses().AddQueryType<GraphQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 
@@ -99,7 +99,7 @@ public class GraphQLJsonbContainmentIntegrationTests {
     var capture = new PhysicalJsonbContainmentIntegrationTests.CommandCapture();
     var services = new ServiceCollection();
     services.AddScoped(_ => PhysicalJsonbContainmentIntegrationTests.Context(_connectionString, capture));
-    services.AddGraphQLServer().AddWhizbangLenses().AddQueryType<GraphQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangLenses().AddQueryType<GraphQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 

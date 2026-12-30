@@ -23,6 +23,13 @@ public static class InboxReceiveDiscard {
   /// <summary>A message of a namespace this service owns whose last hop is this service: its own send, delivered back.</summary>
   public const string SELF_ECHO = "self_echo";
 
+  /// <summary>
+  /// An event of a namespace this service owns, attributed to another service (#3246): this service's own event, delivered
+  /// back by a service that only received it (<see cref="ReturnedOwnEvents"/>). Refused, and logged at Warning naming the
+  /// sender.
+  /// </summary>
+  public const string RETURNED_OWN_EVENT = "returned_own_event";
+
   /// <summary>An event whose type is not among the event types this service knew when it started receiving.</summary>
   public const string UNKNOWN_EVENT_TYPE = "unknown_event_type";
 #pragma warning restore CA1707

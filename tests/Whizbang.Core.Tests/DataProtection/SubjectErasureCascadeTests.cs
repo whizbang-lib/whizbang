@@ -70,7 +70,8 @@ public class SubjectErasureCascadeTests {
   private sealed record Rig(SubjectErasureCascade Cascade, Rows Rows, List<string> Log);
 
   private static Rig _rig(Dictionary<string, Guid[]>? rowsByTable = null, Dictionary<string, Guid[]>? rowsBySubject = null,
-      RebuildResult? rebuild = null, Guid[]? stateBased = null, Guid[]? locatedStreams = null) {
+      RebuildResult? rebuild = null, Guid[]? stateBased = null, Guid[]? locatedStreams = null,
+      ProtectedStorageConversions? conversions = null) {
     var log = new List<string>();
     var rows = new Rows(log, rowsByTable ?? new() {
       [PLAIN_TABLE] = [_streamA, _ephemeral],
@@ -86,7 +87,7 @@ public class SubjectErasureCascadeTests {
     var provider = services.BuildServiceProvider();
     var locator = new FakeStreamLocator(new() { [_alice] = locatedStreams ?? [_streamA, _streamB, _ephemeral] });
     var cascade = new SubjectErasureCascade(locator, rows, provider.GetRequiredService<IServiceScopeFactory>(),
-      ProtectedStorage.Ciphertext, null);
+      ProtectedStorage.Ciphertext, null, conversions);
     return new Rig(cascade, rows, log);
   }
 
@@ -113,6 +114,21 @@ public class SubjectErasureCascadeTests {
     await Assert.That(rig.Rows.Redactions[0]).IsEquivalentTo([
       new ProtectedMemberRedaction("Email", "Id", DataClass.PersonalData, "Contact", [_alice])]);
     await Assert.That(outcome).IsEqualTo(new SubjectErasureOutcome(3, 1, 1, 1, 2, 5));
+  }
+
+  [Test]
+  public async Task AMemberConvertingFromPlaintext_IsRebuiltRedacted_ForItsOlderRowsMayStillHoldItInPlaintextAsync() {
+    // #3186: Email is stored sealed now, but rows written before the change may still hold it in plaintext, which
+    // destroying the key does not erase.
+    var conversions = new ProtectedStorageConversions();
+    conversions.Replace([(typeof(SealedProfile), "Email")]);
+    var rig = _rig(conversions: conversions);
+
+    await rig.Cascade.CascadeAsync(_erasure(_aliceContact));
+
+    await Assert.That(rig.Log).Contains($"rebuild:{SEALED_PERSPECTIVE}:{_ids(_streamA, _streamB)}:Erasure");
+    await Assert.That(rig.Log.Any(l => l.StartsWith($"hashes:{SEALED_TABLE}", StringComparison.Ordinal))).IsFalse()
+      .Because("the rebuild rewrites the rows redacted, hashes included");
   }
 
   [Test]

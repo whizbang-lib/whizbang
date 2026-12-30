@@ -35,20 +35,45 @@ namespace Whizbang.Data.Postgres;
 /// The pool is realised by Npgsql's own
 /// <c>NpgsqlDataSource</c> with <c>MinPoolSize=MaxPoolSize=Size</c> — letting
 /// the SDK handle physical connection management, keepalives, and recycle
-/// timing instead of reimplementing them. <c>NpgsqlDataSource.OpenConnectionAsync</c>
-/// blocks (honouring the supplied CT) when the pool is at capacity.
+/// timing instead of reimplementing them.
+/// </para>
+/// <para>
+/// A borrow waits for its turn here, not in Npgsql's pool (#3338). Npgsql ends a wait in its own pool at the connection
+/// string's <c>Timeout</c>, 15 seconds by default, whatever the borrow asked for. With one place per connection held
+/// here, Npgsql is asked only when it has a connection to give or to open, so the two waits stay apart: an exhausted
+/// pool is waited for until the borrow's deadline or its caller's token, and <c>Timeout</c> bounds only opening a
+/// connection, so a server that cannot be reached still fails the borrow with Npgsql's own error.
+/// </para>
+/// <para>
+/// Npgsql does not observe the token while it logs in, so the borrow stops waiting for the open by itself: a server that
+/// accepts the connection and then goes quiet cannot hold a borrow past its deadline or its caller's cancellation. The
+/// abandoned open keeps its place until it ends (at <c>Timeout</c>), so the pool never opens more than its size.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/workers/pinned-connection-pool</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_BorrowAndDispose_RoundTripsConnectionAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_Size1_SecondBorrowBlocksUntilFirstDisposesAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_NoBorrowTimeout_ExhaustedPool_WaitsOutsideTheConnectTimeoutUntilCanceledAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolCoverageTests.cs:Borrow_ServerRefusesTheConnection_FailsEveryTimeInsteadOfWaitingAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolCoverageTests.cs:Borrow_ServerGoesQuietDuringLogin_StillEndsAtTheDeadlineAndOnCancelAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolCoverageTests.cs:Borrow_OpenSucceedsAfterTheDeadline_ReturnsTheConnectionAndItsPlaceAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_DisposeReusesConnection_NoDiscardAllOnSuccessivePinAsync</tests>
 public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposable {
   private readonly WhizbangPinnedPoolOptions _options;
   private readonly PinnedWorkerRegistry _registry;
   private readonly PinnedPoolMetrics? _metrics;
   private readonly NpgsqlDataSource _dataSource;
+  // One place per connection of the pool, held by a borrow from before it opens until its connection is returned.
+  // Not disposed: a borrow returned after the pool is disposed still gives its place back, and a SemaphoreSlim that
+  // never allocated a wait handle holds nothing to release.
+  private readonly SemaphoreSlim _places;
   private bool _disposed;
+
+  /// <summary>The clock a borrow's deadline runs on; a test drives it instead of waiting the deadline out.</summary>
+  internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
+  /// <summary>Opens a connection of the pool; a test replaces it to decide when an open ends.</summary>
+  internal Func<CancellationToken, ValueTask<NpgsqlConnection>> Opener { get; init; }
 
   // Test-only accessor used by PinnedPoolRegistrationTests to verify which connection-string
   // source won (ConnectionStringName-via-IConfiguration vs inline ConnectionString). Internal
@@ -83,6 +108,8 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
       ConnectionLifetime = options.ConnectionLifetimeSeconds,
     };
     _dataSource = NpgsqlDataSource.Create(connStrBuilder.ConnectionString);
+    Opener = _dataSource.OpenConnectionAsync;
+    _places = new SemaphoreSlim(poolSize, poolSize);
   }
 
   /// <inheritdoc />
@@ -96,28 +123,60 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
     }
 
     // A non-positive borrow timeout means "no deadline": the borrow waits as long as the caller does.
-    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    if (_options.BorrowTimeoutMilliseconds > 0) {
-      linked.CancelAfter(_options.BorrowTimeoutMilliseconds);
-    }
+    using var deadline = new CancellationTokenSource(
+      _options.BorrowTimeoutMilliseconds > 0
+        ? TimeSpan.FromMilliseconds(_options.BorrowTimeoutMilliseconds)
+        : Timeout.InfiniteTimeSpan,
+      Clock);
+    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
 
     var sw = Stopwatch.StartNew();
+    Task<NpgsqlConnection>? opening = null;
     NpgsqlConnection conn;
     try {
-      conn = await _dataSource.OpenConnectionAsync(linked.Token).ConfigureAwait(false);
-    } catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+      await _places.WaitAsync(linked.Token).ConfigureAwait(false);
+      opening = _openAsync(linked.Token);
+      conn = await opening.WaitAsync(linked.Token).ConfigureAwait(false);
+    } catch (Exception ex) {
+      if (opening is not null) {
+        // Already ended unless Npgsql is still logging in; then the place comes back when that ends, and nobody waits for it.
+        _ = _giveBackPlaceAsync(opening);
+      }
+      if (ex is not OperationCanceledException || cancellationToken.IsCancellationRequested) {
+        throw;
+      }
       // Caller's CT didn't fire — the borrow timeout deadline did. Record timeout and
       // surface as OCE rooted at the original CT so callers don't confuse a pool-starvation
       // timeout with their own cancellation.
       _metrics?.BorrowTimeouts.Add(1, new KeyValuePair<string, object?>("worker", TypeNameFormatter.ForLog(workerType)));
       throw new OperationCanceledException(
         $"Pinned pool borrow timed out after {_options.BorrowTimeoutMilliseconds} ms (worker={TypeNameFormatter.ForLog(workerType)}). " +
-        "Raise WhizbangPinnedPoolOptions.Size or investigate worker that's holding too long.");
+        (opening is not null
+          ? "The pool had room, but the server did not open a connection in that time; check that it can be reached."
+          : "Raise WhizbangPinnedPoolOptions.Size or investigate worker that's holding too long."));
     }
     sw.Stop();
     _metrics?.BorrowDuration.Record(sw.Elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("worker", TypeNameFormatter.ForLog(workerType)));
 
-    return new ActiveBorrow(conn);
+    return new ActiveBorrow(conn, _places);
+  }
+
+  // Async so that every failure to open, a synchronous one included, is the task's and gives the place back.
+  private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) =>
+    await Opener(cancellationToken).ConfigureAwait(false);
+
+  // Gives back the place of a borrow that failed, once its open has ended. The open's own failure is not reported again:
+  // the borrow threw it, or threw that the server did not open a connection in time.
+  private async Task _giveBackPlaceAsync(Task<NpgsqlConnection> opening) {
+    await ((Task)opening).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    try {
+      if (opening.IsCompletedSuccessfully) {
+        // It opened just as the borrow gave up on it.
+        await (await opening.ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
+      }
+    } finally {
+      _places.Release();
+    }
   }
 
   /// <inheritdoc />
@@ -135,9 +194,10 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
   }
 
-  /// <summary>Borrow handle for an eligible worker; <see cref="Connection"/> is the borrowed Npgsql conn; dispose returns it to the pool.</summary>
-  private sealed class ActiveBorrow(NpgsqlConnection conn) : IBorrowedConnection {
+  /// <summary>Borrow handle for an eligible worker; <see cref="Connection"/> is the borrowed Npgsql conn; dispose returns it, and its place, to the pool.</summary>
+  private sealed class ActiveBorrow(NpgsqlConnection conn, SemaphoreSlim places) : IBorrowedConnection {
     private readonly NpgsqlConnection _conn = conn;
+    private readonly SemaphoreSlim _places = places;
     private bool _disposed;
 
     public DbConnection? Connection => _conn;
@@ -147,7 +207,11 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
         return;
       }
       _disposed = true;
-      await _conn.DisposeAsync().ConfigureAwait(false);
+      try {
+        await _conn.DisposeAsync().ConfigureAwait(false);
+      } finally {
+        _places.Release();
+      }
     }
   }
 }

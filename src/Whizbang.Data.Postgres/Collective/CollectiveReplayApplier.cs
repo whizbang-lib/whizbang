@@ -53,6 +53,9 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/CollectiveReplayRebuildIntegrationTests.cs:Rebuild_FoldsCollectiveEvent_OnlyIntoTheTargetRowAsync</tests>
 public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private const string STAMP_FOLD_PREFIX = "whizbang.collective-stamp-fold.v1";
+
+  /// <summary>The tag that says what a replay did with a compiled spec or a collective it read.</summary>
+  private const string RESULT_TAG = "result";
   private readonly IReadOnlyList<CollectiveApplyEntry> _entries;
   private readonly IServiceProvider _services;
   private readonly IEventStore _eventStore;
@@ -99,9 +102,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   // Each collective's compiled spec, for the rows after the first (#3048); null when the host keeps none.
   private readonly CollectiveReplaySpecCache? _specs;
   private readonly PerspectiveMetrics? _metrics;
-  private static readonly KeyValuePair<string, object?> _compiledTag = new("result", "compiled");
-  private static readonly KeyValuePair<string, object?> _reusedTag = new("result", "reused");
-  private static readonly KeyValuePair<string, object?> _sharedTag = new("result", "shared");
+  // The copies this process's replays share; null when the host registered none, and each replay holds its own.
+  private readonly CollectiveReplayEvents? _events;
+  private static readonly KeyValuePair<string, object?> _compiledTag = new(RESULT_TAG, "compiled");
+  private static readonly KeyValuePair<string, object?> _reusedTag = new(RESULT_TAG, "reused");
+  private static readonly KeyValuePair<string, object?> _sharedTag = new(RESULT_TAG, "shared");
+  private static readonly KeyValuePair<string, object?> _ownTag = new(RESULT_TAG, "own");
 
   /// <summary>Creates a replay applier that finds collective streams through the hot event store only.</summary>
   /// <param name="entries">The host's collective apply handlers, every assembly's (<c>GetCollectiveApplyEntries</c>).</param>
@@ -275,6 +281,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     _maxCatchUp = Math.Max(1, defaults.MaxCatchUpAppliesPerRewind);
     _specs = capacity > 0 ? new CollectiveReplaySpecCache(capacity) : null;
     _metrics = services.GetService<PerspectiveMetrics>();
+    _events = services.GetService<CollectiveReplayEvents>();
     _logger = services.GetService<ILogger<CollectiveReplayApplier>>()
       ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CollectiveReplayApplier>.Instance;
   }
@@ -377,24 +384,28 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       CollectivePositions(_eventStoreQuery.Query, typeNames, tenantId),
       cancellationToken).ConfigureAwait(false);
     // #2936: a stream none of whose collectives follows the start has nothing to fold, so it is not read.
-    var streamIds = positions.Where(p => start.FollowsCommitSequence(p.CommitSequence)).Select(p => p.StreamId).Distinct().ToList();
+    var followed = positions.Where(p => start.FollowsCommitSequence(p.CommitSequence)).ToList();
+    var hotStreams = followed.Select(static p => p.StreamId).Distinct().ToList();
+    // #3028 bounds, row 4: nor is one whose collectives are all stamped and named by none of the row's stamps.
+    var asked = await _askAboutAsync(modelType, start, followed, cancellationToken).ConfigureAwait(false);
+    var streamIds = _streamsToRead(modelType, collectiveTypes, typeNames, positions, hotStreams, asked);
     if (_archivedStreams is not null) {
       // A collective stream archived whole has no hot row; the ledger lists it, and the read below goes through the
       // archive. A stream the hot store already named is read once. Every replay reads them, a rebuild too (#3028 D12):
       // collective streams are small, and a rebuild that left one out dropped its collectives and reported success.
-      var named = new HashSet<Guid>(streamIds);
+      var named = new HashSet<Guid>(hotStreams);
       streamIds.AddRange((await _archivedStreams(_collectiveStreamTypes, tenantId, cancellationToken).ConfigureAwait(false))
         .Where(named.Add));
     }
 
-    var read = new HashSet<Guid>();
-    var byStream = await _readCollectivesAsync(streamIds, collectiveTypes, start.Follows, read, cancellationToken).ConfigureAwait(false);
+    // What the replay can read: every hot collective the positions name, whether or not it reads its payload.
+    var read = positions.Select(static p => p.EventId).ToHashSet();
+    var byStream = await _readForBatchAsync(modelType, streamIds, collectiveTypes, positions, start.Follows, read, cancellationToken).ConfigureAwait(false);
     // #3031: a collective applied before stamping that nothing can read any more is left out, and recorded.
     await _recordLossesAsync(modelType, tenantId, read, cancellationToken).ConfigureAwait(false);
     var allCollectives = byStream.SelectMany(static c => c).ToList();
     _rememberIds(allCollectives);
-    await _readReachAsync(allCollectives, cancellationToken).ConfigureAwait(false);
-    var stamping = await _readStampingAsync(modelType, start, allCollectives, cancellationToken).ConfigureAwait(false);
+    var stamping = await _rememberWhatIsKnownAsync(modelType, start, asked, allCollectives, cancellationToken).ConfigureAwait(false);
     // #3028: a collective whose every apply to this model is stamped folds through its stamps only, never by the rule before
     // stamping, so it leaves the merge; one partly stamped keeps its other handlers there.
     var legacy = byStream.ConvertAll(collectives => collectives.Where(c => !_foldsThroughStampsOnly(modelType, c, stamping)).ToList());
@@ -418,72 +429,6 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     }
     var merged = _mergeIntoStreamOrder(streamEvents, orderedCollectives, commitOf);
     return placed.Count == 0 ? merged : _placeFolds(merged, streamEvents, placed);
-  }
-
-  /// <summary>Reads the collectives of <paramref name="streamIds"/> the start follows, stream by stream.</summary>
-  private async Task<List<List<MessageEnvelope<IEvent>>>> _readCollectivesAsync(
-      List<Guid> streamIds, List<Type> collectiveTypes, Func<MessageEnvelope<IEvent>, bool> follows, HashSet<Guid>? read,
-      CancellationToken cancellationToken) {
-    var byStream = new List<List<MessageEnvelope<IEvent>>>();
-    if (streamIds.Count == 0) {
-      return byStream;
-    }
-    // #3028 D12: collective streams are read through the archive whatever a rebuild chose for its rows' archived data.
-    var choice = RebuildArchivedDataAccessor.Current;
-    RebuildArchivedDataAccessor.Current = RebuildArchivedData.IncludeAll;
-    try {
-      await _readEachAsync(streamIds, collectiveTypes, follows, byStream, read, cancellationToken).ConfigureAwait(false);
-    } finally {
-      RebuildArchivedDataAccessor.Current = choice;
-    }
-    return byStream;
-  }
-
-  private async Task _readEachAsync(
-      List<Guid> streamIds, List<Type> collectiveTypes, Func<MessageEnvelope<IEvent>, bool> follows,
-      List<List<MessageEnvelope<IEvent>>> byStream, HashSet<Guid>? read, CancellationToken cancellationToken) {
-    // Every collective read, before the start filters it: what the replay can read, whether or not it folds it (#3031).
-    bool seen(MessageEnvelope<IEvent> e) {
-      read?.Add(e.MessageId.Value);
-      return true;
-    }
-    // #2936: the streams are read together, one round trip for all of them, where the store reads in batches.
-    var batch = await _eventStore.ReadPolymorphicManyAsync(
-      [.. streamIds.Select(static id => (id, (Guid?)null))], collectiveTypes, cancellationToken).ConfigureAwait(false);
-    foreach (var streamId in streamIds) {
-      var collectives = new List<MessageEnvelope<IEvent>>();
-      if (batch is not null) {
-        // The batch maps every stream it was asked for, an empty one to an empty list.
-        collectives.AddRange(batch[streamId].Where(e => e.Payload is ICollectiveEvent).Where(seen).Where(follows));
-      } else {
-        await foreach (var envelope in _eventStore
-            .ReadPolymorphicAsync(streamId, null, collectiveTypes, cancellationToken)
-            .Where(e => e.Payload is ICollectiveEvent)
-            .Where(seen)
-            .Where(follows)
-            .WithCancellation(cancellationToken)
-            .ConfigureAwait(false)) {
-          collectives.Add(envelope);
-        }
-      }
-      byStream.Add(collectives);
-    }
-  }
-
-  /// <summary>
-  /// Reads how far the live sink applied each collective the replay merges in (#1970), and keeps it with the event the
-  /// replay folds, so <see cref="ApplyInMemory"/> folds each handler's apply only into the rows it reached.
-  /// </summary>
-  private async Task _readReachAsync(List<MessageEnvelope<IEvent>> collectives, CancellationToken cancellationToken) {
-    if (_reach is null || collectives.Count == 0) {
-      return;
-    }
-    var reaches = await _reach([.. collectives.Select(c => c.MessageId.Value)], cancellationToken).ConfigureAwait(false);
-    foreach (var collective in collectives) {
-      if (reaches.TryGetValue(collective.MessageId.Value, out var reach)) {
-        _reaches.AddOrUpdate(collective.Payload, reach);
-      }
-    }
   }
 
   /// <summary>Keeps the id of each collective the replay merged in with the event it folds (#3048).</summary>
@@ -575,7 +520,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var rule = await StreamOrderRules.InForceAsync(_services, cancellationToken).ConfigureAwait(false);
     var fanOuts = ReplayEventOrder.Order(read, rule).Select(e => _asFanOut(e, keyStreamId, tenantId)).ToList();
     _rememberIds(fanOuts);
-    await _readReachAsync(fanOuts, cancellationToken).ConfigureAwait(false);
+    _rememberReach(fanOuts, await _reachOfAsync([.. fanOuts.Select(static f => f.MessageId.Value)], cancellationToken).ConfigureAwait(false));
     return _mergeIntoStreamOrder(remaining, fanOuts, static e => e.LocalCommitSequence);
   }
 
@@ -605,43 +550,6 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     LocalCommitSequence = envelope.LocalCommitSequence,
     LocalStreamVersion = envelope.LocalStreamVersion,
   };
-
-  /// <summary>
-  /// What the replay of <paramref name="start"/>'s row reads about stamping (#3028): nothing when the driver keeps no
-  /// stamps or the caller names no row, so the replay keeps the rule before stamping for every collective.
-  /// </summary>
-  private async Task<CollectiveStampRead> _readStampingAsync(
-      Type modelType, CollectiveReplayStart start, List<MessageEnvelope<IEvent>> collectives, CancellationToken cancellationToken) {
-    if (_stamps is null || start.RowId is not Guid row) {
-      return CollectiveStampRead.None;
-    }
-    var read = await _stamps(
-      new CollectiveStampQuery(
-        TypeNameFormatter.FormatClrTypeName(modelType), row, start.StampMark, [.. collectives.Select(static c => c.MessageId.Value)],
-        start.PerspectiveName),
-      cancellationToken)
-      .ConfigureAwait(false);
-    // #3028 D5: the applies the legacy settling pass settles leave the rule before stamping; the pass decides each again at
-    // its commit-order cut instead, as a stamped apply's marker.
-    if (CollectiveRedecisionScope.For(TypeNameFormatter.FormatClrTypeName(modelType)) is { Legacy: true } legacy) {
-      var settled = new HashSet<(Guid CollectiveId, string EntryKey)>(read.StampedApplies);
-      settled.UnionWith(legacy.Applies.Values.Select(static t => (t.CollectiveId, t.EntryKey)));
-      read = read with { StampedApplies = settled };
-    }
-    foreach (var collective in collectives) {
-      var keys = _modelEntryKeys(modelType, collective.Payload.GetType());
-      var stamped = keys.Where(k => read.StampedApplies.Contains((collective.MessageId.Value, k))).ToHashSet(StringComparer.Ordinal);
-      if (stamped.Count > 0) {
-        _stampedEntries.AddOrUpdate(collective.Payload, stamped);
-      }
-      // Stamping in force and no apply of this model recorded before it: when the sink applies it, it stamps.
-      _reaches.TryGetValue(collective.Payload, out var reach);
-      if (read.StampingInForce && keys.All(k => stamped.Contains(k) || reach?.Records(k) != true)) {
-        _stampsWhenApplied.AddOrUpdate(collective.Payload, collective);
-      }
-    }
-    return read;
-  }
 
   /// <summary>The entry keys of the handlers that apply <paramref name="eventType"/> to <paramref name="modelType"/>.</summary>
   private List<string> _modelEntryKeys(Type modelType, Type eventType) =>
@@ -763,13 +671,13 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var missing = wanted.Where(id => !found.ContainsKey(id)).ToList();
     if (missing.Count > 0 && _collectiveStreams is not null) {
       var hot = await _collectiveStreams(missing, cancellationToken).ConfigureAwait(false);
-      await _findAsync([.. hot.Values.Distinct()], types, wanted, found, cancellationToken).ConfigureAwait(false);
+      await _findAsync(modelType, [.. hot.Values.Distinct()], types, wanted, found, cancellationToken).ConfigureAwait(false);
       missing.RemoveAll(found.ContainsKey);
     }
     if (missing.Count > 0 && _archivedStreams is not null) {
       foreach (var tenant in stamps.Where(s => missing.Contains(s.CollectiveId)).Select(static s => s.Tenant).Distinct()) {
         var archived = await _archivedStreams(_collectiveStreamTypes, tenant, cancellationToken).ConfigureAwait(false);
-        await _findAsync([.. archived], types, wanted, found, cancellationToken).ConfigureAwait(false);
+        await _findAsync(modelType, [.. archived], types, wanted, found, cancellationToken).ConfigureAwait(false);
       }
       missing.RemoveAll(found.ContainsKey);
     }
@@ -802,9 +710,9 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
   /// <summary>Reads <paramref name="streamIds"/> and keeps the collectives of <paramref name="wanted"/> they hold.</summary>
   private async Task _findAsync(
-      List<Guid> streamIds, List<Type> types, HashSet<Guid> wanted, Dictionary<Guid, MessageEnvelope<IEvent>> found,
+      Type modelType, List<Guid> streamIds, List<Type> types, HashSet<Guid> wanted, Dictionary<Guid, MessageEnvelope<IEvent>> found,
       CancellationToken cancellationToken) {
-    foreach (var collective in (await _readCollectivesAsync(streamIds, types, static _ => true, read: null, cancellationToken).ConfigureAwait(false))
+    foreach (var collective in (await _readCollectivesAsync(modelType, streamIds, types, static _ => true, read: null, cancellationToken).ConfigureAwait(false))
         .SelectMany(static c => c)
         .Where(c => wanted.Contains(c.MessageId.Value))) {
       found.TryAdd(collective.MessageId.Value, collective);
@@ -972,8 +880,14 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     }
   }
 
-  /// <summary>Where one collective sits: its stream, its id and its commit sequence.</summary>
-  internal sealed record CollectivePosition(Guid StreamId, Guid EventId, long? CommitSequence);
+  /// <summary>Where one collective sits: its stream, its id and its commit sequence, its version there and its type.</summary>
+  internal sealed record CollectivePosition(Guid StreamId, Guid EventId, long? CommitSequence) {
+    /// <summary>Its version on its stream: a stream listed from 1 has no archived collective in front of its hot ones.</summary>
+    public int Version { get; init; }
+
+    /// <summary>The type it is stored as, which says the handlers it can have.</summary>
+    public string EventType { get; init; } = string.Empty;
+  }
 
   /// <summary>
   /// The event-store read that finds every collective of <paramref name="typeNames"/> in one tenant, and where each
@@ -991,7 +905,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       IQueryable<EventStoreRecord> events, List<string> typeNames, string? tenantId) =>
     events
       .Where(r => typeNames.Contains(r.EventType) && r.Scope!.TenantId == tenantId)
-      .Select(r => new CollectivePosition(r.StreamId, r.Id, r.CommitSequence));
+      .Select(r => new CollectivePosition(r.StreamId, r.Id, r.CommitSequence) { Version = r.Version, EventType = r.EventType });
 
   /// <inheritdoc/>
   public object ApplyInMemory(Type modelType, object currentModel, Guid streamId, IEvent collectiveEvent) {
@@ -1263,6 +1177,10 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "Could not compare collective apply {ApplyId} ({EntryKey}) with today's code and defaults; the replay goes on without the comparison (#3028 addendum A.5)")]
   static partial void LogFingerprintCompareFailed(ILogger logger, Exception exception, long applyId, string entryKey);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Debug,
+    Message = "Could not tell whether collective {CollectiveId} sets only immutable values on {ModelType}, so each replay holds its own copy of it; the fold of a row it reaches fails if its handler still does")]
+  static partial void LogSharingNotDecided(ILogger logger, Exception exception, Guid collectiveId, Type modelType);
 
   // A collective apply reaching replay is guaranteed self-referential by WHIZ106, so it never queries siblings.
   // If one does, fail loudly rather than silently produce a wrong rebuild.

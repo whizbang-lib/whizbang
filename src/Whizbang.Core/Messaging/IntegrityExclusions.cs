@@ -149,7 +149,8 @@ public sealed record IntegrityUnexclusionRequest {
 /// <param name="OriginServiceId">The origin; null for events with none (this service's own, or not stored).</param>
 /// <param name="Outcome">
 /// <c>marked</c> or <c>unmarked</c>; or why not: <c>own_event</c> (this service wrote it), <c>written_here</c> (its first
-/// hop names this service), <c>not_stored</c> (#2616), <c>superseding</c>, <c>already_excluded</c>, <c>not_excluded</c>.
+/// hop names this service), <c>not_stored</c> (#2616), <c>superseding</c>, <c>ephemeral</c> (#3289: neither side counts it),
+/// <c>already_excluded</c>, <c>not_excluded</c>.
 /// </param>
 /// <param name="Count">How many.</param>
 /// <docs>resilience/integrity-exclusions#the-api</docs>
@@ -171,24 +172,32 @@ public sealed record IntegrityExclusionResult {
   public bool Capped { get; init; }
 
   /// <summary>Per origin and outcome, how many events.</summary>
-  public IReadOnlyList<IntegrityExclusionOutcome> Outcomes { get; init; } = [];
+  public IReadOnlyList<IntegrityExclusionOutcome> Outcomes { get; init => field = value ?? []; } = [];
 }
 
 /// <summary>One origin's exclusions (#2588).</summary>
 /// <param name="OriginServiceId">The origin.</param>
 /// <param name="Excluded">Every mark of the origin.</param>
 /// <param name="Pending">Marks whose place at the origin is not known yet; their buckets are undecided.</param>
-/// <param name="UnknownToOrigin">Marks of events the origin does not know.</param>
+/// <param name="UnknownToOrigin">Marks of events the origin does not know, and nothing shows it counts.</param>
 /// <param name="LastMarkedAt">When the last mark was made.</param>
 /// <docs>resilience/integrity-exclusions#the-summary</docs>
 public sealed record IntegrityExclusionOriginSummary(
-  Guid OriginServiceId, long Excluded, long Pending, long UnknownToOrigin, DateTimeOffset? LastMarkedAt);
+  Guid OriginServiceId, long Excluded, long Pending, long UnknownToOrigin, DateTimeOffset? LastMarkedAt) {
+  /// <summary>
+  /// Marks of events the origin answered unknown that it still counts (#3321): it purged them before it kept per-event
+  /// positions, and a digest proved the epoch each is counted in. They come out of its answers, as marks at a known position
+  /// do, and are not in <see cref="UnknownToOrigin"/>, which nothing shows the origin counts.
+  /// </summary>
+  /// <docs>resilience/integrity-exclusions#an-excluded-event-the-origin-still-counts</docs>
+  public long CountedWithoutPosition { get; init; }
+}
 
 /// <summary>The exclusions this service holds (#2588).</summary>
 /// <docs>resilience/integrity-exclusions#the-summary</docs>
 public sealed record IntegrityExclusionSummary {
   /// <summary>Per origin with any mark.</summary>
-  public IReadOnlyList<IntegrityExclusionOriginSummary> Origins { get; init; } = [];
+  public IReadOnlyList<IntegrityExclusionOriginSummary> Origins { get; init => field = value ?? []; } = [];
 
   /// <summary>Requests queued and not finished.</summary>
   public long OpenRequests { get; init; }

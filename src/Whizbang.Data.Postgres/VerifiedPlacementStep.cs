@@ -105,7 +105,7 @@ public sealed partial class VerifiedPlacementStep : IMaintenanceStep {
     var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
     var now = clock.GetUtcNow();
     var store = new VerifiedPlacementStore(PostgresArchiveConnection.For(services));
-    var wire = new Wire(services, transport, serializer, requester, topic, integrity, now);
+    var wire = new Wire(services, transport, serializer, requester, topic, integrity);
     var budget = options.MaxPlacementAsksPerCycle;
     var proofs = 0;
     var verifications = 0;
@@ -144,8 +144,8 @@ public sealed partial class VerifiedPlacementStep : IMaintenanceStep {
   /// <summary>What a cycle's asks are sent with.</summary>
   private sealed class Wire(
       IServiceProvider services, ITransport transport, IEnvelopeSerializer serializer, string requester, string topic,
-      StreamIntegrityOptions options, DateTimeOffset now) {
-    private readonly IServiceInstanceProvider? _instanceProvider = services.GetService<IServiceInstanceProvider>();
+      StreamIntegrityOptions options) {
+    private readonly IntegrityWire _wire = IntegrityWire.From(services, transport, serializer, options);
     private readonly IWorkCoordinator? _coordinator = services.GetService<IWorkCoordinator>();
 
     public string Requester => requester;
@@ -157,20 +157,9 @@ public sealed partial class VerifiedPlacementStep : IMaintenanceStep {
     public async Task<long?> GenerationAsync(Guid originId, CancellationToken cancellationToken) =>
       _coordinator is null ? null : await _coordinator.GetIntegritySealGenerationAsync(originId, cancellationToken).ConfigureAwait(false);
 
-    public async Task SendAsync(Origin origin, RequestIntegrityManifest ask, CancellationToken cancellationToken) {
-      var envelope = new MessageEnvelope<RequestIntegrityManifest> {
-        Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-        MessageId = new MessageId(TrackedGuid.New()),
-        Payload = ask,
-        Hops = [ControlPlaneHop.Create(typeof(RequestIntegrityManifest), _instanceProvider, now)],
-        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-        Target = origin.Name,
-      };
-      var serialized = serializer.SerializeEnvelope(envelope);
-      await transport.PublishAsync(serialized.JsonEnvelope,
-        IntegrityControlDestination.For(origin.RequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options),
-        serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
-    }
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    public Task<IntegrityWireSent> SendAsync(Origin origin, RequestIntegrityManifest ask, CancellationToken cancellationToken) =>
+      _wire.PublishAsync(ask, new IntegrityWireAddress(origin.Name, origin.RequestTopic, null), cancellationToken);
   }
 
   // The origin's stored buckets of every stream of the type: a table-level stream re-check, whose compare proves each

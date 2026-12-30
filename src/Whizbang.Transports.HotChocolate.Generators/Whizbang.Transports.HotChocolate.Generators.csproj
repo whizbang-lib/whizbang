@@ -11,6 +11,8 @@
     <TargetFrameworks></TargetFrameworks>
     <RootNamespace>Whizbang.Transports.HotChocolate.Generators</RootNamespace>
     <LangVersion>latest</LangVersion>
+    <!-- Suppress RS2008: analyzer release tracking; the repository tracks its diagnostic IDs in diagnostic-ids.txt. -->
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
 
     <!-- Mark as Roslyn component -->
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>

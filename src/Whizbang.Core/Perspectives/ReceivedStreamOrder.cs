@@ -20,6 +20,13 @@ public readonly record struct StoredStreamEvent(Guid EventId, long Version, Guid
   /// </summary>
   /// <docs>operations/infrastructure/resequencing-received-streams#the-order</docs>
   public long? OriginStreamVersion { get; init; }
+
+  /// <summary>
+  /// #3216: the composite it was expanded from, when it is a composite's derived child (the message its first hop names,
+  /// whose child id it is); null otherwise. A child without a position is placed by its composite's id, never its own.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#composite-children</docs>
+  public Guid? CompositeId { get; init; }
 }
 
 /// <summary>One event the re-sequence moves: from the version it is stored at to the version its origin's order gives it.</summary>
@@ -108,9 +115,10 @@ public static class ReceivedStreamOrder {
     // Both are dealt in place, into copies: stored keeps the version order the slots are read from.
     var before = ReplayEventOrder.InOriginOrderWithinTheirSlots(
       (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId,
-      rule);
+      rule, e => e.CompositeId);
     var after = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      filled, e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId, rule);
+      filled, e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId, rule,
+      e => e.CompositeId);
     for (var slot = 0; slot < stored.Length; slot++) {
       if (before[slot].EventId != after[slot].EventId) {
         return stored[slot];

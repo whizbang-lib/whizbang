@@ -46,6 +46,11 @@ public static partial class SchemaInitializationLog {
 
   [LoggerMessage(
       Level = LogLevel.Warning,
+      Message = "Failed to reset the context's command timeout after schema initialization for schema '{Schema}'; it keeps the schema budget")]
+  public static partial void FailedToResetCommandTimeout(ILogger logger, Exception ex, string schema);
+
+  [LoggerMessage(
+      Level = LogLevel.Warning,
       Message = "Schema initialization transient failure for schema '{Schema}', retrying (attempt {Attempt}, delay {DelayMs}ms): {Error}")]
   public static partial void InitializationRetry(ILogger logger, string schema, int attempt, int delayMs, string error);
 

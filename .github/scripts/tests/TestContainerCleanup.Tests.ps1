@@ -5,7 +5,7 @@
 
 # Which test containers a Run-Tests.ps1 run removes (#2952). Several runs share one Docker on a build server, and
 # the shared containers (whizbang-test-postgres, -rabbitmq) and the Service Bus emulator pairs
-# (whizbang-test-servicebus-<port>, whizbang-test-mssql-<port>) are reused from run to run, so no run owns them.
+# (whizbang-test-servicebus-<suite>-<slot>, whizbang-test-mssql-<suite>-<slot>) are reused from run to run, so no run owns them.
 # Testcontainers' reapers (testcontainers/ryuk) belong to one test process each and remove themselves when it
 # ends. A run therefore removes nothing by default; the full cleanup (-CleanupOnly, -FullCleanup) removes every
 # Whizbang test container and reaper and prunes networks and volumes, only when asked. Docker is mocked: these

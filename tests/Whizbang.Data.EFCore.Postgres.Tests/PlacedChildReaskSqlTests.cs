@@ -48,6 +48,10 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
   private static async Task _execAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] args) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = sql;
+    // Setup, not the statement under test: a seed of 120,000 rows outlasted Npgsql's default 30 s command timeout on a
+    // loaded build server and failed the test with "Exception while reading from stream". The plans the test asserts are
+    // read by _plansOfAsync, whose own timing is not what the test measures either.
+    cmd.CommandTimeout = 0;
     foreach (var (name, value) in args) {
       cmd.Parameters.AddWithValue(name, value);
     }

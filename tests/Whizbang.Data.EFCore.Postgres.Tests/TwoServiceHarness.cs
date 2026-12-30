@@ -74,6 +74,20 @@ internal enum TwoServiceRelease {
   /// correspondence (#2962, #2991), which a later release answers with a position and its own id (#3076).
   /// </summary>
   BeforeCompositeChildPlacement,
+
+  /// <summary>
+  /// #3264: a release before #3242 (round 16), which names composite child ids (integrity level 1) and answers stream
+  /// versions, but cannot set aside a legacy child the asker also holds under the origin's own id (a twin): under a prefix
+  /// whose held set holds a twin the correspondence fails, so it answers unknown every child of that prefix it would place.
+  /// </summary>
+  BeforeTwinSetAside,
+
+  /// <summary>
+  /// #3345: the release before an origin says which of the events it does not hold it purged with their stream: it ignores
+  /// where the asker holds an event (<see cref="RequestOriginPositions.HeldPositions"/>) and answers every such event unknown
+  /// with nothing more (<see cref="OriginPositionsAnswer.Purged"/> null).
+  /// </summary>
+  BeforePurgedAnswer,
 }
 
 /// <summary>One side's store.</summary>
@@ -90,7 +104,7 @@ internal readonly record struct TwoServiceTally(int RepairRequests, int Reports,
 /// is pumped until both sides are quiet; nothing waits on a clock.
 /// </summary>
 /// <remarks>Taken from the cleanup-and-integrity matrix's two-store harness (#2342); the two are to be merged into one.</remarks>
-internal sealed class TwoServiceHarness : IAsyncDisposable {
+internal sealed partial class TwoServiceHarness : IAsyncDisposable {
   public const string ORIGIN_NAME = "origin-svc";
   public const string CONSUMER_NAME = "consumer-svc";
   public const string ORIGIN_REQUEST_TOPIC = "origin.requests";
@@ -264,9 +278,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
         Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Notifications.WhizbangNotificationOptions()),
         new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
         new Whizbang.Data.Postgres.Notifications.DriverConnectionStringFallback(Consumer.ConnectionString))
-      .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease == TwoServiceRelease.Current
-        ? Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS
-        : Whizbang.Core.Addressing.IntegrityCapability.NONE, cancellationToken);
+      .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease switch {
+        TwoServiceRelease.Current or TwoServiceRelease.BeforePurgedAnswer => Whizbang.Core.Addressing.IntegrityCapability.MAX,
+        TwoServiceRelease.BeforeTwinSetAside => Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS,
+        _ => Whizbang.Core.Addressing.IntegrityCapability.NONE,
+      }, cancellationToken);
 
   /// <summary>How many times each side has restarted (#3010).</summary>
   public (int Origin, int Consumer) Restarts { get; private set; }
@@ -396,6 +412,49 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// #3216: delivers emitted events to the consumer as the children of one ordinary composite the origin published, through
+  /// the receiver's real expansion (<see cref="CompositeInboxFanout.TryExpand"/>): each child is stored with no origin
+  /// position (the composite carries none), the fan-out flag, and the lineage hop naming the composite. The events must have
+  /// been emitted under the ids the expansion derives, <see cref="CompositeChildIdentity.ForChild(Guid, int, string)"/> of
+  /// the composite, their ordinal and their type, as the origin's own fan-out stores them. Returns the ids stored.
+  /// <paramref name="withOriginPositions"/> true sends the composite as a producer of this release does: carrying each
+  /// child's commit sequence and stream version, read from the origin's store by the producer's own lookup
+  /// (<see cref="PostgresCompositeChildPositions"/>).
+  /// </summary>
+  public async Task<List<Guid>> DeliverAsCompositeChildrenAsync(Guid compositeId, IReadOnlyList<Guid> ids, bool withOriginPositions = false) {
+    var children = ids.Select(id => _emitted[id].Emit).ToList();
+    List<JsonElement> payloads = [.. children.Select(e => JsonElement.Parse(e.Payload))];
+    var composite = new TwoServiceOrdinaryComposite(payloads, [.. children.Select(e => e.Type)], [.. children.Select(e => e.Stream)]);
+    List<long>? sequences = null;
+    List<long>? versions = null;
+    if (withOriginPositions) {
+      var lookup = new PostgresCompositeChildPositions(new PostgresArchiveConnection(async _ => await _openAsync(Origin), Schema: null));
+      var positions = await lookup.PositionsOfAsync(ids);
+      sequences = [.. ids.Select(id => positions.TryGetValue(id, out var p) ? p.CommitSequence : 0)];
+      versions = [.. ids.Select(id => positions.TryGetValue(id, out var p) ? p.StreamVersion : 0)];
+    }
+    var source = new MessageEnvelope<JsonElement> {
+      MessageId = MessageId.From(compositeId),
+      Payload = JsonElement.Parse("{}"),
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      SourceServiceId = OriginId,
+      InnerSourceCommitSequences = sequences,
+      InnerSourceStreamVersions = versions,
+    };
+    await using var scope = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(_json))
+      .BuildServiceProvider();
+    var expanded = CompositeInboxFanout.TryExpand(composite, source, scope);
+    if (expanded.Outcome != CompositeInboxFanout.FanoutOutcome.Expanded
+        || !expanded.Children.Select(c => c.MessageId).SequenceEqual(ids)) {
+      throw new InvalidOperationException(
+        $"the expansion derived {string.Join(", ", expanded.Children.Select(c => c.MessageId))} ({expanded.Outcome}), not the emitted ids");
+    }
+    return await _storeOnConsumerAsync([.. expanded.Children]);
+  }
+
+  /// <summary>
   /// #3010: delivers emitted events to the consumer as <see cref="DeliverAsync"/> does, in batches of
   /// <paramref name="batch"/> through one inbox store and one claim pass each, as a busy consumer receives them. Returns the
   /// ids stored.
@@ -429,11 +488,14 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// <summary>
   /// #2962: delivers an emitted event to the consumer under another id, as a receiver that derived its own id for a
   /// composite's child before #2266 holds the origin's event. <paramref name="withSequence"/> false delivers it without the
-  /// origin's commit sequence, as such a child was held. Returns the ids stored.
+  /// origin's commit sequence, as such a child was held. <paramref name="payload"/>, when given, is the body the receiver
+  /// stored in place of the origin's (#3242). Returns the ids stored.
   /// </summary>
-  public Task<List<Guid>> DeliverUnderAsync(Guid emitted, Guid storedAs, bool withSequence = true) {
+  public Task<List<Guid>> DeliverUnderAsync(Guid emitted, Guid storedAs, bool withSequence = true, string? payload = null) {
     var (e, seq, _) = _emitted[emitted];
-    return _storeOnConsumerAsync([_inboxRow(storedAs, e, withSequence ? seq : 0, restoreIfMissing: false)]);
+    // #3242: a receiver that derived the event itself stored the body it rendered, not the origin's.
+    var stored = payload is null ? e : e with { Payload = payload };
+    return _storeOnConsumerAsync([_inboxRow(storedAs, stored, withSequence ? seq : 0, restoreIfMissing: false)]);
   }
 
   private InboxMessage _inboxRow(Guid id, TwoServiceEmit e, long seq, bool restoreIfMissing, long? streamVersion = null) {
@@ -800,6 +862,14 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// </summary>
   public bool OriginPredatesStreamStarts { get; set; }
 
+  /// <summary>
+  /// #3293: the origin runs a release before answers assembled across chunks: its answers name no
+  /// <see cref="IntegrityManifest.AnswerId"/>, <see cref="IntegrityManifest.ChunkIndex"/> or
+  /// <see cref="IntegrityManifest.AnswerDigestCount"/>, so a window it answers in several chunks is never certified. An origin
+  /// on any <see cref="OriginRelease"/> but <see cref="TwoServiceRelease.Current"/> answers so too.
+  /// </summary>
+  public bool OriginPredatesChunkAssembly { get; set; }
+
   /// <summary>#2615: the consumer runs a release before negotiation, as <see cref="OriginPredatesNegotiation"/>.</summary>
   public bool ConsumerPredatesNegotiation { get; set; }
 
@@ -873,15 +943,41 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     if (OriginRelease == TwoServiceRelease.Current && ConsumerRelease == TwoServiceRelease.Current) {
       return answer;
     }
+    if (OriginRelease == TwoServiceRelease.BeforePurgedAnswer) {
+      return answer with { Purged = null };
+    }
+    if (OriginRelease == TwoServiceRelease.BeforeTwinSetAside) {
+      return _beforeTwinSetAside(answer with { Purged = null });
+    }
     var level = OriginRelease == TwoServiceRelease.Current ? answer.IntegrityLevel : Whizbang.Core.Addressing.IntegrityCapability.NONE;
     // #3169: a release that cannot place composite children answers unknown what only correspondence places.
     var unplaceable = OriginRelease == TwoServiceRelease.BeforeCompositeChildPlacement
       ? answer.Positions.Where(p => p.OriginEventId is not null).ToList()
       : [];
     return answer with {
+      Purged = null,
       AnswersStreamVersions = false,
       IntegrityLevel = level,
       Positions = [.. answer.Positions.Except(unplaceable).Select(p => p with { StreamVersion = null, OriginEventId = null })],
+      Unknown = [.. answer.Unknown, .. unplaceable.Select(p => p.EventId)],
+    };
+  }
+
+  /// <summary>
+  /// #3264: the answer as a release before the twin set-aside gives it: at the level that names composite child ids, and
+  /// unknown for every child it placed by correspondence under a prefix whose held set (the ask's
+  /// <see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>) holds two copies of one child, the receiver's legacy copy
+  /// and the origin's own (same prefix, ordinal field and version-free type).
+  /// </summary>
+  private OriginPositionsAnswer _beforeTwinSetAside(OriginPositionsAnswer answer) {
+    var held = PositionAsks().LastOrDefault(a => a.RequestId == answer.RequestId)?.HeldUnderAskedPrefixes ?? [];
+    var twinned = held.GroupBy(h => (Key: h.EventId.ToString("N")[..23], h.EventType)).Where(g => g.Count() > 1)
+      .Select(g => g.Key.Key[..20]).ToHashSet(StringComparer.Ordinal);
+    var unplaceable = answer.Positions
+      .Where(p => p.OriginEventId is not null && twinned.Contains(p.EventId.ToString("N")[..20])).ToList();
+    return answer with {
+      IntegrityLevel = Math.Min(answer.IntegrityLevel, Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS),
+      Positions = [.. answer.Positions.Except(unplaceable)],
       Unknown = [.. answer.Unknown, .. unplaceable.Select(p => p.EventId)],
     };
   }
@@ -917,6 +1013,10 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
           var manifest = _payload<IntegrityManifest>(envelope);
           if (OriginPredatesStreamStarts) {
             manifest = manifest with { StreamStarts = null };
+          }
+          // #3293: every release before that one predates answers assembled across chunks.
+          if (OriginPredatesChunkAssembly || OriginRelease is not (TwoServiceRelease.Current or TwoServiceRelease.BeforePurgedAnswer)) {
+            manifest = manifest with { AnswerId = null, ChunkIndex = null, AnswerDigestCount = null };
           }
           await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(IntegrityManifest),
             async () => await _toConsumer<IntegrityManifest>(_consumerManifestReceptor).HandleAsync(OriginPredatesRuleFingerprint
@@ -1334,3 +1434,15 @@ internal sealed record TwoServiceEngine(
     TimeProvider? OriginClock = null, bool Maintenance = false, bool DeferDeliveries = false, bool ObjectArchives = false,
     IReadOnlyList<string>? OriginOwnedDomains = null, IMessageTypeCatalog? Catalog = null, bool WriterHops = false,
     bool ConsumerKeepsOnlyConsumed = false);
+
+/// <summary>
+/// #3216: an ordinary composite as the receiver reads it off the wire: its children's payloads and type names, and the
+/// stream each was stored on, with no carried ids or positions (it preserves no identity).
+/// </summary>
+internal sealed class TwoServiceOrdinaryComposite(
+    IReadOnlyList<JsonElement> payloads, IReadOnlyList<string> typeNames, IReadOnlyList<Guid> streams) : IRawInnerComposite {
+  public IEnumerable<IMessage> InnerEvents => [];
+  public IReadOnlyList<JsonElement> InnerPayloads => payloads;
+  public IReadOnlyList<string> InnerTypeNames => typeNames;
+  public IReadOnlyList<Guid>? InnerStreamIds => streams;
+}

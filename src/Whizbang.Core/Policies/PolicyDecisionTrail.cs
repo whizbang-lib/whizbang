@@ -46,8 +46,9 @@ public class PolicyDecisionTrail {
   /// Init setter required for JSON deserialization.
   /// </summary>
   /// <tests>tests/Whizbang.Observability.Tests/PolicyDecisionTrailTests.cs:Decisions_IsInitializedEmptyByDefaultAsync</tests>
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
   [JsonPropertyName("d")]
-  public List<PolicyDecision> Decisions { get; init; } = [];
+  public List<PolicyDecision> Decisions { get; init => field = value ?? []; } = [];
 
   /// <summary>
   /// Records a policy decision with full context for debugging.

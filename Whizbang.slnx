@@ -66,6 +66,8 @@
     <Project Path="src/Whizbang.Data.Schema/Whizbang.Data.Schema.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.RoslynBaseline.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators/Whizbang.Generators.csproj" />
@@ -120,6 +122,10 @@
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.ConventionIds.Fixtures/Whizbang.Data.EFCore.Postgres.ConventionIds.Fixtures.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Ids.Fixtures/Whizbang.Data.EFCore.Postgres.Ids.Fixtures.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Earlier/Whizbang.IndependentDeploy.Contracts.Earlier.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Later/Whizbang.IndependentDeploy.Contracts.Later.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Host.Earlier/Whizbang.IndependentDeploy.Host.Earlier.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Host.Later/Whizbang.IndependentDeploy.Host.Later.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Tests/Whizbang.Data.EFCore.Postgres.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Dapper.Postgres.Tests/Whizbang.Data.Dapper.Postgres.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests.csproj" />
@@ -176,6 +182,7 @@
     <Project Path="tests/Whizbang.Transports.FastEndpoints.Tests/Whizbang.Transports.FastEndpoints.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.FastEndpoints.Integration.Tests/Whizbang.Transports.FastEndpoints.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.HotChocolate.Integration.Tests/Whizbang.Transports.HotChocolate.Integration.Tests.csproj" />
+    <Project Path="tests/Whizbang.Transports.HotChocolate.Postgres.Integration.Tests/Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.RabbitMQ.Integration.Tests/Whizbang.Transports.RabbitMQ.Integration.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">

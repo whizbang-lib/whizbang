@@ -137,7 +137,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
 
       // Assert - Message should arrive at "orders" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{destination.Address}' within timeout");
@@ -183,7 +183,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at custom exchange '{destination.Address}' within timeout");
@@ -235,7 +235,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at shared exchange '{destination.Address}' within timeout");
@@ -280,7 +280,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("Message should arrive at default shared exchange within timeout");
@@ -335,7 +335,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at domain inbox '{subscription.Topic}' within timeout");
@@ -383,7 +383,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at custom inbox '{subscription.Topic}' within timeout");
@@ -440,7 +440,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at shared inbox '{subscription.Topic}' within timeout");
@@ -489,7 +489,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("Message should arrive at default shared inbox within timeout");
@@ -538,7 +538,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("End-to-end domain routing should work within timeout");
@@ -593,7 +593,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("End-to-end shared topic routing should work within timeout");

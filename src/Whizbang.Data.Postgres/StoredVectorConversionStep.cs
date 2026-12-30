@@ -129,8 +129,8 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var mode = await _scalarAsync(database, $"SELECT {prefix}wh_vector_conversion_mode()", cancellationToken).ConfigureAwait(false);
     var result = mode switch {
-      MODE_PACK => await _packAsync(database, cancellationToken).ConfigureAwait(false),
-      MODE_UNPACK => await _unpackAsync(database, prefix, cancellationToken).ConfigureAwait(false),
+      MODE_PACK => await _packAsync(services, database, cancellationToken).ConfigureAwait(false),
+      MODE_UNPACK => await _unpackAsync(services, database, prefix, cancellationToken).ConfigureAwait(false),
       _ => new StoredVectorConversionResult(mode, 0, 0, 0, 0, 0, mode == MODE_HELD ? UNPACKED : MODE_CLOSED),
     };
     if (result.BodiesChanged > 0) {
@@ -142,13 +142,14 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
   }
 
   // The history pass: this service's vector types, each walked under its own paths.
-  private async Task<StoredVectorConversionResult> _packAsync(PostgresArchiveConnection database, CancellationToken cancellationToken) {
+  private async Task<StoredVectorConversionResult> _packAsync(
+      IServiceProvider services, PostgresArchiveConnection database, CancellationToken cancellationToken) {
     var targets = StoredVectorPaths.EventTypes()
       .Select(t => new TypeHistoryTarget(
         TypeNameFormatter.Format(t), TypeNameFormatter.FormatClrTypeName(t), PathsJson(StoredVectorPaths.For(t))))
       .OrderBy(t => t.EventType, StringComparer.Ordinal)
       .ToList();
-    var walk = await new TypeHistoryWalker(PACK_OPERATION, _scanSize, _maxBatches)
+    var walk = await new TypeHistoryWalker(PACK_OPERATION, _scanSize, _maxBatches, _logger, services.GetService<TimeProvider>())
       .WalkAsync(database, targets, _packBatchAsync, cancellationToken).ConfigureAwait(false);
     return new StoredVectorConversionResult(
       MODE_PACK, walk.Batches, walk.Scanned, walk.Changed, walk.Blocked, walk.Types.Sum(c => c.Left), walk.Status);
@@ -156,7 +157,7 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
 
   // The unpack: every type with a recorded packed path, then the archive, then the finish.
   private async Task<StoredVectorConversionResult> _unpackAsync(
-      PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
+      IServiceProvider services, PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     var targets = new List<TypeHistoryTarget>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
       await using var command = new WhizbangNpgsqlCommand(
@@ -167,7 +168,7 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
         targets.Add(new TypeHistoryTarget(type, type, null));
       }
     }
-    var walk = await new TypeHistoryWalker(UNPACK_OPERATION, _scanSize, _maxBatches)
+    var walk = await new TypeHistoryWalker(UNPACK_OPERATION, _scanSize, _maxBatches, _logger, services.GetService<TimeProvider>())
       .WalkAsync(database, targets, _unpackBatchAsync, cancellationToken).ConfigureAwait(false);
 
     var batches = walk.Batches;

@@ -49,6 +49,17 @@ public abstract class EFCoreTestBase {
   private string? _testDatabaseName;
   private NpgsqlDataSource? _dataSource;
 
+  /// <summary>
+  /// Whether this class's tests get their database on the server whose cleanup horizon only such tests move
+  /// (<see cref="TestSupport.CleanupHorizonServer"/>), rather than on the shared container (#3257).
+  /// </summary>
+  /// <remarks>
+  /// Override it to return <see langword="true"/> in a class whose tests wait for deleted rows to become removable
+  /// (<see cref="TableBloat"/>): on the shared container any other test's transaction holds that wait back, and the
+  /// wait refuses to run there.
+  /// </remarks>
+  protected internal virtual bool UsesTheCleanupHorizonServer => false;
+
   protected string ConnectionString { get; private set; } = null!;
   protected DbContextOptions<WorkCoordinationDbContext> DbContextOptions { get; private set; } = null!;
 
@@ -59,8 +70,11 @@ public abstract class EFCoreTestBase {
       // Initialize shared container (only starts once, subsequent calls return immediately)
       await SharedPostgresContainer.InitializeAsync();
 
-      // A database of this test's own, copied from the run's migrated template: already the full schema.
-      var database = await EFCoreSchemaTemplate.CreateDatabaseAsync(DATABASE_PREFIX);
+      // A database of this test's own, copied from the run's migrated template: already the full schema. On the
+      // cleanup-horizon server when the class asks for it, which copies the same template there.
+      var database = UsesTheCleanupHorizonServer
+        ? await TestSupport.CleanupHorizonServer.CreateDatabaseAsync(DATABASE_PREFIX, CancellationToken.None)
+        : await EFCoreSchemaTemplate.CreateDatabaseAsync(DATABASE_PREFIX);
       _testDatabaseName = database.Name;
 
       // Build connection string for the test database
@@ -105,7 +119,11 @@ public abstract class EFCoreTestBase {
       // matters beyond disk: a shared container once held 71 leaked test databases after two hours, the suite
       // slowed from 6m52s to 16m37s as they accumulated, and their open transactions held the cluster's cleanup
       // horizon back (#671).
-      await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+      if (UsesTheCleanupHorizonServer) {
+        await TestSupport.CleanupHorizonServer.DropDatabaseAsync(_testDatabaseName, CancellationToken.None);
+      } else {
+        await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+      }
       _testDatabaseName = null;
     }
   }

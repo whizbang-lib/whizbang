@@ -4,6 +4,8 @@
        module initializer, which records the ids in WhizbangIdForms, has then not run yet. Nothing else
        may use these ids, or the test no longer shows anything. -->
   <PropertyGroup>
+    <!-- #3167: the frameworks of the EF Core suite that references it, every release framework on every branch. -->
+    <TargetFrameworks>$(WhizbangReleaseTargetFrameworks)</TargetFrameworks>
     <IsPackable>false</IsPackable>
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)/.whizbang/cache</CompilerGeneratedFilesOutputPath>

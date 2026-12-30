@@ -76,8 +76,8 @@ public class PerspectiveDocumentIndexGenerationTests {
   /// is what a reviewer reads and what the schema pass runs.
   /// </summary>
   private static List<string> _entryIndexLines(string schema) {
-    var start = schema.IndexOf("(\"wh_per_ledger\", @\"", StringComparison.Ordinal);
-    var end = schema.IndexOf("\")", start, StringComparison.Ordinal);
+    var start = schema.IndexOf("(\"wh_per_ledger\", global::System.Text.Encoding.UTF8.GetString(@\"", StringComparison.Ordinal);
+    var end = schema.IndexOf("\"u8)", start, StringComparison.Ordinal);
     return [.. schema[start..end].Split('\n')
       .Select(static l => l.Trim())
       .Where(static l => l.Contains("INDEX", StringComparison.Ordinal))];
@@ -141,7 +141,7 @@ public class PerspectiveDocumentIndexGenerationTests {
   [Test]
   public async Task Undeclared_TheFallbackScriptMatchesTheTrackedOneAsync() {
     var schema = await _schemaAsync("");
-    var fallback = schema[..schema.IndexOf("(\"wh_per_ledger\", @\"", StringComparison.Ordinal)];
+    var fallback = schema[..schema.IndexOf("(\"wh_per_ledger\", global::System.Text.Encoding.UTF8.GetString(@\"", StringComparison.Ordinal)];
 
     await Assert.That(fallback).DoesNotContain("idx_ledger_data_gin", StringComparison.Ordinal);
     await Assert.That(fallback).Contains(

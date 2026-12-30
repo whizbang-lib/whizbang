@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -14,6 +15,8 @@ using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
+using Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
+using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
@@ -177,6 +180,9 @@ public class ContainmentTypeEligibilityProbeTests {
 
   private string _databaseName = null!;
   private string _connectionString = null!;
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private ProbeDbContext? _context;
 
   private static readonly TrackedGuid _tracked = TrackedGuid.New();
@@ -215,6 +221,8 @@ public class ContainmentTypeEligibilityProbeTests {
       .UseNpgsql(_connectionString)
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options);
 
     _context.Add(new PerspectiveRow<ProbeModel> {
@@ -363,10 +371,19 @@ public class ContainmentTypeEligibilityProbeTests {
   [SuppressMessage("Style", "IDE0060:Remove unused parameter",
     Justification = "As RCS1163: required by [Timeout] and supplied by the framework.")]
   public async Task ANonUtcOffset_CannotBeAParameterAtAllAsync(CancellationToken cancellationToken) {
-    await Assert.That(async () => await _scalarAsync(
+    Exception? thrown = null;
+    try {
+      await _scalarAsync(
         $"SELECT count(*) FROM {TABLE} WHERE data @> jsonb_build_object('Shifted', @p)",
-        ("p", new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.FromMinutes(330)))))
-      .Throws<ArgumentException>();
+        ("p", new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.FromMinutes(330))));
+    } catch (Exception e) {
+      thrown = e;
+    }
+
+    // Npgsql 10 throws ArgumentException, Npgsql 11 an InvalidCastException around it (#3167).
+    await Assert.That(thrown).IsNotNull();
+    await Assert.That(EntityFrameworkCoreLineExpectations.NonUtcOffsetParameterException.IsInstanceOfType(thrown)).IsTrue()
+      .Because(thrown!.ToString());
   }
 
   /// <summary>
@@ -1150,4 +1167,13 @@ public class ContainmentTypeEligibilityProbeTests {
     await Assert.That(withoutRewrite).IsEqualTo(unrewrittenRows)
       .Because("the form being replaced is pinned too, so a change in what it answers is noticed");
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(
+      _compilations, _ => _context!.Set<PerspectiveRow<ProbeModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString(), [ContainmentMode.ExpressionTree, ContainmentMode.Off]);
 }

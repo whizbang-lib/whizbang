@@ -11,6 +11,7 @@ using TUnit.Core;
 using Whizbang.Central.AzureKeyVault;
 using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
+using Whizbang.Testing.Containers;
 using Whizbang.Testing.Contracts;
 
 namespace Whizbang.Central.Integration.Tests;
@@ -31,9 +32,10 @@ public class AzureKeyVaultCentralTests {
   private const string DATA_CLASS = "PersonalData";
 
   [Test]
-  public async Task TheVaultHoldsOnlyTheKeyEncryptionKey_ADestroyNeverReachesIt_AndTheFeedAndAuditStayInTheKeyDatabaseAsync() {
+  [ContainerStartTimeout(300_000)]
+  public async Task TheVaultHoldsOnlyTheKeyEncryptionKey_ADestroyNeverReachesIt_AndTheFeedAndAuditStayInTheKeyDatabaseAsync(CancellationToken cancellationToken) {
     await using var database = await KeyDatabase.CreateAsync();
-    var key = await LowkeyVault.CreateKeyAsync();
+    var key = await LowkeyVault.CreateKeyAsync(cancellationToken);
     var clock = new FakeTimeProvider(DateTimeOffset.Parse("2031-06-01T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
     var refs = Enumerable.Range(0, 20).Select(static _ => new SubjectKeyRef(Guid.CreateVersion7(), DATA_CLASS)).ToList();
     IReadOnlyDictionary<SubjectKeyRef, SubjectKey> created;
@@ -45,19 +47,19 @@ public class AzureKeyVaultCentralTests {
     await using (central) {
       await using var privacy = await central.EnrollAsync("privacy", CentralGrants.All);
       var client = privacy.GetRequiredService<ISubjectKeyStore>();
-      created = await client.GetOrCreateManyAsync(refs);
-      await client.GetManyAsync(refs);
+      created = await client.GetOrCreateManyAsync(refs, cancellationToken);
+      await client.GetManyAsync(refs, cancellationToken);
       callsBeforeDestroy = counted.Calls;
-      destroyed = await client.DestroyAllAsync(refs[0].Subject);
+      destroyed = await client.DestroyAllAsync(refs[0].Subject, cancellationToken: cancellationToken);
       callsAfterDestroy = counted.Calls;
-      feed = await client.ReadErasuresAsync(0, 10);
-      audit = (await central.Services.GetRequiredService<ICentralEnrollment>().ReadDestroyAuditAsync()).Single();
+      feed = await client.ReadErasuresAsync(0, 10, cancellationToken);
+      audit = (await central.Services.GetRequiredService<ICentralEnrollment>().ReadDestroyAuditAsync(cancellationToken: cancellationToken)).Single();
     }
     IReadOnlyDictionary<SubjectKeyRef, SubjectKey> elsewhere;
     int callsElsewhere;
     var (another, anotherVault) = await StartAsync(database, clock, key);
     await using (another) {
-      elsewhere = await another.Keys.GetManyAsync(refs);
+      elsewhere = await another.Keys.GetManyAsync(refs, cancellationToken);
       callsElsewhere = anotherVault.Calls;
     }
 
@@ -76,8 +78,9 @@ public class AzureKeyVaultCentralTests {
   }
 
   [Test]
-  public async Task AKeyNamedWithOrWithoutAVersion_WrapsUnderAnExactVersion_ThatUnwrapsItAsync() {
-    var key = await LowkeyVault.CreateKeyAsync();
+  [ContainerStartTimeout(300_000)]
+  public async Task AKeyNamedWithOrWithoutAVersion_WrapsUnderAnExactVersion_ThatUnwrapsItAsync(CancellationToken cancellationToken) {
+    var key = await LowkeyVault.CreateKeyAsync(cancellationToken);
     var versionless = _vault(key);
     var material = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
 
@@ -92,8 +95,9 @@ public class AzureKeyVaultCentralTests {
   }
 
   [Test]
-  public async Task ANewKeyVersion_BecomesTheCurrentVersion_AndWhatTheOldOneWrappedStillUnwrapsAsync() {
-    var key = await LowkeyVault.CreateKeyAsync();
+  [ContainerStartTimeout(300_000)]
+  public async Task ANewKeyVersion_BecomesTheCurrentVersion_AndWhatTheOldOneWrappedStillUnwrapsAsync(CancellationToken cancellationToken) {
+    var key = await LowkeyVault.CreateKeyAsync(cancellationToken);
     var vault = _vault(key);
     var material = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
     var before = await vault.GetCurrentKeyVersionAsync(CancellationToken.None);
@@ -133,6 +137,7 @@ public class AzureKeyVaultCentralTests {
 [Category("Integration")]
 [Category("Postgres")]
 [InheritsTests]
+[ContainerStartTimeout(300_000)] // every inherited test creates its store, and so waits on the emulator, in its own body
 public sealed class AzureKeyVaultSubjectKeyStoreContractTests : SubjectKeyStoreContractTests, IAsyncDisposable {
   private readonly FakeTimeProvider _clock = new(DateTimeOffset.Parse("2031-06-01T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
   private KeyDatabase? _database;
@@ -143,7 +148,7 @@ public sealed class AzureKeyVaultSubjectKeyStoreContractTests : SubjectKeyStoreC
 
   protected override async Task<ISubjectKeyStore> CreateStoreAsync() {
     _database = await KeyDatabase.CreateAsync();
-    (_central, _) = await AzureKeyVaultCentralTests.StartAsync(_database, _clock, await LowkeyVault.CreateKeyAsync());
+    (_central, _) = await AzureKeyVaultCentralTests.StartAsync(_database, _clock, await LowkeyVault.CreateKeyAsync(CancellationToken.None));
     _service = await _central.EnrollAsync("contract", CentralGrants.All);
     return new CentralSubjectKeyStore(_service.GetRequiredService<IHttpClientFactory>(), _service.GetRequiredService<ICentralTokenSource>());
   }

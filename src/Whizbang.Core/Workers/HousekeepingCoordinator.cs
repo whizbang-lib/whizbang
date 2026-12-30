@@ -282,6 +282,10 @@ public sealed class HousekeepingCoordinator {
   // ceiling for all of them, starving a requester on a slower tick for as long as the load lasts.
   private readonly Dictionary<string, DeferralBudget> _integrityDeferrals = new(StringComparer.Ordinal);
   private string? _integrityHolder;
+  // When each held slot was taken, for how long the run lasted (#3341): written with its running flag, read when it clears.
+  private long _dlqStarted;
+  private long _integrityStarted;
+  private long _maintenanceStarted;
 
   // One activity's run of consecutive deferrals: how many, and when the first one happened. Both
   // re-arm only when a pass of that activity actually completes.
@@ -551,13 +555,17 @@ public sealed class HousekeepingCoordinator {
 
   // Caller holds _gate. Takes the slot for an admitted activity.
   private void _claim(Activity activity, string requester) {
+    var started = _timeProvider.GetTimestamp();
     if (activity == Activity.DeadLetterRecovery) {
       _dlqRunning = true;
+      _dlqStarted = started;
     } else if (activity == Activity.Integrity) {
       _integrityRunning = true;
       _integrityHolder = requester;
+      _integrityStarted = started;
     } else {
       _maintenanceRunning = true;
+      _maintenanceStarted = started;
     }
   }
 
@@ -675,34 +683,45 @@ public sealed class HousekeepingCoordinator {
   /// overlap this type exists to prevent.
   /// </remarks>
   /// <param name="activity">The activity that has finished.</param>
+  /// <docs>operations/workers/housekeeping-arbitration#when-each-activity-ran-and-for-how-long</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/HousekeepingMetricsTests.cs:AStrayRelease_RecordsNoRun_AndDoesNotLowerTheRunningGaugeAsync</tests>
   public void End(Activity activity) {
-    _metrics?.RecordEnd(activity);
+    long started;
+    var requester = string.Empty;
     lock (_gate) {
       if (activity == Activity.DeadLetterRecovery) {
-        _dlqRunning = false;
-        // Mirror of maintenance below: a recovery pass that actually ran re-arms the budget, so
+        // Mirror of maintenance below: only a recovery pass that actually ran re-arms the budget, so
         // the forced-through branch cannot re-open every cycle on a service that stays busy.
-        _recoveryDeferrals.Reset();
-        return;
-      }
-
-      if (activity == Activity.Integrity) {
-        if (_integrityRunning) {
-          _integrityRunning = false;
-          // As for maintenance: only a pass that actually ran re-arms its requester's ceiling, so a
-          // stray release cannot re-open the forced-through branch every cycle.
-          _integrityDeferrals[_integrityHolder!].Reset();
-          _integrityHolder = null;
+        if (!_dlqRunning) {
+          return;
         }
-        return;
-      }
-
-      if (_maintenanceRunning) {
-        _maintenanceRunning = false;
+        _dlqRunning = false;
+        started = _dlqStarted;
+        _recoveryDeferrals.Reset();
+      } else if (activity == Activity.Integrity) {
+        // As for maintenance: only a pass that actually ran re-arms its requester's ceiling, so a
+        // stray release cannot re-open the forced-through branch every cycle.
+        if (!_integrityRunning) {
+          return;
+        }
+        _integrityRunning = false;
+        started = _integrityStarted;
+        requester = _integrityHolder!;
+        _integrityDeferrals[requester].Reset();
+        _integrityHolder = null;
+      } else {
         // Reset only on a sweep that actually ran. Resetting on a stray release would let the
         // forced-through branch re-arm every cycle, which is the un-gated behavior it bounds.
+        if (!_maintenanceRunning) {
+          return;
+        }
+        _maintenanceRunning = false;
+        started = _maintenanceStarted;
         _maintenanceDeferrals.Reset();
       }
     }
+    // Only a run that held the slot is recorded (#3341): a stray release would push the running gauge below zero.
+    _metrics?.RecordEnd(activity);
+    _metrics?.RecordRun(activity, _timeProvider.GetElapsedTime(started), requester);
   }
 }

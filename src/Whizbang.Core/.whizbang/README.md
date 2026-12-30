@@ -2,13 +2,13 @@
 
 Whizbang writes files here in two categories.
 
-## Committed — the files directly in this folder
+## Committed: the files directly in this folder
 
-- `pinned-type-ledger.json` — the pinned-type rename lockfile. **Commit it.** It records
+- `pinned-type-ledger.json`: the pinned-type rename lockfile. **Commit it.** It records
   rename history (former-name aliases) that cannot be regenerated from source, so old
   serialized events keep deserializing after a type is renamed.
 
-## Ignored — everything under `cache/`
+## Ignored: everything under `cache/`
 
 - `message-registry.json` (when `WhizbangEmitMessageRegistry=true`) and generated `.cs` files (when
   `EmitCompilerGeneratedFiles=true`), rebuilt from source on every build.

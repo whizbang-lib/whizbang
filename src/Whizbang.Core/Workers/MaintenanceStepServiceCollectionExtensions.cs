@@ -33,4 +33,25 @@ public static class MaintenanceStepServiceCollectionExtensions {
     services.TryAddEnumerable(ServiceDescriptor.Scoped<IMaintenanceStep, TStep>());
     return services;
   }
+
+  /// <summary>
+  /// Adds <typeparamref name="TStep"/> to every maintenance tick, on the maintainer, ahead of the idle gate (#3217). Adding
+  /// the same step type twice registers it once.
+  /// </summary>
+  /// <remarks>
+  /// The step is registered scoped and resolved from the tick's scope. It runs on every tick, also while the idle gate
+  /// defers the pass, so it must bound its own work; <c>AddWhizbang()</c> already registers the cycle that runs it.
+  /// </remarks>
+  /// <typeparam name="TStep">The step.</typeparam>
+  /// <param name="services">The service collection.</param>
+  /// <returns>The same collection, for chaining.</returns>
+  /// <docs>fundamentals/workers/maintenance-steps#registering-a-step</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTickStepTests.cs:AddMaintenanceTickStep_RegistersTheStepScoped_AndOnceHoweverOftenItIsCalledAsync</tests>
+  public static IServiceCollection AddMaintenanceTickStep<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TStep>(
+      this IServiceCollection services)
+      where TStep : class, IMaintenanceTickStep {
+    ArgumentNullException.ThrowIfNull(services);
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<IMaintenanceTickStep, TStep>());
+    return services;
+  }
 }

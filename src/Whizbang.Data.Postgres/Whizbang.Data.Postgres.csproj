@@ -65,6 +65,8 @@
     <InternalsVisibleTo Include="Whizbang.Central.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
+    <!-- #3186: the protected stored-form reconcile is driven end to end against a protected drain. -->
+    <InternalsVisibleTo Include="Whizbang.Data.Postgres.DataProtection.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Storage.AzureBlob.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Archive.AzureBlob.Integration.Tests" />
   </ItemGroup>

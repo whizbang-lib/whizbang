@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Documentation;
 
@@ -26,6 +27,10 @@ public partial class InjectedExtensibilityPointsAreDocumentedTests {
   private static partial Regex ServiceType();
   [GeneratedRegex("<docs>([^<]+)</docs>", RegexOptions.Compiled)]
   private static partial Regex DocsTag();
+  [GeneratedRegex(@"\binterface (\w+)", RegexOptions.Compiled)]
+  private static partial Regex InterfaceName();
+  [GeneratedRegex(@"((?:[ \t]*///[^\n]*\n)*)[ \t]*(?:public|internal) (?:partial )?interface (\w+)", RegexOptions.Compiled)]
+  private static partial Regex InterfaceDeclaration();
 
   private static string _repoRoot() {
     var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -36,34 +41,28 @@ public partial class InjectedExtensibilityPointsAreDocumentedTests {
   }
 
   /// <summary>Interface name -> declaring file, for every interface registered as a DI service under src/.</summary>
-  private static Dictionary<string, string> _registeredInterfaces(string root) {
-    var src = Path.Combine(root, "src");
-    var files = Directory.EnumerateFiles(src, "*.cs", SearchOption.AllDirectories)
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
-               && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}")
-               && !f.Contains(".whizbang")).ToList();
+  private static Dictionary<string, SourceFile> _registeredInterfaces() {
+    var files = SourceTree.Repository.Read("src", "*.cs", path => !path.Contains(".whizbang", StringComparison.Ordinal));
     var registered = new HashSet<string>(StringComparer.Ordinal);
     foreach (var f in files) {
-      foreach (Match m in ServiceType().Matches(File.ReadAllText(f))) {
+      foreach (Match m in ServiceType().Matches(f.Text)) {
         registered.Add(m.Groups[1].Value);
       }
     }
-    var declaring = new Dictionary<string, string>(StringComparer.Ordinal);
+    var declaring = new Dictionary<string, SourceFile>(StringComparer.Ordinal);
     foreach (var f in files) {
-      var text = File.ReadAllText(f);
-      foreach (var name in registered) {
-        if (Regex.IsMatch(text, $@"\binterface {Regex.Escape(name)}\b") && !declaring.ContainsKey(name)) {
-          declaring[name] = f;
+      foreach (Match m in InterfaceName().Matches(f.Text)) {
+        if (registered.Contains(m.Groups[1].Value)) {
+          declaring.TryAdd(m.Groups[1].Value, f);
         }
       }
     }
     return declaring;
   }
 
-  private static string? _docsTagFor(string file, string name) {
-    var text = File.ReadAllText(file);
-    var decl = Regex.Match(text, $@"((?:[ \t]*///[^\n]*\n)*)[ \t]*(?:public|internal) (?:partial )?interface {Regex.Escape(name)}\b");
-    if (!decl.Success) {
+  private static string? _docsTagFor(SourceFile file, string name) {
+    var decl = InterfaceDeclaration().Matches(file.Text).FirstOrDefault(m => m.Groups[2].Value == name);
+    if (decl is null) {
       return null;
     }
     var tag = DocsTag().Match(decl.Groups[1].Value);
@@ -72,10 +71,9 @@ public partial class InjectedExtensibilityPointsAreDocumentedTests {
 
   [Test]
   public async Task EveryRegisteredInterface_CarriesADocsTagAsync() {
-    var root = _repoRoot();
-    var missing = _registeredInterfaces(root)
+    var missing = _registeredInterfaces()
       .Where(kv => _docsTagFor(kv.Value, kv.Key) is null)
-      .Select(kv => $"{kv.Key}  ({Path.GetRelativePath(root, kv.Value)})")
+      .Select(kv => $"{kv.Key}  ({kv.Value.Path})")
       .Order(StringComparer.Ordinal)
       .ToList();
 
@@ -97,7 +95,7 @@ public partial class InjectedExtensibilityPointsAreDocumentedTests {
     // a hard-coded list, because that is how the site's own map generator finds them.
     var bases = Directory.EnumerateDirectories(docsRoot).ToList();
     var dangling = new List<string>();
-    foreach (var (name, file) in _registeredInterfaces(root).OrderBy(kv => kv.Key, StringComparer.Ordinal)) {
+    foreach (var (name, file) in _registeredInterfaces().OrderBy(kv => kv.Key, StringComparer.Ordinal)) {
       var tag = _docsTagFor(file, name);
       if (tag is null) {
         continue;   // the first test owns that failure

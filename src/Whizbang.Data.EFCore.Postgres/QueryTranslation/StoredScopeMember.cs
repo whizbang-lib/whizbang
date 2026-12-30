@@ -51,9 +51,16 @@ internal static class StoredScopeMember {
   internal static readonly MethodInfo TextMethod = ((Func<PerspectiveScope?, string, string?>)Text).Method;
 
   /// <summary><c>scope -&gt;&gt; key</c>, typed as text by the key's own mapping.</summary>
+  /// <remarks>
+  /// Kept on the arbitrary-operator expression when the containment operator moved to the provider's public factory
+  /// (#3317). <c>-&gt;&gt;</c> is not containment. The factory's public <c>JsonTraversal</c> would build it as the
+  /// provider's JSON traversal expression, which the framework's own query passes (the strong-id tolerance and canonical
+  /// temporal rewrites) match by shape as a member of a perspective document. A member of the event store's scope is not
+  /// one, and staying off that expression keeps it out of their reach without a proof that each pass leaves it alone.
+  /// </remarks>
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's seam for an arbitrary operator, the same one the " +
-      "containment translation relies on; ProviderCapabilities pins the provider versions this was validated against.")]
+    Justification = "Kept off the provider's JSON traversal expression, which the framework's document rewrites match (#3317); " +
+      "ProviderCapabilities pins the provider versions this was validated against.")]
   internal static SqlExpression EmitText(IReadOnlyList<SqlExpression> args) =>
     new PgUnknownBinaryExpression(args[0], args[1], "->>", typeof(string), args[1].TypeMapping);
 }

@@ -36,3 +36,93 @@ public class ParcelPerspective : IPerspectiveFor<ParcelView, ParcelShipped> {
 /// <summary>A context the Whizbang generator configures: infrastructure tables, the perspective, the containment opt-in.</summary>
 [WhizbangDbContext(Schema = "public")]
 public partial class CompiledModelDbContext(DbContextOptions<CompiledModelDbContext> options) : DbContext(options);
+
+/// <summary>An item of a manifest: a collection element that holds a collection of its own.</summary>
+public class ManifestItem {
+  /// <summary>The item's code.</summary>
+  public string Sku { get; set; } = string.Empty;
+
+  /// <summary>A collection inside a collection element, with a setter.</summary>
+  public List<string> Notes { get; set; } = [];
+}
+
+/// <summary>A nested object of a manifest, holding a collection.</summary>
+public class ManifestAddress {
+  /// <summary>A collection under a nested object, with a setter.</summary>
+  public List<string> Lines { get; set; } = [];
+}
+
+/// <summary>An event a manifest perspective applies.</summary>
+public record ManifestFiled : IEvent {
+  /// <summary>The manifest's stream.</summary>
+  [StreamId] public Guid ManifestId { get; init; }
+}
+
+/// <summary>A mapped model with a collection in every shape the generated configuration has to reach (#3176).</summary>
+public class ManifestView {
+  /// <summary>The manifest's stream.</summary>
+  [StreamId] public Guid ManifestId { get; set; }
+
+  /// <summary>A collection with a public setter.</summary>
+  public List<string> Tags { get; set; } = [];
+
+  /// <summary>An init-only collection, which the configuration leaves on its backing field.</summary>
+  public List<string> Frozen { get; init; } = [];
+
+  /// <summary>A scalar, which the configuration leaves alone.</summary>
+  public string Title { get; set; } = string.Empty;
+
+  /// <summary>A nested object holding a collection.</summary>
+  public ManifestAddress Ship { get; set; } = new();
+
+  /// <summary>A collection of complex elements, each holding a collection.</summary>
+  public List<ManifestItem> Items { get; set; } = [];
+}
+
+/// <summary>Projects <see cref="ManifestView"/>.</summary>
+public class ManifestPerspective : IPerspectiveFor<ManifestView, ManifestFiled> {
+  /// <inheritdoc />
+  public ManifestView Apply(ManifestView currentData, ManifestFiled eventData) {
+    currentData.ManifestId = eventData.ManifestId;
+    return currentData;
+  }
+}
+
+/// <summary>An event a schedule perspective applies.</summary>
+public record ScheduleSet : IEvent {
+  /// <summary>The schedule's stream.</summary>
+  [StreamId] public Guid ScheduleId { get; init; }
+}
+
+/// <summary>A mapped model with a member of every temporal kind the canonical form stores (#3320).</summary>
+public class ScheduleView {
+  /// <summary>The schedule's stream.</summary>
+  [StreamId] public Guid ScheduleId { get; set; }
+
+  /// <summary>An instant.</summary>
+  public DateTime StartsAt { get; set; }
+
+  /// <summary>An instant carrying an offset.</summary>
+  public DateTimeOffset RecordedAt { get; set; }
+
+  /// <summary>A date without a time.</summary>
+  public DateOnly Day { get; set; }
+
+  /// <summary>A time of day.</summary>
+  public TimeOnly Opens { get; set; }
+
+  /// <summary>A duration.</summary>
+  public TimeSpan Length { get; set; }
+
+  /// <summary>A primitive collection of instants, whose element carries the reader/writer.</summary>
+  public List<DateTime> Reminders { get; set; } = [];
+}
+
+/// <summary>Projects <see cref="ScheduleView"/>.</summary>
+public class SchedulePerspective : IPerspectiveFor<ScheduleView, ScheduleSet> {
+  /// <inheritdoc />
+  public ScheduleView Apply(ScheduleView currentData, ScheduleSet eventData) {
+    currentData.ScheduleId = eventData.ScheduleId;
+    return currentData;
+  }
+}

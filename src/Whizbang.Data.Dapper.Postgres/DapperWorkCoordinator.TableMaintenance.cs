@@ -116,20 +116,26 @@ public partial class DapperWorkCoordinator {
   }
 
   /// <inheritdoc />
+  public async Task<double?> RewriteTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+    (await RewriteTableWithResultAsync(tableName, cancellationToken).ConfigureAwait(false)).BloatRatio;
+
+  /// <inheritdoc />
   /// <remarks>
   /// <c>VACUUM FULL</c> cannot be parameterized and cannot run in a transaction, so the name is checked against the
   /// framework's naming rule and the statement runs on the coordinator's own connection outside any transaction, and only
   /// for a table the coordinator's role owns: Postgres warns and skips a table it does not, so that is reported instead.
   /// </remarks>
-  public Task<double?> RewriteTableAsync(string tableName, CancellationToken cancellationToken = default) {
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTableMaintenanceTests.cs:RewriteTable_ReportsTheDeadRowsAnOlderTransactionHoldsAsync</tests>
+  public Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) {
     TableMaintenanceSql.RequireFrameworkTable(tableName);
     return _withGatedConnectionAsync(async (connection, prefix) => {
       var qualified = prefix + tableName;
       if (await _notOwnedAsync(connection, qualified, tableName, cancellationToken).ConfigureAwait(false)) {
-        return null;
+        return default;
       }
-      await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(connection, qualified, cancellationToken).ConfigureAwait(false);
-      return await TableMaintenanceSql.MeasureRatioAsync(connection, tableName, _schema, cancellationToken).ConfigureAwait(false);
+      var unremovable = await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(connection, qualified, cancellationToken).ConfigureAwait(false);
+      var ratio = await TableMaintenanceSql.MeasureRatioAsync(connection, tableName, _schema, cancellationToken).ConfigureAwait(false);
+      return new TableRewriteResult(ratio, unremovable);
     }, cancellationToken);
   }
 

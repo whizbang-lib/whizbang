@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -85,18 +85,14 @@ public partial class StreamOrderSourceGuardTests {
 
   [Test]
   public async Task NoWorkerRunnerOrDriver_OrdersAStreamById_OutsideTheReplaysFallbackAsync() {
-    var root = _findRepoRoot();
-    var files = _trees.SelectMany(t => Directory.EnumerateFiles(Path.Combine(root, t), "*.cs", SearchOption.AllDirectories))
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-        && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-      .ToList();
-    await Assert.That(files.Select(Path.GetFileName)).Contains("ReplayEventOrder.cs")
+    var files = _trees.SelectMany(t => SourceTree.Repository.Read(t, "*.cs")).ToList();
+    await Assert.That(files.Select(f => f.Name)).Contains("ReplayEventOrder.cs")
       .Because("precondition: the scan reads the runners, or it is not reading what it guards");
-    await Assert.That(files.Select(Path.GetFileName)).Contains("InboxDrainWorker.cs");
+    await Assert.That(files.Select(f => f.Name)).Contains("InboxDrainWorker.cs");
 
     var findings = new List<(string File, string Text)>();
     foreach (var file in files) {
-      findings.AddRange(_findings(Path.GetFileName(file), await File.ReadAllLinesAsync(file)));
+      findings.AddRange(_findings(file.Name, file.Lines()));
     }
 
     var offenders = findings.Where(f => !_isAllowed(f)).Select(f => $"{f.File}: {f.Text}").ToList();
@@ -148,16 +144,5 @@ public partial class StreamOrderSourceGuardTests {
         yield return (file, line);
       }
     }
-  }
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (dir is not null) {
-      if (Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-        return dir;
-      }
-      dir = Path.GetDirectoryName(dir);
-    }
-    throw new InvalidOperationException("Could not locate whizbang repo root from AppContext.BaseDirectory");
   }
 }

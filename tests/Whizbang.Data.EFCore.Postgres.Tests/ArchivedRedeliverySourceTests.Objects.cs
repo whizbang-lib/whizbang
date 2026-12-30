@@ -219,6 +219,27 @@ public partial class ArchivedRedeliverySourceTests {
   }
 
   [Test]
+  public async Task Select_ByType_SaysAnObjectStillAwaitsItsPositions_UntilTheReadBackCaughtUpAsync() {
+    var (stream, ids, objects, _) = await _archivedToObjectsAsync(2);
+    await _executeAsync("DELETE FROM wh_archived_event_positions WHERE stream_id = @s", ("s", stream));
+    await _executeAsync("UPDATE wh_archive_manifest SET positions_indexed = false WHERE stream_id = @s", ("s", stream));
+    var coordinator = _coordinator(objects);
+    var source = _source(coordinator);
+
+    var awaiting = await source.SelectAsync(_selection(types: [TYPE]));
+    var named = await source.SelectAsync(_selection(streams: [stream]));
+    _ = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+    var indexed = await source.SelectAsync(_selection(types: [TYPE]));
+
+    await Assert.That(awaiting.Positions).IsEmpty();
+    await Assert.That(awaiting.PositionsStillAwaited).IsTrue()
+      .Because("the request names no stream to report, and what the object holds of the type could not be selected (#2977)");
+    await Assert.That(named.PositionsStillAwaited).IsFalse().Because("a request that names its streams is told which of them await");
+    await Assert.That(indexed.Positions.Select(p => p.EventId)).IsEquivalentTo(ids);
+    await Assert.That(indexed.PositionsStillAwaited).IsFalse();
+  }
+
+  [Test]
   public async Task Read_CanceledWhileReadingAnObject_IsNotTakenForAnUnreadableObjectAsync() {
     var (stream, _, objects, _) = await _archivedToObjectsAsync(2);
     var source = _source(_coordinator(objects));

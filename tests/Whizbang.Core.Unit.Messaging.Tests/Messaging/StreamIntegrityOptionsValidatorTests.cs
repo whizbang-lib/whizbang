@@ -74,6 +74,40 @@ public class StreamIntegrityOptionsValidatorTests {
   }
 
   [Test]
+  [Arguments(0)]
+  [Arguments(-5)]
+  public async Task Validate_ACoverageCatchUpBatchBelowOneStream_FailsNamingTheKeyAsync(int streams) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { CoverageCatchUpBatchStreams = streams });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("a batch below one stream repairs nothing, so a bulk catch-up would walk the store for nothing (#3294)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:CoverageCatchUpBatchStreams");
+  }
+
+  [Test]
+  [Arguments("MaxCoverageWalkEventsPerQuery")]
+  [Arguments("MaxConcurrentCoverageWalks")]
+  [Arguments("CoverageWalkQueriesPerTurn")]
+  [Arguments("CoverageWalkTurnWait")]
+  [Arguments("CoverageWalkBudgetPerAudit")]
+  public async Task Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync(string key) {
+    var options = new StreamIntegrityOptions {
+      MaxCoverageWalkEventsPerQuery = key == "MaxCoverageWalkEventsPerQuery" ? 0 : 1,
+      MaxConcurrentCoverageWalks = key == "MaxConcurrentCoverageWalks" ? 0 : 1,
+      CoverageWalkQueriesPerTurn = key == "CoverageWalkQueriesPerTurn" ? 0 : 1,
+      CoverageWalkTurnWait = key == "CoverageWalkTurnWait" ? TimeSpan.Zero : TimeSpan.FromTicks(1),
+      CoverageWalkBudgetPerAudit = key == "CoverageWalkBudgetPerAudit" ? TimeSpan.Zero : TimeSpan.FromTicks(1),
+    };
+
+    var result = new StreamIntegrityOptionsValidator().Validate(null, options);
+
+    await Assert.That(result.Failures).Count().IsEqualTo(1)
+      .Because("each other limit is at its floor, which still walks the store (#3349)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:" + key);
+  }
+
+  [Test]
   public async Task Validate_ACoverageWalkPageOfOneStream_SucceedsAsync() {
     var result = new StreamIntegrityOptionsValidator().Validate(null, new StreamIntegrityOptions { MaxCoverageWalkStreamsPerQuery = 1 });
 
@@ -120,6 +154,19 @@ public class StreamIntegrityOptionsValidatorTests {
     await Assert.That(result.Failed).IsTrue()
       .Because("#2078: a lifetime below a minute expires a directed request before its addressee can read it");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:ControlMessageTimeToLiveMinutes");
+  }
+
+  [Test]
+  public async Task Validate_ANegativeControlMessageHeadroom_FailsNamingTheKey_AndZeroIsAllowedAsync() {
+    var validator = new StreamIntegrityOptionsValidator();
+
+    var negative = validator.Validate(null, new StreamIntegrityOptions { ControlMessageHeadroomBytes = -1 });
+    var zero = validator.Validate(null, new StreamIntegrityOptions { ControlMessageHeadroomBytes = 0 });
+
+    await Assert.That(negative.Failed).IsTrue()
+      .Because("#3215: the headroom is room kept under the transport's limit; a negative one would add room the broker lacks");
+    await Assert.That(negative.FailureMessage).Contains("Whizbang:StreamIntegrity:ControlMessageHeadroomBytes");
+    await Assert.That(zero.Succeeded).IsTrue();
   }
 
   [Test]

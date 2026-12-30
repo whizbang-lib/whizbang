@@ -90,6 +90,14 @@ public class HolderReleaseCoordinatorTests : EFCoreTestBase {
     var role = await MapModeAsync(conn);
     await PublishAsync(conn, role, [A, B]);
     await MakeHandoverDueAsync(conn, MOVED);
+    // #3004: more rows than one batch, so the store has the rest to finish.
+    await ExecAsync(conn, """
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('bulk_writer_batch_rows', '1', 'integer', 'test')
+      """);
+    for (var i = 0; i < 3; i++) {
+      _ = await HoldAsync(conn, A, MOVED);
+    }
+    await ExecAsync(conn, "UPDATE wh_outbox SET intake_owner = @a; UPDATE wh_inbox_state SET intake_owner = @a", ("a", A));
     var store = new PgPartitionAssignmentStore(
       Options.Create(new WhizbangNotificationOptions { DirectConnectionString = ConnectionString, SignalingMode = WorkSignalingMode.ListenNotify }),
       new ConfigurationBuilder().AddInMemoryCollection([]).Build());
@@ -98,6 +106,9 @@ public class HolderReleaseCoordinatorTests : EFCoreTestBase {
 
     await Assert.That(flipped).IsEqualTo(1);
     await Assert.That(heard).IsEquivalentTo(["orphan"]);
+    await Assert.That(await ScalarAsync<long>(conn,
+      "SELECT (SELECT count(*) FROM wh_outbox WHERE intake_owner = @b) + (SELECT count(*) FROM wh_inbox_state WHERE intake_owner = @b)", ("b", B)))
+      .IsEqualTo(6L).Because("the flip's rewrite is finished, batch after batch, before the new owner is rung");
   }
 
   private EFCoreWorkCoordinator<WorkCoordinationDbContext> _coordinator() =>

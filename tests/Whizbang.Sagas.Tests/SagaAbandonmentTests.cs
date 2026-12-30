@@ -345,8 +345,8 @@ public class SagaAbandonmentTests {
     };
     var deadline = new SagaAbandonDeadlineEvent { SagaName = "S", EntityId = Guid.CreateVersion7(), StreamId = Guid.CreateVersion7(), AbandonAfter = _twoDays, InitiatedAt = _start };
 
-    var a = JsonSerializer.Deserialize(JsonSerializer.Serialize(abandoned, SagasJsonContext.Default.SagaAbandonedEvent), SagasJsonContext.Default.SagaAbandonedEvent)!;
-    var d = JsonSerializer.Deserialize(JsonSerializer.Serialize(deadline, SagasJsonContext.Default.SagaAbandonDeadlineEvent), SagasJsonContext.Default.SagaAbandonDeadlineEvent)!;
+    var a = JsonSerializer.Deserialize(JsonSerializer.Serialize(abandoned, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaAbandonedEvent>()), Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaAbandonedEvent>())!;
+    var d = JsonSerializer.Deserialize(JsonSerializer.Serialize(deadline, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaAbandonDeadlineEvent>()), Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaAbandonDeadlineEvent>())!;
 
     await Assert.That((a.SagaName, a.EntityId, a.StreamId, a.AbandonAfter, a.InitiatedAt, a.AbandonedAt))
       .IsEqualTo((abandoned.SagaName, abandoned.EntityId, abandoned.StreamId, abandoned.AbandonAfter, abandoned.InitiatedAt, abandoned.AbandonedAt));

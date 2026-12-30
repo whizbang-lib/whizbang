@@ -432,6 +432,8 @@ public static class PostgresDriverExtensions {
         // TURNKEY: #2870: the archive replicas' repair step and the backfill command's receptor; nothing without replicas.
         // <docs>fundamentals/events/archive-store#repairing-replicas</docs>
         selector.Services.AddWhizbangArchiveReplicas();
+        // #3290: on-demand runs: the request store and the receptor of the run-now commands.
+        Whizbang.Data.Postgres.RunRequests.RunRequestRegistration.AddWhizbangPostgresRunRequests(selector.Services);
         // TURNKEY: the maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever
         // archive store is registered, under the maintainer duty.
         // <docs>fundamentals/events/archive-store#restore-requests</docs>
@@ -576,11 +578,18 @@ public static class PostgresDriverExtensions {
         // <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, OriginPositionFillStep>(
           OriginPositionFillStep.FromServices));
+        // TURNKEY (#3217): the same walk's asks on every maintenance tick, ahead of the idle gate, bounded per tick and by the
+        // walk requests still waiting for their answers to be filled, which one singleton counts for the ticks, the passes
+        // and the answer receptor. Applying the answers stays on the idle-gated integrity drain.
+        selector.Services.TryAddSingleton<OriginPositionAskWindow>();
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceTickStep, OriginPositionFillStep>(
+          OriginPositionFillStep.FromServices));
         // TURNKEY (#3067): this driver's receptors answer a position ask with the id a child placed by correspondence is held
-        // under, so the addressed-delivery hello announces it, and consumers ask its placed children for their ids.
+        // under, so the addressed-delivery hello announces it, and consumers ask its placed children for their ids. #3264:
+        // they also set a legacy twin aside in the correspondence (#3242), so it announces that level.
         // <docs>messaging/addressed-delivery#the-integrity-capability</docs>
         selector.Services.TryAddSingleton(new global::Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement(
-          global::Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS));
+          global::Whizbang.Core.Addressing.IntegrityCapability.SETS_ASIDE_LEGACY_TWINS));
         // TURNKEY (#3087): the maintenance step that counts the live instances by the integrity level each heartbeat says,
         // for the whizbang.stream_integrity.instances_by_level gauge.
         // <docs>resilience/stream-integrity#integrity-instruments</docs>
@@ -588,6 +597,8 @@ public static class PostgresDriverExtensions {
           IntegrityLevelReportStep.FromServices));
         // TURNKEY (#3070, #3084): the notices the fill gives about an origin, each once per process.
         selector.Services.TryAddSingleton<OriginNotices>();
+        // TURNKEY (#3256): the fill's progress across cycles, so a count that does not move is reported as no progress.
+        selector.Services.TryAddSingleton<OriginPositionFillProgress>();
         // TURNKEY: the maintenance step that settles, by verification, the received events an origin purged before it kept
         // positions (#2979): it proves their streams, asks the origin's digest of each epoch they belong to, and places them
         // only when the epoch verifies. Idle-gated and under the maintainer turn.
@@ -605,6 +616,13 @@ public static class PostgresDriverExtensions {
         // (#3184), which queues an integrity exclusion the step below applies. Never run by the framework itself.
         // <docs>resilience/legacy-composite-children</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+        // TURNKEY: the operator's cleanup of this service's own events stored as received from another service (#3246),
+        // which queues an integrity exclusion the step below applies. Never run by the framework itself.
+        // <docs>resilience/stream-integrity#an-event-this-service-wrote-comes-back</docs>
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IReturnedOwnEventCleanup>(PostgresReturnedOwnEventCleanup.FromServices);
+        // TURNKEY: the drain sends an ordinary composite with each child's origin position, read from this store (#3216).
+        // <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
           IntegrityExclusionStep.FromServices));
         // TURNKEY: #3184 into #3164: each cycle states the legacy duplicates an operator can clear in the integrity health
@@ -614,7 +632,8 @@ public static class PostgresDriverExtensions {
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, LegacyCompositeChildHealthStep>());
         // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.
         selector.Services.TryAddSingleton<global::Whizbang.Core.Lifecycle.IStreamDispositionLedger>(sp =>
-          new PostgresStreamDispositionLedger(sp.GetRequiredService<PostgresArchiveConnection>()));
+          new PostgresStreamDispositionLedger(
+            sp.GetRequiredService<PostgresArchiveConnection>(), sp.GetService<ILogger<PostgresStreamDispositionLedger>>()));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Lifecycle.StreamDispositionStep>(
           global::Whizbang.Core.Lifecycle.StreamDispositionStep.FromServices));
         // TURNKEY: the stream finalizer (WS-3 S4), over the same data source and the host's clock. Sealing a stream is a

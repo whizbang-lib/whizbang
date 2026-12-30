@@ -96,12 +96,18 @@ public partial class StreamOrderOneImplementationGuardTests {
       "the receive chain places one arriving event before the first stored event of its origin it precedes"),
     ("_wh_emit_received_events", "o.origin_commit_sequence > se.origin_commit_sequence",
       "the same placement, by the commit sequences where either event carries no version"),
-    ("_wh_emit_received_events", "p.message_id > k.message_id",
+    ("_wh_emit_received_events", "p.message_id > k.place_message_id",
       "the receive placement's last resort for an event without an origin position, after the positions and versions "
       + "(StreamOrderNeverByIdGuardTests allows it for the same reason)"),
-    ("_wh_emit_received_events", "p.message_id > r.message_id", "the same, under rule 2"),
-    ("_wh_emit_received_events", "o.event_id > se.event_id",
+    ("_wh_emit_received_events", "p.message_id > r.place_message_id", "the same, under rule 2"),
+    // 1512 (#3216): an applied event without a position is compared as the whole of its 80-bit prefix.
+    ("_wh_emit_received_events", "o.event_id >= spf.floor_event_id",
       "the same, for the straggler screen, which the one order confirms (#3165)"),
+    ("_wh_emit_received_events", "o.event_id >= spf.low_floor_event_id",
+      "1512 (#3216): the same screen, for an applied event without a position against a newcomer without one"),
+    ("_wh_emit_received_events", "o.event_id > sp.low_event_id",
+      "1491 (#3216): the same screen for a newcomer without a position, against the lower of its own id and its "
+      + "composite's; the one order confirms"),
     ("wh_continue_outbox_streams", "o.message_id <= ow.o_after_id",
       "an outbox continuation's lease boundary: the rows this instance leased in this pass, up to the id it claimed "
       + "through; it decides no received stream's order"),
@@ -111,6 +117,13 @@ public partial class StreamOrderOneImplementationGuardTests {
       "a keyset walk over one origin's events across every stream: a page boundary, never a stream's order"),
     ("wh_origin_version_ask_among", "ORDER BY es.origin_commit_sequence LIMIT v_bound",
       "the same keyset walk, among the origins asked"),
+    ("prune_ancient_ephemeral_pointers", "ORDER BY h.origin_commit_sequence LIMIT c_head_probe",
+      "a bounded look above one origin's position, across every stream, for any settled event: whether a lane keeps its head "
+      + "without a pointer (#3354), never a stream's order"),
+    ("wh_prefix_cut_snapshots", "later.event_id > c.last_event_id",
+      "#3357: a filter only, beside the version. A cursor may stand on either of two applied events, one with the higher version "
+      + "and one with the higher id, so an event counts as unread only past it by both; by one alone a cut would wait forever. "
+      + "It places no event (PrefixCutSnapshotSqlTests.AnEventAfterTheCursorInOneOrderOnly_IsNotBehindAsync)"),
     ("wh_refile_events", "ORDER BY es.origin_commit_sequence NULLS LAST",
       "orders fan-out children moved from several streams onto one by the only position they share; the re-sequence "
       + "then stores the target stream by the one order"),

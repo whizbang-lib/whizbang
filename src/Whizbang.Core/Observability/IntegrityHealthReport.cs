@@ -19,6 +19,10 @@ public sealed record IntegrityHealthReport {
   public const string LEGACY_DUPLICATES_DOCS_LINK =
     "https://whizbang-lib.github.io/docs/v1.0.0/resilience/legacy-composite-children#clearing-the-duplicates";
 
+  /// <summary>The docs section that says how to settle the events an origin lost after delivering them (#3266).</summary>
+  public const string ORIGIN_LOST_DOCS_LINK =
+    "https://whizbang-lib.github.io/docs/v1.0.0/resilience/stream-integrity#an-event-the-origin-lost";
+
   /// <summary>No report: the health reading was not taken (another instance holds the maintainer duty, or the read failed).</summary>
   public static IntegrityHealthReport NotReported { get; } = new();
 
@@ -42,6 +46,16 @@ public sealed record IntegrityHealthReport {
 
   /// <summary>The <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/> fact; 0 when none was recorded.</summary>
   public long CoverageGapStreams => ServiceFacts.FirstOrDefault(f => f.Name == IntegrityHealthFacts.COVERAGE_GAP_STREAMS).Value;
+
+  /// <summary>
+  /// True while <see cref="CoverageGapStreams"/> is a floor (#3294): the coverage walk's lap is in progress and has found at
+  /// least that many, recorded by <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/>; false once a lap
+  /// completed, when it is the lap's exact total.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthLogTests.cs:AServiceWhoseCoverageLapIsInProgress_SaysTheCountIsAFloorAsync</tests>
+  public bool CoverageGapStreamsAtLeast =>
+    ServiceFacts.Any(f => f.Name == IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS && f.Value > 0);
 
   /// <summary>True when no fact recorded for the service is above zero.</summary>
   public bool ServiceHealthy => FirstFactAboveZero(ServiceFacts) is null;
@@ -82,11 +96,13 @@ public sealed record IntegrityPairReport(Guid OriginServiceId, string OriginServ
   /// <summary>Why the audit recorded the seal stops (<c>seal_stopped</c>), one of <see cref="IntegritySealStops"/>; else null.</summary>
   public string? StopReason { get; init; }
 
-  /// <summary>Events from the origin held without its position (<c>origin_positions_unfilled</c>).</summary>
-  public long UnplacedHeldEvents { get; init; }
+  /// <summary>Events from the origin held without its position (<c>origin_positions_unfilled</c>); null when this instance has
+  /// not read the count yet (#3245), never 0 for a count it did not read.</summary>
+  public long? UnplacedHeldEvents { get; init; }
 
-  /// <summary>Of those, the events escalated to an operator and still unsettled (<c>origin_positions_awaiting_operator</c>).</summary>
-  public long AwaitingOperator { get; init; }
+  /// <summary>Of those, the events escalated to an operator and still unsettled (<c>origin_positions_awaiting_operator</c>);
+  /// null when this instance has not read the count yet (#3245).</summary>
+  public long? AwaitingOperator { get; init; }
 
   /// <summary>Streams the origin's seal holds from a cut (<c>eligible_not_yet_deleted_by_origin</c>); null when not read.</summary>
   public long? StreamsHeld { get; init; }
@@ -96,6 +112,14 @@ public sealed record IntegrityPairReport(Guid OriginServiceId, string OriginServ
 
   /// <summary>The facts recorded for the origin (<c>health_facts</c>).</summary>
   public IReadOnlyList<IntegrityHealthFact> Facts { get; init; } = [];
+
+  /// <summary>
+  /// The integrity exclusion marks of the origin's events by state (<c>exclusion_marks</c>, #3289); zero for an origin with
+  /// none, null while this instance has not read them yet. Information: never a reason the pair is unhealthy.
+  /// </summary>
+  /// <docs>resilience/integrity-exclusions#metrics</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityExclusionMarksReadingTests.cs:TheHealthReport_StatesEachPairsMarks_ZeroForAnOriginWithNone_AndNotReadBeforeTheyAreReadAsync</tests>
+  public IntegrityExclusionMarks? ExclusionMarks { get; init; }
 
   /// <summary>When this origin's pin was first seen (#3190); null when not pinned.</summary>
   public DateTimeOffset? PinnedSince { get; init; }
@@ -125,4 +149,18 @@ public sealed record IntegrityPairReport(Guid OriginServiceId, string OriginServ
 
   /// <summary>The <see cref="Reason"/> when held events were escalated to an operator and are still unsettled.</summary>
   public const string AWAITING_OPERATOR = "awaiting_operator";
+}
+
+/// <summary>
+/// An origin's integrity exclusion marks by state (#3289): held at the origin (removed from its answers), pending its
+/// answer (their buckets undecided), and unknown to it (nothing to remove).
+/// </summary>
+/// <param name="Held">Marks the origin holds.</param>
+/// <param name="Pending">Marks whose place at the origin is not known yet.</param>
+/// <param name="Unknown">Marks the origin answered it does not hold.</param>
+/// <docs>resilience/integrity-exclusions#metrics</docs>
+/// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityExclusionMarksReadingTests.cs:TheHealthReport_StatesEachPairsMarks_ZeroForAnOriginWithNone_AndNotReadBeforeTheyAreReadAsync</tests>
+public sealed record IntegrityExclusionMarks(long Held, long Pending, long Unknown) {
+  /// <summary>Every mark, whatever its state.</summary>
+  public long Total => Held + Pending + Unknown;
 }

@@ -29,7 +29,10 @@ public class EFCoreSnippets {
       entity.HasKey(e => e.Id);
 
       // Primary key
-      entity.Property(e => e.Id).HasColumnName("id");
+      // upstream-workaround: dotnet/efcore#40022. Every member of the generic row is reached through its property: through a
+      // backing field, EF Core's query precompiler names an accessor after the generic type, with a backtick, and the
+      // precompiled code of a native AOT build does not compile. Per member, never model-wide (#3176).
+      entity.Property(e => e.Id).HasColumnName("id").UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
 
       // JSONB columns - EF Core 10 ComplexProperty().ToJson() for full LINQ support
       //
@@ -54,19 +57,28 @@ public class EFCoreSnippets {
       // CanonicalTemporalConvention.
       entity.ComplexProperty(e => e.Data, d => {
         d.ToJson("data");
+        d.UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
         // Promoted jsonb fields are columns, read back by the hydrators, and are not mapped in the document.
         /*__DATA_EXCLUSIONS__*/
+        // upstream-workaround: dotnet/efcore#40023. Each collection with a setter is filled through its property: through
+        // its backing field, EF Core's query precompiler declares a by-value field accessor for a List<T>, which throws
+        // when a native AOT build first reads it. WHIZ206 asks for a setter on a collection that has none.
+        /*__DATA_PROPERTY_ACCESS__*/
       });
-      entity.ComplexProperty(e => e.Metadata, m => m.ToJson("metadata"));
-      entity.ComplexProperty(e => e.Scope, s => {
-        s.ToJson("scope");
-        s.ComplexCollection(p => p.Extensions, ex => ex.HasJsonPropertyName("ex"));
+      entity.ComplexProperty(e => e.Metadata, m => {
+        m.ToJson("metadata");
+        m.UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       });
+      // upstream-workaround: dotnet/efcore#40026. The scope's extensions are a JSON complex collection, which EF Core
+      // before 12 cannot read in a native AOT executable, so the library maps the scope as one converted jsonb value, on
+      // every build: one storage and query shape for native and JIT (#3297). See PerspectiveScopeMapping for what to
+      // re-evaluate when EF Core ships the fix.
+      global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveScopeMapping.Map(entity);
 
       // System fields
-      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
-      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
-      entity.Property(e => e.Version).HasColumnName("version").IsRequired();
+      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
+      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
+      entity.Property(e => e.Version).HasColumnName("version").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       // Nullable TTL-row expiry (E2-4d) as a SHADOW property (no CLR property on PerspectiveRow — see the note
       // there). NULL = never expires. The upsert stamps it for TtlRow perspectives; lens/reaper read it.
       entity.Property<global::System.DateTime?>("expires_at").HasColumnName("expires_at");
@@ -117,7 +129,10 @@ __PHYSICAL_FIELD_CONFIGS__
       entity.HasKey(e => e.Id);
 
       // Primary key
-      entity.Property(e => e.Id).HasColumnName("id");
+      // upstream-workaround: dotnet/efcore#40022. Every member of the generic row is reached through its property: through a
+      // backing field, EF Core's query precompiler names an accessor after the generic type, with a backtick, and the
+      // precompiled code of a native AOT build does not compile. Per member, never model-wide (#3176).
+      entity.Property(e => e.Id).HasColumnName("id").UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
 
       // JSONB columns - Using Property().HasColumnType("jsonb") for polymorphic support
       //
@@ -138,16 +153,16 @@ __PHYSICAL_FIELD_CONFIGS__
       // would be unreadable. The data source cannot change profile: the outbox, inbox and event
       // store metadata read through it in the wire's form. See PerspectiveDocumentSerialization.
       entity.Property(e => e.Data).HasColumnName("data").HasColumnType("jsonb")
-        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<__MODEL_TYPE__>());
+        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<__MODEL_TYPE__>()).UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       entity.Property(e => e.Metadata).HasColumnName("metadata").HasColumnType("jsonb")
-        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<global::Whizbang.Core.Lenses.PerspectiveMetadata>());
+        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<global::Whizbang.Core.Lenses.PerspectiveMetadata>()).UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType("jsonb")
-        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<global::Whizbang.Core.Lenses.PerspectiveScope>());
+        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<global::Whizbang.Core.Lenses.PerspectiveScope>()).UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
 
       // System fields
-      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
-      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
-      entity.Property(e => e.Version).HasColumnName("version").IsRequired();
+      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
+      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
+      entity.Property(e => e.Version).HasColumnName("version").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       // Nullable TTL-row expiry (E2-4d) as a SHADOW property (no CLR property on PerspectiveRow — see the note
       // there). NULL = never expires. The upsert stamps it for TtlRow perspectives; lens/reaper read it.
       entity.Property<global::System.DateTime?>("expires_at").HasColumnName("expires_at");
@@ -352,9 +367,18 @@ __PHYSICAL_FIELD_CONFIGS__
       var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
         [typeof(__MODEL_TYPE__)] = "__TABLE_NAME__"
       };
-      var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<__DBCONTEXT_FQN__>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+      var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<__DBCONTEXT_FQN__>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
       return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<__MODEL_TYPE__>(lensFactory);
     });
+
+    // Register IPerspectiveQuerySource<__MODEL_TYPE__> - TRANSIENT, the Whizbang SQL engine's reader (#3166): a context from
+    // the same pool as the lens, its connection used directly, so a read runs without Entity Framework's query pipeline.
+    services.AddTransient<global::Whizbang.Core.Querying.IPerspectiveQuerySource<__MODEL_TYPE__>>(sp =>
+      new global::Whizbang.Data.EFCore.Postgres.EFCorePerspectiveQuerySource<__MODEL_TYPE__, __DBCONTEXT_FQN__>(
+        sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<__DBCONTEXT_FQN__>>(),
+        "__TABLE_NAME__",
+        sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>(),
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>()));
 
     // Register IScopedLensQuery<__MODEL_TYPE__> - singleton (auto-scoping for background services)
     services.AddSingleton<global::Whizbang.Core.Lenses.IScopedLensQuery<__MODEL_TYPE__>>(sp => {
@@ -457,7 +481,7 @@ __PHYSICAL_FIELD_CONFIGS__
       };
       var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
       var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
-      return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<__TYPE_ARGS__>(context, tableNames, scopeContextAccessor, whizbangOptions);
+      return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<__TYPE_ARGS__>(context, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
     });
     #endregion
 

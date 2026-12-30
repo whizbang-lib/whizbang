@@ -678,7 +678,7 @@ async Task<int> _generateSchemaAsync(string[] commandArgs) {
     Console.WriteLine("  database: postgres | sqlite");
     Console.WriteLine("Options:");
     Console.WriteLine("  --output, -o <path>    Output file path");
-    Console.WriteLine("  --prefix <prefix>      Infrastructure table prefix (default: wb_)");
+    Console.WriteLine($"  --prefix <prefix>      Infrastructure table prefix (default: {new SchemaConfiguration().InfrastructurePrefix})");
     return 1;
   }
 
@@ -741,11 +741,11 @@ async Task<int> _generateSchemaAsync(string[] commandArgs) {
   Console.WriteLine("✓ Schema generated successfully!");
   Console.WriteLine();
   Console.WriteLine("Schema includes:");
-  Console.WriteLine("  - wb_inbox (message deduplication)");
-  Console.WriteLine("  - wb_outbox (transactional messaging)");
-  Console.WriteLine("  - wb_event_store (event sourcing)");
-  Console.WriteLine("  - wb_request_response (async request/response)");
-  Console.WriteLine("  - wb_sequences (distributed sequences)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}inbox (message deduplication)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}outbox (transactional messaging)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}event_store (event sourcing)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}request_response (async request/response)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}sequences (distributed sequences)");
   Console.WriteLine();
 
   return 0;

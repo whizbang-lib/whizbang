@@ -59,7 +59,7 @@ public sealed partial class StartupMigrationStepsTests {
   /// and Succeeded for each of the Y steps in order, then one summary.
   /// </summary>
   [Test]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task AFreshDatabase_LogsEveryStepStartedAndSucceeded_ThenTheSummaryAsync(CancellationToken cancellationToken) {
     var log = new CapturedLog();
 
@@ -87,7 +87,7 @@ public sealed partial class StartupMigrationStepsTests {
   /// </summary>
   /// <docs>operations/infrastructure/migrations#stale-sweep-names-only-what-it-adds</docs>
   [Test]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task AFreshDatabase_LogsNoReRunOfAFileThePassRunsAnywayAsync(CancellationToken cancellationToken) {
     var log = new CapturedLog();
 
@@ -103,7 +103,7 @@ public sealed partial class StartupMigrationStepsTests {
   /// </summary>
   /// <docs>operations/infrastructure/migrations#stale-sweep-names-only-what-it-adds</docs>
   [Test]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task AFunctionMissingFromACurrentDatabase_IsTheOneReRunLoggedAsync(CancellationToken cancellationToken) {
     await _startAsync(new CapturedLog(), cancellationToken: cancellationToken);
     await _executeAsync("DROP FUNCTION reconcile_message_type_registry(JSONB)");
@@ -124,7 +124,7 @@ public sealed partial class StartupMigrationStepsTests {
   /// stopped; the next attempt resumes at that step and runs nothing that is committed and unchanged.
   /// </summary>
   [Test]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task AFailedStep_KeepsWhatCommitted_RecordsItsError_AndTheRetryResumesThereAsync(CancellationToken cancellationToken) {
     var plan = MigrationStepTransactionTests.PickFailurePoint();
     await _executeAsync($"""
@@ -186,7 +186,7 @@ public sealed partial class StartupMigrationStepsTests {
 
   /// <summary>A restart against a current database applies nothing: no step line, and no DDL at all.</summary>
   [Test]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task ARestartOnACurrentDatabase_RunsNoStep_AndNoDdlAsync(CancellationToken cancellationToken) {
     await _startAsync(new CapturedLog(), cancellationToken: cancellationToken);
     await _executeAsync("""
@@ -219,7 +219,7 @@ public sealed partial class StartupMigrationStepsTests {
   /// step, 110's lock is gone and the session's request is granted at once.
   /// </remarks>
   [Test]
-  [Timeout(300000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task ASessionHoldingTheInstanceAndRoleTables_DoesNotDeadlockThePassAsync(CancellationToken cancellationToken) {
     await _startAsync(new CapturedLog(), cancellationToken: cancellationToken);
     var evictions = MigrationStepTransactionTests.MigrationFiles().Single(f => f.StartsWith("110_", StringComparison.Ordinal));
@@ -266,7 +266,7 @@ public sealed partial class StartupMigrationStepsTests {
 
   private ServiceProvider _compose(CapturedLog log, Observer? observer = null, bool blocking = true) {
     var services = new ServiceCollection();
-    services.AddLogging(b => b.AddProvider(log).SetMinimumLevel(LogLevel.Information));
+    services.AddLogging(b => b.AddProvider(log).AddProvider(new TestOutputLog(TestContext.Current)).SetMinimumLevel(LogLevel.Information));
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
     services.Configure<SchemaInitializationOptions>(o => {
       o.NonBlockingSchemaInit = !blocking;

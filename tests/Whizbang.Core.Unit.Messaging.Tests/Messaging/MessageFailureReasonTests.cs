@@ -47,6 +47,9 @@ public class MessageFailureReasonTests {
     await Assert.That((int)MessageFailureReason.StreamVersionConflict).IsEqualTo(33);
     // Written to wh_dead_letters by the inbox worker for a receiver that requires a context the message lacks (#3079).
     await Assert.That((int)MessageFailureReason.SecurityContextRequired).IsEqualTo(35);
+    // Written to wh_dead_letters by the inbox worker for a type this build has not registered, and read by the replay after
+    // a deploy, wh_replay_held_dead_letters_for_generation (#3220), so the number is part of the SQL contract.
+    await Assert.That((int)MessageFailureReason.SerializerRegistrationMissing).IsEqualTo(36);
     await Assert.That((int)MessageFailureReason.Unknown).IsEqualTo(99);
 #pragma warning restore TUnitAssertions0005
   }

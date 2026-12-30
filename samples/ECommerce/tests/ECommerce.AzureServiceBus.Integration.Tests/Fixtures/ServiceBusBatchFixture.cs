@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using Azure.Messaging.ServiceBus;
+using Whizbang.Testing.Containers;
 
 namespace ECommerce.Integration.Tests.Fixtures;
 
@@ -18,9 +19,10 @@ namespace ECommerce.Integration.Tests.Fixtures;
 /// <param name="batchIndex">Zero-based batch index (always 0 for single emulator)</param>
 public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
   private static readonly string[] _warmupTopics = ["topic-00", "topic-01"];
-  private DirectServiceBusEmulatorFixture? _emulator;
+  // Loopback ports 21700 to 21715 hold this suite's slots; the transport tests' are 21720 to 21735.
+  private const int FIRST_SLOT_PORT = 21_700;
+  private ServiceBusEmulatorHost? _emulator;
   private readonly int _batchIndex = batchIndex;
-  private readonly int _basePort = 5682;
   private ServiceBusClient? _externalSharedClient;  // Client provided externally (not owned by this fixture)
   private string? _sharedConnectionString;  // Connection string when reusing shared emulator
 
@@ -28,8 +30,13 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
   /// Gets the Service Bus connection string for this batch's emulator instance.
   /// </summary>
   public string ConnectionString => _sharedConnectionString
-    ?? _emulator?.ServiceBusConnectionString
+    ?? _emulator?.ConnectionString
     ?? throw new InvalidOperationException("Emulator not initialized. Call InitializeAsync() or InitializeWithSharedEmulatorAsync() first.");
+
+  /// <summary>What the emulator's setup is doing now, as a setup that missed its budget names it.</summary>
+  public string CurrentStep => _currentStep;
+
+  private volatile string _currentStep = "not started";
 
   /// <summary>
   /// Downloads the emulator's images, so <see cref="InitializeEmulatorAsync"/> that follows spends its time
@@ -39,9 +46,12 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
   public Task PullEmulatorImagesAsync(CancellationToken cancellationToken = default) =>
     _getEmulator().PullImagesAsync(cancellationToken);
 
-  // Generic topic config; created once so the pull and the start share one compose project.
-  private DirectServiceBusEmulatorFixture _getEmulator() =>
-    _emulator ??= new DirectServiceBusEmulatorFixture(_basePort, "Config-Named.json");
+  // Generic topic config; created once so the pull and the start share one emulator slot (#3308).
+  private ServiceBusEmulatorHost _getEmulator() =>
+    _emulator ??= new("ecommerce", FIRST_SLOT_PORT, Path.Combine(AppContext.BaseDirectory, "Config-Named.json"), step => {
+      _currentStep = step;
+      Console.WriteLine($"[Batch {_batchIndex}] {step}");
+    });
 
   /// <summary>
   /// Initializes ONLY the emulator instance (no warmup).
@@ -49,11 +59,11 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   public async Task InitializeEmulatorAsync(CancellationToken cancellationToken = default) {
-    Console.WriteLine($"[Batch {_batchIndex}] Starting ServiceBus emulator on port {_basePort}...");
+    Console.WriteLine($"[Batch {_batchIndex}] Starting ServiceBus emulator...");
 
-    await _getEmulator().InitializeAsync(cancellationToken);
+    _ = await _getEmulator().StartAsync(cancellationToken);
 
-    Console.WriteLine($"[Batch {_batchIndex}] Emulator started (warmup not yet performed).");
+    Console.WriteLine($"[Batch {_batchIndex}] Emulator '{_getEmulator().Name}' started (warmup not yet performed).");
   }
 
   /// <summary>
@@ -72,7 +82,11 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
     _externalSharedClient = sharedClient;
     Console.WriteLine($"[Batch {_batchIndex}] Using provided shared ServiceBusClient for warmup");
 
+    // Left set: a setup that fails here names the warmup as the step it stopped in.
+    _currentStep = "warming up the emulator through the shared client";
     await _warmupAsync(cancellationToken);
+    // Only an emulator that carried a message is left for the next run.
+    _emulator.KeepForReuse();
 
     Console.WriteLine($"[Batch {_batchIndex}] Ready! Emulator warmed up.");
   }

@@ -26,7 +26,9 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <remarks>
 /// The test server has no pg_partman. Where a test needs a pass that succeeds, it replaces
 /// <c>wh_partition_partman</c> in its own database with a stand-in that records each call and answers as the real
-/// pass would; the real pass is covered by <c>PgPartmanPartitionSqlTests</c>. Every cycle runs at a fixed moment.
+/// pass would; the real pass is covered by <c>PgPartmanPartitionSqlTests</c>. The first-pass test (#3220) runs the real
+/// pass instead, over a pg_partman stand-in whose <c>create_parent</c> creates partitions, so the default partition is
+/// checked as pg_partman's own creation would be. Every cycle runs at a fixed moment.
 /// </remarks>
 /// <docs>operations/infrastructure/partitioned-ledgers#pg-partman</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/PartitionMaintenance.cs</code-under-test>
@@ -73,10 +75,10 @@ public class PgPartmanPartitionMaintenanceTests : PostgresTestBase {
       $"CREATE TABLE {TABLE} (id BIGSERIAL, at TIMESTAMPTZ NOT NULL, PRIMARY KEY (id, at)) PARTITION BY RANGE (at)");
   }
 
-  // A stand-in for the pass: records each call, answers 'rebounding' for the first <reboundingCalls> calls, then raises
+  // A stand-in for the pass: records each call, answers stepAction ('rebounding' or 'split') for the first <reboundingCalls> calls, then raises
   // the WARNING pg_partman raises when it skips a set and reports the table rebounded, registered and maintained. It
   // creates no partition, as pg_partman creates none when it skips a set.
-  private async Task _standInPassAsync(int reboundingCalls) {
+  private async Task _standInPassAsync(int reboundingCalls, string stepAction = "rebounding") {
     await using var connection = await _openAsync();
     await connection.ExecuteAsync($"""
       CREATE TABLE partman_calls (n SERIAL, table_name TEXT, ahead INT, partman_schema TEXT);
@@ -88,7 +90,7 @@ public class PgPartmanPartitionMaintenanceTests : PostgresTestBase {
         INSERT INTO partman_calls (table_name, ahead, partman_schema) VALUES (p_table, p_ahead, p_partman_schema);
         SELECT count(*) INTO v_calls FROM partman_calls;
         IF v_calls <= {reboundingCalls} THEN
-          RETURN QUERY SELECT 'rebounding'::TEXT, p_table;
+          RETURN QUERY SELECT '{stepAction}'::TEXT, p_table;
           RETURN;
         END IF;
         RAISE WARNING 'pg_partman maintenance skipped partition set for parent table public.%', p_table;
@@ -150,6 +152,34 @@ public class PgPartmanPartitionMaintenanceTests : PostgresTestBase {
     await Assert.That(await _passCallsAsync()).IsEqualTo(3L).Because("a re-bound takes three steps; a fourth means something is wrong");
     await Assert.That(_logged(LogLevel.Warning).Where(w => w.StartsWith("pg_partman did not create", StringComparison.Ordinal))).IsEmpty()
       .Because("until pg_partman maintains the table, the built-in manager creating its partitions is not a miss");
+  }
+
+  /// <summary>
+  /// #3220: a pass that splits an interval out of the default partition returns at once, so its statement commits and
+  /// releases the default partition; the cycle runs it again, at most the intervals pg_partman attaches
+  /// (CreateAhead + 2) times, and leaves a split that never ends to the next cycle.
+  /// </summary>
+  [Test]
+  public async Task ASplitThatNeverEnds_IsRunAgainOnlyTheIntervalsPgPartmanAttachesAsync() {
+    await _standInPassAsync(reboundingCalls: int.MaxValue, stepAction: "split");
+    await using var services = await _servicesAsync(PartitionManagementStrategy.PgPartman, CapabilityState.Ready);
+
+    await _step().RunAsync(services, CancellationToken.None);
+
+    await Assert.That(await _passCallsAsync()).IsEqualTo(4L)
+      .Because("with CreateAhead 2, pg_partman attaches four intervals, so a cycle splits at most four");
+    await Assert.That(_logged(LogLevel.Warning).Where(w => w.StartsWith("pg_partman did not create", StringComparison.Ordinal))).IsEmpty()
+      .Because("until pg_partman maintains the table, the built-in manager creating its partitions is not a miss");
+  }
+
+  [Test]
+  public async Task ASplitFollowedByAPassThatMaintains_RunsThePassUntilItMaintainsAsync() {
+    await _standInPassAsync(reboundingCalls: 2, stepAction: "split");
+    await using var services = await _servicesAsync(PartitionManagementStrategy.PgPartman, CapabilityState.Ready);
+
+    await _step().RunAsync(services, CancellationToken.None);
+
+    await Assert.That(await _passCallsAsync()).IsEqualTo(3L).Because("two splits, each its own pass, then the pass that maintains");
   }
 
   [Test]
@@ -254,50 +284,76 @@ public class PgPartmanPartitionMaintenanceTests : PostgresTestBase {
     await Assert.That(announcer.IsNew("a")).IsTrue();
   }
 
+  // #3220: a pg_partman stand-in with pg_partman 5.5's signatures whose create_parent creates its partitions as
+  // PARTITION OF, so PostgreSQL checks the default partition exactly as it does for pg_partman's; and the real pass,
+  // reached under its own name, told the stand-in's schema (the extension lookup has nothing to find here).
+  private async Task _realPassOverAStandInPgPartmanAsync() {
+    await using var connection = await _openAsync();
+    await connection.ExecuteAsync("""
+      CREATE SCHEMA test_partman;
+      CREATE TABLE test_partman.part_config (parent_table TEXT PRIMARY KEY, control TEXT NOT NULL, partition_interval TEXT NOT NULL,
+        premake INT NOT NULL, start_partition TEXT, retention TEXT, infinite_time_partitions BOOLEAN NOT NULL DEFAULT false);
+      CREATE TABLE test_partman.calls (n SERIAL, fn TEXT NOT NULL, parent_table TEXT);
+      CREATE FUNCTION test_partman.create_parent(
+        p_parent_table text, p_control text, p_interval text, p_type text DEFAULT 'range', p_epoch text DEFAULT 'none',
+        p_premake integer DEFAULT 4, p_start_partition text DEFAULT NULL, p_default_table boolean DEFAULT true,
+        p_automatic_maintenance text DEFAULT 'on', p_constraint_cols text[] DEFAULT NULL, p_template_table text DEFAULT NULL,
+        p_jobmon boolean DEFAULT true, p_date_trunc_interval text DEFAULT NULL, p_control_not_null boolean DEFAULT true,
+        p_time_encoder text DEFAULT NULL, p_time_decoder text DEFAULT NULL, p_offset_id bigint DEFAULT 0)
+      RETURNS boolean AS $fn$
+      DECLARE
+        v_lo TIMESTAMPTZ;
+      BEGIN
+        INSERT INTO test_partman.calls (fn, parent_table) VALUES ('create_parent', p_parent_table);
+        INSERT INTO test_partman.part_config (parent_table, control, partition_interval, premake, start_partition)
+        VALUES (p_parent_table, p_control, p_interval, p_premake, p_start_partition);
+        FOR i IN 0..p_premake LOOP
+          v_lo := p_start_partition::timestamptz + i * p_interval::interval;
+          EXECUTE format('CREATE TABLE %I PARTITION OF %s FOR VALUES FROM (%L) TO (%L)',
+            split_part(p_parent_table, '.', 2) || '_p' || to_char(v_lo AT TIME ZONE 'UTC', 'YYYYMMDD'), p_parent_table,
+            v_lo, v_lo + p_interval::interval);
+        END LOOP;
+        RETURN true;
+      END;
+      $fn$ LANGUAGE plpgsql;
+      CREATE FUNCTION test_partman.run_maintenance(p_parent_table text DEFAULT NULL, p_analyze boolean DEFAULT false,
+        p_jobmon boolean DEFAULT true)
+      RETURNS void AS $fn$
+        INSERT INTO test_partman.calls (fn, parent_table) VALUES ('run_maintenance', p_parent_table);
+      $fn$ LANGUAGE sql;
+      ALTER FUNCTION public.wh_partition_partman(TEXT, INTERVAL, INTEGER, TEXT, TIMESTAMPTZ) RENAME TO wh_partition_partman_real;
+      CREATE FUNCTION public.wh_partition_partman(
+        p_table TEXT, p_interval INTERVAL, p_ahead INTEGER, p_partman_schema TEXT DEFAULT NULL, p_now TIMESTAMPTZ DEFAULT NOW())
+      RETURNS TABLE(action TEXT, partition_name TEXT) AS $fn$
+        SELECT * FROM public.wh_partition_partman_real(p_table, p_interval, p_ahead, COALESCE(p_partman_schema, 'test_partman'), p_now)
+      $fn$ LANGUAGE sql;
+      """);
+  }
+
   [Test]
   public async Task FirstPass_WhenPartmanSplitsDefaultAndMaintains_LogsZeroWarningsAndNoStackTraceAsync() {
+    await _realPassOverAStandInPgPartmanAsync();
     await using (var connection = await _openAsync()) {
-      await connection.ExecuteAsync(
-        $"""
+      await connection.ExecuteAsync($"""
         CREATE TABLE {TABLE}_default PARTITION OF {TABLE} DEFAULT;
-        INSERT INTO {TABLE} (at) VALUES ('2026-10-21 09:00:00+00'::timestamptz);
-        CREATE OR REPLACE FUNCTION public.wh_partition_partman(
-          p_table TEXT, p_interval INTERVAL, p_ahead INTEGER, p_partman_schema TEXT DEFAULT NULL, p_now TIMESTAMPTZ DEFAULT NOW())
-        RETURNS TABLE(action TEXT, partition_name TEXT) AS $$
-        DECLARE
-          v_lo TIMESTAMPTZ := date_trunc('day', p_now AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
-          v_hi TIMESTAMPTZ;
-          v_name TEXT;
-        BEGIN
-          FOR i IN 0..p_ahead LOOP
-            v_lo := date_trunc('day', p_now AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + i * p_interval;
-            v_hi := v_lo + p_interval;
-            v_name := p_table || '_p' || to_char(v_lo AT TIME ZONE 'UTC', 'YYYYMMDD');
-            IF i = 0 THEN
-              EXECUTE format('CREATE TABLE %I (LIKE %I INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING STORAGE)', v_name, p_table);
-              EXECUTE format('WITH moved AS (DELETE FROM %I WHERE at >= %L AND at < %L RETURNING *) INSERT INTO %I SELECT * FROM moved',
-                p_table || '_default', v_lo, v_hi, v_name);
-              EXECUTE format('ALTER TABLE %I ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)', p_table, v_name, v_lo, v_hi);
-              RETURN QUERY SELECT 'created'::TEXT, v_name;
-            ELSE
-              EXECUTE format('CREATE TABLE %I PARTITION OF %I FOR VALUES FROM (%L) TO (%L)', v_name, p_table, v_lo, v_hi);
-            END IF;
-          END LOOP;
-          RETURN QUERY SELECT 'registered'::TEXT, p_table;
-          RETURN QUERY SELECT 'maintained'::TEXT, p_table;
-        END;
-        $$ LANGUAGE plpgsql;
+        INSERT INTO {TABLE} (at) VALUES ('2026-10-21 09:00:00+00'::timestamptz), ('2026-10-22 09:00:00+00'::timestamptz);
         """);
     }
     await using var services = await _servicesAsync(PartitionManagementStrategy.Auto, CapabilityState.Ready);
 
     await _step().RunAsync(services, CancellationToken.None);
 
-    await Assert.That(_logged(LogLevel.Warning)).IsEmpty()
-      .Because("pass 1 splitting _default and creating ahead partitions must produce zero warnings or stack traces");
+    await Assert.That(_logger.Entries.Where(e => e.Level >= LogLevel.Warning).Select(e => $"{e.Message} {e.Exception}")).IsEmpty()
+      .Because("the first cycle splits _default one interval per pass, then registers with pg_partman, with nothing to warn of");
     await using (var connection = await _openAsync()) {
       await Assert.That(await connection.ExecuteScalarAsync<long>($"SELECT count(*) FROM {TABLE}_default")).IsEqualTo(0L);
       await Assert.That(await connection.ExecuteScalarAsync<long>($"SELECT count(*) FROM {TABLE}_p20261021")).IsEqualTo(1L);
+      await Assert.That(await connection.ExecuteScalarAsync<long>($"SELECT count(*) FROM {TABLE}_p20261022")).IsEqualTo(1L);
+      await Assert.That(await connection.ExecuteScalarAsync<string>("SELECT string_agg(fn, ',' ORDER BY n) FROM test_partman.calls"))
+        .IsEqualTo("create_parent,run_maintenance")
+        .Because("the cycle runs the pass again after each split, and pg_partman registers and maintains the table in this cycle");
+      await Assert.That(await connection.ExecuteScalarAsync<string>("SELECT start_partition FROM test_partman.part_config"))
+        .IsEqualTo("2026-10-23 00:00:00+00");
     }
   }
 

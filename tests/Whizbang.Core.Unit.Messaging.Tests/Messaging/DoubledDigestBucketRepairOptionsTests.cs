@@ -29,7 +29,11 @@ public class DoubledDigestBucketRepairOptionsTests {
     await Assert.That(repair.MaxRepairsPerCycle).IsEqualTo(100)
       .Because("turnkey: the repair rewrites at most a hundred buckets per cycle, so a large backlog drains over cycles");
     await Assert.That(repair.GroupsPerCycle).IsEqualTo(4)
-      .Because("#3074: each group's check, give-back and rebuild reads the group's buckets and events, so a cycle takes a few");
+      .Because("#3074: each group's give-back and rebuild reads the group's buckets and events, so a cycle takes a few");
+    await Assert.That(repair.RemovedRowCheckRowsPerCycle).IsEqualTo(10_000)
+      .Because("#3237: the walk that checks every group once is paced by the removed rows it reads, so a large store is walked in days, not weeks");
+    await Assert.That(repair.RemovedRowCheckMaxDuration).IsEqualTo(TimeSpan.FromSeconds(10))
+      .Because("#3312: a pass of that walk stops well inside the default command timeout of 30 seconds, whatever its groups cost");
   }
 
   [Test]
@@ -38,6 +42,8 @@ public class DoubledDigestBucketRepairOptionsTests {
       ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:ScanStreamsPerCycle"] = "50",
       ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle"] = "7",
       ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle"] = "3",
+      ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckRowsPerCycle"] = "250",
+      ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckMaxDuration"] = "00:00:03",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -50,11 +56,18 @@ public class DoubledDigestBucketRepairOptionsTests {
     await Assert.That(repair.ScanStreamsPerCycle).IsEqualTo(50);
     await Assert.That(repair.MaxRepairsPerCycle).IsEqualTo(7);
     await Assert.That(repair.GroupsPerCycle).IsEqualTo(3);
+    await Assert.That(repair.RemovedRowCheckRowsPerCycle).IsEqualTo(250);
+    await Assert.That(repair.RemovedRowCheckMaxDuration).IsEqualTo(TimeSpan.FromSeconds(3));
   }
 
   [Test]
   public async Task DoubledDigestBucketRepair_BoundsBelowOne_FailNamingTheKeysAsync() {
-    var options = new StreamIntegrityOptions { DoubledDigestBucketRepair = { ScanStreamsPerCycle = 0, MaxRepairsPerCycle = 0, GroupsPerCycle = 0 } };
+    var options = new StreamIntegrityOptions {
+      DoubledDigestBucketRepair = {
+        ScanStreamsPerCycle = 0, MaxRepairsPerCycle = 0, GroupsPerCycle = 0, RemovedRowCheckRowsPerCycle = 0,
+        RemovedRowCheckMaxDuration = TimeSpan.Zero,
+      },
+    };
 
     var result = new StreamIntegrityOptionsValidator().Validate(null, options);
 
@@ -62,5 +75,7 @@ public class DoubledDigestBucketRepairOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:ScanStreamsPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckRowsPerCycle");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckMaxDuration");
   }
 }

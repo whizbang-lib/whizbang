@@ -52,6 +52,14 @@ Describe 'Every test project runs under the default test timeout (#2733)' {
     $missing = @($TestProjects | Where-Object { $_.Compiled -notcontains $expected })
     $missing.Project | Should -BeNullOrEmpty -Because 'a test project without it runs a test that never completes until the hang dump ends the module'
   }
+
+  # #3306: the hook floor is compiled in the same way, so no hook of any test project gives up before a container start
+  # it waits on reports its own failure.
+  It 'compiles tests/DefaultHookTimeout.cs into every test project' {
+    $expected = [System.IO.Path]::GetFullPath((Join-Path $Root 'tests' 'DefaultHookTimeout.cs'))
+    $missing = @($TestProjects | Where-Object { $_.Compiled -notcontains $expected })
+    $missing.Project | Should -BeNullOrEmpty -Because 'a test project without it bounds its hooks by TUnit''s five-minute default, shorter than a container start'
+  }
 }
 
 # The default must end a hung test before the hang dump ends its module, or the module dies with the test unnamed in

@@ -152,6 +152,8 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
         IsTerminal: kind == EVENT_KIND && _isTerminal(typeSymbol),
         // #1740: the end-of-life policy of the streams an event opens. Only an event opens a stream.
         StreamEndOfLife: kind == EVENT_KIND ? _streamEndOfLife(typeSymbol, clrTypeName) : null,
+        // #3359: an event only a run's stream holds, so every service that references the contracts knows a run by it.
+        RunStreamEvent: kind == EVENT_KIND ? _runStreamEvent(typeSymbol, clrTypeName) : null,
         IsSuperseding: superseding.IsSuperseding,
         SupersedingKey: superseding.Key,
         SupersedingKeyJsonName: superseding.KeyJsonName,
@@ -283,6 +285,41 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
       }
     }
     return null;
+  }
+
+  private const string SAGA_INITIATED_EVENT = "global::Whizbang.Sagas.ISagaInitiatedEvent";
+
+  // The saga contracts whose events are stored on the run's own stream, beside the one that opens it. ISagaEvent alone says
+  // only which saga an event belongs to, and ISagaCompensatingEvent is a domain event on a stream of its own.
+  private static readonly string[] _runEventInterfaces = [
+    "global::Whizbang.Sagas.ISagaItemsDispatchedEvent",
+    "global::Whizbang.Sagas.ISagaCompletedEvent",
+    "global::Whizbang.Sagas.ISagaHookEvent",
+    "global::Whizbang.Sagas.ISagaOutcomeEvent",
+    "global::Whizbang.Sagas.ISagaCompletionStalledEvent",
+    "global::Whizbang.Sagas.ISagaCompletionWatchdogTickEvent",
+    "global::Whizbang.Sagas.ISagaContinuationRequestedEvent",
+    "global::Whizbang.Sagas.ISagaStreamEvent",
+  ];
+
+  // The contracts that name an item, whose event may be stored on the item's own stream: never a run's, whatever else it is.
+  private static readonly string[] _itemEventInterfaces = [
+    "global::Whizbang.Sagas.ISagaItemEvent",
+    "global::Whizbang.Sagas.ISagaResetEvent",
+  ];
+
+  // The arguments of the RunStreamEvent an event is registered as (#3359), or null when it is not a run's. An event that
+  // opens a run is its own run stream type, a derived one of its own; any other says only that a stream is some run's,
+  // because contracts do not say which saga an event several of them can store belongs to.
+  private static string? _runStreamEvent(INamedTypeSymbol typeSymbol, string clrTypeName) {
+    if (System.Array.Exists(_itemEventInterfaces, i => _implementsInterface(typeSymbol, i))) {
+      return null;
+    }
+    var name = _literal(clrTypeName);
+    if (_implementsInterface(typeSymbol, SAGA_INITIATED_EVENT)) {
+      return $"{name}, {name}";
+    }
+    return System.Array.Exists(_runEventInterfaces, i => _implementsInterface(typeSymbol, i)) ? $"null, {name}" : null;
   }
 
   // A C# string literal of the value.
@@ -450,7 +487,7 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     source.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
     source.AppendLine("  internal static void Initialize() {");
     // #2243: named by this assembly, so a host's catalog unions only its own service's
-    source.AppendLine($"    ServiceRegistrationCallbacks.RegisterMessageTypeCatalog({ServiceAssemblyFactsGenerator.Literal(assemblyName)}, static services =>");
+    source.AppendLine($"    ServiceRegistrationCallbacks.RegisterMessageTypeCatalog({CSharpStringLiteral.Of(assemblyName)}, static services =>");
     source.AppendLine("      services.AddSingleton<IMessageTypeCatalog, GeneratedMessageTypeCatalog>());");
     // Message-type [DefaultRouting], registered without DI so the cascade can read it without
     // reflection from any dispatcher, however it was built.
@@ -465,6 +502,16 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     // [StreamEndOfLife] (#1740), registered without DI so the lifecycle options start from it however they were built.
     foreach (var info in ordered.Where(i => i.StreamEndOfLife is not null)) {
       source.AppendLine($"    global::Whizbang.Core.Archival.StreamEndOfLifeDeclarations.Register(new global::Whizbang.Core.Archival.StreamEndOfLifeDeclaration({info.StreamEndOfLife}));");
+    }
+    // A run's events (#3359), registered without DI and without a closed claim: only the service that runs the saga has one.
+    // An array, so the call compiles in any language version.
+    var runEvents = ordered.Where(i => i.RunStreamEvent is not null).ToList();
+    if (runEvents.Count > 0) {
+      source.AppendLine("    global::Whizbang.Core.Archival.RunStreamDeclarations.RegisterEvents(new global::Whizbang.Core.Archival.RunStreamEvent[] {");
+      foreach (var info in runEvents) {
+        source.AppendLine($"      new global::Whizbang.Core.Archival.RunStreamEvent({info.RunStreamEvent}),");
+      }
+      source.AppendLine("    });");
     }
     // [Superseding] (#1729), with a generated accessor for its [SupersedingKey], so the flag and the key are stamped on
     // every path without reflection. A keyed type also registers its key member and [JsonPropertyName] (#2123), so a JSON
@@ -608,6 +655,7 @@ internal sealed record MessageTypeCatalogEntryInfo(
     string? DefaultRouting = null,
     bool IsTerminal = false,
     string? StreamEndOfLife = null,
+    string? RunStreamEvent = null,
     bool IsSuperseding = false,
     string? SupersedingKey = null,
     string? SupersedingKeyJsonName = null,

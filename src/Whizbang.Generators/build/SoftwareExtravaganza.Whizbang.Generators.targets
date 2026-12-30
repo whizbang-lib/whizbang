@@ -224,13 +224,13 @@ public static class WhizbangEmbeddedJsonScanner {
             "\n" +
             "Whizbang writes files here in two categories.\n" +
             "\n" +
-            "## Committed — the files directly in this folder\n" +
+            "## Committed: the files directly in this folder\n" +
             "\n" +
-            "- `pinned-type-ledger.json` — the pinned-type rename lockfile. **Commit it.** It records\n" +
+            "- `pinned-type-ledger.json`: the pinned-type rename lockfile. **Commit it.** It records\n" +
             "  rename history (former-name aliases) that cannot be regenerated from source, so old\n" +
             "  serialized events keep deserializing after a type is renamed.\n" +
             "\n" +
-            "## Ignored — everything under `cache/`\n" +
+            "## Ignored: everything under `cache/`\n" +
             "\n" +
             "- `message-registry.json` (when `WhizbangEmitMessageRegistry=true`) and generated `.cs` files (when\n" +
             "  `EmitCompilerGeneratedFiles=true`), rebuilt from source on every build.\n" +

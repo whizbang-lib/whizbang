@@ -281,10 +281,12 @@ public enum MessageFailureReason {
   /// an error naming the stream and when the wait began, charges no attempt for the wait, and clears both when the row
   /// is stored. A lease that runs out while the row waits is recorded as this wait, never as a dispatch that ended
   /// without an outcome. A row that waits a long time points at the head: a peer that holds it, or a head that is
-  /// failing.
+  /// failing. Only a row an instance already leases is marked so: a claim leases nothing behind a head it cannot take
+  /// (#3325), and writes nothing to the rows it leaves there. <c>wh_report_inbox_rows_awaiting_head</c> reports those,
+  /// with the head and what holds it.
   /// </summary>
   /// <docs>fundamentals/work-coordinator/claim-loop#a-row-waiting-for-its-stream-head</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AwaitingStreamHeadSqlTests.cs:Claim_ARowHeldBackBehindAnUnstoredHead_ShowsItAwaitsTheStreamHeadAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AwaitingStreamHeadSqlTests.cs:StorePass_ARowTheInstanceHoldsBehindAPeersHead_RecordsTheWait_AndClearsItOnceStoredAsync</tests>
   AwaitingStreamHead = 30,
 
   /// <summary>
@@ -341,6 +343,20 @@ public enum MessageFailureReason {
   /// <docs>fundamentals/security/message-security#exceptions</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:AMissingRequiredContext_DeadLettersAsSecurityContextRequired_NotMaxAttemptsAsync</tests>
   SecurityContextRequired = 35,
+
+  /// <summary>
+  /// The payload could not be read because the build that received it has no serializer registration for its type: the
+  /// stored type name resolves to no registered type, or a type it needs has no JSON metadata in any registered context
+  /// (#3220). The gap is in the build, not in the message: the same bytes read on a build that registers the type. Recovery
+  /// holds it on the build that dead-lettered it, where a retry fails the same way, and the first start of a later build
+  /// replays it once with no operator action (<c>DeadLetterRecoveryOptions.ReplayMissingRegistrationsAfterDeploy</c>); a
+  /// replay that fails the same way is held for review and never replayed again. A payload the serializer refuses as
+  /// malformed is <see cref="SerializationError"/>, which stays held for review.
+  /// </summary>
+  /// <docs>operations/dead-letter-queue/recovery#a-missing-registration-is-replayed-after-a-deploy</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs:Dispatch_UnregisteredMessageType_DeadLettersWithBody_AndNeverCompletesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MissingRegistrationReplayIntegrationTests.cs:AMessageDeadLetteredForAMissingRegistration_IsHandledAfterTheFixedBuildStarts_WithNoOperatorActionAsync</tests>
+  SerializerRegistrationMissing = 36,
 
   /// <summary>
   /// Unclassified error - reason not determined. Numbered far above the classified reasons so a

@@ -107,6 +107,12 @@ public static class OperationRequesters {
 
   /// <summary>The integrity audit's coverage-gap repair.</summary>
   public const string INTEGRITY_AUDIT = "integrity-audit";
+
+  /// <summary>
+  /// The rebuild that rewrites a perspective's rows after a protected member's stored form changed (#3186).
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/PerspectiveProtectedFormsTests.cs</tests>
+  public const string PROTECTED_STORAGE = "protected-storage";
 }
 
 /// <summary>The kinds of operation the ledger records.</summary>

@@ -11,6 +11,8 @@ When a test fails intermittently, check these patterns in order:
 3. **Insufficient timeouts** → Increase waiter/delay timeouts for parallel load
 4. **Timing-sensitive operations** → Use deterministic synchronization instead of delays
 5. **A fake-clock advance that is lost** → Check the clock double reports a timer only after it registers it (Pattern 10)
+6. **The class that runs last times out, or the process is killed (exit 137)** → Find what the process keeps for each
+   finished test (Pattern 13)
 
 ---
 
@@ -476,6 +478,14 @@ public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSp
 The same order applies to a wrapped `Change`: call `inner.Change` first, then report. The shared
 `tests/Whizbang.Core.Component.Tests/Workers/ArmingClock.cs` already does this; prefer it to a private copy.
 
+### The same loss with a correct clock: an advance that meets the loop's re-arm
+A worker loop that re-arms its timer at the end of each tick (`PeriodicTimer.Period = ...`, an idle backoff) loses an
+advance that lands meanwhile, with no fault in the clock. `Advance` moves the time first and looks for due timers second;
+a re-arm between the two is due one period after the **new** time, so nothing fires. A test that is signaled from inside a
+tick (a publish, a callback) and advances at once races the end of that same tick, and hangs once in many loaded runs
+(#3260, `PacedBackfillEndToEndTests`). Either wait for the re-arm to be reported before advancing (`ArmingClock`), or fire the
+loop's timer by hand and wait for its re-arm as the tick's end (that test's `TickedClock`).
+
 ### Rule
 A clock double reports a wait only once an advance would end it. To prove the order, advance the clock from inside
 the report itself (the earliest any test could) and assert the timer fired; with the wrong order that test fails every
@@ -573,7 +583,9 @@ nothing on the thread (at most `MAX_WARM_PASSES`, then it fails naming a path th
 taken on a later call has run before the count; it fails a count during which a method was compiled on the measuring
 thread, and runs a requested collection between the warm passes and the count. Each
 failure names itself, so runtime work never reads as an allocation, and a real allocation is counted exactly (one
-`new object()` per call over 1,000 calls is 24,000 bytes on 64-bit, every run). For a call whose warm-up is more than
+`new object()` per call over 1,000 calls is 24,000 bytes on 64-bit, every run). When the counted calls did not all
+allocate the same, the test's output names the ones that differed and what the process did around each: read that line
+before guessing at a cause. For a call whose warm-up is more than
 a call of itself, warm it through the same delegate and use `ThreadAllocationMeter.Count`.
 
 To measure what a collection costs a call that allocates for other reasons too (a weakly held type name or namespace
@@ -588,6 +600,47 @@ foreign collection reached. Because the measuring test runs alone, no other test
 Never compare an allocation count against a tolerance, take a median, retry it, or warm a fixed number of times and
 hope: count with the meter in a test that runs alone, with every background code replacement (tiering, the container's
 dynamic engine) off, assert the exact value, and keep collections out of the counted window.
+
+---
+
+## Pattern 13: The Last Tests of a Long Run Pay for What the First Ones Left in Memory
+
+### Symptoms
+- A class passes alone, and in a full run times out on a statement that takes milliseconds (`NpgsqlException: Timeout
+  during reading attempt`), or the test process ends with exit code 137
+- It is always the same class: the one that runs last (keyed tests run after every unconstrained one)
+- More memory or fewer parallel tests makes it go away
+
+### Root Cause
+The process keeps something for every test it has finished. Nothing fails while it grows; near the machine's memory limit
+the kernel starts dropping and re-reading pages, so any statement can stall past its timeout, and then the
+out-of-memory killer ends the largest process. The class that is running at that point is the witness, not the cause.
+`CleanupIntegrityMatrixTests` failed this way after about 12,000 tests (#3253): the servers' own history (`sar -r`,
+`sar -B`) shows used memory climbing through the run, then major faults going from under 1 to 650 a second in the ten
+minutes that held the timeout. A heap dump named two holders, neither of them in that class:
+
+- **Npgsql's pools.** `new NpgsqlConnection(connectionString)` makes a data source per connection string, with the
+  database's whole type catalog, and keeps it until the process exits; `ClearPool` closes connections and keeps the rest.
+  Every test has a database, and so connection strings, of its own.
+- **A static cache keyed by an object's hash code.** `JsonContextRegistry` kept the metadata it built for each
+  `JsonSerializerOptions` by `options.GetHashCode()`, so no options were ever collected. That was a product defect.
+
+### Fix - CORRECT
+Let go of it where the test's own resource ends. `PerTestDatabaseFactory` tells `TestSupport/NpgsqlPools` which database
+it is done with, and its pools are disposed (`DroppedDatabasePoolTests`); the metadata lives in a
+`ConditionalWeakTable` and goes with its options (`JsonContextRegistryRetentionTests`). Raising the timeout, retrying or
+splitting the class only moves the failure to whatever runs last then.
+
+### Finding the holder
+1. `dotnet-gcdump collect -p <pid>` during the run, twice: `dotnet-gcdump report` starts with the live heap size. If it
+   grows with the number of finished tests, something holds them.
+2. `dotnet-dump collect --type Heap`, then `dumpheap -stat -live` for a type whose count tracks the tests that finished
+   (data sources, options, contexts, fixtures), and `gcroot <address>` on one of them. The first static on the path is the
+   holder. Do this before fixing anything: the first suspect in #3253 (a service provider per test in Entity Framework's
+   cache) held one instance.
+
+### Rule
+A cache that outlives its key's owner is keyed weakly or emptied when the owner ends. Never key one by a hash code.
 
 ---
 

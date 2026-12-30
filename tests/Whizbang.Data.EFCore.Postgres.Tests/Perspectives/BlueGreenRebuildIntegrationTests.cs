@@ -44,6 +44,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard2")]
 public partial class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private const string PERSPECTIVE = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalancePerspective";
   // The registry is keyed by the MODEL, which is what the schema pass writes. Seeding it under the
   // PERSPECTIVE name built a world where the old lookup worked, which is how #1308 kept green

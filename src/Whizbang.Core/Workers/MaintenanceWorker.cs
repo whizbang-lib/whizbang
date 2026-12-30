@@ -10,6 +10,7 @@ using Whizbang.Core.DependencyInjection;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.RunRequests;
 
 namespace Whizbang.Core.Workers;
 
@@ -75,6 +76,9 @@ public sealed partial class MaintenanceWorker(
       return;
     }
 
+    // #3290: a recorded run request rings a doorbell on the signal bus; it wakes this loop for a request tick.
+    using var runRequestSubscription = _subscribeToRunRequests();
+
     // #2911: the first pass waits a drawn share of the interval, so a fleet restarted together does not run every
     // database's first cycle at the same instant.
     var firstWait = TimeSpan.FromMinutes(_options.IntervalMinutes * _options.FirstPassJitter * Random.NextDouble());
@@ -97,7 +101,8 @@ public sealed partial class MaintenanceWorker(
       }
 
       try {
-        await DelayAsync(TimeSpan.FromMinutes(_options.IntervalMinutes), stoppingToken);
+        // #3290: a recorded run request wakes the wait for a request tick; the interval's own tick still comes on time.
+        await _waitForNextTickAsync(TimeSpan.FromMinutes(_options.IntervalMinutes), stoppingToken).ConfigureAwait(false);
       } catch (OperationCanceledException) {
         break;
       }
@@ -345,15 +350,64 @@ public sealed partial class MaintenanceWorker(
     }
   }
 
+  /// <summary>
+  /// #3219: drains the sealed-epoch refold queue (#3205) and publishes the drain's reading, on every running instance and
+  /// every tick, ahead of the maintainer check and the idle gate, whatever the integrity options say.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A commit that writes into a sealed digest epoch while another transaction holds the epoch's lock queues the refold
+  /// instead of waiting for it, wherever a sealed epoch exists. The drain used to ride the closure, which runs only with
+  /// sealing on and only once the idle gate lets the cycle through, so a host with sealing off never drained, and a busy
+  /// host, the one whose contention fills the queue, deferred it. Draining is not the fleet-wide sweep the duty guards:
+  /// each epoch is drained under a lock the drain only tries, so instances draining together never wait on each other or
+  /// refold an epoch twice, and an instance of an older release holding the duty during a rolling deploy leaves nothing
+  /// behind. A paused instance drains nothing.
+  /// </para>
+  /// <para>
+  /// An epoch still queued after two intervals outlived at least one whole tick of every instance: the drain records it
+  /// as the health fact <see cref="Observability.IntegrityHealthFacts.SEALED_EPOCH_REFOLDS_UNDRAINED"/>. A failed drain
+  /// is logged with what failed and withdraws the gauges; a canceled one is a stopping host and propagates.
+  /// </para>
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerSealedEpochRefoldDrainTests.cs</tests>
+  private async Task _drainSealedEpochRefoldsAsync(IServiceProvider sp, CancellationToken ct) {
+    if (sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() is { IsRunning: false }) {
+      return;
+    }
+    var integrityMetrics = sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>();
+    try {
+      var drain = await sp.GetRequiredService<IWorkCoordinator>().DrainSealedEpochRefoldsAsync(
+        _options.SealedEpochRefoldsPerTick, 2 * TimeSpan.FromMinutes(_options.IntervalMinutes), ct).ConfigureAwait(false);
+      integrityMetrics?.UpdateSealedEpochRefoldDrain(drain);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      integrityMetrics?.UpdateSealedEpochRefoldDrain(null);
+      LogSealedEpochRefoldDrainFailed(_logger, ex);
+    }
+  }
+
+  [LoggerMessage(EventId = 90, Level = LogLevel.Warning,
+    Message = "Draining the sealed-epoch refold queue failed; the epochs it holds keep their stale folds, and a cut that " +
+              "reaches them waits, until a later maintenance tick drains it (#3219)")]
+  static partial void LogSealedEpochRefoldDrainFailed(ILogger logger, Exception ex);
+
   internal async Task RunMaintenanceOnceAsync(CancellationToken ct) {
+    // #3290: the run requests that do not wait for the idle gate, on every tick and ahead of the gate below. #3344: before
+    // the tick borrows its slot, because what a request runs may borrow a heavy one itself.
+    await _isolatedAsync(RUN_REQUESTS_TASK, () => _runPendingRequestsAsync(ct)).ConfigureAwait(false);
     // #2910: on the maintainer, the pass and every step run on a heavy maintenance-lane slot, whose connection is closed
     // after the pass, so the backend that compiled the maintenance functions exits. Elsewhere, a plain scope.
     await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
     var sp = scope.ServiceProvider;
-    // #2024: the integrity gauges first, on every instance and every tick, ahead of the duty check and the idle gate.
+    // #2024: the integrity gauges first of the tick's own work, on every instance and every tick, ahead of the duty check and the idle gate.
     await _refreshLedgerGaugesAsync(sp, ct).ConfigureAwait(false);
     // #2261: this instance's opened and closed buckets into the service's tally, whoever reports it.
     await _flushLedgerTallyAsync(sp, ct).ConfigureAwait(false);
+    // #3219: the sealed-epoch refold queue, on every running instance and ahead of the idle gate, whatever is configured.
+    await _drainSealedEpochRefoldsAsync(sp, ct).ConfigureAwait(false);
     // The sweep is fleet-wide work on shared tables: with the maintainer duty assigned, its holder does it
     // once, rather than every instance sweeping the same rows (#1377), as the vacuum already does
     if (!_isThisInstancesTurn(sp)) {
@@ -362,7 +416,10 @@ public sealed partial class MaintenanceWorker(
       withdrawn?.UpdateLedgerBacklog(null);
       withdrawn?.UpdateRepairRates(null);
       withdrawn?.UpdateSealReading(null);
-      sp.GetService<Whizbang.Core.Observability.MaintenanceMetrics>()?.UpdateCutsAwaitingSeal(null);
+      var maintenance = sp.GetService<Whizbang.Core.Observability.MaintenanceMetrics>();
+      maintenance?.UpdateCutsAwaitingSeal(null);
+      // #3378: the streams that wait for the end-of-life step are the holder's to report too.
+      maintenance?.UpdateStreamDispositionBacklog(null, default);
       // #3164: the health report is the holder's too; what this instance logged is forgotten, so it states the whole
       // picture at once when it holds the duty again.
       withdrawn?.UpdateIntegrityHealth(null);
@@ -388,9 +445,13 @@ public sealed partial class MaintenanceWorker(
     // #2958: the safety sweep, for the same reason: a lease a release missed matters most while the service is busy,
     // which is exactly when the gated sweep below waits.
     await _releaseLapsedLeasesAsync(coordinator, ct).ConfigureAwait(false);
+    // #3217: the tick steps, on every tick and ahead of the idle gate below: light, bounded work that has to keep moving
+    // while the service is busy, such as the origin-position walk's asks. Resolved inside the isolation, so a step that
+    // cannot be built fails this task by name and never the tick.
+    await _isolatedAsync("maintenance_tick_steps", () => _runTickStepsAsync(sp, ct)).ConfigureAwait(false);
 
     if (_housekeeping is null) {
-      await _runMaintenanceCycleAsync(coordinator, sp, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
+      await _runPassWithWaitingRequestsAsync(coordinator, sp, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
       return;
     }
 
@@ -431,7 +492,7 @@ public sealed partial class MaintenanceWorker(
     }
 
     try {
-      await _runMaintenanceCycleAsync(coordinator, sp, _admissionOf(decision.Reason), ct).ConfigureAwait(false);
+      await _runPassWithWaitingRequestsAsync(coordinator, sp, _admissionOf(decision.Reason), ct).ConfigureAwait(false);
     } finally {
       // In a finally: a sweep that throws and never releases its slot would disable maintenance
       // for the lifetime of the process.
@@ -439,6 +500,14 @@ public sealed partial class MaintenanceWorker(
       // A pass that ended re-arms the stored ceiling for every instance (#2288), as End re-arms the in-memory one.
       await HousekeepingDeferralStore.ClearAsync(coordinator, decision, _logger).ConfigureAwait(false);
     }
+  }
+
+  // #2752: what started a pass; #3290: one a run request asked for is on demand.
+  private static MaintenanceRunTrigger _triggerOf(long pass, bool onDemand) {
+    if (onDemand) {
+      return MaintenanceRunTrigger.OnDemand;
+    }
+    return pass == 1 ? MaintenanceRunTrigger.FirstAfterStart : MaintenanceRunTrigger.Interval;
   }
 
   // #2752: how the gate let the pass through, for its steps. Only a granted verdict reaches here.
@@ -454,11 +523,12 @@ public sealed partial class MaintenanceWorker(
   /// <docs>fundamentals/workers/maintenance-steps#observing-a-pass</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_LogsItsTriggerAndAdmissionAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_IsCounted_TaggedByTriggerAndAdmissionAsync</tests>
-  private MaintenanceRunContext _beginPass(IServiceProvider sp, MaintenanceRunAdmission admission, CancellationToken ct) {
-    var pass = Interlocked.Increment(ref _passes);
+  private MaintenanceRunContext _beginPass(IServiceProvider sp, MaintenanceRunAdmission admission, bool onDemand, CancellationToken ct) {
+    // #3290: a pass a run request asked for is not one of the interval's passes, so it leaves their count alone.
+    var pass = onDemand ? Interlocked.Read(ref _passes) : Interlocked.Increment(ref _passes);
     var context = new MaintenanceRunContext {
       Services = sp,
-      Trigger = pass == 1 ? MaintenanceRunTrigger.FirstAfterStart : MaintenanceRunTrigger.Interval,
+      Trigger = _triggerOf(pass, onDemand),
       Admission = admission,
       StartedAt = (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(),
       Pass = pass,
@@ -560,8 +630,9 @@ public sealed partial class MaintenanceWorker(
   /// <docs>operations/infrastructure/maintenance#a-failed-task-does-not-stop-the-cycle</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs</tests>
   private async Task _runMaintenanceCycleAsync(
-      IWorkCoordinator coordinator, IServiceProvider sp, MaintenanceRunAdmission admission, CancellationToken ct) {
-    var pass = _beginPass(sp, admission, ct);
+      IWorkCoordinator coordinator, IServiceProvider sp, MaintenanceRunAdmission admission, CancellationToken ct,
+      MaintenancePassRecorder? recorder = null) {
+    var pass = _beginPass(sp, admission, onDemand: recorder?.OnDemand == true, ct);
     // The ledger gauges are published at the start of every tick (_refreshLedgerGaugesAsync, #2024), not here.
     var integrity = sp.GetService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>()?.Value;
     // #2174: empty until the destruction read succeeds, so a failed read reaps nothing rather than everything.
@@ -595,7 +666,7 @@ public sealed partial class MaintenanceWorker(
       // any driver, so this runs whether or not integrity is on. Before the steps, so the coverage start moves before the
       // partition step drops the partitions behind it.
       ("handled_ledger_sweep", () => _sweepHandledLedgerAsync(coordinator, sp, integrity, ct)),
-      ("ephemeral_pointer_prune", () => _pruneAncientEphemeralPointersAsync(coordinator, ct)),
+      ("ephemeral_pointer_prune", () => _pruneAncientEphemeralPointersAsync(coordinator, sp, ct)),
       // Passive offload-claim sweep: drain the expired half of the blob ledger (delete the blob, then remove the row,
       // successes only). Age-based (fan-out safe: no consumer's action can break a sibling's download) and fleet-elected
       // (settings CAS watermark), so N replicas never issue N delete storms against one container.
@@ -616,11 +687,16 @@ public sealed partial class MaintenanceWorker(
       ("exhausted_inbox_conclusion",
         () => _options.ConcludeExhaustedInboxRows ? _concludeExhaustedInboxRowsAsync(coordinator, sp, ct) : Task.CompletedTask),
       // Steps other packages add. Last, so everything they read has been through this cycle's own housekeeping first.
-      ("maintenance_steps", () => _runMaintenanceStepsAsync(pass)),
+      ("maintenance_steps", () => _runMaintenanceStepsAsync(pass, recorder)),
     ];
 
     foreach (var (name, run) in tasks) {
-      await _isolatedAsync(name, run).ConfigureAwait(false);
+      // #3290: a request names tasks and steps; the steps' task runs whenever any step may, and filters them itself.
+      if (name == MAINTENANCE_STEPS_TASK) {
+        await _isolatedAsync(name, run).ConfigureAwait(false);
+      } else if (recorder?.Runs(name) != false) {
+        await _isolatedAsync(name, run, recorder).ConfigureAwait(false);
+      }
     }
   }
 
@@ -631,16 +707,19 @@ public sealed partial class MaintenanceWorker(
   /// <docs>operations/infrastructure/maintenance#a-failed-task-does-not-stop-the-cycle</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AFailedTask_IsLoggedByName_AndEveryLaterTaskStillRunsAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:Cancellation_StillStopsTheCycleAsync</tests>
-  private async Task _isolatedAsync(string taskName, Func<Task> run) {
+  private async Task _isolatedAsync(string taskName, Func<Task> run, MaintenancePassRecorder? recorder = null) {
+    var started = recorder?.Start();
     try {
       await run().ConfigureAwait(false);
       _ran(taskName);
+      recorder?.Record(taskName, started!.Value, RunTaskOutcome.Ran);
     } catch (OperationCanceledException) {
       // Shutdown, as every step of the cycle treats it: it ends the cycle instead of being logged and passed over.
       throw;
     } catch (Exception ex) {
       LogMaintenanceTaskFailed(_logger, taskName, ex);
       _failed(taskName);
+      recorder?.Record(taskName, started!.Value, RunTaskOutcome.Failed, ex.Message);
     }
   }
 
@@ -808,18 +887,28 @@ public sealed partial class MaintenanceWorker(
   /// <summary>
   /// Tier-2 deep maintenance (E1 #13b3): prune ancient ephemeral pointers. The backing SQL self-gates on the opt-in flag
   /// (disabled by default) and a ~monthly interval, so this per-cycle call is a cheap no-op when disabled or not due.
+  /// While a drain has more to read, short calls follow one another within the cycle's budget (#3354).
   /// Best-effort: a prune failure is logged and never fails the cycle.
   /// </summary>
-  private async Task _pruneAncientEphemeralPointersAsync(IWorkCoordinator coordinator, CancellationToken ct) {
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerPointerPruneTests.cs</tests>
+  private async Task _pruneAncientEphemeralPointersAsync(IWorkCoordinator coordinator, IServiceProvider sp, CancellationToken ct) {
+    var rows = 0L;
     try {
-      var prune = await coordinator.PruneAncientEphemeralPointersAsync(ct);
-      if (prune.RowsPruned > 0) {
-        LogPointerPrune(_logger, prune.RowsPruned);
+      var budget = _ephemeralOptions(sp).PointerPrune.CycleBudget;
+      var deferred = await EphemeralPointerPruneDrain.RunAsync(
+        coordinator, sp.GetService<IHeavyWorkAdmission>(), budget, sp.GetService<TimeProvider>() ?? TimeProvider.System,
+        pruned => rows += pruned, ct).ConfigureAwait(false);
+      if (deferred) {
+        LogHeavyWorkDeferred(_logger, "ephemeral_pointer_prune", EphemeralPointerPruneDrain.HEAVY_WORK_KIND);
       }
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
       LogPointerPruneFailed(_logger, ex);
+    } finally {
+      if (rows > 0) {
+        LogPointerPrune(_logger, rows);
+      }
     }
   }
 
@@ -846,6 +935,30 @@ public sealed partial class MaintenanceWorker(
   }
 
   /// <summary>
+  /// #3217: runs the registered tick steps (<see cref="IMaintenanceTickStep"/>), in registration order, each given the
+  /// tick's context and isolated by its name: one that throws is logged and counted as a failed task, and the next runs;
+  /// cancellation is shutdown and propagates.
+  /// </summary>
+  /// <docs>fundamentals/workers/maintenance-steps#maintenance-steps</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTickStepTests.cs:ATickStep_RunsOnEveryTick_WhileTheIdleGateDefers_AndAPassStepOnlyInTheAdmittedPassAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTickStepTests.cs:ATickStepThatThrows_IsLoggedByName_AndTheNextTickStepAndThePassStillRunAsync</tests>
+  private async Task _runTickStepsAsync(IServiceProvider sp, CancellationToken ct) {
+    var steps = sp.GetServices<IMaintenanceTickStep>().ToList();
+    if (steps.Count == 0) {
+      return;
+    }
+    var context = new MaintenanceTickContext {
+      Services = sp,
+      StartedAt = (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(),
+      Interval = TimeSpan.FromMinutes(_options.IntervalMinutes),
+      CancellationToken = ct,
+    };
+    foreach (var step in steps) {
+      await _isolatedAsync(step.Name, () => step.RunTickAsync(context)).ConfigureAwait(false);
+    }
+  }
+
+  /// <summary>
   /// Runs the steps other packages registered, in registration order, each given the pass's context (#2752). Best-effort
   /// per step: a step that throws is logged by name and the next one runs; cancellation is shutdown and propagates.
   /// </summary>
@@ -854,19 +967,25 @@ public sealed partial class MaintenanceWorker(
   /// rather than the pass.
   /// </remarks>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:TheContext_CarriesTheCyclesFacts_ScopeClockTokenIntervalAndStepCountAsync</tests>
-  private async Task _runMaintenanceStepsAsync(MaintenanceRunContext pass) {
-    var steps = pass.Services.GetServices<IMaintenanceStep>().ToList();
+  private async Task _runMaintenanceStepsAsync(MaintenanceRunContext pass, MaintenancePassRecorder? recorder = null) {
+    // #3290: a request runs only the steps it names.
+    var steps = pass.Services.GetServices<IMaintenanceStep>().Where(s => recorder?.Runs(s.Name) != false).ToList();
     var context = pass with { StepCount = steps.Count };
     foreach (var step in steps) {
+      var started = recorder?.Start();
       try {
         if (await _runStepAsync(step, context).ConfigureAwait(false)) {
           _ran(step.Name);
+          recorder?.Record(step.Name, started!.Value, RunTaskOutcome.Ran);
+        } else {
+          recorder?.Record(step.Name, started!.Value, RunTaskOutcome.Skipped, HEAVY_STEP_PUT_OFF);
         }
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {
         LogMaintenanceStepFailed(_logger, step.Name, ex);
         _failed(step.Name);
+        recorder?.Record(step.Name, started!.Value, RunTaskOutcome.Failed, ex.Message);
       }
     }
   }
@@ -1929,11 +2048,11 @@ public sealed partial class MaintenanceWorker(
   static partial void LogReapDrivenSnapshotFailed(ILogger logger, Exception ex, string perspective, Guid streamId);
 
   [LoggerMessage(EventId = 22, Level = LogLevel.Information,
-    Message = "Tier-2 deep maintenance pruned {RowsPruned} ancient ephemeral event-store pointers (newest pointer per stream retained)")]
+    Message = "Tier-2 deep maintenance pruned {RowsPruned} ancient ephemeral event-store pointers (an application stream keeps its newest pointer)")]
   static partial void LogPointerPrune(ILogger logger, long rowsPruned);
 
   [LoggerMessage(EventId = 23, Level = LogLevel.Warning,
-    Message = "Tier-2 ephemeral pointer prune failed (non-fatal — retried next due interval)")]
+    Message = "Tier-2 ephemeral pointer prune failed (non-fatal: a later cycle goes on from where the last call that ended stopped)")]
   static partial void LogPointerPruneFailed(ILogger logger, Exception ex);
 
   [LoggerMessage(EventId = 51, Level = LogLevel.Information,
@@ -2156,6 +2275,15 @@ public sealed partial class MaintenanceWorker(
     Message = "{Count} exhausted inbox row(s) past max={MaxAttempts} were not concluded: no dead-letter store is configured, "
             + "so they are kept and reported by the stuck-row sentinel")]
   static partial void LogExhaustedNotStored(ILogger logger, int count, int maxAttempts);
+
+  [LoggerMessage(EventId = 91, Level = LogLevel.Warning,
+    Message = "A run-request tick failed; the requests it held are reclaimed once their lease lapses, and the next tick tries again (#3290)")]
+  static partial void LogRunRequestTickFailed(ILogger logger, Exception ex);
+
+  [LoggerMessage(EventId = 92, Level = LogLevel.Information,
+    Message = "A maintenance run request waits for the idle gate ({Reason}); it runs in the first pass the gate admits, or " +
+              "pass SkipIdleGate to run it now (#3290)")]
+  static partial void LogRunRequestWaitsForIdleGate(ILogger logger, HousekeepingCoordinator.Verdict reason);
 }
 
 /// <summary>Configuration for <see cref="MaintenanceWorker"/>.</summary>
@@ -2213,6 +2341,26 @@ public sealed class MaintenanceWorkerOptions {
   /// </summary>
   /// <docs>operations/infrastructure/storage-maintenance#blue-green-rewrite</docs>
   public int BlueGreenRewriteMaxPerCycle { get; set; } = 1;
+
+  /// <summary>
+  /// How long the table a blue-green rebuild replaced is kept as the way back before the maintenance cycle drops it (#3358)
+  /// (<c>Whizbang:Workers:Maintenance:KeptPerspectiveTableRetention</c>). Default 14 days; above zero. Counted from the swap
+  /// that kept it; a table no swap recorded (kept before this release) is counted from the first cycle that finds it, and is
+  /// dropped only when the swap's own names show on it. To keep none, set
+  /// <see cref="Perspectives.BlueGreenRebuildOptions.KeepPreviousTable"/> to false instead.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#the-kept-table-has-a-time-limit</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/KeptPerspectiveTableStepTests.cs:TheSettings_HaveDefaults_AndAreValidatedNamingTheirKeysAsync</tests>
+  public TimeSpan KeptPerspectiveTableRetention { get; set; } = TimeSpan.FromDays(14);
+
+  /// <summary>
+  /// The longest the drop of a kept table waits for its lock before it leaves the table to a later cycle (#3358)
+  /// (<c>Whizbang:Workers:Maintenance:KeptPerspectiveTableDropLockTimeout</c>, applied as <c>lock_timeout</c>). Default 2
+  /// seconds; above zero.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#the-kept-table-has-a-time-limit</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/KeptPerspectiveTableStepTests.cs:TheSettings_HaveDefaults_AndAreValidatedNamingTheirKeysAsync</tests>
+  public TimeSpan KeptPerspectiveTableDropLockTimeout { get; set; } = TimeSpan.FromSeconds(2);
 
   /// <summary>
   /// How many times its expected size an index on a queue table that churns to empty may grow before the maintenance
@@ -2366,6 +2514,17 @@ public sealed class MaintenanceWorkerOptions {
   /// <docs>operations/infrastructure/maintenance#a-task-that-keeps-failing-is-reported</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
   public int FailedCyclesBeforeError { get; set; } = 3;
+
+  /// <summary>
+  /// The most sealed digest epochs one maintenance tick of one instance drains from the sealed-epoch refold queue
+  /// (<c>Whizbang:Workers:Maintenance:SealedEpochRefoldsPerTick</c>, default 64, #3219). A commit that writes into a sealed
+  /// epoch while its lock is held queues the refold instead of waiting (#3205); every running instance drains the queue on
+  /// every tick, oldest first, whatever the integrity options and however busy the service is. An epoch left waiting
+  /// longer than two intervals is reported as a health fact. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerSealedEpochRefoldDrainTests.cs:TheBudget_DefaultsTo64_BindsFromConfiguration_AndIsAtLeastOneAsync</tests>
+  public int SealedEpochRefoldsPerTick { get; set; } = 64;
 
   /// <summary>
   /// v0.657 slice 5: structural stuck-row sentinel killswitch. When <c>true</c>

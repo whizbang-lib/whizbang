@@ -30,7 +30,7 @@ namespace Whizbang.Core.Tests.Workers;
 /// the checkpoint tracker knows.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Workers/IntegrityAuditWorker.cs</code-under-test>
-public class IntegrityAuditWorkerTests {
+public partial class IntegrityAuditWorkerTests {
 
   private static readonly DateTimeOffset _fixedNow = new(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
 
@@ -559,7 +559,12 @@ public class IntegrityAuditWorkerTests {
     var dispatcher = new CaptureDispatcher();
     var rebuilds = new CaptureRebuildHandler();
     var worker = _buildWorker(coordinator, dispatcher, new CaptureTransport(),
-      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, MaxCoverageGapReportsPerAudit = 100 },
+      // the bulk catch-up off, so the per-stream cap is what is measured (#3294 replaces it past the threshold)
+      new StreamIntegrityOptions {
+        RepairMode = IntegrityRepairMode.AutoRepairCapped,
+        MaxCoverageGapReportsPerAudit = 100,
+        CoverageCatchUpThreshold = 0,
+      },
       rebuilds: rebuilds);
 
     await worker.RunAuditOnceAsync(CancellationToken.None);
@@ -600,8 +605,11 @@ public class IntegrityAuditWorkerTests {
 
     await worker.RunAuditOnceAsync(CancellationToken.None);
 
-    await Assert.That(coordinator.HealthFacts).IsEquivalentTo([(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 2L, at)])
-      .Because("the report states the streams the audit's walk found, counted once each, as the service's own fact");
+    await Assert.That(coordinator.HealthFacts).IsEquivalentTo([
+        (Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 2L, at),
+        (Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS, 0L, at)])
+      .Because("the report states the streams the audit's walk found, counted once each, as the service's own fact; the " +
+               "page was short, so the lap is complete and the count exact (#3294)");
   }
 
   [Test]
@@ -611,7 +619,7 @@ public class IntegrityAuditWorkerTests {
 
     await worker.RunAuditOnceAsync(CancellationToken.None);
 
-    await Assert.That(coordinator.HealthFacts.Single().Value).IsEqualTo(0L);
+    await Assert.That(coordinator.HealthFacts.Single(f => f.Fact == IntegrityHealthFacts.COVERAGE_GAP_STREAMS).Value).IsEqualTo(0L);
   }
 
   [Test]
@@ -849,8 +857,12 @@ public class IntegrityAuditWorkerTests {
       IntegritySweepScheduleState? sweepState = null,
       ILogger<IntegrityAuditWorker>? logger = null,
       TimeProvider? clock = null,
-      Whizbang.Core.Perspectives.IPerspectiveRebuildRequestHandler? rebuilds = null) {
+      Whizbang.Core.Perspectives.IPerspectiveRebuildRequestHandler? rebuilds = null,
+      IConsumerRegistry? consumers = null, IntegrityWireHealth? wireHealth = null) {
     var services = new ServiceCollection();
+    if (wireHealth is not null) {
+      services.AddSingleton(wireHealth);
+    }
     if (rebuilds is not null) {
       services.AddSingleton(rebuilds);
     }
@@ -866,7 +878,7 @@ public class IntegrityAuditWorkerTests {
     services.AddSingleton(tracker ?? new IntegrityGapTracker());
     services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(JsonContextRegistry.CreateCombinedOptions()));
     services.AddSingleton<IServiceInstanceProvider>(new InstanceProvider("auditor-svc"));
-    services.AddSingleton<IConsumerRegistry>(new TypeProvider());
+    services.AddSingleton<IConsumerRegistry>(consumers ?? new TypeProvider());
     services.AddSingleton(metrics
       ?? new Whizbang.Core.Observability.StreamIntegrityMetrics(new Whizbang.Core.Observability.WhizbangMetrics(meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>())));
     var consumerOptions = new TransportConsumerOptions();
@@ -901,6 +913,21 @@ public class IntegrityAuditWorkerTests {
   }
 
   private sealed class AuditCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
+    /// <summary>#3215: the stream starts still open for an ask, oldest first; each claim takes up to its limit of them.</summary>
+    public List<Guid> OpenStreamStarts { get; init; } = [];
+
+    /// <summary>#3215: every claim of stream start questions: the request it stamps and the most it may take.</summary>
+    public List<(Guid Request, int Limit, IReadOnlyList<Guid> Claimed)> StreamStartClaims { get; } = [];
+
+    public Task<IReadOnlyList<Guid>> IntegrityClaimStreamStartQuestionsAsync(
+        Guid originServiceId, Guid requestId, DateTimeOffset now, TimeSpan reaskAfter, int limit,
+        CancellationToken cancellationToken = default) {
+      List<Guid> claimed = [.. OpenStreamStarts.Take(limit)];
+      OpenStreamStarts.RemoveRange(0, claimed.Count);
+      StreamStartClaims.Add((requestId, limit, claimed));
+      return Task.FromResult<IReadOnlyList<Guid>>(claimed);
+    }
+
     /// <summary>#2104: what the store kept of the gap tracker before a restart.</summary>
     public IntegrityGapTrackerState? KeptState { get; init; }
 
@@ -1015,10 +1042,19 @@ public class IntegrityAuditWorkerTests {
 
   private sealed class CaptureTransport : ITransport {
     public List<(IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType)> Published { get; } = [];
+    /// <summary>
+    /// #3215: the broker's message size limit. A publish whose serialized envelope is larger throws, as Azure Service Bus
+    /// refuses it (MessageSizeExceeded); null (the default) enforces nothing.
+    /// </summary>
+    public long? MaxMessageSizeBytes { get; init; }
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task PublishAsync(IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null, ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
+      if (MaxMessageSizeBytes is long max && WireSize(envelope) is var size && size > max) {
+        return Task.FromException(new InvalidOperationException(
+          $"The message (id:{envelope.MessageId.Value}, size:{size} bytes) is larger than is currently allowed ({max} bytes). (MessageSizeExceeded)"));
+      }
       lock (Published) {
         Published.Add((envelope, destination, envelopeType));
       }
@@ -1026,6 +1062,10 @@ public class IntegrityAuditWorkerTests {
     }
     public Task<ISubscription> SubscribeBatchAsync(Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler, TransportDestination destination, TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<IMessageEnvelope> SendAsync<TRequest, TResponse>(IMessageEnvelope requestEnvelope, TransportDestination destination, CancellationToken cancellationToken = default) where TRequest : notnull where TResponse : notnull => throw new NotSupportedException();
+
+    /// <summary>#3215: the envelope's body as a broker receives it: the serialized JSON, in bytes.</summary>
+    public static long WireSize(IMessageEnvelope envelope) =>
+      JsonSerializer.SerializeToUtf8Bytes(envelope, JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(envelope.GetType())).Length;
   }
 
   // ── ExecuteAsync lifecycle ──────────────────────────────────────────────

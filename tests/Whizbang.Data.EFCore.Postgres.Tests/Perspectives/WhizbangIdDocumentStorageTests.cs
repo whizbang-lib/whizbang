@@ -11,6 +11,7 @@ using TUnit.Core;
 using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
+using Whizbang.Data.EFCore.Postgres.Tests.EntityFrameworkCoreLines;
 using Whizbang.Data.Postgres;
 using Whizbang.Testing.Containers;
 
@@ -765,7 +766,8 @@ public class WhizbangIdDocumentStorageTests {
     await Assert.That(both).IsEqualTo(2);
     await Assert.That(one).IsEqualTo(1);
     var setter = string.Join("\n", capture.Statements);
-    await Assert.That(setter).Contains("SET data = jsonb_set(").Because(setter);
+    // A plain jsonb path, written with the line's function (jsonb_set on the provider 10, jsonb_set_lax on 11, #3167).
+    await Assert.That(setter).Contains($"SET data = {EntityFrameworkCoreLineExpectations.JSON_SET_FUNCTION}(").Because(setter);
     await Assert.That(setter).DoesNotContain("SET data = CASE").Because(setter);
     await Assert.That(await _storedTextAsync(old.Id)).Contains($"\"OrderId\": \"{newOrder.Value}\"");
     await Assert.That(await _storedTextAsync(old.Id)).Contains($"\"ParentId\": \"{newParent.Value}\"");

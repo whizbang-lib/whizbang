@@ -35,7 +35,7 @@ namespace Whizbang.Core.Tests.Workers;
 /// </summary>
 /// <docs>fundamentals/messaging/composite-events#transactional-expansion</docs>
 [NotInParallel("WhizbangBackgroundServiceTests")]
-public class InboxDispatchWorkerCompositeCommitTests {
+public partial class InboxDispatchWorkerCompositeCommitTests {
 
   private sealed class FakeInstanceProvider : IServiceInstanceProvider {
     public Guid InstanceId { get; } = (Guid)TrackedGuid.New();
@@ -117,6 +117,15 @@ public class InboxDispatchWorkerCompositeCommitTests {
       ReconciledOriginName = originServiceName;
       Reconciled.TrySetResult((originServiceId, eventIds));
       return Task.FromResult<IReadOnlyList<RedeliveredBucketPresence>?>([]);
+    }
+
+    /// <summary>#3246: this store's own service id; empty (unknown) unless a test sets it.</summary>
+    public Guid LocalServiceId { get; set; }
+    public int LocalServiceIdAsks => Volatile.Read(ref _localServiceIdAsks);
+    private int _localServiceIdAsks;
+    public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) {
+      Interlocked.Increment(ref _localServiceIdAsks);
+      return Task.FromResult(LocalServiceId);
     }
 
     /// <summary>The domain claims this store holds (#2116); empty unless a test sets them.</summary>
@@ -219,7 +228,8 @@ public class InboxDispatchWorkerCompositeCommitTests {
 
   private static Harness _harness(ICompositeEvent composite, IMessageDiscardPolicy? discardPolicy = null, Exception? commitFailure = null, bool withCoordinator = true,
       StreamIntegrityOptions? integrityOptions = null, Microsoft.Extensions.Logging.ILogger<InboxDispatchWorker>? logger = null,
-      RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null, IReceptorInvoker? receptorInvoker = null) {
+      RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null, IReceptorInvoker? receptorInvoker = null,
+      bool compositeMetrics = true) {
     var coordinator = new RecordingCoordinator { FailWith = commitFailure };
     var factory = new TestMeterFactory();
     var services = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new FakeEnvelopeSerializer());
@@ -260,7 +270,7 @@ public class InboxDispatchWorkerCompositeCommitTests {
       generationProvider: new DefaultGenerationProvider(),
       claimOptions: Options.Create(new ClaimWorkerOptions()),
       timeProvider: timeProvider,
-      compositeMetrics: metrics);
+      compositeMetrics: compositeMetrics ? metrics : null);
     return new Harness(worker, inbox, commitChannel, failures, coordinator, metrics, factory);
   }
 

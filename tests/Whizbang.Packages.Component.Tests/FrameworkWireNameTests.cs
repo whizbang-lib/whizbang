@@ -47,7 +47,7 @@ public sealed class FrameworkWireNameTests {
   [Test]
   public async Task EveryRuntimePackageInSrc_IsComposedIntoThisReceivingServiceAsync() {
     var missing = new List<string>();
-    foreach (var package in _runtimePackageNames()) {
+    foreach (var package in ShippedPackages.RuntimePackageNames()) {
       try {
         Assembly.Load(new AssemblyName(package));
       } catch (FileNotFoundException) {
@@ -113,7 +113,7 @@ public sealed class FrameworkWireNameTests {
     await Assert.That(formerNames).Contains((typeof(Whizbang.Core.Archival.ScheduledPrefixTruncate),
       "Whizbang.Core.Archival.ScheduledStreamClose, Whizbang.Core")).Because("Whizbang.Core's ledger records it");
     await Assert.That(formerNames).Contains((typeof(Whizbang.Sagas.SagaCompletionStalledEvent),
-      "Whizbang.Sagas.SagaCompletionAbandonedEvent, Whizbang.Sagas")).Because("Whizbang.Sagas's catalog records it");
+      "Whizbang.Sagas.SagaCompletionAbandonedEvent, Whizbang.Sagas")).Because("Whizbang.Sagas's ledger and generated catalog record it");
     await Assert.That(failures).IsEmpty()
       .Because("a message sent under a former name must still resolve on receive; unresolved:\n" + string.Join("\n", failures));
   }
@@ -166,7 +166,7 @@ public sealed class FrameworkWireNameTests {
   private static List<(string Package, Type Type)> _wireTypes() {
     var found = new List<(string Package, Type Type)>();
     var seen = new HashSet<Type>();
-    foreach (var package in _runtimePackageNames()) {
+    foreach (var package in ShippedPackages.RuntimePackageNames()) {
       var assembly = Assembly.Load(new AssemblyName(package));
       foreach (var type in _messageTypes(assembly).Concat(_envelopePayloads(assembly))) {
         if (seen.Add(type)) {
@@ -181,13 +181,13 @@ public sealed class FrameworkWireNameTests {
   }
 
   private static IEnumerable<Type> _messageTypes(Assembly assembly) =>
-    _loadableTypes(assembly).Where(t =>
+    ShippedPackages.LoadableTypes(assembly).Where(t =>
       t is { IsVisible: true, IsAbstract: false, IsInterface: false, ContainsGenericParameters: false }
       && typeof(IMessage).IsAssignableFrom(t)
       && t.GetCustomAttribute<CompilerGeneratedAttribute>() is null);
 
   private static IEnumerable<Type> _envelopePayloads(Assembly assembly) =>
-    _loadableTypes(assembly)
+    ShippedPackages.LoadableTypes(assembly)
       .Where(t => typeof(JsonSerializerContext).IsAssignableFrom(t))
       .SelectMany(t => t.GetCustomAttributesData())
       .Where(a => a.AttributeType == typeof(JsonSerializableAttribute))
@@ -195,14 +195,6 @@ public sealed class FrameworkWireNameTests {
       .Where(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(MessageEnvelope<>))
       .Select(t => t.GetGenericArguments()[0])
       .Where(t => t is { IsInterface: false, IsAbstract: false } && t != typeof(object));
-
-  private static IEnumerable<Type> _loadableTypes(Assembly assembly) {
-    try {
-      return assembly.GetTypes();
-    } catch (ReflectionTypeLoadException ex) {
-      return ex.Types.Where(t => t is not null)!;
-    }
-  }
 
   private static IEnumerable<Type> _registrarsOf(Assembly assembly) =>
     assembly.GetCustomAttributes<WhizbangTurnkeyPackageAttribute>()
@@ -212,7 +204,7 @@ public sealed class FrameworkWireNameTests {
   // Former names from every package's committed pinned-type ledger: the names its messages were sent under before a
   // rename. A bare former name lived in the type's own assembly; one recorded with an assembly is as recorded.
   private static IEnumerable<(Type Current, string FormerQualified)> _ledgerFormerNames() {
-    foreach (var ledger in Directory.EnumerateFiles(Path.Combine(_repoRoot(), "src"), "pinned-type-ledger.json",
+    foreach (var ledger in Directory.EnumerateFiles(Path.Combine(ShippedPackages.RepoRoot(), "src"), "pinned-type-ledger.json",
                  SearchOption.AllDirectories)) {
       using var document = JsonDocument.Parse(File.ReadAllText(ledger));
       foreach (var entry in document.RootElement.GetProperty("types").EnumerateArray()) {
@@ -236,27 +228,4 @@ public sealed class FrameworkWireNameTests {
 
   private static string _qualify(string formerName, string assemblyName) =>
     formerName.Contains(',', StringComparison.Ordinal) ? formerName : $"{formerName}, {assemblyName}";
-
-  // A runtime package: a project under src/ that packs (no IsPackable false) and is not an analyzer.
-  private static IEnumerable<string> _runtimePackageNames() =>
-    Directory.EnumerateFiles(Path.Combine(_repoRoot(), "src"), "*.csproj", SearchOption.AllDirectories)
-      .Where(path => {
-        if (path.EndsWith(".RoslynBaseline.csproj", StringComparison.Ordinal)) {
-          return false;
-        }
-        var project = File.ReadAllText(path);
-        return !project.Contains("<IsPackable>false</IsPackable>", StringComparison.Ordinal)
-          && !project.Contains("<IsRoslynComponent>true</IsRoslynComponent>", StringComparison.Ordinal);
-      })
-      .Select(Path.GetFileNameWithoutExtension)
-      .Select(name => name!)
-      .Order(StringComparer.Ordinal);
-
-  private static string _repoRoot() {
-    var dir = new DirectoryInfo(AppContext.BaseDirectory);
-    while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Whizbang.slnx"))) {
-      dir = dir.Parent;
-    }
-    return dir?.FullName ?? throw new InvalidOperationException("Whizbang.slnx not found above the test binary.");
-  }
 }

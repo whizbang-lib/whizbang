@@ -372,6 +372,26 @@ public class SelectRedeliveryEventsTests : EFCoreTestBase {
     await Assert.That(await coordinator.GetRedeliveryHeadCommitSequenceAsync(["Contracts.HeadNone"])).IsNull();
   }
 
+  [Test]
+  public async Task HeadCommitSequence_CountsTheHistoryArchivedToTheTableAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    var coordinator = _coordinator(ctx);
+    var (live, archived) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    _ = await _seedAsync(conn, live, version: 1, TENANT_A, "Contracts.HeadArchived");
+    var last = await _seedAsync(conn, archived, version: 1, TENANT_A, "Contracts.HeadArchived");
+    var expected = (await coordinator.SelectRedeliveryEventsAsync(new RedeliveryRequest { EventTypes = ["Contracts.HeadArchived"], OrderByCommitSequence = true }))
+      .Single(e => e.EventId == last).CommitSequence;
+    await using (var archive = conn.CreateCommand()) {
+      archive.CommandText = "SELECT * FROM wh_archive_stream(@s, NULL, 'test://head')";
+      _ = archive.Parameters.AddWithValue("s", archived);
+      _ = await archive.ExecuteNonQueryAsync();
+    }
+
+    await Assert.That(await coordinator.GetRedeliveryHeadCommitSequenceAsync(["Contracts.HeadArchived"])).IsEqualTo(expected)
+      .Because("the type's newest event is in the archive table, and the head counts it (#2977)");
+  }
+
   // ── seeding ──────────────────────────────────────────────────────────────
 
   /// <summary>Seeds one event: store pointer + (unless <paramref name="reapBody"/>) its body row.</summary>

@@ -281,10 +281,10 @@ public sealed class DecisionFile {
     // This enables side-by-side migration with existing Marten tables.
     "schema": {
       // Strategy options:
-      // - "SameDbDifferentSchema": mydb.whizbang.wb_* (recommended)
-      // - "DifferentDbDefaultSchema": whizbang_db.public.wb_*
-      // - "SameDbSameSchemaWithPrefix": mydb.public.wb_*
-      // - "DifferentDbDifferentSchema": whizbang_db.events.wb_*
+      // - "SameDbDifferentSchema": mydb.whizbang.wh_* (recommended)
+      // - "DifferentDbDefaultSchema": whizbang_db.public.wh_*
+      // - "SameDbSameSchemaWithPrefix": mydb.public.wh_*
+      // - "DifferentDbDifferentSchema": whizbang_db.events.wh_*
       "strategy": {{_jsonEnum(schema.Strategy)}},
 
       // Schema name (when using SameDbDifferentSchema)
@@ -781,12 +781,12 @@ public sealed class SchemaDecisions {
   /// <summary>
   /// Prefix for infrastructure tables.
   /// </summary>
-  public string InfrastructurePrefix { get; set; } = "wb_";
+  public string InfrastructurePrefix { get; set; } = "wh_";
 
   /// <summary>
   /// Prefix for perspective tables.
   /// </summary>
-  public string PerspectivePrefix { get; set; } = "wb_per_";
+  public string PerspectivePrefix { get; set; } = "wh_per_";
 
   /// <summary>
   /// Connection string name to use (if different database).
@@ -799,22 +799,22 @@ public sealed class SchemaDecisions {
 /// </summary>
 public enum SchemaStrategy {
   /// <summary>
-  /// Same database, different schema (e.g., mydb.whizbang.wb_event_store).
+  /// Same database, different schema (e.g., mydb.whizbang.wh_event_store).
   /// </summary>
   SameDbDifferentSchema,
 
   /// <summary>
-  /// Different database, default schema (e.g., whizbang_db.public.wb_event_store).
+  /// Different database, default schema (e.g., whizbang_db.public.wh_event_store).
   /// </summary>
   DifferentDbDefaultSchema,
 
   /// <summary>
-  /// Same database, same schema with prefix (e.g., mydb.public.wb_event_store).
+  /// Same database, same schema with prefix (e.g., mydb.public.wh_event_store).
   /// </summary>
   SameDbSameSchemaWithPrefix,
 
   /// <summary>
-  /// Different database, different schema (e.g., whizbang_db.events.wb_event_store).
+  /// Different database, different schema (e.g., whizbang_db.events.wh_event_store).
   /// </summary>
   DifferentDbDifferentSchema
 }

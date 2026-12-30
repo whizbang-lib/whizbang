@@ -47,4 +47,15 @@ public sealed class VacuumFullTableRewriter : ITableRewriter {
     ArgumentNullException.ThrowIfNull(coordinator);
     return coordinator.RewriteTableAsync(tableName, cancellationToken);
   }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// <c>VACUUM FULL</c> copies the heap as it is, dead rows a still open transaction might see included, so it is the one
+  /// strategy that can leave them behind.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/VacuumFullTableRewriterTests.cs:RewriteWithResultAsync_PassesOnTheDeadRowsTheRewriteKeptAsync</tests>
+  public Task<TableRewriteResult> RewriteWithResultAsync(IWorkCoordinator coordinator, string tableName, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(coordinator);
+    return coordinator.RewriteTableWithResultAsync(tableName, cancellationToken);
+  }
 }

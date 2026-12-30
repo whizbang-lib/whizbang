@@ -14,7 +14,7 @@ namespace Whizbang.Core.Observability;
 /// <remarks>
 /// <para>
 /// Added in envelope version 2. Version 1 envelopes that predate this field
-/// use <see cref="Default"/> during deserialization for backward compatibility.
+/// take the v1 context (Outbox from Local) during deserialization for backward compatibility.
 /// </para>
 /// <para>
 /// <strong>AOT-compatible:</strong> This is a plain record with no reflection.

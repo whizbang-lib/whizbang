@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Schema;
 
@@ -24,8 +25,6 @@ namespace Whizbang.Core.Tests.Schema;
 /// <docs>contributors/data-engines/writing-migrations#numbering-and-order</docs>
 [Category("Schema")]
 public partial class MigrationOrderSourceGuardTests {
-  private static readonly string _repoRoot = _findRepoRoot();
-
   // A statement that lists migrations: by file pattern, by a migrations directory, by the provider, or by the embedded
   // resources (counted only when the statement names .sql, since other resources are listed the same way).
   [GeneratedRegex(@"""\*\.sql""|GetMigrations\(\)|GetManifestResourceNames\(\)|_migrationsDirectory\(\)|MigrationsDirectory\(\)")]
@@ -124,34 +123,16 @@ public partial class MigrationOrderSourceGuardTests {
   }
 
   private static IEnumerable<(string Path, string Text)> _sources() {
-    var self = Path.Combine("tests", "Whizbang.Core.Component.Tests", "Schema", "MigrationOrderSourceGuardTests.cs");
+    const string self = "tests/Whizbang.Core.Component.Tests/Schema/MigrationOrderSourceGuardTests.cs";
     foreach (var top in new[] { "src", "tests" }) {
-      foreach (var file in Directory.EnumerateFiles(Path.Combine(_repoRoot, top), "*.cs", SearchOption.AllDirectories)) {
-        var relative = Path.GetRelativePath(_repoRoot, file);
-        if (relative == self || _isBuildOutput(relative)) {
-          continue;
-        }
-        yield return (relative, File.ReadAllText(file));
+      foreach (var file in SourceTree.Repository.Read(top, "*.cs", path => path != self)) {
+        yield return (file.Path, file.Text);
       }
     }
   }
 
   private static IEnumerable<(string Path, string Text)> _scripts() =>
-    Directory.EnumerateFiles(Path.Combine(_repoRoot, "scripts"), "*.ps*1", SearchOption.AllDirectories)
-      .Select(f => (Path.GetRelativePath(_repoRoot, f), File.ReadAllText(f)));
-
-  private static bool _isBuildOutput(string relative) {
-    var parts = relative.Split(Path.DirectorySeparatorChar);
-    return parts.Contains("bin") || parts.Contains("obj");
-  }
+    SourceTree.Repository.Read("scripts", "*.ps*1").Select(f => (f.Path, f.Text));
 
   private static int _lineOf(string text, int index) => text.AsSpan(0, index).Count('\n') + 1;
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (!Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-      dir = Path.GetDirectoryName(dir) ?? throw new InvalidOperationException("The repository root was not found above " + AppContext.BaseDirectory);
-    }
-    return dir;
-  }
 }

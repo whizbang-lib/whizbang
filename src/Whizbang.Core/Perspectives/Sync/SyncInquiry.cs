@@ -116,7 +116,8 @@ public sealed record SyncInquiry {
   /// Gets the correlation ID to match request with response.
   /// </summary>
   /// <remarks>
-  /// Auto-generated if not specified.
+  /// Auto-generated if not specified, or if given as <see cref="Guid.Empty"/>, which matches no response.
   /// </remarks>
-  public Guid InquiryId { get; init; } = TrackedGuid.New();
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+  public Guid InquiryId { get; init => field = value == Guid.Empty ? TrackedGuid.New() : value; } = TrackedGuid.New();
 }

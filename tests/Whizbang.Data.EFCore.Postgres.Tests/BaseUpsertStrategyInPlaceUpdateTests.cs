@@ -49,7 +49,7 @@ public class BaseUpsertStrategyInPlaceUpdateTests : EFCoreTestBase {
   // ============================================================================
 
   /// <summary>
-  /// Verifies all 5 metadata properties are copied from source to target.
+  /// Verifies the metadata properties are copied from source to target.
   /// </summary>
   [Test]
   public async Task UpdateMetadataInPlace_AllProperties_UpdatesTargetCorrectlyAsync() {
@@ -67,7 +67,9 @@ public class BaseUpsertStrategyInPlaceUpdateTests : EFCoreTestBase {
       EventId = "new-event-id",
       Timestamp = DateTime.UtcNow,
       CorrelationId = "new-correlation",
-      CausationId = "new-causation"
+      CausationId = "new-causation",
+      LifeId = "new-life",
+      EventsSinceSnapshot = 42
     };
 
     // Act
@@ -79,6 +81,8 @@ public class BaseUpsertStrategyInPlaceUpdateTests : EFCoreTestBase {
     await Assert.That(target.Timestamp).IsEqualTo(source.Timestamp);
     await Assert.That(target.CorrelationId).IsEqualTo("new-correlation");
     await Assert.That(target.CausationId).IsEqualTo("new-causation");
+    await Assert.That(target.LifeId).IsEqualTo("new-life");
+    await Assert.That(target.EventsSinceSnapshot).IsEqualTo(42);
   }
 
   // ============================================================================
@@ -357,7 +361,8 @@ public class BaseUpsertStrategyInPlaceUpdateTests : EFCoreTestBase {
       EventId = "event-123",
       Timestamp = new DateTime(2024, 1, 15, 10, 30, 0, DateTimeKind.Utc),
       CorrelationId = "corr-456",
-      CausationId = "cause-789"
+      CausationId = "cause-789",
+      EventsSinceSnapshot = 42
     };
 
     // Act
@@ -369,6 +374,7 @@ public class BaseUpsertStrategyInPlaceUpdateTests : EFCoreTestBase {
     await Assert.That(clone.Timestamp).IsEqualTo(original.Timestamp);
     await Assert.That(clone.CorrelationId).IsEqualTo("corr-456");
     await Assert.That(clone.CausationId).IsEqualTo("cause-789");
+    await Assert.That(clone.EventsSinceSnapshot).IsEqualTo(42);
 
     // Assert - It's a new instance
     await Assert.That(ReferenceEquals(clone, original)).IsFalse()

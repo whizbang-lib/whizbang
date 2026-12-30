@@ -398,6 +398,17 @@ Describe 'The committed manifest and its consumers' {
     @($Listed | Where-Object { $_ -like 'testcontainers/ryuk:*' }).Count | Should -Be 1
   }
 
+  It 'turns the Testcontainers resource reaper off wherever a suite sets it (#3275)' {
+    # No test container wants the reaper (ai-docs/test-containers.md); a suite that turned it back on would start one
+    # for any resource a fixture did not start through ReaperFreeContainers, and a reaper start that fails under load
+    # fails every later container of its process.
+    $settings = Get-ChildItem (Join-Path $Root '.github' 'workflows') -Filter '*.yml' |
+      ForEach-Object { [regex]::Matches((Get-Content -Raw $_.FullName), "TESTCONTAINERS_RYUK_DISABLED:\s*'?(\w+)'?") } |
+      ForEach-Object { $_.Groups[1].Value }
+    @($settings).Count | Should -BeGreaterThan 0
+    @($settings | Where-Object { $_ -ne 'true' }) | Should -BeNullOrEmpty
+  }
+
   It 'lists every image the C# fixtures name (CiImages.cs)' {
     $source = Get-Content -Raw (Join-Path $Root 'src' 'Whizbang.Testing' 'Containers' 'CiImages.cs')
     $named = [regex]::Matches($source, 'public const string (?!PREFIX_VARIABLE)\w+ = "([^"]+)"') | ForEach-Object { $_.Groups[1].Value }

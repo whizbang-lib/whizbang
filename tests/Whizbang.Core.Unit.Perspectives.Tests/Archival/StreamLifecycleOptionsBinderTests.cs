@@ -98,6 +98,24 @@ public class StreamLifecycleOptionsBinderTests {
     await Assert.That(edges.SweepBatchSize).IsEqualTo(1);
   }
 
+  /// <summary>#3355: how long a run stream with no closed claim must be quiet before its events are asked whether it ended.</summary>
+  [Test]
+  public async Task EndedRunGrace_DefaultsToSevenDays_Binds_AndRefusesWhatCannotBeUsedAsync() {
+    const string key = "Whizbang:StreamLifecycle:EndedRunGrace";
+    var unset = new StreamLifecycleOptions();
+    var set = new StreamLifecycleOptions();
+
+    ArchiveOptionsBinder.Bind(_config(), unset);
+    ArchiveOptionsBinder.Bind(_config((key, "2.00:00:00")), set);
+
+    await Assert.That(unset.EndedRunGrace).IsEqualTo(TimeSpan.FromDays(7));
+    await Assert.That(set.EndedRunGrace).IsEqualTo(TimeSpan.FromDays(2));
+    foreach (var refused in new[] { "soon", "00:00:00", "-1.00:00:00" }) {
+      await Assert.That(() => ArchiveOptionsBinder.Bind(_config((key, refused)), new StreamLifecycleOptions()))
+        .Throws<InvalidOperationException>().WithMessageContaining(key);
+    }
+  }
+
   [Test]
   [Arguments("Whizbang:StreamLifecycle:FinalizeGrace", "soon")]
   [Arguments("Whizbang:StreamLifecycle:FinalizeGrace", "-00:00:01")]
@@ -135,6 +153,33 @@ public class StreamLifecycleOptionsBinderTests {
       .Throws<InvalidOperationException>();
 
     await Assert.That(thrown!.Message).Contains("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends");
+    await Assert.That(thrown.Message).Contains(value);
+  }
+
+  [Test]
+  public async Task MaxStreamsInFlight_DefaultsToEight_AndBindsAWholeNumberOfOneOrMoreAsync() {
+    var unset = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(), unset);
+    var set = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(("Whizbang:StreamLifecycle:MaxStreamsInFlight", "16")), set);
+    var edge = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(("Whizbang:StreamLifecycle:MaxStreamsInFlight", "1")), edge);
+
+    await Assert.That(unset.MaxStreamsInFlight).IsEqualTo(8);
+    await Assert.That(set.MaxStreamsInFlight).IsEqualTo(16);
+    await Assert.That(edge.MaxStreamsInFlight).IsEqualTo(1);
+  }
+
+  [Test]
+  [Arguments("0")]
+  [Arguments("-1")]
+  [Arguments("many")]
+  public async Task MaxStreamsInFlight_ThatCannotBeUsed_IsRefusedNamingTheKeyAsync(string value) {
+    var thrown = await Assert.That(() => ArchiveOptionsBinder.Bind(
+        _config(("Whizbang:StreamLifecycle:MaxStreamsInFlight", value)), new StreamLifecycleOptions()))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(thrown!.Message).Contains("Whizbang:StreamLifecycle:MaxStreamsInFlight");
     await Assert.That(thrown.Message).Contains(value);
   }
 

@@ -9,6 +9,7 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Data.Postgres;
 using Whizbang.Generators.Shared.Models;
 using Whizbang.Testing.Containers;
@@ -133,6 +134,11 @@ public class SchemaCommandBoundarySegmentTests {
 /// Both build their SQL from the generator's own emitters rather than retyping it, so a change to
 /// either the rewrite or the index expression cannot pass by being mirrored wrongly here.
 /// </para>
+/// <para>
+/// On the cleanup-horizon server, not the shared container. The wait between pieces is for every writing transaction
+/// older than the piece in any database of the server, so on the shared container it waits on every other test, and a
+/// test of the wait would depend on what they are doing. See <see cref="CleanupHorizonServer"/>.
+/// </para>
 /// </remarks>
 /// <docs>operations/infrastructure/migrations#statements-that-need-a-commit-between-them</docs>
 [Category("Integration")]
@@ -161,19 +167,24 @@ public class SchemaCommandBoundaryTests {
   private static readonly JsonIndexInfo _index =
     new("OccurredAt", "OccurredAt", JsonIndexCast.Int8, true, false, false);
 
+  private string _server = null!;
   private string _databaseName = null!;
   private string _connectionString = null!;
 
   [Before(Test)]
   public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-
     // Through the factory rather than a CREATE DATABASE of its own: this fixture lost that race
     // against its siblings and reported it as this test failing in 130ms, before an assertion had
     // run. See PerTestDatabaseFactory.
-    var database = await PerTestDatabaseFactory.CreateAsync("boundary");
+    _server = await CleanupHorizonServer.ConnectionStringAsync(CancellationToken.None);
+    var database = await PerTestDatabaseFactory.CreateOnServerAsync(_server, "boundary");
     _databaseName = database.Name;
     _connectionString = database.ConnectionString;
+
+    await using (var db = new NpgsqlConnection(_connectionString)) {
+      await db.OpenAsync();
+      await CleanupHorizonServer.RefuseAnyOtherServerAsync(db, CancellationToken.None);
+    }
 
     // fillfactor leaves no free space in a page, so a rewrite cannot place the new row version
     // beside the old one. That matters: an update that fits in its own page is done in place, the
@@ -201,9 +212,8 @@ public class SchemaCommandBoundaryTests {
   [After(Test)]
   public async Task TeardownAsync() {
     if (_databaseName is not null) {
-      await PerTestDatabaseFactory.DropAsync(_databaseName);
+      await PerTestDatabaseFactory.DropFromServerAsync(_server, _databaseName);
     }
-
   }
 
   /// <summary>
@@ -453,7 +463,8 @@ public class SchemaCommandBoundaryTests {
   /// </remarks>
   [Test]
   public async Task AWriterInAnotherDatabaseOfTheServerIsWaitedForAsync() {
-    var other = await PerTestDatabaseFactory.CreateAsync("boundaryother");
+    // On this test's server: a writer on any other server is not one the fence can see or needs to.
+    var other = await PerTestDatabaseFactory.CreateOnServerAsync(_server, "boundaryother");
     try {
       await using var holder = new NpgsqlConnection(other.ConnectionString);
       await holder.OpenAsync();
@@ -481,7 +492,7 @@ public class SchemaCommandBoundaryTests {
 
       await Assert.That(await _indexCountAsync()).IsEqualTo("1");
     } finally {
-      await PerTestDatabaseFactory.DropAsync(other.Name);
+      await PerTestDatabaseFactory.DropFromServerAsync(_server, other.Name);
     }
   }
 

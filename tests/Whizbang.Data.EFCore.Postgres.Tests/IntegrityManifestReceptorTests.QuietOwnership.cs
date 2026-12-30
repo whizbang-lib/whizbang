@@ -60,6 +60,25 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the origin would have reported its own type, so holding it here against a quiet answer is a difference");
   }
 
+  /// <summary>
+  /// #3345: a quiet answer names no bucket, so nothing disagreed with it and what this service held there was never asked
+  /// about. Each held bucket of a type the origin reports is a surplus over an origin count of zero; the store decides whether
+  /// the window is one sealed epoch.
+  /// </summary>
+  [Test]
+  public async Task ManifestReceptor_AQuietWindowHoldingATypeTheOriginOwns_AsksAboutItAsASurplusOverZeroAsync() {
+    var (coordinator, _, receptor) = _consumer(
+      seal: 2_500_000, local: [_typeDigest(SHARED_TYPE, 41, 42, 5), _typeDigest(ORIGIN_TYPE, 7, 8, 3)]);
+    coordinator.Claims = [_claim(coordinator.OriginId, "Origin.Contracts", "origin-svc")];
+
+    await receptor.HandleAsync(_cappedAnswer(coordinator, [], since: 2_500_000, through: 3_000_000));
+
+    var (since, until, buckets, _) = coordinator.SurplusAsks.Single();
+    await Assert.That((since, until)).IsEqualTo((2_500_000L, 3_000_000L));
+    await Assert.That(buckets.Select(b => $"{b.EventType}|{b.OriginCount}|{b.HeldCount}").ToList()).IsEquivalentTo([$"{ORIGIN_TYPE}|0|3"])
+      .Because("only of the types the origin reports; another owner's are no difference");
+  }
+
   [Test]
   public async Task ManifestReceptor_AQuietWindow_FromAnOriginThatAnnouncedNoDomains_CountsEveryLocalTypeAsync() {
     // An origin with no owned domains reports every type it holds, so every unowned local type still counts.

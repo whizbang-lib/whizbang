@@ -23,6 +23,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [Category("Shard4")]
 public class ExternalTableRewriteTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private async Task _execAsync(string sql) {
     await using var db = new NpgsqlConnection(ConnectionString);
     await db.OpenAsync();

@@ -40,6 +40,9 @@ internal static class PostgresSubjectErasureRegistration {
       return new PostgresPendingSubjectErasureCatalog(connection.Open, connection.Schema);
     });
     ScheduledSubjectErasureReceptorRegistrar.Register(services);
+    // #3186: each protected member's stored form, reconciled at start and on an interval, with the rebuild that rewrites
+    // a member's rows queued on the background rebuild queue and settled by the rebuilder.
+    PerspectiveProtectedFormsRegistration.Register(services);
     // The read models record their subjects in their own rows, so the cascade finds a row keyed by any stream.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, PerspectiveSubjectIdsStartupStep>(
       sp => new PerspectiveSubjectIdsStartupStep(() => {

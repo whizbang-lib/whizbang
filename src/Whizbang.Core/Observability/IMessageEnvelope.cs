@@ -31,7 +31,7 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   /// <summary>
   /// Context describing how this message was dispatched (mode + source).
   /// Used by ReceptorInvoker to prevent double-firing across lifecycle stages.
-  /// Defaults to <see cref="MessageDispatchContext.Default"/> for v1 envelopes.
+  /// The v1 context (Outbox from Local) for an envelope stored without one.
   /// </summary>
   /// <docs>fundamentals/dispatcher/routing#dispatch-context</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs</tests>
@@ -120,6 +120,22 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
   [JsonPropertyName("dfp")]
   int? DerivationFingerprint => null;
+
+  /// <summary>
+  /// #3216: for an ordinary composite, each child's commit sequence at its origin, by ordinal (zero for none); null by
+  /// default (any other message, or a composite from an older producer).
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  [JsonPropertyName("iseq")]
+  IReadOnlyList<long>? InnerSourceCommitSequences => null;
+
+  /// <summary>
+  /// #3216: for an ordinary composite, each child's stream version at its origin, by ordinal (zero for none); null by
+  /// default.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  [JsonPropertyName("iver")]
+  IReadOnlyList<long>? InnerSourceStreamVersions => null;
 
   /// <summary>
   /// Slice 26 — optional causality reference (forensic only, not enforced).

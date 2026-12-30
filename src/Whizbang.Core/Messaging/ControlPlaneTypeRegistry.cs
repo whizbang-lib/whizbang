@@ -58,6 +58,10 @@ public static class ControlPlaneTypeRegistry {
     Register(typeof(Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand));
     // #2870: starting or pausing an archive replica's backfill is operator intent with no user behind it.
     Register(typeof(Whizbang.Core.Commands.System.ArchiveReplicaBackfillCommand));
+    // #3290: an operator's on-demand run is operator intent with no user behind it, like the commands above.
+    Register(typeof(Whizbang.Core.Commands.System.RunMaintenanceNowCommand));
+    Register(typeof(Whizbang.Core.Commands.System.RunIntegrityNowCommand));
+    Register(typeof(Whizbang.Core.Commands.System.RunWorkerNowCommand));
     // The BUNDLE the redelivery control plane ships back, not just the request for it. Missing it
     // meant a failed repair bundle was dead-lettered like domain traffic instead of dropped —
     // which fed the recovery ladder and produced unbounded churn.

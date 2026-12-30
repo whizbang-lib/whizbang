@@ -116,6 +116,17 @@ public class IPerspectiveRunnerDefaultsTests {
   }
 
   [Test]
+  public async Task APairHandedToThePerPairPath_HoldsItsOwnEventsAsync() {
+    IPerspectiveRunner runner = new MinimalRunner();
+    IReadOnlyList<MessageEnvelope<IEvent>> events = [null!, null!, null!];
+
+    var prepared = await runner.PrepareAsync(Guid.CreateVersion7(), "P", null, events, CancellationToken.None);
+
+    await Assert.That(prepared.FoldedEventCount).IsEqualTo(3)
+      .Because("a pair nothing was folded for still holds its events until its batch completes it");
+  }
+
+  [Test]
   public async Task ReadEventsAsync_Default_ReturnsNullAsync() {
     // A hand-written runner does not expose its read: the batch runs its claimed pair with RunAsync, per pair.
     IPerspectiveRunner runner = new MinimalRunner();

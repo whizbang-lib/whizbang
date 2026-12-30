@@ -16,10 +16,26 @@ public static class IntegritySealStops {
   public const string SEALED_EPOCH = "sealed_epoch";
 
   /// <summary>
+  /// The first unproven position lies inside one of the origin's sealed epochs, as for <see cref="SEALED_EPOCH"/>, and events
+  /// an operator excluded as unknown to the origin are among what the epoch lacks (#3321): a digest proved the origin still
+  /// counts some of them there, and something else keeps the epoch unmatched, or the search over them stopped at its bound.
+  /// </summary>
+  /// <docs>resilience/integrity-exclusions#an-excluded-event-the-origin-still-counts</docs>
+  public const string EXCLUDED_EVENTS = "excluded_events";
+
+  /// <summary>
   /// The window above the seal matches only with events held without the origin's position that could not be placed in
   /// it: the seal stops before it until they are positioned, placed or excluded (#3014).
   /// </summary>
   public const string HELD_EVENTS = "held_events";
+
+  /// <summary>
+  /// The window the seal stands at matched, but its answer came in more than one manifest chunk and could not be certified
+  /// from them (#3293): the origin predates answers assembled across chunks, a chunk was split further to fit the
+  /// transport, or an earlier answer for the window never had every chunk compared. The seal stays at the window's start
+  /// until an answer for it is certified.
+  /// </summary>
+  public const string EPOCH_ANSWER_OVER_ONE_CHUNK = "epoch_answer_over_one_chunk";
 }
 
 /// <summary>
@@ -36,10 +52,26 @@ public static class IntegritySealStops {
 /// <docs>resilience/stream-integrity#health-facts</docs>
 public static class IntegrityHealthFacts {
   /// <summary>
-  /// The streams the last coverage walk of the audit found a registered perspective never folded (service-wide): one page
-  /// of the walk, at most <c>MaxCoverageGapReportsPerAudit</c> gaps, never a full walk of the store.
+  /// The streams the audit's coverage walk found a registered perspective never folded (service-wide), counted over a whole
+  /// lap of the walk (#3294): the pages from the start of the store to its end, each counted once. A completed lap records
+  /// its exact total, at the lap's completion. While a lap is in progress the fact is a floor, flagged by
+  /// <see cref="COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/>: what the lap has found so far, recorded only once it is more than
+  /// the last completed lap's total, which stands until then. Before #3294 it counted one page of the walk, at most
+  /// <c>MaxCoverageGapReportsPerAudit</c> gaps, so a backlog of any size read as the cap.
   /// </summary>
+  /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:TheFact_StatesTheLapTotal_AndAtLeastWhileTheLapIsInProgressAsync</tests>
   public const string COVERAGE_GAP_STREAMS = "coverage_gap_streams";
+
+  /// <summary>
+  /// 1 while <see cref="COVERAGE_GAP_STREAMS"/> is a floor: the walk's lap is in progress and has already found more gap
+  /// streams than the last completed lap's total, so the service has at least that many (#3294). 0 once a lap completes
+  /// and the count is its exact total. It is never above zero while <see cref="COVERAGE_GAP_STREAMS"/> is zero, so it
+  /// changes no health state, and it orders after it, so it never names the reason either.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:TheFact_StatesTheLapTotal_AndAtLeastWhileTheLapIsInProgressAsync</tests>
+  public const string COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS = "coverage_gap_streams_lap_in_progress";
 
   /// <summary>
   /// Per origin, the legacy composite children (#3184) whose stream holds the origin's copy of them: duplicates the #2818
@@ -53,6 +85,56 @@ public static class IntegrityHealthFacts {
   /// available through the identification and <c>wh_legacy_composite_children</c>.
   /// </remarks>
   public const string LEGACY_CHILD_ELIGIBLE_DUPLICATES = "legacy_child_eligible_duplicates";
+
+  /// <summary>
+  /// Per origin, the legacy composite children (#3244) escalated to an operator and still unsettled: the origin answered each
+  /// unknown to the bound, and no further answer will change it (<c>resilience/legacy-composite-children#awaiting-an-operator</c>).
+  /// Recorded each maintenance cycle from the identification's counts, as
+  /// <see cref="LEGACY_CHILD_ELIGIBLE_DUPLICATES"/> is.
+  /// </summary>
+  public const string LEGACY_CHILD_AWAITING_OPERATOR = "legacy_child_awaiting_operator";
+
+  /// <summary>
+  /// Per origin (#3267; service-wide before it), 1 when the last identification of the legacy composite children (#3244)
+  /// read that origin to its bound (<see cref="Whizbang.Core.Messaging.LegacyCompositeChildOptions.MaxRowsRead"/>, a bound
+  /// of each origin's own), so that origin's counts are floors; 0 after a complete read of it. Raise the bound until it
+  /// reads 0.
+  /// </summary>
+  public const string LEGACY_CHILD_REPORT_TRUNCATED = "legacy_child_report_truncated";
+
+  /// <summary>
+  /// The sealed digest epochs (service-wide) whose deferred refold (#3205) has waited in the refold queue longer than two
+  /// maintenance intervals: a queue that is not draining, so those epochs' seals answer with folds that may be stale.
+  /// Recorded by every drain (<see cref="Whizbang.Core.Messaging.IWorkCoordinator.DrainSealedEpochRefoldsAsync"/>, #3219),
+  /// and back to zero once they drain.
+  /// </summary>
+  public const string SEALED_EPOCH_REFOLDS_UNDRAINED = "sealed_epoch_refolds_undrained";
+
+  /// <summary>
+  /// The addressees (an origin asked, or a requester answered) whose last integrity message of a kind could not be made
+  /// to fit the transport's message size limit, service-wide (#3215): a part of it that cannot be split further was not
+  /// sent (<see cref="Whizbang.Core.Messaging.IntegrityWire"/>). Recorded by the sending instance when the count changes.
+  /// </summary>
+  public const string OVERSIZED_INTEGRITY_MESSAGES = "oversized_integrity_messages";
+
+  /// <summary>
+  /// Per origin, the sealed epochs its seal has not passed whose held-subset search by digest stopped at its work bound
+  /// (<c>OriginPositionFill:HeldSubsetMaxPairs</c>, #3243): more held events could hold what the epoch lacks than the bound
+  /// lets one search read, so nothing is placed and the seal stays at the epoch. Each such epoch is recorded with its
+  /// deficit and candidates in <c>wh_verified_placement_subset_outcomes</c>. Recorded by every held-subset search of the
+  /// origin, and back to zero once a wider bound, a position or an exclusion settles them.
+  /// </summary>
+  public const string HELD_SUBSET_SEARCH_OVER_BOUND = "held_subset_search_over_bound";
+
+  /// <summary>
+  /// Per origin, the events this service holds at positions inside sealed epochs its seal has not passed that the origin
+  /// answered it does not hold, in its store, its archive or any record of a purge (#3266): data the origin lost after
+  /// delivering it, so those epochs cannot match and the seal stays below them. <c>wh_origin_surplus_checks</c> names each
+  /// event (answer 2) with its epoch. Nothing excludes them on its own: an operator who accepts the loss excludes them
+  /// through the reversible exclusion path (<c>resilience/stream-integrity#an-event-the-origin-lost</c>), and the fact falls
+  /// back to zero once they are excluded, the origin holds them again, or the seal passes their epoch.
+  /// </summary>
+  public const string ORIGIN_LOST_POSITIONED_EVENTS = "origin_lost_positioned_events";
 }
 
 /// <summary>One recorded health fact (#3164).</summary>
@@ -106,4 +188,17 @@ public sealed record IntegrityHealthReading {
 
   /// <summary>The facts recorded for the whole service, such as <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/>.</summary>
   public IReadOnlyList<IntegrityHealthFact> ServiceFacts { get; init; } = [];
+
+  /// <summary>
+  /// Per origin, the events held without its position (<c>wh_origin_positions_unfilled</c>), read with the findings on the
+  /// same tick (#3245); null when the reading did not read them. Published to the <c>origin_positions_unfilled</c> gauge, so
+  /// an instance that has just taken the maintainer duty reports the count before its first position fill.
+  /// </summary>
+  public IReadOnlyList<(Guid OriginServiceId, long Unfilled)>? UnfilledOriginPositions { get; init; }
+
+  /// <summary>
+  /// Per origin, the held events escalated to an operator and still unsettled (<c>wh_origin_positions_awaiting_operator</c>),
+  /// read with the findings on the same tick (#3245); null when the reading did not read them.
+  /// </summary>
+  public IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? OriginPositionsAwaitingOperator { get; init; }
 }

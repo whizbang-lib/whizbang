@@ -35,12 +35,15 @@ namespace Whizbang.Core.DataProtection;
 /// <param name="scopeFactory">The scopes the rebuilder, the perspective registry and the state-based check are resolved from.</param>
 /// <param name="defaultStorage">The service's default projection storage, which a member that names none is stored in.</param>
 /// <param name="logger">Logs each cascade.</param>
+/// <param name="conversions">The members whose rows are not settled in their stored form (#3186): each is cleared as a
+/// plaintext member is, since rows written before its change may hold it in plaintext. None when null.</param>
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectErasureCascadeTests.cs</tests>
 /// <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs</tests>
 public sealed partial class SubjectErasureCascade(
     ISubjectStreamLocator locator, ISubjectErasureRows rows, IServiceScopeFactory scopeFactory,
-    Attributes.ProtectedStorage defaultStorage, ILogger<SubjectErasureCascade>? logger) : ISubjectErasureCascade {
+    Attributes.ProtectedStorage defaultStorage, ILogger<SubjectErasureCascade>? logger,
+    ProtectedStorageConversions? conversions = null) : ISubjectErasureCascade {
   private readonly ISubjectStreamLocator _locator = locator ?? throw new ArgumentNullException(nameof(locator));
   private readonly ISubjectErasureRows _rows = rows ?? throw new ArgumentNullException(nameof(rows));
   private readonly IServiceScopeFactory _scopes = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
@@ -88,7 +91,10 @@ public sealed partial class SubjectErasureCascade(
     if (sourced.Count == 0) {
       return;
     }
-    if (members.Exists(m => m.StorageUnder(defaultStorage) == Attributes.ProtectedStorage.Plaintext)) {
+    // #3186: a member converting between forms may still hold plaintext in rows written before the change, which destroying
+    // the key does not erase, so its rows are rebuilt redacted as a plaintext member's are.
+    if (members.Exists(m => m.StorageUnder(defaultStorage) == Attributes.ProtectedStorage.Plaintext
+        || conversions?.IsUnsettled(target.Model, m.Name) == true)) {
       List<Guid> rebuildable = [.. sourced.Where(tally.Located.Contains)];
       List<Guid> elsewhere = [.. sourced.Where(s => !tally.Located.Contains(s))];
       if (rebuildable.Count > 0) {

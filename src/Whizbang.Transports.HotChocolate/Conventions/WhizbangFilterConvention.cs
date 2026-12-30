@@ -21,5 +21,9 @@ public class WhizbangFilterConvention : FilterConvention {
   /// <inheritdoc/>
   protected override void Configure(IFilterConventionDescriptor descriptor) {
     descriptor.AddDefaults();
+    // A char member is filtered as a one-character String (#3166); HotChocolate has no filter type for char.
+    descriptor
+      .BindRuntimeType<char, StringOperationFilterInputType>()
+      .BindRuntimeType<char?, StringOperationFilterInputType>();
   }
 }

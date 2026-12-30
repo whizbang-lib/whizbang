@@ -72,13 +72,15 @@ public sealed class DapperPostgresEventStoreRetryTests {
   }
 
   /// <summary>
-  /// Twenty writers append to one stream at once and all succeed with versions 0..19 (#1555). The
+  /// Several writers append to one stream at once and all succeed with consecutive versions (#1555). The
   /// database assigns each version under the stream's lock, so nothing collides and nothing is retried.
   /// Deterministic: a peer holds the stream's lock until every append is observed waiting on it.
   /// </summary>
   [Test]
   public async Task AppendAsync_ParallelAppendsToOneStream_AllSucceedWithVersionsZeroToNMinusOneAsync() {
-    const int writers = 20;
+    // Every append holds a connection while it waits, beside the holder and the read that watches them, so all of them
+    // together stay within the test's connection budget (#3175); more would wait for a connection, not for the lock.
+    const int writers = PostgresContainerLimit.CONNECTIONS_PER_TEST / 2;
     var streamId = Guid.CreateVersion7();
     await using var holder = new NpgsqlConnection(_testBase.PublicConnectionString);
     await holder.OpenAsync();

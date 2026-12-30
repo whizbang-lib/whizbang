@@ -2369,8 +2369,11 @@ namespace TestNamespace {
     // Should resolve IReceptorInvoker from scoped service provider
     await Assert.That(runnerSource).Contains("GetService<global::Whizbang.Core.Messaging.IReceptorInvoker>()");
 
-    // Should invoke lifecycle via ReceptorInvoker with PostPerspectiveDetached stage
-    await Assert.That(runnerSource).Contains("receptorInvoker.InvokeAsync(envelope, LifecycleStage.PostPerspectiveDetached");
+    // Should start the PostPerspectiveDetached stage through the runner's one detached-stage method (#3336), which
+    // invokes it via ReceptorInvoker
+    await Assert.That(runnerSource).Contains("CurrentStage = LifecycleStage.PostPerspectiveDetached,");
+    await Assert.That(runnerSource).Contains("_startDetachedStage(state, [envelope], context);");
+    await Assert.That(runnerSource).Contains("receptorInvoker.InvokeAsync(envelope, context.CurrentStage, context, hostStopping)");
 
     // Should create a scope for lifecycle invocation
     await Assert.That(runnerSource).Contains("_scopeFactory.CreateAsyncScope()");

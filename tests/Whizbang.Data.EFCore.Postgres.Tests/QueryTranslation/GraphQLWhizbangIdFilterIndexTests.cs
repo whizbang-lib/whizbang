@@ -7,6 +7,7 @@ using HotChocolate.Data;
 using HotChocolate.Execution;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
@@ -62,6 +63,9 @@ public class GraphQLWhizbangIdFilterIndexTests {
   private readonly TestOrderId _old = TestOrderId.New();
 
   private string _databaseName = null!;
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private DbContextOptions<IdFilterIndexDbContext> _options = null!;
 
   /// <summary>A perspective model with a strong id in its document.</summary>
@@ -173,6 +177,8 @@ public class GraphQLWhizbangIdFilterIndexTests {
       .UseNpgsql(connectionString, npgsql => npgsql.UseWhizbangFunctions())
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options;
 
     // The rows the filters look for go through the real mapping, so the document's shape is the shipped one; the
@@ -217,10 +223,15 @@ public class GraphQLWhizbangIdFilterIndexTests {
 
   }
 
+  /// <summary>Runs fixture setup: the table and its seed, never anything a test measures.</summary>
+  /// <remarks>
+  /// The limit is a hang guard only: the 30 s default failed the 20,000-row seed and its ANALYZE on a loaded build
+  /// server. What a test checks is the plan a filter gets, never how long the seed took.
+  /// </remarks>
   private static async Task _executeAsync(string connectionString, string sql) {
     await using var db = new NpgsqlConnection(connectionString);
     await db.OpenAsync();
-    await using var command = new NpgsqlCommand(sql, db);
+    await using var command = new NpgsqlCommand(sql, db) { CommandTimeout = 300 };
     await command.ExecuteNonQueryAsync();
   }
 
@@ -229,7 +240,7 @@ public class GraphQLWhizbangIdFilterIndexTests {
     var options = new DbContextOptionsBuilder<IdFilterIndexDbContext>(_options).AddInterceptors(capture).Options;
     var services = new ServiceCollection();
     services.AddScoped(_ => new IdFilterIndexDbContext(options));
-    services.AddGraphQLServer().AddWhizbangLenses().AddQueryType<GraphQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangLenses().AddQueryType<GraphQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 
@@ -309,4 +320,15 @@ public class GraphQLWhizbangIdFilterIndexTests {
       JsonbContainmentSwitch.Reset();
     }
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(_compilations, _ => {
+      using var db = new IdFilterIndexDbContext(_options);
+      return db.Set<PerspectiveRow<IdFilterDocument>>().Where(r => r.Version == 4141).Take(41).ToQueryString();
+    }, [ContainmentMode.ExpressionTree, ContainmentMode.TranslatedTree]);
 }

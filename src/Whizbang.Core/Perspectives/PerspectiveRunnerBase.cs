@@ -211,10 +211,22 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   // behaves exactly as before. See ICollectiveReplayApplier.
   private readonly global::Whizbang.Core.Perspectives.ICollectiveReplayApplier? _collectiveReplayApplier;
   // Events folded since each stream's last snapshot, per stream: one runner prepares many pairs of a batch (#2246), and
-  // a single count added one stream's events to another's and snapshotted the wrong stream at the wrong time.
+  // a single count added one stream's events to another's and snapshotted the wrong stream at the wrong time. #3360: a
+  // runner lives for one drain, so the count that holds the interval is the one stored with the row. This one keeps a
+  // snapshot deferred after the row's write due for the runner's next batch, and counts for a store that keeps no metadata.
   private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _eventsSinceLastSnapshot = new();
 
-  private int _eventsSinceSnapshot(Guid streamId) => _eventsSinceLastSnapshot.GetValueOrDefault(streamId);
+  /// <summary>
+  /// The events applied to the stream since its newest snapshot (#3360), as the row a batch folds onto records it: the row
+  /// was read for the apply, so knowing the count costs no read. A row that records none (one an earlier release wrote, or
+  /// one written while snapshots were off) counts from zero, so a stream is never found overdue: at most one snapshot is
+  /// written per interval of events applied, whatever the streams' history.
+  /// </summary>
+  private int _eventsSinceSnapshot(Guid streamId, global::Whizbang.Core.Lenses.PerspectiveMetadata? metadata) =>
+      Math.Max(metadata?.EventsSinceSnapshot ?? 0, _eventsSinceLastSnapshot.GetValueOrDefault(streamId));
+
+  /// <summary>Whether the perspective takes snapshots: it has a store for them and they are enabled.</summary>
+  private bool _takesSnapshots() => _snapshotStore is not null && _snapshotOptions?.Value.Enabled == true;
 
   /// <summary>
   /// The services a perspective's runner works with, which its generated constructor receives from DI and hands to the
@@ -841,6 +853,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
     /// <inheritdoc/>
     public override global::Whizbang.Core.Perspectives.PerspectiveWriteBehindRow? WriteBehindRow => Held;
+
+    /// <summary>The events folded, the collectives a replay merged among them; a pair decided without a fold holds its own.</summary>
+    internal override int FoldedEventCount => State?.Events.Count ?? Events.Count;
   }
 
   /// <summary>
@@ -924,6 +939,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public global::Whizbang.Core.Lenses.PerspectiveMetadata? ExistingMetadata;
     // #3028: the current record's life, the id of the event that started it; null until the fold creates the record.
     public Guid? LifeId;
+    // #3360: the events applied to the stream since its newest snapshot, before this batch.
+    public int EventsSinceSnapshotBefore;
     // The row as stored, kept so a rebuild whose write is refused can tell an already-correct row from a stale one (#2252).
     public TModel? StoredModel;
 
@@ -962,6 +979,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public RowWriteKind RowWrite;
     public long SaveStartTicks;
     public bool SnapshotDue;
+    // #3360: the count the row write records: zero when a snapshot follows it, null when the perspective takes none.
+    public int? RecordedEventsSinceSnapshot;
     public JsonDocument? SnapshotBeforeWrite;
     public long? CheckpointCommitSequence;
     // #2933: the row's recorded commit sequence when the batch holds an event the drain found after it in the stream's
@@ -1096,8 +1115,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
     // #1963: when this apply may end in a snapshot of a row with collectives, the collective fence is read BEFORE the row,
     // and read again after the write; the snapshot records the first read's mark only when no collective of the row moved
-    // across both reads, and is deferred otherwise.
-    var collectiveFence = await _readCollectiveFenceBeforeLiveReadAsync(streamId, events, cancellationToken);
+    // across both reads, and is deferred otherwise. Before the row, only this runner's own count can say so (#3360): the
+    // stream's is stored with the row.
+    var collectiveFence = await _readCollectiveFenceWhenDueAsync(_eventsSinceSnapshot(streamId, null), events, cancellationToken);
 
     // A rebuild re-derives the row from its events (see below), so it reads no recorded position.
     var rebuilding = global::Whizbang.Core.Messaging.ProcessingModeAccessor.Current
@@ -1131,6 +1151,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       }
       currentModel = startedDeleted?.Model ?? CreateEmptyModel(streamId);
     }
+
+    // #3360: only the row says that the events of earlier drains make this batch's snapshot due, so the fence is then read
+    // here, after the row. That is as good as before it: the write lands only on the row version read above, so the row
+    // written is the row as it stands at this read, and a collective that changes it from now on refuses the write.
+    var eventsSinceSnapshot = _eventsSinceSnapshot(streamId, loaded.Metadata);
+    collectiveFence ??= await _readCollectiveFenceWhenDueAsync(eventsSinceSnapshot, events, cancellationToken);
 
     // Idempotency guard: skip events already applied to this row.
     // The cursor advances in a separate transaction (PerspectiveCompletionFlushWorker) than
@@ -1182,6 +1208,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       Rebuilding = rebuilding,
       StoredModel = storedModel,
       ExistingMetadata = existingMetadata,
+      EventsSinceSnapshotBefore = eventsSinceSnapshot,
       CommitSequenceFloor = events.Any(e => global::Whizbang.Core.Perspectives.FollowsCursorOrder.FollowsTheRow(
           e, perspectiveName, existingMetadata?.CommitSequence))
         ? existingMetadata!.CommitSequence
@@ -1597,16 +1624,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       // continuations + transport callbacks during heavy processing. This invocation IS awaited
       // via backgroundTasks below - without LongRunning, pool starvation causes the await to
       // block past the test deadline even though the body is trivial.
-      var preAsyncTask = global::Whizbang.Core.Workers.BackgroundStageDispatch.StartLongRunning(async () => {
-        await using var lifecycleScope = _scopeFactory.CreateAsyncScope();
-        var receptorInvoker = lifecycleScope.ServiceProvider.GetService<global::Whizbang.Core.Messaging.IReceptorInvoker>();
-        if (receptorInvoker is not null) {
-          foreach (var envelope in detached) {
-            await receptorInvoker.InvokeAsync(envelope, LifecycleStage.PrePerspectiveDetached, context with { CurrentStage = LifecycleStage.PrePerspectiveDetached }, cancellationToken);
-          }
-        }
-      }, cancellationToken);
-      state.BackgroundTasks.Add(preAsyncTask);
+      _startDetachedStage(state, detached, context with { CurrentStage = LifecycleStage.PrePerspectiveDetached });
     }
 
     // Slice 30A - same gate for inline PrePerspective. Inline cost is lower (no OS thread
@@ -1624,6 +1642,75 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       }
     }
   }
+
+  /// <summary>
+  /// Starts a detached stage of an apply on its own thread, for each of <paramref name="envelopes"/> in turn, and hands it
+  /// to the apply, which waits for it at its end, and to the host, whose stop waits for it (#3336).
+  /// </summary>
+  /// <remarks>
+  /// The apply is not enough to wait for it: one that fails, is canceled, or was prepared for a batch that never completes
+  /// it ends before that wait, and the stage ran on into a stopping host's disposed service provider. The stage runs on the
+  /// host's detached-stage token, as every detached stage does (#2661): the apply's own is a lease that ends with the
+  /// apply, and a stage it cut short would not run again in this process, whose stage tracker holds its claim.
+  /// </remarks>
+  /// <docs>fundamentals/lifecycle/lifecycle-stages#detached-stages-at-host-stop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Shutdown/EndedApplyDetachedStageHostStopTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Perspectives/RunnerBase/RunnerBaseDetachedStageTests.cs</tests>
+  private void _startDetachedStage(
+      ApplyState state, IReadOnlyList<MessageEnvelope<IEvent>> envelopes, LifecycleExecutionContext context) {
+    var hostStopping = global::Whizbang.Core.Lifecycle.DetachedStageCancellation.HostStopping(_serviceProvider);
+    var stage = global::Whizbang.Core.Workers.BackgroundStageDispatch.StartLongRunning(async () => {
+      await using var lifecycleScope = _scopeFactory.CreateAsyncScope();
+      var receptorInvoker = lifecycleScope.ServiceProvider.GetService<global::Whizbang.Core.Messaging.IReceptorInvoker>();
+      if (receptorInvoker is not null) {
+        foreach (var envelope in envelopes) {
+          await receptorInvoker.InvokeAsync(envelope, context.CurrentStage, context, hostStopping);
+        }
+      }
+    }, CancellationToken.None);
+    state.BackgroundTasks.Add(stage);
+    var observed = _observeDetachedStageAsync(stage, context.CurrentStage, state.PerspectiveName, state.StreamId, hostStopping);
+    _serviceProvider.GetService<DetachedLifecycleWork>()?.Track(observed);
+  }
+
+  /// <summary>
+  /// Logs how a detached stage ended when it did not finish. Its apply may have ended first, and then nothing else says
+  /// so. Never throws: the stage's own task carries the failure to an apply still waiting for it.
+  /// </summary>
+  private async Task _observeDetachedStageAsync(
+      Task stage, LifecycleStage name, string perspectiveName, Guid streamId, CancellationToken hostStopping) {
+    try {
+      await stage.ConfigureAwait(false);
+    } catch (OperationCanceledException ex) when (hostStopping.IsCancellationRequested) {
+      _logger.LogInformation(
+          ex,
+          "Detached lifecycle stage {Stage} of {PerspectiveName} stream {StreamId} did not finish: the host is stopping",
+          name,
+          perspectiveName,
+          streamId);
+    } catch (OperationCanceledException ex) {
+      _logger.LogWarning(
+          ex,
+          "Detached lifecycle stage {Stage} of {PerspectiveName} stream {StreamId} was canceled by its receptor before it finished",
+          name,
+          perspectiveName,
+          streamId);
+    } catch (Exception ex) {
+      _logger.LogError(
+          ex,
+          "Detached lifecycle stage {Stage} of {PerspectiveName} stream {StreamId} failed",
+          name,
+          perspectiveName,
+          streamId);
+    }
+  }
+
+  /// <summary>
+  /// Waits for the detached stages an apply started, and throws the failure of one that failed. The apply's token ends the
+  /// wait, not the stages: one that never ends cannot hold its stream past the lease, and the host's stop waits for it.
+  /// </summary>
+  private static Task _detachedStagesEndedAsync(ApplyState state, CancellationToken cancellationToken) =>
+    Task.WhenAll(state.BackgroundTasks).WaitAsync(cancellationToken);
 
   /// <summary>
   /// The events of a batch whose type has a receptor at <paramref name="stage"/>, in the batch's order: by the runtime
@@ -2156,9 +2243,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // place is serialized before it only when a snapshot is actually due.
     var snapshotDue = _snapshotStore is not null && _snapshotOptions?.Value.Enabled == true
         && !pendingPurge && updatedModel is not null && hasWrittenUpdate && lastSuccessfulEventId.HasValue
-        && _eventsSinceSnapshot(state.StreamId) + eventsProcessed >= _snapshotCadence(_snapshotOptions.Value).Threshold
+        && state.EventsSinceSnapshotBefore + eventsProcessed >= _snapshotCadence(_snapshotOptions.Value).Threshold
         && !collectiveInFlight && !endsDeleted;
     state.SnapshotDue = snapshotDue;
+    state.RecordedEventsSinceSnapshot = _recordedEvents(state);
     if (pendingPurge) {
       // A stream that began this batch purged and stayed so has no row to remove.
       state.RowWrite = state.PurgeEventId.HasValue ? RowWriteKind.Purge : RowWriteKind.None;
@@ -2185,6 +2273,21 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       state.RowWrite = _noModelRowWrite(state);
     }
   }
+
+  /// <summary>
+  /// The events applied to the stream since its newest snapshot, this batch's among them (#3360), as a row write that no
+  /// snapshot follows records them; null when the perspective takes no snapshots.
+  /// </summary>
+  private int? _countedEvents(ApplyState state) =>
+      _takesSnapshots() ? state.EventsSinceSnapshotBefore + state.EventsProcessed : null;
+
+  /// <summary>
+  /// The count a batch's row write records (#3360): zero when a snapshot follows the write, else <see cref="_countedEvents"/>.
+  /// A snapshot already known to be deferred, by a collective in flight at the fence's first read, stays due in the row, so
+  /// the next drain takes it.
+  /// </summary>
+  private int? _recordedEvents(ApplyState state) =>
+      state.SnapshotDue && state.CollectiveFence is not { Reading.CollectiveInFlight: true } ? 0 : _countedEvents(state);
 
   /// <summary>
   /// Whether a folded batch writes its model: an Apply produced one, or the batch deleted its record, which keeps the
@@ -2313,7 +2416,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         : null;
     return await SaveModelAndCheckpointAsync(
         streamId, perspectiveName, updatedModel, producedByApply,
-        isLive ? _checkpointOf(state) : _checkpointAt(write!.Closing!, write.LifeId),
+        isLive ? _checkpointOf(state) : _checkpointAt(write!.Closing!, write.LifeId, state.RecordedEventsSinceSnapshot),
         new RowWriteTarget(
               modelLoadedFromDb,
               processedEvents,
@@ -2379,14 +2482,18 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       : new global::Whizbang.Core.Perspectives.CollectiveRowAbsenceChange(model, types, perspectiveName) { Recreates = true };
   }
 
-  /// <summary>The position a record deleted by <paramref name="closing"/> is written at: that event's (#3063).</summary>
-  private static RowCheckpoint _checkpointAt(MessageEnvelope<IEvent> closing, Guid? lifeId) =>
+  /// <summary>
+  /// The position a record deleted by <paramref name="closing"/> is written at: that event's (#3063). It keeps the events
+  /// counted toward the stream's next snapshot (#3360), which an undelete goes on from.
+  /// </summary>
+  private static RowCheckpoint _checkpointAt(MessageEnvelope<IEvent> closing, Guid? lifeId, int? eventsSinceSnapshot) =>
       new(
           closing.MessageId.Value,
           PerspectiveRunnerTypeNames.Recorded(closing.Payload.GetType()),
           closing.LocalCommitSequence,
           _eventTime(closing),
-          lifeId);
+          lifeId,
+          eventsSinceSnapshot);
 
   /// <summary>
   /// Logs and counts what a deleted stream did (#3063): the events it skipped
@@ -2434,7 +2541,6 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       ApplyState state, bool rowChanged, CancellationToken cancellationToken) {
     var streamId = state.StreamId;
     var perspectiveName = state.PerspectiveName;
-    var backgroundTasks = state.BackgroundTasks;
     var eventsProcessed = state.EventsProcessed;
     var lastSuccessfulEventId = state.LastSuccessfulEventId;
     var snapshotBeforeWrite = state.SnapshotBeforeWrite;
@@ -2478,16 +2584,14 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       snapshotBeforeWrite?.Dispose(); // not due this run
       modelAtLastEvent?.Dispose(); // not handed to the snapshot write
 
-      _firePostPerspectiveDetached(state, cancellationToken);
+      _firePostPerspectiveDetached(state);
     }
 
     // CRITICAL: Wait for all background async lifecycle tasks to complete before returning
     // This ensures async stages (PrePerspectiveDetached, PostPerspectiveDetached) actually execute
     // even under thread pool exhaustion. Without this, Task.Run might not execute due to
     // thread pool saturation, causing lifecycle receptors to never fire.
-    if (backgroundTasks.Count > 0) {
-      await Task.WhenAll(backgroundTasks);
-    }
+    await _detachedStagesEndedAsync(state, cancellationToken);
 
     var resultStatus = eventsProcessed > 0 ? PerspectiveProcessingStatus.Completed : PerspectiveProcessingStatus.None;
 
@@ -2547,9 +2651,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     }
     snapshotBeforeWrite?.Dispose();
     modelAtLastEvent?.Dispose();
-    if (state.BackgroundTasks.Count > 0) {
-      await Task.WhenAll(state.BackgroundTasks);
-    }
+    await _detachedStagesEndedAsync(state, cancellationToken);
     var earliest = global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(
         state.ProcessedEvents, await _streamOrderRuleAsync(cancellationToken))[0];
     _logger.LogWarning(
@@ -2598,14 +2700,15 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       ApplyState state, JsonDocument? snapshotBeforeWrite, CancellationToken cancellationToken) {
     var streamId = state.StreamId;
     var perspectiveName = state.PerspectiveName;
-    var eventsProcessed = state.EventsProcessed;
     var snapshotDue = state.SnapshotDue;
     // The cadence is the perspective's own (_snapshotCadence); whether this run is due was decided before the write.
     var snapshotRetention = _snapshotCadence(_snapshotOptions!.Value).Retention;
-    _eventsSinceLastSnapshot.AddOrUpdate(streamId, eventsProcessed, (_, count) => count + eventsProcessed);
+    _eventsSinceLastSnapshot[streamId] = state.EventsSinceSnapshotBefore + state.EventsProcessed;
     if (snapshotDue) {
       // #1963: the collectives mark this snapshot records, or a deferral when a collective of the row moved across
-      // the fence's two reads. A deferred snapshot stays due: the count is not reset, so the next apply takes it.
+      // the fence's two reads. A deferred snapshot stays due: the count is not reset, so the next apply takes it. #3360:
+      // one deferred only by the read after the write stays due for this runner alone, because the row was written with
+      // the count started again; a later drain takes it within one more interval.
       var collectiveMark = state.CollectiveFence is { } fenceBefore
           ? await _collectiveMarkAfterWriteAsync(fenceBefore, perspectiveName, streamId, cancellationToken)
           : new CollectiveMark(Deferred: false, ThroughSequence: null);
@@ -2665,7 +2768,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// registry is resolved once for the loop; singleton lookup is cheap. Falls back to the static check when the registry
   /// isn't registered.
   /// </remarks>
-  private void _firePostPerspectiveDetached(ApplyState state, CancellationToken cancellationToken) {
+  private void _firePostPerspectiveDetached(ApplyState state) {
     var streamId = state.StreamId;
     var lastSuccessfulEventId = state.LastSuccessfulEventId;
     var postRuntimeReceptorRegistry = _serviceProvider.GetService<global::Whizbang.Core.Messaging.IReceptorRegistry>();
@@ -2698,14 +2801,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       // for the same reason as PrePerspectiveDetached - under heavy parallel load,
       // pooled-thread Task.Run continuations get starved and the awaiting Task.WhenAll
       // hangs past the test deadline.
-      var postAsyncTask = global::Whizbang.Core.Workers.BackgroundStageDispatch.StartLongRunning(async () => {
-        await using var lifecycleScope = _scopeFactory.CreateAsyncScope();
-        var receptorInvoker = lifecycleScope.ServiceProvider.GetService<global::Whizbang.Core.Messaging.IReceptorInvoker>();
-        if (receptorInvoker is not null) {
-          await receptorInvoker.InvokeAsync(envelope, LifecycleStage.PostPerspectiveDetached, context with { CurrentStage = LifecycleStage.PostPerspectiveDetached }, cancellationToken);
-        }
-      }, cancellationToken);
-      state.BackgroundTasks.Add(postAsyncTask);
+      _startDetachedStage(state, [envelope], context);
     }
   }
 
@@ -2787,7 +2883,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
               hasWrittenUpdate,
               new RowCheckpoint(
                   successful, _checkpointType(lastSuccessfulEventType), partialCheckpointCommitSequence,
-                  _checkpointTime(lastSuccessfulEventAt), state.LifeId),
+                  _checkpointTime(lastSuccessfulEventAt), state.LifeId, _countedEvents(state)),
               partialTarget,
               cancellationToken
           );
@@ -3036,11 +3132,16 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
           _checkpointType(state.LastSuccessfulEventType),
           state.CheckpointCommitSequence,
           _checkpointTime(state.LastSuccessfulEventAt),
-          state.LifeId);
+          state.LifeId,
+          state.RecordedEventsSinceSnapshot);
 
-  /// <summary>The checkpoint a row write records: the last applied event's id, type, commit sequence and time.</summary>
+  /// <summary>
+  /// The checkpoint a row write records: the last applied event's id, type, commit sequence and time, the record's life,
+  /// and the events applied since the stream's newest snapshot (#3360).
+  /// </summary>
   internal readonly record struct RowCheckpoint(
-      Guid EventId, string EventType, long? CommitSequence, DateTime EventAt, Guid? LifeId = null) {
+      Guid EventId, string EventType, long? CommitSequence, DateTime EventAt, Guid? LifeId = null,
+      int? EventsSinceSnapshot = null) {
     /// <summary>
     /// The metadata a row written at this checkpoint records, whether the write lands now or a write-behind batch holds it
     /// (#2247): the last applied event's identity and commit sequence, and the record's life. The runner reads it back on
@@ -3050,13 +3151,14 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     /// late-delivered event with a smaller id but a larger commit sequence; when both sides carry one, the filter prefers it.
     /// </summary>
     public global::Whizbang.Core.Lenses.PerspectiveMetadata ToMetadata() {
-      var (checkpointEventId, checkpointEventType, checkpointCommitSequence, checkpointEventAt, checkpointLifeId) = this;
+      var (checkpointEventId, checkpointEventType, checkpointCommitSequence, checkpointEventAt, checkpointLifeId, checkpointEventsSinceSnapshot) = this;
       return new() {
         EventId = checkpointEventId.ToString("D"),
         EventType = checkpointEventType,
         Timestamp = checkpointEventAt,
         CommitSequence = checkpointCommitSequence,
         LifeId = checkpointLifeId?.ToString("D"),
+        EventsSinceSnapshot = checkpointEventsSinceSnapshot,
       };
     }
   }
@@ -4039,10 +4141,14 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     return foldFrom;
   }
 
-  /// <summary>Moves a replay's frontier and its last-in-stream position past an event it read.</summary>
+  /// <summary>
+  /// Moves a replay's frontier and its last-in-stream position past an event it read, and counts the event toward the
+  /// stream's next snapshot (#3360).
+  /// </summary>
   private static void _advanceReplayPosition(ReplayOutcome outcome, MessageEnvelope<IEvent> envelope) {
     (outcome.FrontierEventId, outcome.FrontierCommitSequence) = _advanceFrontier(outcome.FrontierEventId, outcome.FrontierCommitSequence, envelope);
     outcome.LastInStream.Offer(envelope);
+    outcome.EventsSinceSnapshot++;
   }
 
   /// <summary>
@@ -4318,6 +4424,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
             run.HeldThrough.StampMark),
           _snapshotOptions!.Value.MaxSnapshotsPerStream, cancellationToken);
       run.EventsSinceIntermediateSnapshot = 0;
+      outcome.EventsSinceSnapshot = 0;
     } catch (Exception snapshotEx) when (snapshotEx is not OperationCanceledException) {
       // Intermediate snapshots are best-effort - failures here don't break the rewind.
       // The end-of-rewind snapshot is the durable fallback. Just log.
@@ -4486,7 +4593,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       using var absence = change is null ? null : global::Whizbang.Core.Perspectives.CollectiveRowAbsences.Begin(streamId, change);
       await SaveModelAndCheckpointAsync(
           streamId, perspectiveName, updatedModel, producedByApply,
-          _checkpointAt(write.Closing!, write.LifeId),
+          _checkpointAt(write.Closing!, write.LifeId, _countAfterReplay(outcome, snapshotFollows: false)),
           new RowWriteTarget(
               modelLoadedFromDb,
               processedEvents,
@@ -4597,7 +4704,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         streamId, perspectiveName, updatedModel, producedByApply,
         new RowCheckpoint(
             checkpointEventId, _checkpointType(outcome.LastSuccessfulEventType), replayCheckpointCommitSequence,
-            _checkpointTime(outcome.LastSuccessfulEventAt), outcome.LifeId),
+            _checkpointTime(outcome.LastSuccessfulEventAt), outcome.LifeId, _countAfterReplay(outcome, snapshotDue)),
         new RowWriteTarget(
             rowVersion.State == global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Present,
             outcome.FirstStreamEvent is { } firstStreamEvent ? [firstStreamEvent] : [],
@@ -4627,6 +4734,18 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
           checkpointEventId);
     }
     return (rowChanged, unchangedReason, snapshotBeforeWrite);
+  }
+
+  /// <summary>
+  /// The count a replay's row write records (#3360): zero when a snapshot follows the write, else the events read after
+  /// the newest snapshot the replay holds, the one it started from or an intermediate one it took; null when the
+  /// perspective takes no snapshots.
+  /// </summary>
+  private int? _countAfterReplay(ReplayOutcome outcome, bool snapshotFollows) {
+    if (snapshotFollows) {
+      return 0;
+    }
+    return _takesSnapshots() ? outcome.EventsSinceSnapshot : null;
   }
 
   /// <summary>
@@ -4790,6 +4909,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public global::Whizbang.Core.Perspectives.PerspectiveRowVersion RowVersion { get; set; }
     public Guid? ReplayFromEventId { get; set; }
     public int EventsProcessed { get; set; }
+    // #3360: the stream's own events read since the newest snapshot the replay holds: the one it started from, or its last
+    // intermediate one. Collectives are other streams' events and are not counted.
+    public int EventsSinceSnapshot { get; set; }
     public bool PendingPurge { get; set; }
     public Guid? PurgeEventId { get; set; }
     public TModel? UpdatedModel { get; set; }
@@ -4955,17 +5077,18 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <summary>
-  /// The fence read before a live apply's row read, when the apply may end in a snapshot of a row with collectives
-  /// (#1963); null otherwise. A rebuild reads none: it folds every collective in commit order, so its snapshot holds
-  /// exactly the ones before its event. The row's tenant is its events', as a replay of the row takes it.
+  /// The fence's first read of a live apply, when <paramref name="eventsSinceSnapshot"/> and the batch's events may end it
+  /// in a snapshot of a row with collectives (#1963); null otherwise, so a drain that takes no snapshot reads none. A
+  /// rebuild reads none: it folds every collective in commit order, so its snapshot holds exactly the ones before its event.
+  /// The row's tenant is its events', as a replay of the row takes it.
   /// </summary>
-  private async Task<CollectiveFenceRead?> _readCollectiveFenceBeforeLiveReadAsync(
-      Guid streamId,
+  private async Task<CollectiveFenceRead?> _readCollectiveFenceWhenDueAsync(
+      int eventsSinceSnapshot,
       IReadOnlyList<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>> events,
       CancellationToken cancellationToken) {
     var snapshotMayBeDue = events.Count > 0
         && _snapshotStore is not null && _snapshotOptions?.Value.Enabled == true
-        && _eventsSinceSnapshot(streamId) + events.Count >= _snapshotCadence(_snapshotOptions.Value).Threshold;
+        && eventsSinceSnapshot + events.Count >= _snapshotCadence(_snapshotOptions.Value).Threshold;
     if (!snapshotMayBeDue
         || global::Whizbang.Core.Messaging.ProcessingModeAccessor.Current is global::Whizbang.Core.Messaging.ProcessingMode.Rebuild
         || !_collectiveFenceApplies()) {

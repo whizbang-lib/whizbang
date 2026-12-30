@@ -171,7 +171,8 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     return await connection.ExecuteScalarAsync<string>($"SELECT row_to_json(t)::text FROM \"{table}\" t WHERE id = @account", new { account }) ?? "";
   }
 
-  private async Task<ServiceProvider> _serviceAsync(string? defaultStorage, DbCommandInterceptor? capture = null) {
+  private async Task<ServiceProvider> _serviceAsync(
+      string? defaultStorage, DbCommandInterceptor? capture = null, Func<ISubjectKeyStore, ISubjectKeyStore>? keyStore = null) {
     var services = new ServiceCollection();
     var failures = new FailureLog();
     services.AddSingleton(failures);
@@ -208,6 +209,10 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
       options.ConnectionString = _keys.ConnectionString;
       options.KeyEncryptionKey = _keyEncryptionKey;
     });
+    if (keyStore is not null) {
+      // The key database, behind the wrapper: every key this service reads goes through it.
+      services.AddWhizbangSubjectKeyStore(sp => keyStore(sp.GetRequiredService<PostgresSubjectKeyStore>()));
+    }
     var provider = services.BuildServiceProvider();
     await provider.GetRequiredService<PostgresSubjectKeyStore>().EnsureSchemaAsync();
     // What the host does at startup: the step loads every index key a protected model declares.
@@ -482,8 +487,80 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     await Assert.That(asyncReader.GetRequiredService<ProtectedPayloadLeases>().BlockingFetches).IsEqualTo(0)
       .Because("an asynchronous lens query fetches its rows' keys asynchronously before it materializes them");
     await Assert.That(syncRead).IsEquivalentTo([_model(account)]);
+    await Assert.That(((SubjectKeyCache)syncReader.GetRequiredService<ISubjectKeyCache>()).Misses).IsGreaterThan(0)
+      .Because("fresh services: the synchronous reader's cache held none of the account's keys");
     await Assert.That(syncReader.GetRequiredService<ProtectedPayloadLeases>().BlockingFetches).IsGreaterThan(0)
       .Because("a synchronous query cannot await, so its first read of an uncached key waits, bounded");
+  }
+
+  // #3262: the database's reply can already be on the socket when the key store reads it, so the store's fetch, and the
+  // cache's acquire with it, completes before the synchronous reader looks. The reader still went to the key store.
+  [Test]
+  public async Task ASynchronousLensRead_WhoseKeyStoreAnswersAtOnce_StillCountsItsFetchOfAnUncachedKeyAsync() {
+    var account = Guid.CreateVersion7();
+    await using (var writer = await _serviceAsync(defaultStorage: null)) {
+      await _applyAsync(writer, _opened(account));
+    }
+    var store = (AnswersAtOnce?)null;
+    await using var syncReader = await _serviceAsync(defaultStorage: null, keyStore: inner => store = new AnswersAtOnce(inner));
+
+    var syncRead = await Task.Run(() => {
+      using var scope = syncReader.CreateScope();
+      var context = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
+      return new EFCorePostgresLensQuery<ProtectedAccountModel>(context, _tableOf(context)).Query.Where(r => r.Id == account).Select(r => r.Data).ToList();
+    });
+
+    await Assert.That(syncRead).IsEquivalentTo([_model(account)]);
+    await Assert.That(store!.AnsweredAtOnce).IsGreaterThan(0).Because("the read fetched its key through the wrapper");
+    await Assert.That(syncReader.GetRequiredService<ProtectedPayloadLeases>().BlockingFetches).IsGreaterThan(0)
+      .Because("the read fetched a key that was not cached, on the reading thread, however fast the store answered");
+  }
+
+  /// <summary>
+  /// The key database, with every key read answered before it returns: what a read whose reply was already waiting on the
+  /// socket looks like to the cache. Everything else goes to the database as it is.
+  /// </summary>
+  private sealed class AnswersAtOnce(ISubjectKeyStore inner) : ISubjectKeyStore {
+    private int _answeredAtOnce;
+
+    public int AnsweredAtOnce => Volatile.Read(ref _answeredAtOnce);
+
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
+        IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
+      // Answered on the calling thread, so the returned value has completed.
+#pragma warning disable VSTHRD002 // the point of this store: its answer is ready before it returns
+      var keys = inner.GetManyAsync(refs, cancellationToken).AsTask().GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002
+      Interlocked.Increment(ref _answeredAtOnce);
+      return ValueTask.FromResult(keys);
+    }
+
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
+        SubjectKeySelector selector, CancellationToken cancellationToken = default) => inner.GetManyAsync(selector, cancellationToken);
+
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(
+        IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) => inner.GetOrCreateManyAsync(refs, cancellationToken);
+
+    public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
+      inner.DescribeAsync(selector, cancellationToken);
+
+    public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(
+        SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) =>
+      inner.DestroyManyAsync(selector, dryRun, cancellationToken);
+
+    public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
+      inner.GetErasureSequenceAsync(cancellationToken);
+
+    public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
+      inner.ReadErasuresAsync(afterSequence, max, cancellationToken);
+
+    public ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(
+        IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) =>
+      inner.GetOrCreateIndexKeysAsync(slices, cancellationToken);
+
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, IReadOnlyList<SubjectKey>>> GetKeyVersionsAsync(
+        IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+      inner.GetKeyVersionsAsync(refs, cancellationToken);
   }
 
   private async Task<string> _dataTextAsync(Guid account) {

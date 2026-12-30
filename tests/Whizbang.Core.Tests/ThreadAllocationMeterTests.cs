@@ -127,6 +127,50 @@ public class ThreadAllocationMeterTests {
       .Because("what compiling the meter's own reader allocates is not what the call allocated");
   }
 
+  // 64 bytes once appeared in one count of 1,000 dispatcher invokes and never in 12 million repeats, and the total alone
+  // could not say which invoke paid them or what else the process was doing. The count is unchanged; the report says both.
+  [Test]
+  public async Task ACallThatAllocatesUnlikeTheOthers_IsReportedWithWhatHappenedAroundItAsync() {
+    var meter = new FakeRuntime();
+    var calls = 0;
+
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => {
+      meter.Allocated += 8;
+      // The fifth call of the counted pass, which follows the one warm pass.
+      if (++calls == TIMES + 5) {
+        meter.Allocated += 64;
+        meter.Surroundings = new MeterSurroundings(1, 2, 3);
+      }
+    }, TIMES, meter.Runtime);
+
+    await Assert.That(allocated).IsEqualTo((8L * TIMES) + 64).Because("the report explains the count and never changes it");
+    await Assert.That(meter.Reports).Count().IsEqualTo(1);
+    await Assert.That(meter.Reports[0]).IsEqualTo(
+      $"1 of {TIMES} counted calls did not allocate the 8 bytes the others did: " +
+      "call 5 allocated 72 (collections +1, lock waits +2, methods compiled +3)");
+  }
+
+  [Test]
+  public async Task ManyCallsThatAllocateUnlikeTheOthers_AreCountedAndTheFirstFewNamedAsync() {
+    var meter = new FakeRuntime();
+    var calls = 0;
+
+    _ = ThreadAllocationMeter.AllocatedBy(() => meter.Allocated += calls++ % 10 == 0 ? 24 : 8, TIMES, meter.Runtime);
+
+    await Assert.That(meter.Reports).Count().IsEqualTo(1);
+    await Assert.That(meter.Reports[0]).StartsWith($"{TIMES / 10} of {TIMES} counted calls did not allocate the 8 bytes the others did: call 1 allocated 24 ");
+    await Assert.That(meter.Reports[0].Split(" allocated ").Length - 1).IsEqualTo(ThreadAllocationMeter.MAX_REPORTED_CALLS);
+  }
+
+  [Test]
+  public async Task CallsThatAllAllocateTheSame_ReportNothingAsync() {
+    var meter = new FakeRuntime();
+
+    _ = ThreadAllocationMeter.AllocatedBy(() => meter.Allocated += 8, TIMES, meter.Runtime);
+
+    await Assert.That(meter.Reports).IsEmpty();
+  }
+
   // What the warm passes compile and allocate is what they are for, and is not counted against the call.
   [Test]
   public async Task WhatTheWarmPassesCompileAndAllocate_IsNotCountedAsync() {
@@ -540,7 +584,10 @@ public class ThreadAllocationMeterTests {
           var held = _holding && !_holdBroken;
           _holding = false;
           return held;
-        });
+        },
+        () => Allocated,
+        () => Surroundings,
+        Reports.Add);
     }
 
     public MeterRuntime Runtime { get; }
@@ -573,7 +620,11 @@ public class ThreadAllocationMeterTests {
 
     public long Compiled { get; set; }
 
+    public MeterSurroundings Surroundings { get; set; }
+
     public List<string> Events { get; } = [];
+
+    public List<string> Reports { get; } = [];
 
     /// <summary>Reads the weakly held value, rebuilding it (and allocating its bytes) when a collection emptied it.</summary>
     public void GetOrRebuild() {

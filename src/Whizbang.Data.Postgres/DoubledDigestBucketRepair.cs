@@ -21,7 +21,15 @@ namespace Whizbang.Data.Postgres;
 /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketRepairStep.cs:TheStep_RepairsMarkedBuckets_ReportsEachAndGaugesWhatIsLeftAsync</tests>
 public readonly record struct DoubledDigestBucketRepairCycle(
-  int Visited, int Marked, int Repaired, int Refused, long Pending, long RefusedInAll, bool WalkDone);
+  int Visited, int Marked, int Repaired, int Refused, long Pending, long RefusedInAll, bool WalkDone) {
+  /// <summary>
+  /// #3223: the rolled-off buckets the walk has still to visit (0 once it is done); null while the framework has not built
+  /// the index of rolled-off buckets, when the walk reads every stream and counting them would read the whole store.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketWalk.cs:TheStep_ReportsHowFarTheWalkHasGot_AndGaugesWhatIsLeft_UntilItReachesTheDoubledBucketAsync</tests>
+  public long? Unwalked { get; init; }
+}
 
 /// <summary>
 /// Drives the repair of digest buckets a restore before migration 1255 counted twice (#3072): one slice of the walk that
@@ -70,9 +78,6 @@ public static partial class DoubledDigestBucketRepair {
       visited = reader.GetInt32(0);
       marked = reader.GetInt32(1);
     }
-    if (marked > 0) {
-      LogMarked(log, marked, visited);
-    }
 
     var repaired = 0;
     var refused = 0;
@@ -100,16 +105,27 @@ public static partial class DoubledDigestBucketRepair {
     long pending;
     long refusedInAll;
     bool done;
+    long? unwalked;
     await using (var counts = new WhizbangNpgsqlCommand(
-      $"SELECT pending, refused, scan_done FROM {quotedSchema}.wh_doubled_digest_bucket_counts()", connection)) {
+      $"SELECT pending, refused, scan_done, unwalked FROM {quotedSchema}.wh_doubled_digest_bucket_counts()", connection)) {
       await using var reader = await counts.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
       pending = reader.GetInt64(0);
       refusedInAll = reader.GetInt64(1);
       done = reader.GetBoolean(2);
+      unwalked = await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(3);
+    }
+    // #3223: every cycle the walk moved says how far it has got, so a walk that cannot finish is seen, not silent.
+    if (visited > 0) {
+      if (unwalked is long left) {
+        LogWalked(log, visited, marked, left);
+      } else {
+        LogWalkedEveryStream(log, visited, marked);
+      }
     }
     metrics?.UpdateDoubledDigestBuckets(pending, refusedInAll);
-    return new DoubledDigestBucketRepairCycle(visited, marked, repaired, refused, pending, refusedInAll, done);
+    metrics?.UpdateDoubledDigestBucketWalk(unwalked);
+    return new DoubledDigestBucketRepairCycle(visited, marked, repaired, refused, pending, refusedInAll, done) { Unwalked = unwalked };
   }
 
   /// <summary>One bucket the repair took, as its row reads.</summary>
@@ -117,10 +133,17 @@ public static partial class DoubledDigestBucketRepair {
     long StoredLo, long StoredHi, int StoredCount, long RepairedLo, long RepairedHi, int RepairedCount);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
-    Message = "Doubled digest buckets: the walk marked {Marked} bucket(s) over {Visited} stream(s), each a rolled-off bucket on a " +
-              "wholly live stream whose digest is not its events' fold, as a restore before migration 1255 left it. The repair " +
-              "recomputes them in the background.")]
-  private static partial void LogMarked(ILogger logger, int marked, int visited);
+    Message = "Doubled digest buckets: the walk visited {Visited} stream(s) holding a rolled-off bucket and marked {Marked}, each a " +
+              "rolled-off bucket on a wholly live stream whose digest is not its events' fold, as a restore before migration 1255 " +
+              "left it; {Unwalked} rolled-off bucket(s) left to visit. The repair recomputes the marked ones in the background.")]
+  private static partial void LogWalked(ILogger logger, int visited, int marked, long unwalked);
+
+  [LoggerMessage(EventId = 4, Level = LogLevel.Information,
+    Message = "Doubled digest buckets: the walk visited {Visited} stream(s) and marked {Marked}, each a rolled-off bucket on a " +
+              "wholly live stream whose digest is not its events' fold, as a restore before migration 1255 left it. It reads every " +
+              "stream in turn until the framework index step has built the index of rolled-off buckets (#3223), then only those. " +
+              "The repair recomputes the marked ones in the background.")]
+  private static partial void LogWalkedEveryStream(ILogger logger, int visited, int marked);
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "A generated structured log message: each value is its own searchable property (bucket identity, stored and repaired lanes and counts).")]

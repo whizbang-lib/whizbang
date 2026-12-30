@@ -206,7 +206,7 @@ internal sealed partial class RebuildBackgroundWorker : BackgroundService, IObey
       var scope = _scopeFactory.CreateAsyncScope();
       await using (scope.ConfigureAwait(false)) {
         var rebuilder = scope.ServiceProvider.GetRequiredService<IPerspectiveRebuilder>();
-        var result = await RebuildOperation.RunAsync(rebuilder, request, stoppingToken).ConfigureAwait(false);
+        var result = await RebuildOperation.RunAsync(scope.ServiceProvider, rebuilder, request, stoppingToken).ConfigureAwait(false);
         await RebuildOperation.RecordAsync(_queue.Store, request.OperationId, result).ConfigureAwait(false);
         LogFinished(_logger, request.PerspectiveName, result.Success, result.StreamsProcessed, request.OperationId);
         OnRebuildFinished(result);
@@ -254,10 +254,17 @@ internal sealed partial class RebuildBackgroundWorker : BackgroundService, IObey
 
 /// <summary>Running one recorded rebuild and recording how it ended: shared by the request handler and the worker.</summary>
 internal static class RebuildOperation {
-  /// <summary>Runs <paramref name="request"/> in the mode it was asked for.</summary>
-  internal static Task<RebuildResult> RunAsync(IPerspectiveRebuilder rebuilder, OperationRequest request, CancellationToken cancellationToken) {
+  /// <summary>
+  /// Runs <paramref name="request"/> in the mode it was asked for. A coverage catch-up (#3294) runs in
+  /// <paramref name="services"/>, the operation's scope, where it finds the walk and the rebuild handling for its batches.
+  /// </summary>
+  internal static Task<RebuildResult> RunAsync(
+      IServiceProvider services, IPerspectiveRebuilder rebuilder, OperationRequest request, CancellationToken cancellationToken) {
     if (request.StreamIds is not null) {
       return rebuilder.RebuildStreamsAsync(request.PerspectiveName, request.StreamIds, request.Origin, cancellationToken);
+    }
+    if (request.Mode == RebuildMode.CoverageCatchUp) {
+      return Whizbang.Core.Workers.PerspectiveCoverageCatchUp.RunAsync(services, request.PerspectiveName, request.Origin, cancellationToken);
     }
     if (request.Mode == RebuildMode.InPlace) {
       return rebuilder.RebuildInPlaceAsync(request.PerspectiveName, request.Origin, cancellationToken);

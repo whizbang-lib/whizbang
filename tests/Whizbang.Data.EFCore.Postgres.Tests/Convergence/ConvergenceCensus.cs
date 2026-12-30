@@ -46,6 +46,20 @@ internal enum BlockerKind {
   /// relate it to (#2818).</summary>
   UnknownToOrigin,
 
+  /// <summary>
+  /// #3246: the origin holds an event of a type it owns as received from the consumer: its own history, which the consumer
+  /// sent back under its own name (a composite's child under the id the consumer derived, or a plain event under the
+  /// origin's own id after the origin removed its copy). A second copy of the origin's history in the consumer's lane there,
+  /// which no position settles.
+  /// </summary>
+  OwnEventHeldAsReceived,
+
+  /// <summary>The census finds no difference above the seal, and the origin's sealed epoch the seal stands in holds more
+  /// (tenant, type) buckets of the consumed types than one manifest chunk carries (<c>MaxDigestsPerManifest</c>), so its
+  /// answer goes out in several chunks: only an answer assembled from all of them certifies it, and an origin before #3293
+  /// sends none (#3293).</summary>
+  EpochAnswerOverOneChunk,
+
   /// <summary>The census finds no difference above the seal, yet the seal stopped short of the origin's sealable head: the
   /// engine holds it for a reason the stores' rows do not show. Always a failure of the harness or of the engine.</summary>
   Unexplained,
@@ -116,6 +130,10 @@ internal static class ConvergenceCensus {
     var held = await _heldAsync(consumer, h.OriginId);
     var seal = await h.SealAsync();
     var archived = await _guidsAsync(consumer, "SELECT stream_id FROM wh_stream_lifecycle WHERE state = 'Archived'");
+    // #3289: a stream this side purged whole is a cut, as an archive is: wh_purge_streams carries the digest of what it
+    // removes, so the origin's windows compare against it. A received event's purge keeps no position of its own (1175
+    // keeps those of events written here), so the events it removed are held as cut, at the origin's positions.
+    var purgedHere = await _guidsAsync(consumer, "SELECT stream_id FROM wh_stream_purge_markers WHERE perspective_name = '*'");
     var excluded = await _mapAsync(consumer,
       "SELECT event_id, format('excluded (origin state %s)', origin_state) FROM wh_integrity_exclusions WHERE origin_service_id = @o", h.OriginId);
     var unknown = await _mapAsync(consumer,
@@ -171,6 +189,9 @@ internal static class ConvergenceCensus {
         blockers.Add(_legacyItem(o, legacy, held, excluded, unknown));
         continue;
       }
+      if (purgedHere.Contains(o.Stream)) {
+        continue;
+      }
       blockers.Add(new CensusItem(
         archived.Contains(o.Stream) ? BlockerKind.MissingFromArchivedStream : BlockerKind.NeverReceived,
         o.Id, o.Stream, o.Type, o.Position, $"origin wrote it at {o.Position} ({o.Where}){await _whereHeldAsync(consumer, o.Id)}"));
@@ -211,6 +232,14 @@ internal static class ConvergenceCensus {
         _detail(c.Id, unknown, excluded, placed, "the origin holds no copy")));
     }
 
+    // #3246: on a pair whose origin receives what the consumer sends back on this release, the origin's own events it holds
+    // as received from the consumer, read from the origin's rows alone. A pair that models copies an earlier release stored
+    // (origin-events-returned-to-the-consumers-own-lane) holds them by construction, and this release leaves those to the
+    // operator's cleanup.
+    if (pair.OwnHistoryStaysOwn) {
+      blockers.AddRange(await _ownEventsHeldAsReceivedAsync(origin, h.ConsumerId, h.OriginOwnedDomains));
+    }
+
     // #3010: each blocker's tenant, as the consumer holds the event or else as the origin wrote it.
     var tenants = await _tenantsAsync(origin);
     foreach (var (id, tenant) in await _tenantsAsync(consumer)) {
@@ -221,8 +250,9 @@ internal static class ConvergenceCensus {
     var below = ordered.Where(b => b.Position is long p && p < seal).ToList();
     var above = ordered.Except(below).ToList();
     if (above.Count == 0 && seal < sealable) {
-      above.Add(new CensusItem(BlockerKind.Unexplained, Guid.Empty, Guid.Empty, "", seal,
-        $"the stores show no difference above {seal}, yet the seal stopped short of {sealable}"));
+      above.Add(await _epochOverOneChunkAsync(consumer, h, written, tenants, seal, width)
+        ?? new CensusItem(BlockerKind.Unexplained, Guid.Empty, Guid.Empty, "", seal,
+          $"the stores show no difference above {seal}, yet the seal stopped short of {sealable}"));
     }
     var notes = new List<string> {
       $"origin events of the consumed types: {written.Count} ({_byWhere(written)}); consumer holds {held.Count} from the origin",
@@ -463,6 +493,36 @@ internal static class ConvergenceCensus {
     return [.. rows.OrderBy(r => r.Position)];
   }
 
+  /// <summary>
+  /// #3246: the events of a type the origin owns that its store holds as received from <paramref name="consumer"/>. Only
+  /// the origin writes the types of its owned domains, so every one is its own history filed in the consumer's lane.
+  /// </summary>
+  private static async Task<List<CensusItem>> _ownEventsHeldAsReceivedAsync(NpgsqlConnection origin, Guid consumer,
+      IReadOnlyList<string> ownedDomains) {
+    var items = new List<CensusItem>();
+    if (ownedDomains.Count == 0) {
+      return items;
+    }
+    await using var cmd = origin.CreateCommand();
+    cmd.CommandText = """
+      SELECT event_id, stream_id, event_type::text, origin_commit_sequence FROM wh_event_store WHERE origin_service_id = @c
+      UNION ALL
+      SELECT event_id, stream_id, event_type::text, origin_commit_sequence FROM wh_event_archive WHERE origin_service_id = @c
+      """;
+    cmd.Parameters.AddWithValue("c", consumer);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      var type = reader.GetString(2);
+      if (!Whizbang.Core.Routing.OwnedNamespaceMatcher.IsOwned(Whizbang.Core.TypeNameFormatter.GetNamespace(type), ownedDomains)) {
+        continue;
+      }
+      var at = reader.IsDBNull(3) ? "none" : reader.GetInt64(3).ToString(System.Globalization.CultureInfo.InvariantCulture);
+      items.Add(new CensusItem(BlockerKind.OwnEventHeldAsReceived, reader.GetGuid(0), reader.GetGuid(1), type, null,
+        $"the origin holds its own event as received from the consumer {consumer}, at the consumer's position {at} (#3246)"));
+    }
+    return items;
+  }
+
   private static async Task<List<HeldEvent>> _heldAsync(NpgsqlConnection conn, Guid origin) {
     var rows = new List<HeldEvent>();
     await using var cmd = conn.CreateCommand();
@@ -504,6 +564,32 @@ internal static class ConvergenceCensus {
   }
 
   /// <summary>The tenant of every event a store holds under one (live or archived).</summary>
+  /// <summary>
+  /// #3293: the seal stands in a sealed epoch whose buckets (tenant, type) of the consumed types, counted from the origin's
+  /// rows, are more than one manifest chunk carries; null otherwise. What the engine recorded (its seal stop) is the detail.
+  /// </summary>
+  private static async Task<CensusItem?> _epochOverOneChunkAsync(
+      NpgsqlConnection consumer, TwoServiceHarness h, List<OriginEvent> written, Dictionary<Guid, string> tenants, long seal,
+      long? width) {
+    if (width is not long w || w <= 0) {
+      return null;
+    }
+    var from = Whizbang.Core.Messaging.IntegrityEpochGrid.EpochStart(Whizbang.Core.Messaging.IntegrityEpochGrid.EpochOf(seal, w), w);
+    var until = from + w;
+    var buckets = written.Where(e => e.Position >= from && e.Position < until)
+      .Select(e => (tenants.TryGetValue(e.Id, out var t) ? t : "", VersionFree(e.Type))).Distinct().Count();
+    if (buckets <= h.Options.MaxDigestsPerManifest) {
+      return null;
+    }
+    await using var cmd = consumer.CreateCommand();
+    cmd.CommandText = "SELECT reason || ' at [' || stop_from || ', ' || stop_until || ')' FROM wh_integrity_seal_stops WHERE origin_service_id = @o AND reason IS NOT NULL";
+    cmd.Parameters.AddWithValue("o", h.OriginId);
+    var stop = await cmd.ExecuteScalarAsync() as string;
+    return new CensusItem(BlockerKind.EpochAnswerOverOneChunk, Guid.Empty, Guid.Empty, "", seal,
+      $"the sealed epoch [{from}, {until}) holds {buckets} buckets, over the {h.Options.MaxDigestsPerManifest} one chunk carries; " +
+      $"the seal stop recorded: {stop ?? "none"}");
+  }
+
   private static async Task<Dictionary<Guid, string>> _tenantsAsync(NpgsqlConnection conn) {
     var map = new Dictionary<Guid, string>();
     await using var cmd = conn.CreateCommand();

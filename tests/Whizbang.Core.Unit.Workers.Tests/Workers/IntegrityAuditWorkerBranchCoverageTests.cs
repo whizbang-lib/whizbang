@@ -497,6 +497,9 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
     public bool Saw(string fragment) {
       lock (_messages) { return _messages.Any(m => m.Contains(fragment, StringComparison.OrdinalIgnoreCase)); }
     }
+    public List<string> Matching(string fragment) {
+      lock (_messages) { return [.. _messages.Where(m => m.Contains(fragment, StringComparison.OrdinalIgnoreCase))]; }
+    }
   }
 
   private sealed class InstanceProvider(string serviceName) : IServiceInstanceProvider {
@@ -525,6 +528,7 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
         CancellationToken cancellationToken = default) {
       ForgetCalls.Add(consumedEventTypes);
       ForgetNamespaces.Add(absorbedNamespaces);
+      OnCompare();
       return Task.FromResult(ForgetResult);
     }
 
@@ -556,8 +560,11 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
       DriftAdded = 0,
     };
 
+    /// <summary>#3290: whether the fleet-wide cycle claim is granted; false as when the scheduled cycle ran moments ago.</summary>
+    public bool ClaimGranted { get; init; } = true;
+
     public Task<bool> TryClaimIntegrityAuditCycleAsync(TimeSpan claimWindow, CancellationToken cancellationToken = default) =>
-      Task.FromResult(true);
+      Task.FromResult(ClaimGranted);
 
     /// <summary>#3044: the open stream starts the store hands the audit for each origin, and each claim made.</summary>
     public IReadOnlyList<Guid> StartQuestions { get; init; } = [];
@@ -600,6 +607,29 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
     }
 
     public int GapWalks { get; private set; }
+
+    /// <summary>#3349: the pages the coverage walk answers in turn, and where each was asked to start; none answers <see cref="Gaps"/> whole.</summary>
+    public Queue<CoverageWalkPage> WalkPages { get; } = [];
+    public List<CoverageWalkPosition?> WalkedFrom { get; } = [];
+
+    /// <summary>#3382: runs inside each page of the walk, and at the start of the comparison, so a test can move the clock or fail.</summary>
+    public Action OnWalk { get; set; } = static () => { };
+    public Action OnCompare { get; set; } = static () => { };
+    public List<(string Fact, long Value)> HealthFacts { get; } = [];
+
+    public Task IntegrityRecordHealthFactAsync(
+        Guid originServiceId, string fact, long value, DateTimeOffset at, CancellationToken cancellationToken = default) {
+      HealthFacts.Add((fact, value));
+      return Task.CompletedTask;
+    }
+
+    public async Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
+      WalkedFrom.Add(query.From);
+      OnWalk();
+      return WalkPages.TryDequeue(out var page)
+        ? page
+        : new CoverageWalkPage(await GetPerspectiveCoverageGapsAsync(query.SettleWindow, query.MaxGaps, cancellationToken), null);
+    }
 
     public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
       TimeSpan settleWindow, int maxGaps, CancellationToken cancellationToken = default) {

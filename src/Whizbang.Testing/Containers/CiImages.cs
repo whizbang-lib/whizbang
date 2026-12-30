@@ -33,8 +33,11 @@ public static class CiImages {
   /// <summary>RabbitMQ 3.13 with the management plugin: the shared RabbitMQ fixture.</summary>
   public const string RABBITMQ = "rabbitmq:3.13-management-alpine";
 
-  /// <summary>Lowkey Vault, an Azure Key Vault emulator: the central service's Key Vault backend tests (#3065).</summary>
-  public const string LOWKEY_VAULT = "nagyesta/lowkey-vault:7.3.145";
+  /// <summary>
+  /// Lowkey Vault, an Azure Key Vault emulator: the central service's Key Vault backend tests (#3065). 7.4 or later:
+  /// Azure.Security.KeyVault.Keys 4.11 calls the 2026-04-01 Key Vault API by default, which Lowkey Vault serves from 7.4.0.
+  /// </summary>
+  public const string LOWKEY_VAULT = "nagyesta/lowkey-vault:7.4.38";
 
   /// <summary>
   /// The name to pull <paramref name="image"/> by: its mirror copy when

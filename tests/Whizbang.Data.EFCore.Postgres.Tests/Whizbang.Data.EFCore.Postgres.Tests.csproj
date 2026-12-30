@@ -63,6 +63,10 @@
     <!-- HotChocolate.AspNetCore adds global usings (HotChocolate, GreenDonut) to a project that references it directly,
          which make System.IO.Path and KeyNotFoundException ambiguous here. -->
     <HotChocolateImplicitUsings>disable</HotChocolateImplicitUsings>
+    <!-- #3167: every release framework on every branch, not the development framework alone. net10.0 resolves EF Core 10
+         and net11.0 EF Core 11 (Directory.Packages.props), so the suite runs once per EF Core line; CI gives each
+         framework its own leg (release-test-frameworks, ci.yml). Its fixture projects target the same. -->
+    <TargetFrameworks>$(WhizbangReleaseTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
@@ -81,6 +85,19 @@
     <!-- Enable viewing generated files from source generators -->
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>$(BaseIntermediateOutputPath)/generated</CompilerGeneratedFilesOutputPath>
+    <!-- #3239: every string literal of an assembly shares one heap of 16,777,215 bytes, and past it the project does not
+         compile (CS8103). These two settings keep this assembly well under it; UserStringHeapGuardTests measures the heap
+         and fails when they stop working or the tests outgrow them.
+         - Features: the compiler writes literals longer than 200 characters to the data section as UTF-8, which its own
+           CS8103 message suggests. It calls the feature experimental, so it is used for this test project alone. To make
+           more room, lower the length (and DATA_SECTION_LENGTH in the guard).
+         - PathMap: TUnit's generated files create each test's attributes, whose [CallerFilePath] captures the generated
+           file's own path, about 260 characters a class, which nothing reads. Only that directory is mapped, so
+           hand-written files keep their paths in failure locations, coverage and debugging. -->
+    <Features>$(Features);experimental-data-section-string-literals=200</Features>
+    <TUnitGeneratedTestsDirectory>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/$(CompilerGeneratedFilesOutputPath)/TUnit.Core.SourceGenerator/TUnit.Core.SourceGenerator.Generators.TestMetadataGenerator/'))</TUnitGeneratedTestsDirectory>
+    <PathMap Condition="'$(PathMap)' != ''">$(PathMap),</PathMap>
+    <PathMap>$(PathMap)$(TUnitGeneratedTestsDirectory)=/_tunit/</PathMap>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <!-- Suppress pre-existing code style warnings -->
     <NoWarn>$(NoWarn);CA1707;IDE1006;CA1816;CA1822;CA1859;CA1860</NoWarn>
@@ -120,6 +137,11 @@
          Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/PgNotificationWait.cs" Link="Shared/Notifications/PgNotificationWait.cs" />
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/NpgsqlWaitGuardTests.cs" Link="Shared/Notifications/NpgsqlWaitGuardTests.cs" />
+    <!-- #3344: the watched maintenance lane and the dispatcher double, shared with the worker unit tests: a request that
+         waits for a slot its own tick holds fails at once. -->
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/WatchedMaintenanceLane.cs" Link="Shared/Workers/WatchedMaintenanceLane.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/StubDbConnection.cs" Link="Shared/Workers/StubDbConnection.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildEventDispatcherDouble.cs" Link="Shared/Perspectives/RebuildEventDispatcherDouble.cs" />
     <!-- #3007: the held-set volume scenario dispatches through the inbox dispatch's own queue, compiled here from its source
          (an internal type; granting this project Core's internals makes Core's internal query extensions ambiguous here). -->
     <Compile Include="../../src/Whizbang.Core/Workers/FairShareDispatchQueue.cs" Link="Shared/Workers/FairShareDispatchQueue.cs" />
@@ -136,5 +158,9 @@
        measured run, later under load). ThreadAllocationMeter counts only with this set (#2997). -->
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="Microsoft.Extensions.DependencyInjection.DisableDynamicEngine" Value="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../GraphQLTestHost.cs" Link="GraphQLTestHost.cs" />
   </ItemGroup>
 </Project>

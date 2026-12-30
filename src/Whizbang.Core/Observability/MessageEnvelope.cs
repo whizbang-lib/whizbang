@@ -29,12 +29,31 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
 
   /// <summary>
   /// Context describing how this message was dispatched (mode + source).
-  /// Required for new envelopes. Deserialization of v1 envelopes uses <see cref="MessageDispatchContext.Default"/>.
+  /// Required for new envelopes. An envelope with no dispatch context (a v1 envelope, or an occurrence the temporal
+  /// engine fires) has the v1 context, Outbox from Local, the original cascade behavior. The setter keeps it when it
+  /// is given null: the .NET 10 System.Text.Json source generator assigns every required member again after the
+  /// constructor, from the same arguments, so an absent "dc" reached here as null over the constructor's default
+  /// and every receptor stage that reads the dispatch mode threw (#3276).
   /// </summary>
   /// <docs>fundamentals/dispatcher/routing#dispatch-context</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs:V1Envelope_RequiredMembersReassignedFromAbsentArguments_KeepsTheDefaultDispatchContextAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:AScheduledFire_IsReadByTheOutboxDrain_WithTheV1DispatchContextAsync</tests>
   [JsonPropertyName("dc")]
-  public required MessageDispatchContext DispatchContext { get; init; }
+  public required MessageDispatchContext DispatchContext {
+    get => _dispatchContext;
+    init => _dispatchContext = value ?? _v1DispatchContext;
+  }
+
+  // Assigned by the required setter on every construction path; the v1 context until then.
+  private readonly MessageDispatchContext _dispatchContext = _v1DispatchContext;
+
+  // One instance for every v1 envelope: the context is an immutable record (init-only members), so sharing it shares
+  // no state, and an envelope does not allocate a context only for the setter to replace it.
+  private static readonly MessageDispatchContext _v1DispatchContext = new() {
+    Mode = Dispatch.DispatchModes.Outbox,
+    Source = Messaging.MessageSource.Local
+  };
 
   /// <summary>
   /// Unique identifier for this specific message.
@@ -135,6 +154,36 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   [JsonPropertyName("dfp")]
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public int? DerivationFingerprint { get; init; }
+
+  /// <summary>
+  /// #3216: for an ordinary composite, each child's commit sequence at <see cref="SourceServiceId"/>, by the child's
+  /// ordinal in the composite (zero where the child has none: a null inner, a child the origin had not stamped yet, or one
+  /// it does not hold). A composite has no row in its origin's event store, so it carries no position of its own; its
+  /// children do, under the ids every receiver derives for them, and the drain reads them back so a receiver stores each
+  /// child at its origin's position. Null for every other message and for a composite from an older producer, and omitted
+  /// from the wire when null, so such a wire reads as before. Settable, as the drain stamps it on the envelope it rebuilds
+  /// for the wire once the store has answered.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeInnerSourcePositionsWireTests.cs</tests>
+  [JsonPropertyName("iseq")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public List<long>? InnerSourceCommitSequences { get; set; }
+
+  /// <summary>
+  /// #3216: for an ordinary composite, the version each child was appended at in its stream at
+  /// <see cref="SourceServiceId"/>, by ordinal (zero where the child has none); see <see cref="InnerSourceCommitSequences"/>.
+  /// Known from the append, so it places a child its origin had not stamped yet. Omitted from the wire when null.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeInnerSourcePositionsWireTests.cs</tests>
+  [JsonPropertyName("iver")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public List<long>? InnerSourceStreamVersions { get; set; }
+
+  IReadOnlyList<long>? IMessageEnvelope.InnerSourceCommitSequences => InnerSourceCommitSequences;
+
+  IReadOnlyList<long>? IMessageEnvelope.InnerSourceStreamVersions => InnerSourceStreamVersions;
 
   /// <summary>
   /// Slice 26 — optional causality reference. Populated when this event was emitted
@@ -310,12 +359,9 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     Payload = payload;
     Hops = hops;
     Version = version;
-    // v1 envelopes (pre-DispatchContext) default to Outbox/Local — the original cascade behavior.
+    // v1 envelopes (pre-DispatchContext) take the v1 context; the setter supplies it for a null.
     // Explicit fallback tests: tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs
-    DispatchContext = dispatchContext ?? new MessageDispatchContext {
-      Mode = Dispatch.DispatchModes.Outbox,
-      Source = Messaging.MessageSource.Local
-    };
+    DispatchContext = dispatchContext!;
   }
 
   /// <summary>

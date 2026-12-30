@@ -59,7 +59,7 @@ public class GraphQLWhizbangIdFilterIntegrationTests : EFCoreTestBase {
     var options = new DbContextOptionsBuilder<WorkCoordinationDbContext>(DbContextOptions).AddInterceptors(capture).Options;
     var services = new ServiceCollection();
     services.AddScoped(_ => new WorkCoordinationDbContext(options));
-    services.AddGraphQLServer().AddWhizbangLenses().AddQueryType<GraphQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangLenses().AddQueryType<GraphQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 

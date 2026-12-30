@@ -50,6 +50,33 @@ public class ClaimWorkerOptionsValidatorTests {
   }
 
   [Test]
+  [Arguments(0)]
+  [Arguments(-1)]
+  public async Task Validate_AnInFlightDrainMaxAgeBelowOneSecond_FailsNamingTheKeyAsync(int seconds) {
+    var result = new ClaimWorkerOptionsValidator().Validate(null, new ClaimWorkerOptions { InFlightDrainMaxAgeSeconds = seconds });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("an age of zero or less would hold no stream out of the re-offer, or fall back silently (#3218)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:Workers:Claim:InFlightDrainMaxAgeSeconds");
+  }
+
+  [Test]
+  public async Task Validate_AnInFlightDrainMaxAgeOfOneSecond_SucceedsAsync() {
+    var result = new ClaimWorkerOptionsValidator().Validate(null, new ClaimWorkerOptions { InFlightDrainMaxAgeSeconds = 1 });
+
+    await Assert.That(result.Succeeded).IsTrue();
+  }
+
+  [Test]
+  public async Task Validate_BothSettingsOutOfRange_NamesBothKeysAsync() {
+    var result = new ClaimWorkerOptionsValidator().Validate(
+      null, new ClaimWorkerOptions { MinimumWorkShare = 0.9, InFlightDrainMaxAgeSeconds = 0 });
+
+    await Assert.That(result.FailureMessage).Contains("Whizbang:Workers:Claim:MinimumWorkShare")
+      .And.Contains("Whizbang:Workers:Claim:InFlightDrainMaxAgeSeconds");
+  }
+
+  [Test]
   public async Task Validate_ANullOptionsInstance_ThrowsAsync() =>
     await Assert.That(() => new ClaimWorkerOptionsValidator().Validate(null, null!)).Throws<ArgumentNullException>();
 

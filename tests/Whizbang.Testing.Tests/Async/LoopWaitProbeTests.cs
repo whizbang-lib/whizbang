@@ -341,25 +341,60 @@ public class LoopWaitProbeTests {
 
   // ============== ReleaseCheck ==============
 
+  /// <summary>
+  /// The channel takes a canceled waiter off its queue in a thread-pool work item, so this waits for the release rather
+  /// than looking once (#3278).
+  /// </summary>
   [Test]
-  public async Task ReleaseCheck_AWaitWhoseTokenIsCanceled_IsReleasedAsync() {
-    var channel = _syncChannel();
+  public async Task ReleaseCheck_AWaitWhoseTokenIsCanceled_IsReleasedAsync(CancellationToken cancellationToken) {
+    var channel = Channel.CreateUnbounded<int>();
     using var stopping = new CancellationTokenSource();
 
-    var released = ReleaseCheck.IsReleased(() => {
+    await Assert.That(async () => await ReleaseCheck.WaitUntilReleasedAsync(() => {
       using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
       var wait = channel.Reader.WaitToReadAsync(linked.Token).AsTask();
       linked.Cancel();
       return wait;
-    });
-
-    await Assert.That(released).IsTrue();
+    }, cancellationToken)).ThrowsNothing();
     GC.KeepAlive(channel);
+  }
+
+  /// <summary>
+  /// #3278: release that is still pending when the object is dropped reads as kept to one look, and is waited for by
+  /// <see cref="ReleaseCheck.WaitUntilReleasedAsync"/>. The pending work here is a continuation the test holds back, so
+  /// both outcomes are the same on every run.
+  /// </summary>
+  [Test]
+  public async Task ReleaseCheck_AnObjectPendingWorkHolds_IsWaitedForAsync(CancellationToken cancellationToken) {
+    var oneLook = new TaskCompletionSource();
+    var waited = new TaskCompletionSource();
+
+    var releasedAtOnce = ReleaseCheck.IsReleased(_heldBy(oneLook.Task));
+    var released = ReleaseCheck.WaitUntilReleasedAsync(_heldBy(waited.Task), cancellationToken);
+    var completedWhileHeld = released.IsCompleted;
+    waited.SetResult();
+
+    await Assert.That(async () => await released).ThrowsNothing();
+    await Assert.That(releasedAtOnce).IsFalse().Because("the pending work still holds the object");
+    await Assert.That(completedWhileHeld).IsFalse().Because("the wait ends on the release, and the work had not run");
+    GC.KeepAlive(oneLook);
+  }
+
+  [Test]
+  public async Task ReleaseCheck_AnObjectKeptForGood_IsWaitedForUntilTheTokenIsCanceledAsync() {
+    var never = new TaskCompletionSource();
+    using var stopping = new CancellationTokenSource();
+
+    var released = ReleaseCheck.WaitUntilReleasedAsync(_heldBy(never.Task), stopping.Token);
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await released).Throws<OperationCanceledException>();
+    GC.KeepAlive(never);
   }
 
   [Test]
   public async Task ReleaseCheck_AnAbandonedWait_IsKeptByTheChannelAsync() {
-    var channel = _syncChannel();
+    var channel = Channel.CreateUnbounded<int>();
     using var stopping = new CancellationTokenSource();
 
     var released = ReleaseCheck.IsReleased(() => channel.Reader.WaitToReadAsync(stopping.Token).AsTask());
@@ -384,6 +419,7 @@ public class LoopWaitProbeTests {
   [Test]
   public async Task ReleaseCheck_WithoutAFactory_ThrowsAsync() {
     await Assert.That(() => ReleaseCheck.IsReleased(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => ReleaseCheck.WaitUntilReleasedAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
   }
 
   [MethodImpl(MethodImplOptions.NoInlining)]
@@ -400,9 +436,13 @@ public class LoopWaitProbeTests {
   private static Task<bool> _abandon(CountingChannelReader<int> reader, CancellationToken token) =>
     reader.WaitToReadAsync(token).AsTask();
 
-  /// <summary>An unbounded channel that finishes a canceled wait inline, so its release is complete when the cancel returns.</summary>
-  private static Channel<int> _syncChannel() =>
-    Channel.CreateUnbounded<int>(new UnboundedChannelOptions { AllowSynchronousContinuations = true });
+  /// <summary>Makes an object that only a continuation of <paramref name="gate"/>, not yet run, keeps alive.</summary>
+  [MethodImpl(MethodImplOptions.NoInlining)]
+  private static Func<object> _heldBy(Task gate) => () => {
+    var state = new object();
+    _ = gate.ContinueWith(static (_, s) => GC.KeepAlive(s), state, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+    return state;
+  };
 
   /// <summary>A clock whose timers never fire on their own; <see cref="FireAll"/> runs every one of them once.</summary>
   private sealed class FiringClock : TimeProvider {

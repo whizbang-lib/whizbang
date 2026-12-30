@@ -417,13 +417,15 @@ public static class GeneratorTestHelper {
   /// <param name="source">The compilation's only source file.</param>
   /// <param name="assemblyName">The compilation's assembly name.</param>
   /// <param name="additionalReferences">References beyond the full set, or null.</param>
+  /// <param name="additionalFiles">Additional files the generators read (a pinned-type ledger, say), or null.</param>
   /// <returns>The run result and the compilation with the generated sources added.</returns>
   [RequiresAssemblyFiles()]
   public static (GeneratorDriverRunResult Result, Compilation Output) RunGeneratorsWithFullReferences(
       IReadOnlyList<IIncrementalGenerator> generators,
       string source,
       string? assemblyName = "TestAssembly",
-      IEnumerable<MetadataReference>? additionalReferences = null) {
+      IEnumerable<MetadataReference>? additionalReferences = null,
+      (string path, string? content)[]? additionalFiles = null) {
     ArgumentNullException.ThrowIfNull(generators);
     var references = _fullFrameworkReferences();
     references.AddRange(additionalReferences ?? []);
@@ -434,7 +436,8 @@ public static class GeneratorTestHelper {
         options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
     );
     var ran = CSharpGeneratorDriver.Create(
-            generators: [.. generators.Select(static g => g.AsSourceGenerator())], additionalTexts: [])
+            generators: [.. generators.Select(static g => g.AsSourceGenerator())],
+            additionalTexts: [.. (additionalFiles ?? []).Select(f => (AdditionalText)new TestAdditionalText(f.path, f.content))])
         .RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
     var result = ran.GetRunResult();
     _throwIfAnyGeneratorFailed(result);

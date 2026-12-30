@@ -100,6 +100,8 @@ WHIZ061 | active | Whizbang.Generators | Property uses non-serializable type 'dy
 WHIZ062 | active | Whizbang.Generators | Property uses non-serializable interface type
 WHIZ063 | active | Whizbang.Generators | Nested type contains non-serializable property
 WHIZ064 | active | Whizbang.Generators | Vector stays a JSON array in the stored event body
+WHIZ065 | active | Whizbang.Transports.HotChocolate.Generators | GraphQL lens default filter needs filtering
+WHIZ066 | active | Whizbang.Transports.HotChocolate.Generators | GraphQL lens with a custom query runs through Entity Framework Core
 WHIZ070 | active | Whizbang.Data.EFCore.Postgres.Generators, Whizbang.Generators | Vector field requires Pgvector.EntityFrameworkCore package
 WHIZ071 | active | Whizbang.Data.EFCore.Postgres.Generators | Vector field requires Pgvector package
 WHIZ072 | active | Whizbang.Generators | Polymorphic Base Type Discovered
@@ -187,6 +189,7 @@ WHIZ202 | active | Whizbang.Generators | A recursive type stores the perspective
 WHIZ203 | active | Whizbang.Generators | Keyed perspective routes a superseding or ephemeral event to many rows
 WHIZ204 | active | Whizbang.Generators | Many-row change reads every row of its stream
 WHIZ205 | active | Whizbang.Generators | Keyed perspective needs the EF Core PostgreSQL driver
+WHIZ206 | active | Whizbang.Generators | A collection in a perspective model has no setter a native AOT build can use
 WHIZ300 | active | Whizbang.Generators | Perspective interfaces must use the same model type
 WHIZ301 | active | Whizbang.Generators | A perspective that never shows a stale order has a collective event applied to its model
 WHIZ302 | active | Whizbang.Generators | Filtered perspective field has no index
@@ -219,6 +222,8 @@ WHIZ611 | retired | Whizbang.RepoAnalyzers | A channel wait raced in Task.WhenAn
 WHIZ612 | active | Whizbang.RepoAnalyzers | A wait is raced in Task.WhenAny by hand instead of on a WakeSet
 WHIZ613 | active | Whizbang.RepoAnalyzers | The answer of PeriodicTimer.WaitForNextTickAsync is ignored, so a disposed timer never ends the loop
 WHIZ614 | active | Whizbang.RepoAnalyzers | Dapper is handed an NpgsqlConnection, so its commands skip the framework's command
+WHIZ615 | active | Whizbang.TestAnalyzers | A Testcontainers resource is built outside ReaperFreeContainers
+WHIZ616 | active | Whizbang.TestAnalyzers | A test that waits on a container start has no ContainerStartTimeout
 WHIZ701 | active | Whizbang.Data.EFCore.Postgres.Generators | EF Core Perspective Discovery
 WHIZ702 | active | Whizbang.Data.EFCore.Postgres.Generators | EF Core Migration Files Discovery
 WHIZ703 | active | Whizbang.Data.EFCore.Postgres.Generators | No DbContext Found
@@ -231,6 +236,7 @@ WHIZ709 | active | Whizbang.Core | Operating mode request refused: it would loos
 WHIZ710 | active | Whizbang.Core | RebindEnvironment is still set: remove it
 WHIZ711 | active | Whizbang.Data.EFCore.Postgres.Generators | DbContext overrides OnConfiguring
 WHIZ712 | active | Whizbang.Core | Restored copy not rebound automatically: it shares its source's broker
+WHIZ713 | active | Whizbang.Core | This .NET runtime can lose a local variable across an await
 WHIZ801 | active | Whizbang.Generators | VectorField Invalid Type
 WHIZ802 | active | Whizbang.Generators | VectorField Invalid Dimensions
 WHIZ803 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused

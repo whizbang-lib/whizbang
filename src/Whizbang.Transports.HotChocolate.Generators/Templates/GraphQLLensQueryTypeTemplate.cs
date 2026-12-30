@@ -54,6 +54,10 @@ public static class WhizbangLensRegistrationExtensions {
     }
     builder.Services.AddSingleton(new WhizbangLensQueriesAdded(builder.Name));
     builder.AddTypeExtension(new WhizbangLensQueryTypeExtension());
+    // The query type the lens fields extend, added unless the host declares its own (#3178).
+    builder.ConfigureSchema(schema => schema.TryAddRootType(
+      () => new ObjectType(descriptor => descriptor.Name(OperationTypeNames.Query)),
+      global::HotChocolate.Language.OperationType.Query));
 
     #region LENS_TYPE_REGISTRATIONS
     // Additional type registrations will be generated here

@@ -3825,6 +3825,30 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(ArchivedChunkFold);
     }
 
+    /// <summary>#3293: each matched chunk of an answer in several chunks the receptor recorded, in order.</summary>
+    public List<(Guid Answer, int Index, int Count, long From, long Until)> AnswerChunks { get; } = [];
+    private readonly Dictionary<Guid, (int Count, long From, long Until, HashSet<int> In)> _answerChunks = [];
+
+    /// <summary>#3293: the store's assembly, in memory: an answer completes once, on its last distinct chunk.</summary>
+    public Task<IntegrityAnswerChunkRecorded> IntegrityRecordAnswerChunkAsync(
+        Guid originServiceId, Guid answerId, int chunkIndex, int chunkCount, long from, long until, DateTimeOffset at,
+        CancellationToken cancellationToken = default) {
+      AnswerChunks.Add((answerId, chunkIndex, chunkCount, from, until));
+      var earlier = _answerChunks.Any(a => a.Key != answerId && a.Value.From == from && a.Value.Until == until);
+      if (!_answerChunks.TryGetValue(answerId, out var answer)) {
+        answer = (chunkCount, from, until, []);
+        _answerChunks[answerId] = answer;
+      }
+      if (answer.Count != chunkCount || answer.From != from || answer.Until != until || !answer.In.Add(chunkIndex)
+          || answer.In.Count < chunkCount) {
+        return Task.FromResult(new IntegrityAnswerChunkRecorded(false, earlier));
+      }
+      foreach (var done in _answerChunks.Where(a => a.Value.From == from && a.Value.Until == until).Select(a => a.Key).ToList()) {
+        _answerChunks.Remove(done);
+      }
+      return Task.FromResult(new IntegrityAnswerChunkRecorded(true, false));
+    }
+
     /// <summary>#3164: the seal stops the receptor recorded, for the health report.</summary>
     public List<(Guid Origin, string Reason, long From, long Until, DateTimeOffset At)> SealStops { get; } = [];
 
@@ -3847,14 +3871,39 @@ public partial class IntegrityManifestReceptorTests {
 
     /// <summary>#3071, #3075: what a held-subset search answers, and the searches asked.</summary>
     public List<HeldSubsetOutcome> SubsetOutcomes { get; set; } = [];
-    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Candidates, int Combinations)> SubsetSearches { get; } = [];
+    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Candidates, int Combinations, int Pairs)> SubsetSearches { get; } = [];
+
+    /// <summary>#3343: how many unknown answers each search asked of a held event before it may place it.</summary>
+    public List<int> SubsetSearchBounds { get; } = [];
 
     public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
         Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
-        int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+        int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
         CancellationToken cancellationToken = default) {
-      SubsetSearches.Add((sinceSequence, untilSequence, originBuckets, maxCandidates, maxCombinations));
+      SubsetSearches.Add((sinceSequence, untilSequence, originBuckets, maxCandidates, maxCombinations, maxPairs));
+      SubsetSearchBounds.Add(unknownAnswersBeforeResolution);
       return Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>(SubsetOutcomes);
+    }
+
+    /// <summary>#3321: the buckets holding an excluded event the origin answered unknown, and the buckets each read asked.</summary>
+    public List<(string TenantScope, string EventType)> UnknownExclusionBuckets { get; set; } = [];
+    public List<IReadOnlyList<StreamDigest>> UnknownExclusionAsks { get; } = [];
+
+    public Task<IReadOnlyList<(string TenantScope, string EventType)>> IntegrityBucketsWithUnknownExclusionsAsync(
+        Guid originServiceId, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+      UnknownExclusionAsks.Add(buckets);
+      return Task.FromResult<IReadOnlyList<(string TenantScope, string EventType)>>(UnknownExclusionBuckets);
+    }
+
+    /// <summary>#3266: what recording a sealed epoch's surplus answers, and the records asked.</summary>
+    public List<SurplusAskOutcome> SurplusOutcomes { get; set; } = [];
+    public List<(long Since, long Until, IReadOnlyList<SurplusBucket> Buckets, int Bound)> SurplusAsks { get; } = [];
+
+    public Task<IReadOnlyList<SurplusAskOutcome>> IntegrityRecordSurplusAsync(
+        Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<SurplusBucket> buckets, int maxEventsPerBucket,
+        CancellationToken cancellationToken = default) {
+      SurplusAsks.Add((sinceSequence, untilSequence, buckets, maxEventsPerBucket));
+      return Task.FromResult<IReadOnlyList<SurplusAskOutcome>>(SurplusOutcomes);
     }
 
     /// <summary>#2102: the folds of events held from the origin without an origin sequence.</summary>
@@ -3867,6 +3916,16 @@ public partial class IntegrityManifestReceptorTests {
       UnsequencedAsks.Add((eventTypes, streamIds));
       return Task.FromResult<IReadOnlyList<StreamDigest>>([.. UnsequencedDigests.Where(d =>
         eventTypes.Contains(d.EventType) && (streamIds is null ? d.StreamId == Guid.Empty : streamIds.Contains(d.StreamId)))]);
+    }
+
+    /// <summary>#3265: the folds of events carried, unplaced, from the origin, and the types each read asked.</summary>
+    public IReadOnlyList<StreamDigest> CarriedDigests { get; set; } = [];
+    public List<IReadOnlyList<string>> CarriedAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+        Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      CarriedAsks.Add(eventTypes);
+      return Task.FromResult<IReadOnlyList<StreamDigest>>([.. CarriedDigests.Where(d => eventTypes.Contains(d.EventType))]);
     }
 
     public Task<IReadOnlyList<StreamDigest>> GetStreamDigestsAsync(
@@ -3905,12 +3964,21 @@ public partial class IntegrityManifestReceptorTests {
     public List<(IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType)> Published { get; } = [];
     /// <summary>#2658: when set, every publish throws it, as a broker that refuses the send would.</summary>
     public Exception? Fail { get; set; }
+    /// <summary>
+    /// #3215: the broker's message size limit. A publish whose serialized envelope is larger throws, as Azure Service Bus
+    /// refuses it (MessageSizeExceeded); null (the default) enforces nothing.
+    /// </summary>
+    public long? MaxMessageSizeBytes { get; init; }
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task PublishAsync(IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null, ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
       if (Fail is { } failure) {
         return Task.FromException(failure);
+      }
+      if (MaxMessageSizeBytes is long max && WireSize(envelope) is var size && size > max) {
+        return Task.FromException(new InvalidOperationException(
+          $"The message (id:{envelope.MessageId.Value}, size:{size} bytes) is larger than is currently allowed ({max} bytes). (MessageSizeExceeded)"));
       }
       lock (Published) {
         Published.Add((envelope, destination, envelopeType));
@@ -3919,6 +3987,10 @@ public partial class IntegrityManifestReceptorTests {
     }
     public Task<ISubscription> SubscribeBatchAsync(Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler, TransportDestination destination, TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<IMessageEnvelope> SendAsync<TRequest, TResponse>(IMessageEnvelope requestEnvelope, TransportDestination destination, CancellationToken cancellationToken = default) where TRequest : notnull where TResponse : notnull => throw new NotSupportedException();
+
+    /// <summary>#3215: the envelope's body as a broker receives it: the serialized JSON, in bytes.</summary>
+    public static long WireSize(IMessageEnvelope envelope) =>
+      JsonSerializer.SerializeToUtf8Bytes(envelope, JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(envelope.GetType())).Length;
   }
 
   private sealed class RecordingRegistry : IReceptorRegistry {
@@ -4164,7 +4236,8 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, ObservingLedger Ledger, IntegrityManifestReceptor Receptor)
-      _heldFixture(StreamIntegrityOptions? options = null, StreamIntegrityMetrics? metrics = null) {
+      _heldFixture(StreamIntegrityOptions? options = null, StreamIntegrityMetrics? metrics = null,
+        Microsoft.Extensions.Logging.ILogger<IntegrityManifestReceptor>? logger = null) {
     var coordinator = new AuditCoordinator();
     var transport = new CaptureTransport();
     var tracker = new IntegrityGapTracker();
@@ -4174,7 +4247,7 @@ public partial class IntegrityManifestReceptorTests {
       tracker: tracker, ledger: ledger, metrics: metrics);
     tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     return (coordinator, transport, ledger,
-      new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance));
+      new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), logger ?? NullLogger<IntegrityManifestReceptor>.Instance));
   }
 
   private static readonly StreamIntegrityOptions _bulkOptions = new() {
@@ -4285,8 +4358,10 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    var (placementSince, placementUntil, placementBuckets, _) = coordinator.HeldPlacements.Single();
+    var (placementSince, placementUntil, placementBuckets, bound) = coordinator.HeldPlacements.Single();
     await Assert.That((placementSince, placementUntil)).IsEqualTo((100L, 300L));
+    await Assert.That(bound).IsEqualTo(1)
+      .Because("the digest proves the held events belong here, so one unknown answer is enough; the third only settles an exclusion (#3343)");
     await Assert.That(placementBuckets.Select(b => (b.EventType, b.DigestLo, b.EventCount)))
       .IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]).Because("the origin's digest of each bucket the held events completed");
     await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
@@ -4314,10 +4389,13 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    var (since, until, buckets, candidates, combinations) = coordinator.SubsetSearches.Single();
+    var (since, until, buckets, candidates, combinations, pairs) = coordinator.SubsetSearches.Single();
     await Assert.That((since, until)).IsEqualTo((100L, 300L));
     await Assert.That(buckets.Select(b => (b.EventType, b.DigestLo, b.EventCount))).IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]);
-    await Assert.That((candidates, combinations)).IsEqualTo((24, 4096)).Because("the configured caps of the search");
+    await Assert.That((candidates, combinations, pairs)).IsEqualTo((24, 4096, 100_000))
+      .Because("the configured caps of the search, and the bound of its search by digest past them (#3243)");
+    await Assert.That(coordinator.SubsetSearchBounds).IsEquivalentTo([1])
+      .Because("the digest proves the subset belongs here, so one unknown answer is enough (#3343)");
     await Assert.That(coordinator.HeldPlacements).IsEmpty().Because("not every held event belongs: the all-or-none placement is not asked");
     await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L).Because("the placed subset proves the bucket");
     await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
@@ -4359,6 +4437,75 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(coordinator.SubsetSearches.Count).IsEqualTo(1);
     await Assert.That(coordinator.SealAdvancedTo).IsNull().Because("two subsets match: nothing is placed, never a guess");
     await Assert.That(counted).Contains((1L, "ambiguous"));
+  }
+
+  /// <summary>
+  /// #3243: a search by digest that stops at its work bound places nothing and is warned of, naming the bucket, the epoch,
+  /// the deficit, the candidates and the setting that bounds it, so an operator can tell it from a bucket nothing matches.
+  /// </summary>
+  [Test]
+  public async Task WindowedType_AHeldSubsetSearchPastItsBound_IsAMismatch_AndIsWarnedNamingTheBucketAndTheBoundAsync() {
+    var logger = new CapturingLogger<IntegrityManifestReceptor>();
+    var options = new StreamIntegrityOptions { RepairDrainEnabled = false, RepairMode = IntegrityRepairMode.AutoRepairCapped };
+    options.OriginPositionFill.HeldSubsetMaxPairs = 500;
+    var (coordinator, _, _, receptor) = _heldFixture(options, logger: logger);
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)], ComputedThrough = 300 };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0xE, 0xE, 3)];
+    coordinator.SubsetOutcomes = [
+      new HeldSubsetOutcome("tenant-a", "Contracts.TypeX", HeldSubsetOutcome.SEARCH_OVER_BOUND, 0, Candidates: 48, Deficit: 3),
+      new HeldSubsetOutcome("tenant-a", "Contracts.TypeY", "no-match", 0, Candidates: 48, Deficit: 1),
+    ];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    await Assert.That(coordinator.SubsetSearches.Single().Pairs).IsEqualTo(500).Because("the configured bound reaches the search");
+    await Assert.That(coordinator.SealAdvancedTo).IsNull().Because("a search stopped at its bound proves nothing");
+    var warnings = logger.Entries
+      .Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("held-subset search"))
+      .Select(e => e.Message).ToList();
+    await Assert.That(warnings.Count).IsEqualTo(1).Because("only the search stopped at its bound is warned of, not the one that found no match");
+    await Assert.That(warnings[0]).Contains("Contracts.TypeX").And.Contains("tenant-a").And.Contains("[100, 300)")
+      .And.Contains("48 held events").And.Contains("the 3 the epoch").And.Contains("HeldSubsetMaxPairs (500)");
+  }
+
+  /// <summary>
+  /// #3266: a bucket of a mismatched window this service holds more of than the origin folded is recorded for the origin to
+  /// be asked about its events, with the configured bound, and a deficit is not; each outcome that recorded events is logged,
+  /// and one past the bound is warned of, naming the setting.
+  /// </summary>
+  [Test]
+  public async Task WindowedType_ASurplusInASealedEpoch_IsRecordedToAskTheOriginAbout_AndEachOutcomeIsLoggedAsync() {
+    var logger = new CapturingLogger<IntegrityManifestReceptor>();
+    var options = new StreamIntegrityOptions { RepairDrainEnabled = false, RepairMode = IntegrityRepairMode.AutoRepairCapped };
+    options.OriginPositionFill.SurplusAskMaxEventsPerBucket = 700;
+    var (coordinator, _, _, receptor) = _heldFixture(options, logger: logger);
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 5), _typeDigest("Contracts.TypeY", 0x2, 0x2, 9), _typeDigest("Contracts.TypeZ", 0x3, 0x3, 1),
+        _typeDigest("Contracts.TypeW", 0x4, 0x4, 6)],
+      ComputedThrough = 300,
+    };
+    coordinator.SurplusOutcomes = [
+      new SurplusAskOutcome("tenant-a", "Contracts.TypeX", "asked", 5),
+      new SurplusAskOutcome("tenant-a", "Contracts.TypeY", SurplusAskOutcome.OVER_BOUND, 0),
+      new SurplusAskOutcome("tenant-a", "Contracts.TypeW", "unchanged", 0),
+    ];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 2), _typeDigest("Contracts.TypeY", 0x8, 0x8, 4),
+      _typeDigest("Contracts.TypeZ", 0x9, 0x9, 3), _typeDigest("Contracts.TypeW", 0x5, 0x5, 2)], ManifestLevel.Types)));
+
+    var (since, until, buckets, bound) = coordinator.SurplusAsks.Single();
+    await Assert.That((since, until, bound)).IsEqualTo((100L, 300L, 700)).Because("the window and the configured bound reach it");
+    await Assert.That(buckets.Select(b => $"{b.TenantScope}|{b.EventType}|{b.OriginCount}|{b.HeldCount}").ToList())
+      .IsEquivalentTo(["tenant-a|Contracts.TypeX|2|5", "tenant-a|Contracts.TypeY|4|9", "tenant-a|Contracts.TypeW|2|6"])
+      .Because("only what this service holds more of than the origin folded; a deficit is asked for in other ways");
+    var lines = logger.Entries.Where(e => e.Message.Contains("#3266", StringComparison.Ordinal)).ToList();
+    await Assert.That(lines.Count).IsEqualTo(2).Because("a bucket recorded before at the same counts says nothing new");
+    await Assert.That(lines.Single(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Information).Message)
+      .Contains("Contracts.TypeX").And.Contains("5 of its positioned events").And.Contains("[100, 300)");
+    await Assert.That(lines.Single(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning).Message)
+      .Contains("Contracts.TypeY").And.Contains("SurplusAskMaxEventsPerBucket (700)");
   }
 
   [Test]

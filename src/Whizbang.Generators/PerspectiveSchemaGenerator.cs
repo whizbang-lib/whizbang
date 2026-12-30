@@ -569,9 +569,12 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     schemaBuilder.AppendLine("    /// <summary>");
     schemaBuilder.AppendLine("    /// SQL DDL for creating perspective tables.");
     schemaBuilder.AppendLine("    /// </summary>");
-    schemaBuilder.AppendLine("    public const string Sql = @\"");
-    schemaBuilder.Append(sqlBuilder.ToString().Replace("\"", "\"\""));  // Escape quotes for verbatim string
-    schemaBuilder.AppendLine("\";");
+    // A UTF-8 literal decoded once, out of the capped user-string heap (CS8103): the DDL grows with every perspective.
+    // The text starts with the line break the verbatim literal always opened with, so its value is unchanged.
+    schemaBuilder.Append("    public static readonly string Sql = ");
+    schemaBuilder.Append(Utf8Literals.DecodedVerbatim(
+      new StringBuilder().AppendLine().Append(sqlBuilder.ToString().Replace("\"", "\"\"")).ToString()));
+    schemaBuilder.AppendLine(";");
     schemaBuilder.AppendLine();
     schemaBuilder.AppendLine("    /// <summary>");
     schemaBuilder.AppendLine("    /// Per-perspective SQL entries for individual hash tracking.");
@@ -581,9 +584,9 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     foreach (var (name, sql) in perspectiveEntries) {
       schemaBuilder.Append("        new global::System.Collections.Generic.KeyValuePair<string, string>(\"");
       schemaBuilder.Append(name);
-      schemaBuilder.Append("\", @\"");
-      schemaBuilder.Append(sql.Replace("\"", "\"\""));
-      schemaBuilder.AppendLine("\"),");
+      schemaBuilder.Append("\", ");
+      schemaBuilder.Append(Utf8Literals.DecodedVerbatim(sql.Replace("\"", "\"\"")));
+      schemaBuilder.AppendLine("),");
     }
     schemaBuilder.AppendLine("    };");
     schemaBuilder.AppendLine();

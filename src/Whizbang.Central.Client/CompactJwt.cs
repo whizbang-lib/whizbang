@@ -23,17 +23,31 @@ internal static class CompactJwt {
   /// <param name="keyId">The <c>kid</c> header.</param>
   /// <param name="writeClaims">Writes the claims into the payload object.</param>
   /// <returns>The compact token.</returns>
-  internal static string SignEs256(ECDsa key, string keyId, Action<Utf8JsonWriter> writeClaims) {
+  internal static string SignEs256(ECDsa key, string keyId, Action<Utf8JsonWriter> writeClaims) =>
+    SignEs256(key, Es256SigningInput(keyId, writeClaims));
+
+  /// <summary>Signs what <see cref="Es256SigningInput"/> answered, for a caller that builds a token before it takes its key.</summary>
+  /// <param name="key">The private key of the key id the input names.</param>
+  /// <param name="signingInput">The token's header and payload.</param>
+  /// <returns>The compact token.</returns>
+  internal static string SignEs256(ECDsa key, string signingInput) {
+    var signature = key.SignData(Encoding.ASCII.GetBytes(signingInput), HashAlgorithmName.SHA256,
+      DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+    return $"{signingInput}.{Base64Url.EncodeToString(signature)}";
+  }
+
+  /// <summary>The header and payload of an ES256 token, encoded: what its signature covers.</summary>
+  /// <param name="keyId">The <c>kid</c> header.</param>
+  /// <param name="writeClaims">Writes the claims into the payload object.</param>
+  /// <returns>The signing input.</returns>
+  internal static string Es256SigningInput(string keyId, Action<Utf8JsonWriter> writeClaims) {
     var header = _json(writer => {
       writer.WriteString("alg", ES256);
       writer.WriteString("typ", "JWT");
       writer.WriteString("kid", keyId);
     });
     var payload = _json(writeClaims);
-    var signingInput = $"{Base64Url.EncodeToString(header)}.{Base64Url.EncodeToString(payload)}";
-    var signature = key.SignData(Encoding.ASCII.GetBytes(signingInput), HashAlgorithmName.SHA256,
-      DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-    return $"{signingInput}.{Base64Url.EncodeToString(signature)}";
+    return $"{Base64Url.EncodeToString(header)}.{Base64Url.EncodeToString(payload)}";
   }
 
   /// <summary>Parses a compact token without verifying it; <see langword="null"/> when it is not one.</summary>

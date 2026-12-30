@@ -19,5 +19,9 @@
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <!-- WHIZ615 (#3275) is tested on the real Testcontainers builder types, not stand-ins. -->
+    <PackageReference Include="Testcontainers.Azurite" />
+    <!-- Security pin: SSH.NET flows transitively via Testcontainers; see Directory.Packages.props. -->
+    <PackageReference Include="SSH.NET" />
   </ItemGroup>
 </Project>
