@@ -54,7 +54,7 @@ public class StorageChangePollDueReceptorTests {
     await receptor.HandleAsync(StorageChangePollDue.For("feed"));
 
     await Assert.That(readsForAnother).IsEqualTo(0);
-    await Assert.That(source.Reads).IsEqualTo(1);
+    await Assert.That(source.Reads).IsEqualTo(2).Because("the first read gives the source its position, and the second finds nothing after it");
     await Assert.That(async () => await receptor.HandleAsync(null!)).Throws<ArgumentNullException>();
   }
 
