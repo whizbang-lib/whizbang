@@ -149,6 +149,20 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   }
 
   /// <summary>
+  /// Waits until the broker has confirmed <paramref name="publish"/> (#3369). A channel closed under it can mean that the
+  /// exchange is gone, so its cached declaration is forgotten and the retry declares it, or verifies it, again.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:ChannelClosedUnderAPublish_TheNextPublishDeclaresTheExchangeAgainAsync</tests>
+  private async Task _untilConfirmedAsync(Task publish, PublisherConfirmWait confirms, string exchangeName) {
+    try {
+      await confirms.UntilConfirmedAsync(publish);
+    } catch (OperationInterruptedException) {
+      _declaredExchanges.TryRemove(exchangeName, out _);
+      throw;
+    }
+  }
+
+  /// <summary>
   /// Verifies a CONSUMER-provisioned exchange exists (per-namespace command inbox / system
   /// broadcast inbox — the <c>RequireProvisionedEntity</c> destination marker, topology arc
   /// phase 6) WITHOUT creating it: an active declare would create a bindingless exchange and
@@ -330,15 +344,17 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
         }
       }
 
-      // Publish message to exchange
-      await channel.BasicPublishAsync(
+      // Publish message to exchange; it is sent once the broker confirms it.
+      using var confirms = new PublisherConfirmWait(_options.PublishConfirmTimeout, _timeProvider, cancellationToken);
+      var publish = channel.BasicPublishAsync(
         exchange: exchangeName,
         routingKey: routingKey,
         mandatory: false,
         basicProperties: properties,
         body: body,
-        cancellationToken: cancellationToken
+        cancellationToken: confirms.Token
       );
+      await _untilConfirmedAsync(publish.AsTask(), confirms, exchangeName);
 
       if (_logger?.IsEnabled(LogLevel.Debug) == true) {
         var messageId = envelope.MessageId;
@@ -417,15 +433,16 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       // Pipeline publishes: issue all calls on the channel sequentially without awaiting each,
       // then await completions in a second pass. RabbitMQ channels are not thread-safe, so
       // issuance stays single-threaded; only the broker-confirm round-trips overlap.
+      using var confirms = new PublisherConfirmWait(_options.PublishConfirmTimeout, _timeProvider, cancellationToken);
       var pendingPublishes = new List<(BulkPublishItem Item, Task PublishTask)>(items.Count);
       foreach (var item in items) {
-        var publishTask = _publishSingleBatchItemAsync(channel, item, destination, exchangeName, cancellationToken);
+        var publishTask = _publishSingleBatchItemAsync(channel, item, destination, exchangeName, confirms.Token);
         pendingPublishes.Add((item, publishTask));
       }
 
       foreach (var (item, publishTask) in pendingPublishes) {
         try {
-          await publishTask;
+          await _untilConfirmedAsync(publishTask, confirms, exchangeName);
           results.Add(new BulkPublishItemResult { MessageId = item.MessageId, Success = true });
         } catch (Exception ex) when (ex is not OperationCanceledException) {
           results.Add(new BulkPublishItemResult {
