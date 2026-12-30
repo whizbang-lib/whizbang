@@ -811,7 +811,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // PostInboxInline has been reported to the failure channel, and nothing completes the row, so it is offered again
       // after its backoff and dead-lettered at its attempt cap. Queued first, the completion deleted the row whatever
       // its handler did. A failed PreInbox stage also ends the attempt: the handler does not run for a message its
-      // earlier stage failed. A detached stage is fire-and-forget and never decides the completion.
+      // earlier stage failed. A detached stage is fire-and-forget and never decides the completion. A receptor with no
+      // [FireAt] runs with the inline PostInbox stage (#3427), so it is retried the same way.
       IReadOnlyList<OutboxMessage>? refusalOutbox = null;
       if (!stateOnly) {
         var received = await _invokeInboxStagePairAsync(
@@ -1545,8 +1546,13 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// Fires a stage pair: the detached stage fire-and-forget, the inline stage awaited. Says whether the inline stage
   /// failed, which decides the row's completion (#3364); a refusal and a detached failure are not that.
   /// </summary>
+  /// <remarks>
+  /// On the PostInbox pair a receptor with no <c>[FireAt]</c> runs with the inline stage (#3427), so it decides the
+  /// completion too; the detached stage runs only the receptors attributed to it (<see cref="InboxHandlingReceptors"/>).
+  /// </remarks>
   /// <docs>messaging/inbox-pattern</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerPostInboxRetryTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerDefaultReceptorRetryTests.cs</tests>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Lifecycle stage invocation requires the full set of stage descriptors + ambient context; bundling would obscure call-site intent.")]
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the full detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback; the branches are interrelated and splitting would force passing the typed envelope through helper boundaries.")]
   private async Task<InboxStageOutcome> _invokeInboxStagePairAsync(
@@ -1569,8 +1575,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       return default;
     }
     // PostInbox is where this service handles the message, so ImmediateDetached fires once, after it,
-    // and after no other stage (#1386): after the detached stage when one runs (a receptor without
-    // [FireAt] runs there), otherwise after the inline stage.
+    // and after no other stage (#1386): after the inline stage when a receptor without [FireAt] handles the
+    // message there (#3427) or nothing detached runs, otherwise after the detached stage.
     var isHandlingStage = inlineStage == LifecycleStage.PostInboxInline;
 
     // Slice 4 of pump-then-process.md: gate by receptor registry. When the service has no
@@ -1604,6 +1610,14 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     var hasInline = !_isGatedStage(inlineStage)
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
       || RuntimeHasReceptors(runtimeMessageType, inlineStage);
+    // #3427: a receptor with no [FireAt] handles the message with the inline stage, before the row's completion is
+    // queued, so its failure leaves the row to be retried. The registry lists it at the detached stage, which then runs
+    // only the receptors attributed to it; with none of those nothing detached is started at all.
+    var defaultsHandleInline = isHandlingStage && DefaultReceptorRegistration.Any(_runtimeReceptorRegistry, runtimeMessageType);
+    if (defaultsHandleInline) {
+      hasInline = true;
+      hasDetached = InboxHandlingReceptors.HasDetached(_runtimeReceptorRegistry, runtimeMessageType!);
+    }
     if (!hasDetached && !hasInline) {
       return default;
     }
@@ -1618,7 +1632,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         MessageSource = MessageSource.Inbox,
         AttemptNumber = work.Attempts,
         // #2273: a repaired child the fan-out proved never handled runs only its [RunOnRepair] receptors.
-        IsRepair = work.Envelope.Repaired
+        IsRepair = work.Envelope.Repaired,
+        IsInboxHandling = isHandlingStage
       };
 
       // Slice 16: only spawn the detached fire-and-forget when a receptor is actually registered
@@ -1650,7 +1665,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
             }
             var ctx = lifecycleContext with { CurrentStage = detachedStage };
             await detachedInvoker.InvokeAsync(typedEnvelope, detachedStage, ctx, detachedCt);
-            if (isHandlingStage) {
+            // After the handler: a default receptor is the handler and runs inline, so the inline stage starts it (#3427)
+            if (isHandlingStage && !defaultsHandleInline) {
               await _invokeImmediateDetachedAsync(detachedInvoker, typedEnvelope, ctx, work.MessageId, detachedCt);
             }
           } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
@@ -1685,7 +1701,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
           await receptorInvoker.InvokeAsync(typedEnvelope, inlineStage, lifecycleContext, cancellationToken);
           refusalOutbox = capture.Messages;
         }
-        if (isHandlingStage && !hasDetached) {
+        if (isHandlingStage && (!hasDetached || defaultsHandleInline)) {
           // ImmediateDetached is never part of the inbox unit of work (#1393): it starts after the handler, in its
           // own scope, and its failure is logged without failing the message
           DetachedWork.Track(_runImmediateDetachedAsync(typedEnvelope, lifecycleContext, work.MessageId, detachedCancellationToken));
@@ -1740,7 +1756,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     await DetachedWork.DrainAsync(cancellationToken).ConfigureAwait(false);
   }
 
-  // ImmediateDetached after the handler, in a scope of its own, when no PostInboxDetached task is there to run it
+  // ImmediateDetached after the inline handler, in a scope of its own, when the PostInboxDetached task does not run it
   private Task _runImmediateDetachedAsync(IMessageEnvelope envelope, LifecycleExecutionContext context, Guid messageId,
       CancellationToken? detachedCt) =>
     Task.Run(async () => {

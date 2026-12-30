@@ -33,7 +33,10 @@ namespace Whizbang.Core.Messaging;
 /// <item><description>Receptors WITHOUT [FireAt] are registered at LocalImmediateInline and PostInboxDetached, never at an outbox stage</description></item>
 /// </list>
 /// <para>
-/// No runtime logic is needed to determine when a receptor fires - it's all compile-time categorization.
+/// No runtime logic is needed to determine when a receptor fires - it's all compile-time categorization. One caller
+/// asks for more: when the inbox handles a received message, a receptor WITHOUT [FireAt] runs with PostInboxInline,
+/// before the row is completed, and not at PostInboxDetached (#3427, <see cref="InboxHandlingReceptors"/>), so its
+/// failure leaves the row to be retried.
 /// </para>
 /// <para>
 /// <strong>Scoped Service:</strong> This invoker is registered as a scoped service and uses the
@@ -305,7 +308,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     await _endLocksAsync(stage, message, envelope, cancellationToken).ConfigureAwait(false);
 
     // Registry already has categorized receptors at compile time
-    var receptors = _registry.GetReceptorsFor(messageType, stage);
+    var receptors = _receptorsFor(messageType, stage, context);
 
     // #2273: a repaired event this service never handled runs only the receptors declared [RunOnRepair]; for every other
     // receptor it is state only. Nothing else runs for it either, tag hooks included, since they react like receptors.
@@ -382,6 +385,20 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       throw;
     }
   }
+
+  /// <summary>
+  /// The receptors this invocation runs: the stage's own, and when the inbox handles a received message (#3427) the
+  /// PostInbox stages as <see cref="InboxHandlingReceptors"/> splits them, so a receptor with no <c>[FireAt]</c> runs
+  /// with the inline stage, before the row's completion, and not again at the detached one.
+  /// </summary>
+  /// <docs>messaging/inbox-pattern</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerInboxHandlingTests.cs:TheInlineStage_RunsItsOwnReceptorsFirst_ThenTheDefaultOnes_EachOnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerInboxHandlingTests.cs:AnInvocationThatIsNotTheInboxHandlingAPostInboxStage_RunsItsStagesOwnReceptorsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerInboxHandlingTests.cs:WithNoLifecycleContext_OrAnotherContextType_TheStagesOwnReceptorsRunAsync</tests>
+  private IReadOnlyList<ReceptorInfo> _receptorsFor(Type messageType, LifecycleStage stage, ILifecycleContext? context) =>
+    context is LifecycleExecutionContext { IsInboxHandling: true }
+      ? InboxHandlingReceptors.At(_registry, messageType, stage)
+      : _registry.GetReceptorsFor(messageType, stage);
 
   /// <summary>At an event's PostLifecycle, releases the locks it ends (7.2); nothing at any other stage.</summary>
   private async ValueTask _endLocksAsync(LifecycleStage stage, object message, IMessageEnvelope envelope, CancellationToken cancellationToken) {

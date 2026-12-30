@@ -53,8 +53,14 @@ public sealed record LifecycleExecutionContext : ILifecycleContext {
   public bool IsRepair { get; init; }
 
   /// <summary>
-  /// Set by the inbox dispatch when the invocation handles a received message (#3427).
+  /// Set by the inbox dispatch on the PostInbox stages of a received message it is handling (#3427): the invoker then
+  /// runs the receptors that hold the default registration (no <c>[FireAt]</c>) with
+  /// <see cref="LifecycleStage.PostInboxInline"/>, before the row's completion, and leaves them out of
+  /// <see cref="LifecycleStage.PostInboxDetached"/> (<see cref="InboxHandlingReceptors"/>). False for every other
+  /// invocation, which runs its stage's own receptors as always.
   /// </summary>
+  /// <docs>messaging/inbox-pattern</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerInboxHandlingTests.cs</tests>
   internal bool IsInboxHandling { get; init; }
 
   /// <summary>
