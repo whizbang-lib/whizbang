@@ -84,12 +84,12 @@ public partial class DeliveryWaitGuardTests {
       .Because("a broker that is slow to answer a declare fails a single subscribe; subscribe with RabbitMqTestBroker.SubscribeRetryingTimeoutsAsync");
   }
 
-  private static List<string> _offendingLines(Regex pattern) =>
-    _sources()
+  private static List<string> _offendingLines(Regex pattern) => [
+    .. _sources()
       .SelectMany(file => File.ReadLines(file).Select((text, index) => (file, line: index + 1, text)))
       .Where(l => pattern.IsMatch(l.text))
-      .Select(l => $"{Path.GetFileName(l.file)}:{l.line}")
-      .ToList();
+      .Select(l => $"{Path.GetFileName(l.file)}:{l.line}"),
+  ];
 
   private static IEnumerable<string> _sources() =>
     Directory.EnumerateFiles(
