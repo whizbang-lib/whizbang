@@ -11,11 +11,6 @@
 # through.
 
 # Targets with no page (187).
-apis/graphql/authorization#require-permission | no page
-apis/mutations/command-endpoints | no page
-apis/mutations/command-endpoints#dispatch | no page
-apis/mutations/command-endpoints#graphql-mutation | no page
-apis/mutations/command-endpoints#rest-route | no page
 attributes/must-exist | no page
 components/transports/azure-service-bus#sqlfilter-syntax | no page
 components/workers/work-coordinator | no page
@@ -67,35 +62,20 @@ features/debugger-aware-clock | no page
 features/vector-search#auto-config | no page
 fundamentals/dispatcher/projection-sync | no page
 fundamentals/events/event-store-serialization | no page
-fundamentals/events/type-definition-fingerprint | no page
 fundamentals/hosting/configuration-disposal | no page
 fundamentals/lifecycle/lifecycle-reconciliation | no page
 fundamentals/messages/json-serialization | no page
 fundamentals/messaging/body-offload | no page
 fundamentals/messaging/inbox | no page
-fundamentals/messaging/publishing-events | no page
 fundamentals/offloads/body-offload-hook | no page
 fundamentals/offloads/body-offload-receive | no page
 fundamentals/offloads/di-registration | no page
 fundamentals/offloads/post-serialize-hooks | no page
-fundamentals/perspectives/cursor-inversion | no page
 fundamentals/perspectives/efcore-perspectives | no page
 fundamentals/perspectives/perspective-runner | no page
 fundamentals/perspectives/perspective-worker | no page
-fundamentals/perspectives/query-translation | no page
 fundamentals/perspectives/transient-storage | no page
-fundamentals/perspectives/typed-accessors | no page
-fundamentals/receptors/raw-receptors | no page
-fundamentals/security/effective-permissions | no page
-fundamentals/security/effective-permissions#in-memory | no page
-fundamentals/security/jwt-claim-builder | no page
-fundamentals/security/token-refresh | no page
-fundamentals/security/token-refresh#signalr-default | no page
 fundamentals/tags/tags | no page
-fundamentals/temporal/pre-fire-hook | no page
-fundamentals/temporal/recurrence | no page
-fundamentals/temporal/saga-deadlines | no page
-fundamentals/work-coordinator/backup-tick-coordinator | no page
 fundamentals/work-coordinator/claim-cadence | no page
 fundamentals/work-coordinator/commit-handler-batch | no page
 fundamentals/work-coordinator/idle-activity-tracking | no page
@@ -112,7 +92,6 @@ messaging/dead-letters | no page
 messaging/inbox-channel | no page
 messaging/transports/dlq-push-subscription | no page
 messaging/transports/transport-consumer-readiness | no page
-messaging/transports/transport-options | no page
 migrate-from-marten-wolverine/cli-wizard | no page
 migrate-from-marten-wolverine/cli-wizard#domain-ownership | no page
 migrate-from-marten-wolverine/cli-wizard#inbox-strategy | no page
@@ -127,7 +106,6 @@ migration-guide/json-migration | no page
 observability/metrics | no page
 observability/tracing#perspective-sync | no page
 offloads | no page
-operations/configuration/connection-tuning | no page
 operations/dead-letter-queue/error-fingerprinting | no page
 operations/dead-letter-queue/metrics | no page
 operations/dead-letter-queue/outbox-dlq-promotion | no page
@@ -136,10 +114,7 @@ operations/diagnostics/health-probes | no page
 operations/infrastructure/partitioning | no page
 operations/observability/logging#startup | no page
 operations/observability/receptor-logging | no page
-operations/testing/chaos-injection | no page
-operations/testing/receptor-firing-observer | no page
 operations/workers/claim-worker | no page
-operations/workers/concurrency-governor | no page
 operations/workers/publisher-worker | no page
 operations/workers/stuck-rows | no page
 perspectives/physical-fields | no page
@@ -147,8 +122,6 @@ perspectives/polymorphic-discriminator | no page
 perspectives/sync | no page
 perspectives/vector-fields | no page
 proposals/stream-integrity | no page
-resilience/circuit-breaker | no page
-resilience/stream-rate-limiter | no page
 source-generators/json-contexts | no page
 testing/lifecycle-synchronization | no page
 transports/azure-service-bus | no page
@@ -238,7 +211,6 @@ fundamentals/security/scoping#stream-scope-events | no such heading on v1.0.0/fu
 fundamentals/security/scoping#update-stream-scope | no such heading on v1.0.0/fundamentals/security/scoping.md
 fundamentals/security/security#permission-based-rls | no such heading on v1.0.0/fundamentals/security/security.md
 fundamentals/work-coordinator/commit-sequence#polling-cadence | no such heading on v1.0.0/fundamentals/work-coordinator/commit-sequence.md
-fundamentals/work-coordinator/configuration-reference#backup-tick-coordinator | no such heading on v1.0.0/fundamentals/work-coordinator/configuration-reference.md
 fundamentals/work-coordinator/configuration-reference#command-timeout | no such heading on v1.0.0/fundamentals/work-coordinator/configuration-reference.md
 fundamentals/work-coordinator/configuration-reference#max-in-flight-commands | no such heading on v1.0.0/fundamentals/work-coordinator/configuration-reference.md
 fundamentals/work-coordinator/handler-commit#bulk-path | no such heading on v1.0.0/fundamentals/work-coordinator/handler-commit.md
