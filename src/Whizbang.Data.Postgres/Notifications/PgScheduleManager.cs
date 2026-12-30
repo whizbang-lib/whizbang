@@ -50,11 +50,12 @@ public sealed class PgScheduleManager(
     if (string.IsNullOrWhiteSpace(definition.EventType)) {
       throw new ArgumentException("ScheduleDefinition.EventType is required.", nameof(definition));
     }
-    if (definition.AuthorityPrincipalId == Guid.Empty) {
+    if (definition.AuthorityPrincipalId == Guid.Empty && definition.RunAs != ScheduleRunAs.SystemForAllTenants) {
       throw new ArgumentException(
         "ScheduleDefinition.AuthorityPrincipalId is required — an occurrence fires with no interactive user, "
         + "so the principal it runs as must be stated explicitly.", nameof(definition));
     }
+    _validateDelivery(definition);
     if (definition.Kind == RecurrenceKind.Interval && definition.Interval is null) {
       throw new ArgumentException("Interval recurrence requires ScheduleDefinition.Interval.", nameof(definition));
     }
@@ -100,6 +101,8 @@ public sealed class PgScheduleManager(
     cmd.Parameters.Add(new NpgsqlParameter("claims", NpgsqlDbType.Jsonb) {
       Value = (object?)definition.AuthorityClaimsJson ?? DBNull.Value
     });
+
+    _stateDelivery(cmd, definition);
 
     Guid scheduleId;
     DateTimeOffset nextFire;
@@ -217,6 +220,49 @@ public sealed class PgScheduleManager(
     // #720: the arm-on-mutation doorbell was queued inside the call's transaction; ring it after the commit.
     await DoorbellRinger.RingAsync(conn, DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken).ConfigureAwait(false);
     return new ScheduleUpdateResult(nextFire, version);
+  }
+
+  /// <summary>
+  /// Refuses a definition whose delivery cannot be stored as stated (#3412): the system named together with a
+  /// principal, a target with no destination to send to, or a blank destination or target.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceAddressingTests.cs:ADefinition_ThatStatesASystemRunAsAndAPrincipal_OrNeither_OrATargetWithNoDestination_IsRefusedAsync</tests>
+  private static void _validateDelivery(ScheduleDefinition definition) {
+    if (definition.RunAs == ScheduleRunAs.SystemForAllTenants && definition.AuthorityPrincipalId != Guid.Empty) {
+      throw new ArgumentException(
+        "A schedule that runs as ScheduleRunAs.SystemForAllTenants names no principal: leave ScheduleDefinition.AuthorityPrincipalId empty, "
+        + "or state ScheduleRunAs.Principal.", nameof(definition));
+    }
+    if (definition.Destination is not null && string.IsNullOrWhiteSpace(definition.Destination)) {
+      throw new ArgumentException("ScheduleDefinition.Destination is blank; leave it null to deliver the occurrences to this service.", nameof(definition));
+    }
+    if (definition.Target is not null && string.IsNullOrWhiteSpace(definition.Target)) {
+      throw new ArgumentException("ScheduleDefinition.Target is blank; leave it null to address no service in particular.", nameof(definition));
+    }
+    if (definition.Target is not null && definition.Destination is null) {
+      throw new ArgumentException("ScheduleDefinition.Target needs a ScheduleDefinition.Destination to send the occurrences to.", nameof(definition));
+    }
+  }
+
+  /// <summary>
+  /// Adds where the schedule's occurrences are sent and whose authority they run under (#3412) to the statement that
+  /// creates or registers it, so the row is never stored without them: <c>wh_set_schedule_delivery</c> runs on the row
+  /// <c>wh_create_schedule</c> returned, in that one statement. <c>wh_create_schedule</c> refuses a schedule with no
+  /// principal, so a system schedule is created under this instance's id, which the same statement clears: the stored
+  /// row names no principal and says it runs as the system.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#addressed-occurrences</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceAddressingTests.cs:AnAddressedSchedule_StoresItsAddress_AndItsOccurrenceIsWrittenAddressedAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceAddressingTests.cs:ASystemSchedule_StoresNoPrincipal_AndItsOccurrenceSaysItRunsAsTheSystemAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceAddressingTests.cs:RegisteringAgainByKey_TakesTheNewDefinitionsAddressAndRunAsAsync</tests>
+  private void _stateDelivery(NpgsqlCommand cmd, ScheduleDefinition definition) {
+    cmd.CommandText += ", LATERAL wh_set_schedule_delivery(o_schedule_id, @delivery_destination, @delivery_target, @delivery_run_as)";
+    cmd.Parameters.Add(new NpgsqlParameter("delivery_destination", NpgsqlDbType.Text) { Value = (object?)definition.Destination ?? DBNull.Value });
+    cmd.Parameters.Add(new NpgsqlParameter("delivery_target", NpgsqlDbType.Text) { Value = (object?)definition.Target ?? DBNull.Value });
+    cmd.Parameters.Add(new NpgsqlParameter("delivery_run_as", NpgsqlDbType.Smallint) { Value = (short)definition.RunAs });
+    if (definition.RunAs == ScheduleRunAs.SystemForAllTenants) {
+      cmd.Parameters["authority"].Value = _instanceProvider.InstanceId;
+    }
   }
 
   private Task<bool> _transitionAsync(Guid scheduleId, short targetStatus, long? expectedVersion, CancellationToken cancellationToken) =>

@@ -19,7 +19,14 @@ public readonly record struct ScheduleFireContext(
   long OccurrenceNumber,
   Guid AuthorityPrincipalId,
   string? AuthorityClaimsJson,
-  string EventType);
+  string EventType) {
+  /// <summary>
+  /// Whose authority the occurrence runs under (#3412). For <see cref="ScheduleRunAs.SystemForAllTenants"/> no principal
+  /// is named: <see cref="AuthorityPrincipalId"/> is <see cref="Guid.Empty"/> and there is no claims snapshot.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Temporal/ScheduleOccurrenceRunAsReadTests.cs:TheHook_IsToldAnOccurrenceRunsAsTheSystemAsync</tests>
+  public ScheduleRunAs RunAs { get; init; }
+}
 
 /// <summary>How the engine should treat this occurrence.</summary>
 /// <docs>fundamentals/temporal/pre-fire-hook</docs>

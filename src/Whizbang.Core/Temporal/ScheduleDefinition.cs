@@ -80,4 +80,33 @@ public sealed record ScheduleDefinition {
 
   /// <summary>JSON scope (tenant/user) carried by each occurrence (null =&gt; none).</summary>
   public string? ScopeJson { get; init; }
+
+  /// <summary>
+  /// Whose authority each occurrence runs under (#3412). <see cref="ScheduleRunAs.Principal"/>, the default, is the
+  /// principal <see cref="AuthorityPrincipalId"/> names. <see cref="ScheduleRunAs.SystemForAllTenants"/> is the system
+  /// itself for all tenants; <see cref="AuthorityPrincipalId"/> is then <see cref="Guid.Empty"/>, and a definition that
+  /// states both is refused.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#the-principal-an-occurrence-runs-as</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceAddressingTests.cs:ASystemSchedule_StoresNoPrincipal_AndItsOccurrenceSaysItRunsAsTheSystemAsync</tests>
+  public ScheduleRunAs RunAs { get; init; }
+
+  /// <summary>
+  /// Where each occurrence is sent (#3412): the destination an event of this type is published to. <c>null</c>, the
+  /// default, sends it nowhere: the occurrence is delivered to this service's own receptors by the outbox drain. With a
+  /// destination the occurrence is an ordinary sent message: published over the transport, received into the inbox and
+  /// dispatched to the receptors that listen there.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#addressed-occurrences</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceAddressingTests.cs:AnAddressedSchedule_StoresItsAddress_AndItsOccurrenceIsWrittenAddressedAsync</tests>
+  public string? Destination { get; init; }
+
+  /// <summary>
+  /// The service each occurrence is addressed to (the envelope's target), so every other subscriber of
+  /// <see cref="Destination"/> stores it settled. Needs a <see cref="Destination"/>; <c>null</c> addresses no one, and
+  /// every subscriber handles the occurrence.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#addressed-occurrences</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceAddressingTests.cs:AnAddressedSchedule_StoresItsAddress_AndItsOccurrenceIsWrittenAddressedAsync</tests>
+  public string? Target { get; init; }
 }

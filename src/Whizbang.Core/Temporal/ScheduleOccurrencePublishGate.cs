@@ -142,7 +142,12 @@ public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory s
       var claims = root.TryGetProperty("authorityClaims", out var ac) && ac.ValueKind is not JsonValueKind.Null
         ? ac.GetRawText() : null;
 
-      context = new ScheduleFireContext(scheduleId, messageId, occurrenceNumber, authority, claims, eventType);
+      // #3412: an occurrence of a schedule that runs as the system says so, and names no principal.
+      var runAs = root.TryGetProperty("runAs", out var ra) && ra.ValueKind == JsonValueKind.Number
+        && ra.TryGetInt32(out var kind) && kind == (int)ScheduleRunAs.SystemForAllTenants
+        ? ScheduleRunAs.SystemForAllTenants : ScheduleRunAs.Principal;
+
+      context = new ScheduleFireContext(scheduleId, messageId, occurrenceNumber, authority, claims, eventType) { RunAs = runAs };
       return true;
     } catch (JsonException) {
       return false;   // unparseable metadata is not an occurrence as far as the gate is concerned
