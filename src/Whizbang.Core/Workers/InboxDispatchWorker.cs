@@ -1284,10 +1284,40 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   private async Task _fanoutCompositeAsync(
       InboxWork work, ICompositeEvent composite, IMessageEnvelope typedEnvelope,
       IServiceProvider scopeProvider, IReceptorInvoker? receptorInvoker, CancellationToken ct) {
+    try {
+      await _fanoutCompositeCoreAsync(work, composite, typedEnvelope, scopeProvider, receptorInvoker, ct).ConfigureAwait(false);
+    } catch (Exception) {
+      // #3427: nothing committed, so the stages that ran before the split have not taken effect
+      _releasePreFanoutStages(scopeProvider, work.MessageId);
+      throw;
+    }
+  }
+
+  /// <summary>
+  /// Gives back the claims of the stages that run before a composite is split (#3427), so the retry of an attempt that
+  /// committed nothing runs them again. What those stages wrote and decided is held for the split's commit
+  /// (<see cref="_invokePreFanoutHookAsync"/>); a stage that kept its claim was skipped on the retry as already fired,
+  /// so its write never committed and its directive was not applied.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#pre-fanout-hook</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCompositeDefaultReceptorTests.cs:WhenADefaultReceptorOfACompositeFails_TheEarlierInlineStage_RunsAgainOnTheRetry_SoItsWriteAndDirectiveAreNotLostAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCompositeDefaultReceptorTests.cs:WhenTheSplitsCommitFails_TheRetryRunsTheStepAgain_AndStoresTheChildrenAndTheWriteOnceAsync</tests>
+  private static void _releasePreFanoutStages(IServiceProvider scopeProvider, Guid messageId) {
+    if (scopeProvider.GetService<LifecycleStageTracker>() is not { } tracker) {
+      return;
+    }
+    tracker.Release(messageId, LifecycleStage.PreInboxInline);
+    tracker.Release(messageId, LifecycleStage.PostInboxInline);
+  }
+
+  /// <summary>The body of <see cref="_fanoutCompositeAsync"/>: the stages before the split, the split and its commit.</summary>
+  private async Task _fanoutCompositeCoreAsync(
+      InboxWork work, ICompositeEvent composite, IMessageEnvelope typedEnvelope,
+      IServiceProvider scopeProvider, IReceptorInvoker? receptorInvoker, CancellationToken ct) {
     _compositeMetrics?.Received.Add(1);
     var hasConsumer = _hasConsumerFilter();
     // Pre-fanout hook (plans/composite-events-turnkey.md, Phase B): fire the composite's INLINE
-    // receptors (IReceptor<TComposite>) before any child exists — so a receptor can validate the
+    // receptors (IReceptor<TComposite>), and the ones with no [FireAt] (#3427), before any child exists — so a receptor can validate the
     // batch, stamp metadata, or emit a durable BatchReceivedEvent. Their emissions are captured by
     // an ambient DispatchOutboxCollector (instead of writing to the outbox in a separate scope) and
     // folded into the SAME HandlerCommitRequest as the fan-out children → pre-fanout side-effects +
@@ -1391,6 +1421,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         Error = ex.Message,
         Reason = MessageFailureReason.Unknown,
       }, ct).ConfigureAwait(false);
+      // #3427: what the stages before the split wrote was in this commit; the retry runs them again
+      _releasePreFanoutStages(scopeProvider, request.HandlerId);
       return false;
     } finally {
       // Committed: the row is gone and its in-flight entry with it. Failed: the row must be re-offered.
@@ -1451,6 +1483,26 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// common case) — skipping the collector + invocation entirely. Inline only: detached receptors run
   /// fire-and-forget after this scope and cannot be part of the atomic commit.
   /// </summary>
+  /// <remarks>
+  /// <para>
+  /// <strong>A receptor with no <c>[FireAt]</c> handles the composite here (#3427)</strong>, with the inline PostInbox
+  /// stage, as it handles any received message (<see cref="InboxHandlingReceptors"/>): the order is the PreInboxInline
+  /// receptors, the PostInboxInline receptors, then the default ones, all before the split. Registered at
+  /// <see cref="LifecycleStage.PostInboxDetached"/>, which a composite's handling never fires, it once never ran for
+  /// a received composite. The detached stages and <see cref="LifecycleStage.ImmediateDetached"/> are still not part
+  /// of a composite's handling; its children are ordinary received messages and have them.
+  /// </para>
+  /// <para>
+  /// <strong>A failure commits nothing.</strong> A receptor that throws ends the attempt before any child exists: the
+  /// dispatch reports the failure, so the row is offered again after its backoff and dead-lettered at its attempt cap,
+  /// and the retry runs both stages again (<see cref="_releasePreFanoutStages"/>), since what they wrote and decided
+  /// was held for a commit that did not happen. The children are stored by the one commit that also deletes the
+  /// composite's row, under ids derived from the composite's own (<see cref="CompositeChildIdentity"/>), so a retry
+  /// stores them once.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/messaging/composite-events#pre-fanout-hook</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCompositeDefaultReceptorTests.cs</tests>
   private async Task<PreFanoutResult> _invokePreFanoutHookAsync(
       InboxWork work, IMessageEnvelope typedEnvelope, IReceptorInvoker? receptorInvoker, CancellationToken ct) {
     if (receptorInvoker is null) {
