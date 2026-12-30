@@ -1979,6 +1979,59 @@ namespace TestNamespace {
     await Assert.That(result.GeneratedTrees).Count().IsEqualTo(1);
   }
 
+  /// <summary>
+  /// A model gets its stream id from a base class (#2746): the runner seeds it, and sets what the base requires. The
+  /// model's own [StreamId] is used ahead of an inherited one, and a property that hides the inherited one without the
+  /// attribute takes it away.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles()]
+  [Arguments("", "{ Id = streamId, Owner = default! }")]
+  [Arguments("[StreamId(Override = true)] public Guid RunId { get; set; }", "{ RunId = streamId, Owner = default! }")]
+  [Arguments("[StreamId] public new string Id { get; set; } = \"\";", "{ Id = streamId.ToString(), Owner = default! }")]
+  [Arguments("public new string Id { get; set; } = \"\";", null)]
+  public async Task PerspectiveRunnerGenerator_ModelInheritsStreamId_SeedsItAsync(string ownId, string? initializer) {
+    var result = GeneratorTestHelper.RunGenerator<PerspectiveRunnerGenerator>(_modelWithABase(ownId));
+    var registry = GeneratorTestHelper.RunGenerator<PerspectiveRunnerRegistryGenerator>(_modelWithABase(ownId));
+
+    var runner = string.Concat(result.GeneratedTrees.Select(t => t.ToString()));
+    var registered = string.Concat(registry.GeneratedTrees.Select(t => t.ToString()));
+    if (initializer is null) {
+      await Assert.That(result.Diagnostics.Select(d => d.Id)).Contains("WHIZ033");
+      await Assert.That(runner).IsEmpty();
+      await Assert.That(registered).DoesNotContain("RunPerspectiveRunner");
+      return;
+    }
+    await Assert.That(result.Diagnostics.Select(d => d.Id)).DoesNotContain("WHIZ033");
+    await Assert.That(runner).Contains($"return new global::TestNamespace.RunModel {initializer};");
+    await Assert.That(registered).Contains("RunPerspectiveRunner").Because("a runner nothing registers never runs");
+  }
+
+  private static string _modelWithABase(string ownId) => $$"""
+    using Whizbang.Core;
+    using Whizbang.Core.Perspectives;
+    using System;
+
+    namespace TestNamespace {
+      public record RunStarted : IEvent {
+        [StreamId] public Guid RunId { get; init; }
+      }
+
+      public class BaseRunModel {
+        [StreamId] public Guid Id { get; set; }
+        public required string Owner { get; set; }
+      }
+
+      public class RunModel : BaseRunModel {
+        {{ownId}}
+      }
+
+      public class RunPerspective : IPerspectiveFor<RunModel, RunStarted> {
+        public RunModel Apply(RunModel currentData, RunStarted @event) => currentData;
+      }
+    }
+    """;
+
   // ========================================
   // Physical Field Tests
   // ========================================
