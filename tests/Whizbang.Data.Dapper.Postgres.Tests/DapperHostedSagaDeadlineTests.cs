@@ -35,7 +35,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <docs>fundamentals/temporal/saga-deadlines</docs>
 /// <code-under-test>src/Whizbang.Sagas/Services/DispatcherSagaEventEmitter.cs</code-under-test>
 [Category("Integration")]
-[NotInParallel("ScopeContextAccessor")]
 public class DapperHostedSagaDeadlineTests : PostgresTestBase {
   private const string SAGA = "HostedDeadlineSaga";
   private static readonly DateTimeOffset _alreadyDue = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
