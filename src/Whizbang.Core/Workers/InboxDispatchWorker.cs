@@ -807,12 +807,29 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         return;
       }
 
+      // The inline stages run before the row's completion is queued (#3364): a receptor that throws at PreInboxInline or
+      // PostInboxInline has been reported to the failure channel, and nothing completes the row, so it is offered again
+      // after its backoff and dead-lettered at its attempt cap. Queued first, the completion deleted the row whatever
+      // its handler did. A failed PreInbox stage also ends the attempt: the handler does not run for a message its
+      // earlier stage failed. A detached stage is fire-and-forget and never decides the completion.
       IReadOnlyList<OutboxMessage>? refusalOutbox = null;
       if (!stateOnly) {
-        refusalOutbox = await InvokeInboxLifecycleStageAsync(
+        var received = await _invokeInboxStagePairAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline,
-          "PreInbox", ct);
+          "PreInbox", detachedCancellationToken: null, ct);
         LogDiagPreInboxReturned(_logger, work.MessageId);
+        if (received.InlineFailed) {
+          return;
+        }
+        refusalOutbox = received.RefusalOutbox;
+
+        var handled = await _invokeInboxStagePairAsync(
+          work, typedEnvelope, receptorInvoker, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline,
+          "PostInbox", detachedCancellationToken: null, ct);
+        LogDiagPostInboxReturned(_logger, work.MessageId);
+        if (handled.InlineFailed) {
+          return;
+        }
       }
 
       // Mark inbox completion via handler-commit channel — InboxHandlerWorker batches these and
@@ -822,14 +839,6 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         newOutboxMessages: refusalOutbox is { Count: > 0 } ? refusalOutbox : null);
       await _enqueueCommitAsync(commitRequest, ct);
       LogDiagCommitEnqueued(_logger, work.MessageId, commitRequest.InboxCompletion.Status);
-
-      // PostInbox lands AFTER event storage.
-      if (!stateOnly) {
-        await InvokeInboxLifecycleStageAsync(
-          work, typedEnvelope, receptorInvoker, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline,
-          "PostInbox", ct);
-        LogDiagPostInboxReturned(_logger, work.MessageId);
-      }
 
       // For events nothing in this service applies later, fire PostAllPerspectives + PostLifecycle here
       // (PerspectiveWorker fires them for events WITH perspectives after processing completes, and the
@@ -1522,7 +1531,33 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LifecycleStage inlineStage,
       string stageName,
       CancellationToken cancellationToken,
-      CancellationToken? detachedCancellationToken = null) {
+      CancellationToken? detachedCancellationToken = null) =>
+    (await _invokeInboxStagePairAsync(
+      work, typedEnvelope, receptorInvoker, detachedStage, inlineStage, stageName, detachedCancellationToken, cancellationToken)).RefusalOutbox;
+
+  /// <summary>
+  /// How a stage pair ended: the refusal event a refusal at the inline PreInbox stage handed back (#2653), and whether
+  /// the inline stage failed (#3364). A failed inline stage has already been reported to the failure channel.
+  /// </summary>
+  private readonly record struct InboxStageOutcome(IReadOnlyList<OutboxMessage>? RefusalOutbox, bool InlineFailed);
+
+  /// <summary>
+  /// Fires a stage pair: the detached stage fire-and-forget, the inline stage awaited. Says whether the inline stage
+  /// failed, which decides the row's completion (#3364); a refusal and a detached failure are not that.
+  /// </summary>
+  /// <docs>messaging/inbox-pattern</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerPostInboxRetryTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Lifecycle stage invocation requires the full set of stage descriptors + ambient context; bundling would obscure call-site intent.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the full detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback; the branches are interrelated and splitting would force passing the typed envelope through helper boundaries.")]
+  private async Task<InboxStageOutcome> _invokeInboxStagePairAsync(
+      InboxWork work,
+      IMessageEnvelope? typedEnvelope,
+      IReceptorInvoker? receptorInvoker,
+      LifecycleStage detachedStage,
+      LifecycleStage inlineStage,
+      string stageName,
+      CancellationToken? detachedCancellationToken,
+      CancellationToken cancellationToken) {
     // Phase H step 9: detached lifecycle stages run fire-and-forget on a separate scheduler
     // and outlive the dispatch. They MUST NOT use the lease token — when the lease disposes
     // on dispatch completion, the still-running detached tasks would throw a first-chance OCE
@@ -1531,7 +1566,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     // worker's own stopping token would end them as the stop began. A default token once fell back to the lease, which
     // dropped every detached stage that went on after the dispatch returned (#2661).
     if (typedEnvelope is null || receptorInvoker is null) {
-      return null;
+      return default;
     }
     // PostInbox is where this service handles the message, so ImmediateDetached fires once, after it,
     // and after no other stage (#1386): after the detached stage when one runs (a receptor without
@@ -1570,7 +1605,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
       || RuntimeHasReceptors(runtimeMessageType, inlineStage);
     if (!hasDetached && !hasInline) {
-      return null;
+      return default;
     }
 
     IReadOnlyList<OutboxMessage>? refusalOutbox = null;
@@ -1621,8 +1656,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
           } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
             LogDetachedStageStopped(_logger, stageName + "Detached", work.MessageId);
           } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
-            // #2653: a refusal is the message's outcome. Its completion is already queued (PostInbox) or about to be
-            // (PreInbox); routing it to the failure channel would race that completion and retry a refused command.
+            // #2653: a refusal is the message's outcome. Its completion is queued once the inline stages have run;
+            // routing it to the failure channel would race that completion and retry a refused command.
             _endRefusalRaisedOutsideTheInvoker(work, typedEnvelope, stageName + "Detached", refused);
           } catch (Exception ex) {
             _logLifecycleError(work.MessageId, stageName + "Detached", ex);
@@ -1679,8 +1714,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         Error = $"Lifecycle stage {stageName} failed: {ex}",
         Reason = ClassifyHandlerFailure(ex),
       }, cancellationToken);
+      return new InboxStageOutcome(RefusalOutbox: null, InlineFailed: true);
     }
-    return refusalOutbox;
+    return new InboxStageOutcome(refusalOutbox, InlineFailed: false);
   }
 
   /// <summary>
