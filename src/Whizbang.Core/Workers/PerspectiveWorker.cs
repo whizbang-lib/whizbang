@@ -49,7 +49,7 @@ public partial class PerspectiveWorker(
   IOptions<PerspectiveStreamLockOptions> streamLockOptions,
   IOptions<PerspectiveStreamAffinityOptions> streamAffinityOptions,
   IProcessedEventCacheObserver processedEventCacheObserver,
-  IWorkChannelWriter workChannelWriter,
+  INewWorkSignal workChannelWriter,
   IOptions<PerspectiveRewindOptions> rewindOptions,
   IPerspectiveChannelWriter perspectiveChannelWriter,
   IPerspectiveCompletionChannel perspectiveCompletionChannel,

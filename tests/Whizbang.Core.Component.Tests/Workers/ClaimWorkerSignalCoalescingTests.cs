@@ -59,7 +59,7 @@ public class ClaimWorkerSignalCoalescingTests {
         NotifyHealthyPollingIntervalMilliseconds = null
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      outboxChannel: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),

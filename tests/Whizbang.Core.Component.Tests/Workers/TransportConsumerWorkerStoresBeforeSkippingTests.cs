@@ -426,7 +426,7 @@ namespace Whizbang.Core.Tests.Workers {
           logger: logger ?? NullLogger<TransportConsumerWorker>.Instance,
           serviceInstanceProvider: new ServiceInstanceProvider(Guid.Parse("0198f5d2-0000-7000-8000-000000000002"), THIS_SERVICE, "host", 1),
           routingOptions: Options.Create(routing),
-          workChannelWriter: new WorkChannelWriter(),
+          workChannelWriter: new NewWorkSignal(),
           claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
           receptorRegistry: new ConsumerRegistry(hasAnyConsumer),
           runtimeReceptorRegistry: NullReceptorRegistry.Instance,

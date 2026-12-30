@@ -129,7 +129,7 @@ public class WorkCoordinatorFlushHelperTests {
   [Test]
   public async Task OutboxMessages_SignalsNewWorkAvailableAsync() {
     var coordinator = new CapturingWorkCoordinator();
-    var writer = new CountingWorkChannelWriter();
+    var writer = new CountingNewWorkSignal();
 
     await WorkCoordinatorFlushHelper.ExecuteFlushAsync(
       _ctx(coordinator: coordinator, outboxMessages: [_outbox()], workChannelWriter: writer),
@@ -142,7 +142,7 @@ public class WorkCoordinatorFlushHelperTests {
   [Test]
   public async Task NoOutboxMessages_DoesNotSignalAsync() {
     var coordinator = new CapturingWorkCoordinator();
-    var writer = new CountingWorkChannelWriter();
+    var writer = new CountingNewWorkSignal();
 
     await WorkCoordinatorFlushHelper.ExecuteFlushAsync(
       _ctx(
@@ -370,7 +370,7 @@ public class WorkCoordinatorFlushHelperTests {
     var coordinator = new CapturingWorkCoordinator();
     var completionChannel = new CountingOutboxCompletionChannel();
     var failureChannel = new CountingFailureChannel();
-    var workWriter = new CountingWorkChannelWriter();
+    var workWriter = new CountingNewWorkSignal();
     var inboxWriter = new CountingInboxChannelWriter();
 
     var services = new ServiceCollection();
@@ -442,7 +442,7 @@ public class WorkCoordinatorFlushHelperTests {
     MessageCompletion[]? inboxCompletions = null,
     MessageFailure[]? outboxFailures = null,
     MessageFailure[]? inboxFailures = null,
-    IWorkChannelWriter? workChannelWriter = null,
+    INewWorkSignal? workChannelWriter = null,
     OutboxMessage[]? pendingAudit = null,
     bool skipLifecycle = true,
     WorkCoordinatorMetrics? metrics = null,
@@ -463,7 +463,7 @@ public class WorkCoordinatorFlushHelperTests {
     Logger: null,
     TracingOptions: null,
     LifecycleMetrics: null,
-    WorkChannelWriter: workChannelWriter,
+    NewWorkSignal: workChannelWriter,
     PendingAuditMessages: pendingAudit,
     SkipLifecycle: skipLifecycle,
     Metrics: metrics,
@@ -608,7 +608,7 @@ public class WorkCoordinatorFlushHelperTests {
     }
   }
 
-  private sealed class CountingWorkChannelWriter : IWorkChannelWriter {
+  private sealed class CountingNewWorkSignal : INewWorkSignal {
     public int SignalCount;
     public event Action? OnNewWorkAvailable;
     public void SignalNewWorkAvailable() { Interlocked.Increment(ref SignalCount); OnNewWorkAvailable?.Invoke(); }

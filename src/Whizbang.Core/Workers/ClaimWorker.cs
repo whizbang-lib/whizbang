@@ -33,7 +33,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private readonly IWorkNotificationListener _notificationListener;
   private readonly INotifySignalingGate _signalingGate;
   // The strategies' "new rows stored" signal (OnNewWorkAvailable); no work travels through it (#3397).
-  private readonly IWorkChannelWriter _newWorkSignal;
+  private readonly INewWorkSignal _newWorkSignal;
   private readonly IInboxChannelWriter _inboxChannel;
   private readonly IPerspectiveChannelWriter _perspectiveChannel;
   private readonly IPerspectiveDrainChannel _perspectiveDrainChannel;
@@ -188,7 +188,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     IWorkNotificationListener notificationListener,
     IOptions<ClaimWorkerOptions> options,
     ILogger<ClaimWorker> logger,
-    IWorkChannelWriter outboxChannel,
+    INewWorkSignal outboxChannel,
     IInboxChannelWriter inboxChannel,
     IPerspectiveChannelWriter perspectiveChannel,
     IPerspectiveDrainChannel perspectiveDrainChannel,

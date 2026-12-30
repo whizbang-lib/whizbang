@@ -287,8 +287,8 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Configure PerspectiveWorker with faster polling for integration tests
     builder.Services.Configure<PerspectiveWorkerOptions>(options => {
@@ -420,8 +420,8 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Configure PerspectiveWorker with faster polling for integration tests
     builder.Services.Configure<PerspectiveWorkerOptions>(options => {

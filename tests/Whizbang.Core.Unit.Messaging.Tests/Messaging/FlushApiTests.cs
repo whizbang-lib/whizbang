@@ -290,7 +290,7 @@ public class FlushApiTests {
   private static ScopedWorkCoordinatorStrategy _createScopedStrategy(
     IWorkCoordinator coordinator,
     WorkCoordinatorOptions? options = null,
-    IWorkChannelWriter? channelWriter = null) {
+    INewWorkSignal? channelWriter = null) {
     return new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: new FakeServiceInstanceProvider(),
@@ -312,7 +312,7 @@ public class FlushApiTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      workChannelWriter: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
   }
@@ -326,7 +326,7 @@ public class FlushApiTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      workChannelWriter: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel()
 );
   }

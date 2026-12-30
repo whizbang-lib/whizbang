@@ -45,7 +45,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
   private readonly IServiceScopeFactory _scopeFactory;
   private readonly ILifecycleMessageDeserializer _lifecycleMessageDeserializer;
   private readonly IOptionsMonitor<TracingOptions> _tracingOptions;
-  private readonly IWorkChannelWriter _workChannelWriter;
+  private readonly INewWorkSignal _workChannelWriter;
   private readonly WorkCoordinatorMetrics? _metrics;
   private readonly LifecycleMetrics? _lifecycleMetrics;
   // The process-wide deferred outbox channel this strategy drains at the start of every flush (#2228).
@@ -96,7 +96,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
     IServiceScopeFactory scopeFactory,
     ILifecycleMessageDeserializer lifecycleMessageDeserializer,
     IOptionsMonitor<TracingOptions> tracingOptions,
-    IWorkChannelWriter workChannelWriter,
+    INewWorkSignal workChannelWriter,
     DetachedLifecycleWork detachedWork,
     IDeferredOutboxChannel deferredChannel,
     WorkCoordinatorMetrics? metrics = null,
@@ -353,7 +353,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
           outboxMessages, inboxMessages, outboxCompletions, inboxCompletions,
           outboxFailures, inboxFailures, _lifecycleMessageDeserializer,
           _logger, _tracingOptions, _lifecycleMetrics,
-          WorkChannelWriter: _workChannelWriter, PendingAuditMessages: null,
+          NewWorkSignal: _workChannelWriter, PendingAuditMessages: null,
           SkipLifecycle: skipLifecycle,
           Metrics: _metrics, Strategy: STRATEGY_NAME, DetachedWork: _detachedWork,
           // #2313: this flush carries many callers' queued messages, so a pre-store refusal costs only its own message

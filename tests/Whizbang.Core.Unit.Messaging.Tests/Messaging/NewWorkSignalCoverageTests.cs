@@ -7,11 +7,11 @@ using Whizbang.Core.Messaging;
 namespace Whizbang.Core.Tests.Messaging;
 
 /// <summary>
-/// The two wake signals of <see cref="WorkChannelWriter"/>: each one calls its own subscribers and no others.
+/// The two wake signals of <see cref="NewWorkSignal"/>: each one calls its own subscribers and no others.
 /// </summary>
-/// <code-under-test>src/Whizbang.Core/Messaging/WorkChannelWriter.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Messaging/NewWorkSignal.cs</code-under-test>
 [Category("Messaging")]
-public class WorkChannelWriterCoverageTests {
+public class NewWorkSignalCoverageTests {
 
   /// <summary>
   /// The claim loop claims at once only because this event fires; a signal that reached no subscriber would leave
@@ -19,7 +19,7 @@ public class WorkChannelWriterCoverageTests {
   /// </summary>
   [Test]
   public async Task SignalNewWorkAvailable_InvokesTheSubscribedHandlerAsync() {
-    var writer = new WorkChannelWriter();
+    var writer = new NewWorkSignal();
     var work = 0;
     var perspective = 0;
     writer.OnNewWorkAvailable += () => work++;
@@ -40,7 +40,7 @@ public class WorkChannelWriterCoverageTests {
   /// </summary>
   [Test]
   public async Task SignalNewPerspectiveWorkAvailable_InvokesTheSubscribedHandlerAsync() {
-    var writer = new WorkChannelWriter();
+    var writer = new NewWorkSignal();
     var work = 0;
     var perspective = 0;
     writer.OnNewWorkAvailable += () => work++;

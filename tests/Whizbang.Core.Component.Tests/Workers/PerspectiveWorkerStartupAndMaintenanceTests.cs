@@ -275,8 +275,8 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
   /// <summary>
   /// A work channel writer that counts the handlers on its new-perspective-work event; everything else is the real writer.
   /// </summary>
-  private sealed class CountingWorkChannelWriter : IWorkChannelWriter {
-    private readonly WorkChannelWriter _inner = new();
+  private sealed class CountingNewWorkSignal : INewWorkSignal {
+    private readonly NewWorkSignal _inner = new();
     private readonly Lock _gate = new();
     private Action? _onPerspective;
     /// <summary>How many handlers are on the new-perspective-work event now.</summary>
@@ -386,7 +386,7 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       PerspectiveMetrics? metrics = null,
       bool registerLifecycleCoordinator = true,
       Microsoft.Extensions.Logging.ILogger<PerspectiveWorker>? logger = null,
-      IWorkChannelWriter? workChannelWriter = null) {
+      INewWorkSignal? workChannelWriter = null) {
     var harness = new PerspectiveWorkerTestHarness();
     var lifecycle = lifecycleCoordinator ?? new SpyLifecycleCoordinator();
     var instanceProvider = new InstanceProvider();
@@ -420,7 +420,7 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: workChannelWriter ?? new WorkChannelWriter(),
+      workChannelWriter: workChannelWriter ?? new NewWorkSignal(),
       rewindOptions: (rewindOptions is null ? null : Options.Create(rewindOptions)) ?? Options.Create(new PerspectiveRewindOptions()) ?? Options.Create(new PerspectiveRewindOptions()) ?? Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
@@ -1021,8 +1021,8 @@ public class PerspectiveWorkerStartupAndMaintenanceTests {
   /// </summary>
   [Test]
   [Timeout(30000)]
-  public async Task WorkChannelWriter_SubscribedWhileRunning_UnsubscribedOnStopAsync(CancellationToken cancellationToken) {
-    var writer = new CountingWorkChannelWriter();
+  public async Task NewWorkSignal_SubscribedWhileRunning_UnsubscribedOnStopAsync(CancellationToken cancellationToken) {
+    var writer = new CountingNewWorkSignal();
     var fx = _build(new StartupCoordinator(), _registryWithOnePerspective(),
       options: new PerspectiveWorkerOptions {
         PollingIntervalMilliseconds = 1_000_000,

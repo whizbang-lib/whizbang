@@ -63,7 +63,7 @@ public record ScopedWorkCoordinatorDependencies {
 public partial class ScopedWorkCoordinatorStrategy(
   IWorkCoordinator coordinator,
   IServiceInstanceProvider instanceProvider,
-  IWorkChannelWriter? workChannelWriter,
+  INewWorkSignal? workChannelWriter,
   WorkCoordinatorOptions options,
   ILogger<ScopedWorkCoordinatorStrategy> logger,
   IInboxChannelWriter inboxChannelWriter,
@@ -76,7 +76,7 @@ public partial class ScopedWorkCoordinatorStrategy(
 
   private readonly IWorkCoordinator _coordinator = ArgumentGuard.NotNull(coordinator);
   private readonly IServiceInstanceProvider _instanceProvider = ArgumentGuard.NotNull(instanceProvider);
-  private readonly IWorkChannelWriter? _workChannelWriter = workChannelWriter;
+  private readonly INewWorkSignal? _workChannelWriter = workChannelWriter;
   private readonly IInboxChannelWriter _inboxChannelWriter = inboxChannelWriter;
   // The host's record of background work it waits for before disposing the service provider: the detached lifecycle
   // stages this strategy's flushes start are tracked there (#1721).
@@ -195,7 +195,7 @@ public partial class ScopedWorkCoordinatorStrategy(
           outboxMessages, inboxMessages, outboxCompletions, inboxCompletions,
           outboxFailures, inboxFailures, _dependencies.LifecycleMessageDeserializer,
           _logger, _dependencies.TracingOptions, _lifecycleMetrics,
-          WorkChannelWriter: _workChannelWriter, PendingAuditMessages: pendingAuditMessages,
+          NewWorkSignal: _workChannelWriter, PendingAuditMessages: pendingAuditMessages,
           // #1546: this flush's caller awaits it, so a mixed-stream refusal is raised to it.
           Metrics: _metrics, Strategy: STRATEGY_NAME, RaiseOnMixedStream: true, DetachedWork: _detachedWork),
         ct
@@ -309,7 +309,7 @@ public partial class ScopedWorkCoordinatorStrategy(
             outboxMessages, inboxMessages, outboxCompletions, inboxCompletions,
             outboxFailures, inboxFailures, _dependencies.LifecycleMessageDeserializer,
             _logger, _dependencies.TracingOptions, _lifecycleMetrics,
-            WorkChannelWriter: _workChannelWriter, PendingAuditMessages: pendingAuditMessages,
+            NewWorkSignal: _workChannelWriter, PendingAuditMessages: pendingAuditMessages,
             // Disposal drain: the ONE deliberate lifecycle skip (issue #485 kept it) — a
             // shutdown's backgrounded stage halves would race process exit.
             SkipLifecycle: true,

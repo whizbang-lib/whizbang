@@ -13,9 +13,9 @@ namespace Whizbang.Core.Messaging;
 /// which is removed (#3397); outbox rows are published per stream by <c>OutboxDrainWorker</c>, which is fed stream
 /// ids through <see cref="IOutboxDrainChannel"/>.
 /// </remarks>
-/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkChannelWriterCoverageTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/NewWorkSignalCoverageTests.cs</tests>
 /// <docs>messaging/outbox-pattern</docs>
-public interface IWorkChannelWriter {
+public interface INewWorkSignal {
   /// <summary>
   /// Event raised when new outbox or inbox work has been stored and is ready for processing.
   /// The claim loop subscribes to claim immediately.

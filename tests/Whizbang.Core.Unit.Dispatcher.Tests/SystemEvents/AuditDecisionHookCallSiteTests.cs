@@ -213,7 +213,7 @@ public class AuditDecisionHookCallSiteTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(_auditOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      workChannelWriter: new NewWorkSignal(),
       auditDecisionHook: hook,
       detachedWork: new DetachedLifecycleWork(),
       auditEventTypes: _probeTypes());

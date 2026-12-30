@@ -595,7 +595,7 @@ public class PerspectiveWorkerDeepPathMiscTests {
       streamLockOptions: (streamLockOptions is null ? null : Options.Create(streamLockOptions)) ?? Options.Create(new PerspectiveStreamLockOptions()) ?? Options.Create(new PerspectiveStreamLockOptions()) ?? Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: (affinityOptions is null ? null : Options.Create(affinityOptions)) ?? Options.Create(new PerspectiveStreamAffinityOptions()) ?? Options.Create(new PerspectiveStreamAffinityOptions()) ?? Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
+      workChannelWriter: new NewWorkSignal(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,

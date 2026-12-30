@@ -116,7 +116,7 @@ public sealed class DeferredChannelDrainEveryStrategyTests {
     services.AddSingleton(channel);
     services.AddSingleton<IServiceInstanceProvider>(
       new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
-    services.AddSingleton<IWorkChannelWriter>(new WorkChannelWriter());
+    services.AddSingleton<INewWorkSignal>(new NewWorkSignal());
     services.AddSingleton<IInboxChannelWriter>(new InboxChannelWriter());
     // A timer that never fires on its own: each case flushes explicitly, so no tick can race it.
     services.AddSingleton(new WorkCoordinatorOptions { IntervalMilliseconds = int.MaxValue, BatchSize = 1_000 });

@@ -151,7 +151,7 @@ namespace Whizbang.Core.Tests.Workers {
       services.AddWhizbangMessageSecurity(opts => opts.AllowAnonymous = true);
       await using var provider = services.BuildServiceProvider();
 
-      var writer = new WorkChannelWriter();
+      var writer = new NewWorkSignal();
       var wakes = 0;
       writer.OnNewWorkAvailable += () => Interlocked.Increment(ref wakes);
       var worker = new TransportConsumerWorker(

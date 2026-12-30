@@ -519,8 +519,8 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     // Inbox subscription would be configured here if testing command routing, but
     // integration tests use direct receptor invocation instead
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     // CRITICAL: Without this, PostPerspectiveInline lifecycle callbacks don't fire, breaking PerspectiveCompletionWaiter
@@ -572,7 +572,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        workChannelWriter: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
@@ -720,8 +720,8 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     // CRITICAL: Without this, PostPerspectiveInline lifecycle callbacks don't fire, breaking PerspectiveCompletionWaiter
@@ -764,7 +764,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        workChannelWriter: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,

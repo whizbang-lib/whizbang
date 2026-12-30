@@ -261,7 +261,7 @@ public class ScopedWorkCoordinatorStrategyTests {
       coordinator: fakeCoordinator,
       instanceProvider: instanceProvider,
       workChannelWriter: null,
-      // IWorkChannelWriter (not needed for these tests)
+      // INewWorkSignal (not needed for these tests)
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -367,7 +367,7 @@ public class ScopedWorkCoordinatorStrategyTests {
       coordinator: fakeCoordinator,
       instanceProvider: instanceProvider,
       workChannelWriter: null,
-      // IWorkChannelWriter (not needed for these tests)
+      // INewWorkSignal (not needed for these tests)
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -446,7 +446,7 @@ public class ScopedWorkCoordinatorStrategyTests {
       coordinator: fakeCoordinator,
       instanceProvider: instanceProvider,
       workChannelWriter: null,
-      // IWorkChannelWriter (not needed for these tests)
+      // INewWorkSignal (not needed for these tests)
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()

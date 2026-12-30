@@ -79,7 +79,7 @@ public static class WorkCoordinatorStrategyFactory {
   private static ScopedWorkCoordinatorStrategy _createScoped(IServiceProvider sp) {
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var instanceProvider = sp.GetRequiredService<IServiceInstanceProvider>();
-    var channelWriter = sp.GetRequiredService<IWorkChannelWriter>();
+    var channelWriter = sp.GetRequiredService<INewWorkSignal>();
     var options = sp.GetRequiredService<WorkCoordinatorOptions>();
     var logger = sp.GetRequiredService<ILogger<ScopedWorkCoordinatorStrategy>>();
     var dependencies = new ScopedWorkCoordinatorDependencies {
@@ -108,7 +108,7 @@ public static class WorkCoordinatorStrategyFactory {
   private static ImmediateWorkCoordinatorStrategy _createImmediate(IServiceProvider sp) {
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var instanceProvider = sp.GetRequiredService<IServiceInstanceProvider>();
-    var channelWriter = sp.GetRequiredService<IWorkChannelWriter>();
+    var channelWriter = sp.GetRequiredService<INewWorkSignal>();
     var options = sp.GetRequiredService<WorkCoordinatorOptions>();
     var logger = sp.GetRequiredService<ILogger<ImmediateWorkCoordinatorStrategy>>();
     return new ImmediateWorkCoordinatorStrategy(
@@ -133,7 +133,7 @@ public static class WorkCoordinatorStrategyFactory {
   private static IntervalWorkCoordinatorStrategy _createInterval(IServiceProvider sp) {
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var instanceProvider = sp.GetRequiredService<IServiceInstanceProvider>();
-    var channelWriter = sp.GetRequiredService<IWorkChannelWriter>();
+    var channelWriter = sp.GetRequiredService<INewWorkSignal>();
     var options = sp.GetRequiredService<WorkCoordinatorOptions>();
     var logger = sp.GetRequiredService<ILogger<IntervalWorkCoordinatorStrategy>>();
     return new IntervalWorkCoordinatorStrategy(
@@ -157,7 +157,7 @@ public static class WorkCoordinatorStrategyFactory {
   private static BatchWorkCoordinatorStrategy _createBatch(IServiceProvider sp) {
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
     var instanceProvider = sp.GetRequiredService<IServiceInstanceProvider>();
-    var channelWriter = sp.GetRequiredService<IWorkChannelWriter>();
+    var channelWriter = sp.GetRequiredService<INewWorkSignal>();
     var options = sp.GetRequiredService<WorkCoordinatorOptions>();
     var logger = sp.GetRequiredService<ILogger<BatchWorkCoordinatorStrategy>>();
     return new BatchWorkCoordinatorStrategy(

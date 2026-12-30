@@ -4,11 +4,11 @@
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
-/// Default implementation of <see cref="IWorkChannelWriter"/>: raises each signal to its subscribers.
+/// Default implementation of <see cref="INewWorkSignal"/>: raises each signal to its subscribers.
 /// Registered as singleton - shared between dispatcher/strategy and background worker.
 /// </summary>
-/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkChannelWriterCoverageTests.cs</tests>
-public class WorkChannelWriter : IWorkChannelWriter {
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/NewWorkSignalCoverageTests.cs</tests>
+public class NewWorkSignal : INewWorkSignal {
   /// <inheritdoc />
   public event Action? OnNewWorkAvailable;
 

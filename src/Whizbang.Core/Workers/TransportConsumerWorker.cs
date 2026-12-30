@@ -129,7 +129,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   // #3246: this service's own id, read once an owned event arrives under an origin, and kept once known.
   private readonly ReceivedOwnEventLocalId _localServiceId = new();
   private readonly TransportBatchOptions _transportBatchOptions;
-  private readonly IWorkChannelWriter _workChannelWriter;
+  private readonly INewWorkSignal _workChannelWriter;
   private readonly Dictionary<TransportDestination, SubscriptionState> _states = [];
   private CancellationTokenSource? _linkedCts;
   // Single source of truth for partition count across this service. Read from
@@ -177,7 +177,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     ILogger<TransportConsumerWorker> logger,
     IServiceInstanceProvider serviceInstanceProvider,
     Microsoft.Extensions.Options.IOptions<Routing.RoutingOptions> routingOptions,
-    IWorkChannelWriter workChannelWriter,
+    INewWorkSignal workChannelWriter,
     Microsoft.Extensions.Options.IOptions<ClaimWorkerOptions> claimWorkerOptions,
     IReceptorRegistryQuery receptorRegistry,
     IReceptorRegistry runtimeReceptorRegistry,

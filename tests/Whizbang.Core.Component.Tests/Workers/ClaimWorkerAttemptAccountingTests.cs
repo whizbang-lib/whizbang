@@ -473,7 +473,7 @@ public class ClaimWorkerAttemptAccountingTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(options),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      outboxChannel: new NewWorkSignal(),
       inboxChannel: inboxChannel ?? new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),

@@ -238,7 +238,7 @@ public class TransportConsumerWorkerDirectedTargetTests {
       logger: NullLogger<TransportConsumerWorker>.Instance,
       serviceInstanceProvider: serviceName is null ? Whizbang.Core.Observability.UnknownServiceInstanceProvider.Instance : new StubServiceInstanceProvider(serviceName),
       routingOptions: sp.GetRequiredService<IOptions<RoutingOptions>>(),
-      workChannelWriter: new WorkChannelWriter(),
+      workChannelWriter: new NewWorkSignal(),
       claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
       receptorRegistry: registry ?? new PermissiveReceptorRegistryQuery(),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,

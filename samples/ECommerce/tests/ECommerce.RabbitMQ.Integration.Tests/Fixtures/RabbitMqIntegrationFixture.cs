@@ -478,8 +478,8 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     builder.Services.AddSingleton<IPerspectiveCompletionStrategy, InstantCompletionStrategy>();
@@ -531,7 +531,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        workChannelWriter: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
@@ -641,8 +641,8 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     builder.Services.AddSingleton<IPerspectiveCompletionStrategy, InstantCompletionStrategy>();
@@ -700,7 +700,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        workChannelWriter: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
