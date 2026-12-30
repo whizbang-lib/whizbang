@@ -108,6 +108,8 @@ internal static class PostgresCoordinationRegistration {
         () => sp.GetService<ICoordinationDataSource>(),
         sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.StorageChanges.PgStorageChangeLedger>>(),
         sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>())));
+    // #3241: what answers the ticks of the storage change sources a schedule reads.
+    Whizbang.Data.Postgres.StorageChanges.StorageChangePollRegistration.AddWhizbangStorageChangePolling(services);
     return services;
   }
 

@@ -102,6 +102,9 @@ public sealed class StartupHostedServiceAuditTests {
     ["TransportDeadLetterDrainWorker"] = ACCEPT_COMMANDS,
     // Claims queued rebuilds from the operations ledger at start (#2724).
     ["RebuildBackgroundWorker"] = ACCEPT_COMMANDS,
+    // The storage change sources (#3241): the polled ones' schedules, then receiving from the ones that push.
+    ["StorageChangePollScheduler"] = ACCEPT_COMMANDS,
+    ["StorageChangeWorker"] = "Running",
   };
 
   /// <summary>Schema initialization and the machinery that drives and reports the stages.</summary>
@@ -132,7 +135,7 @@ public sealed class StartupHostedServiceAuditTests {
     "MultiStreamCommandReceptorRegistrar", "IntegrityCheckpointReceptorRegistrar", "IntegrityManifestReceptorRegistrar",
     "OriginPositionReceptorRegistrar",
     "RebuildCommandReceptorRegistrar", "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar", "ScheduledSubjectErasureReceptorRegistrar",
-    "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "DefaultBackupTickRegistrar",
+    "ScheduledIntegritySweepReceptorRegistrar", "StorageChangePollDueReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "DefaultBackupTickRegistrar",
     "OffloadedBodyKeyRewrapReceptorRegistrar", "ArchiveReplicaBackfillReceptorRegistrar",
     // #3290: registers the run-now commands' receptor and returns.
     "RunRequestReceptorRegistrar",

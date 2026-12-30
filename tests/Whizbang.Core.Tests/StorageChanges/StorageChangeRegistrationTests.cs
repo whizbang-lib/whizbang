@@ -11,10 +11,12 @@ namespace Whizbang.Core.Tests.StorageChanges;
 
 /// <summary>
 /// #3241: storage change events are turnkey from <c>AddWhizbang()</c>: the watches bind from configuration, the start is
-/// refused when a watch asks for what its source cannot report, the worker runs once the service is running, and a
-/// ledger a driver registered is kept.
+/// refused when a watch asks for what its source cannot report or reads a polled source the service cannot poll, the
+/// schedules are kept once commands are accepted, the worker runs once the service is running, and a ledger a driver
+/// registered is kept.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/StorageChanges/StorageChangeServiceCollectionExtensions.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/StorageChanges/StorageChangePollRequirements.cs</code-under-test>
 /// <docs>fundamentals/storage/storage-change-events#configuration</docs>
 public class StorageChangeRegistrationTests {
   private static IConfiguration _config(params (string Key, string Value)[] values) =>
@@ -55,7 +57,8 @@ public class StorageChangeRegistrationTests {
     services.AddSingleton(_config(("Whizbang:StorageChanges:BatchSize", "7")));
     services.AddWhizbangStorageChanges(options => options.Watches["code"] = new StorageChangeWatch { Kinds = StorageChangeCapabilities.ObjectCreated });
     services.AddWhizbangStorageChanges(options => options.BatchSize = 9);
-    services.AddSingleton<IStorageChangeSource>(new FakeStorageChangeSource(StorageChangeCapabilities.ObjectCreated, name: "s"));
+    services.AddSingleton<IStorageChangeSource>(
+      new FakeStorageChangeSource(StorageChangeCapabilities.ObjectCreated | StorageChangeCapabilities.Push, name: "s"));
     await using var provider = services.BuildServiceProvider();
 
     var options = provider.GetRequiredService<IOptions<StorageChangeOptions>>().Value;
@@ -64,6 +67,8 @@ public class StorageChangeRegistrationTests {
     await Assert.That(options.BatchSize).IsEqualTo(9).Because("code given to the registration runs after configuration, and wins");
     await Assert.That(provider.GetServices<IHostedService>().OfType<Startup.StartupStageGatedService<StorageChangeWorker>>().Single().Stage)
       .IsEqualTo(Startup.StartupStage.Running).Because("registering twice hosts one worker, once the service is running");
+    await Assert.That(provider.GetServices<IHostedService>().OfType<Startup.StartupStageGatedService<StorageChangePollScheduler>>().Single().Stage)
+      .IsEqualTo(Startup.StartupStage.AcceptingCommands).Because("a schedule is a row the migrations made room for");
     provider.GetRequiredService<IStartupValidator>().Validate();
   }
 
@@ -98,11 +103,13 @@ public class StorageChangeRegistrationTests {
     var selected = 0;
     watching.AddWhizbangStorageChangeSource(_ => {
       selected++;
-      return new StorageChangeSourceSelection(new FakeStorageChangeSource(StorageChangeCapabilities.ObjectDeleted), "configured");
+      return new StorageChangeSourceSelection(
+        new FakeStorageChangeSource(StorageChangeCapabilities.ObjectDeleted | StorageChangeCapabilities.Push), "configured");
     });
     await using var watchingProvider = watching.BuildServiceProvider();
 
     await Assert.That(provider.GetRequiredService<StorageChangeWorker>()).IsNotNull();
+    await Assert.That(provider.GetRequiredService<StorageChangePoller>().Sources).IsEmpty();
     await Assert.That(watchingProvider.GetRequiredService<StorageChangeWorker>()).IsNotNull();
     await Assert.That(selected).IsEqualTo(1).Because("with a watch, the worker is built over the selected sources");
   }
@@ -137,5 +144,61 @@ public class StorageChangeRegistrationTests {
 
     await Assert.That(() => provider.GetRequiredService<IStartupValidator>().Validate())
       .Throws<OptionsValidationException>().WithMessageMatching("*no storage change source is registered*Not active: Provider:Changes:Source is not set.*");
+  }
+
+  private static ServiceCollection _watchingAFeed() {
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddWhizbangStorageChanges(options => options.Watches["incoming"] = new StorageChangeWatch());
+    services.AddSingleton<IStorageChangeSource>(new FakeStorageChangeSource(StorageChangeCapabilities.ObjectDeleted, name: "feed"));
+    return services;
+  }
+
+  private static void _addTemporalEngine(IServiceCollection services) =>
+    services.AddSingleton<Temporal.IScheduleManager>(static _ => throw new NotSupportedException("asking whether it is registered builds nothing"));
+
+  private static void _addTransport(IServiceCollection services) =>
+    services.AddSingleton<Transports.ITransport>(static _ => throw new NotSupportedException("asking whether it is registered builds nothing"));
+
+  [Test]
+  public async Task AWatchOfAPolledSource_IsRefused_WithoutTheTemporalEngineOrATransport_SayingWhichAsync() {
+    var neither = _watchingAFeed();
+    var noEngine = _watchingAFeed();
+    _addTransport(noEngine);
+    var noTransport = _watchingAFeed();
+    _addTemporalEngine(noTransport);
+
+    foreach (var (services, missing) in ((ServiceCollection, string)[])[
+        (neither, "no temporal engine is registered"), (noEngine, "no temporal engine is registered"), (noTransport, "no transport is registered")]) {
+      await using var provider = services.BuildServiceProvider();
+      await Assert.That(() => provider.GetRequiredService<IStartupValidator>().Validate()).Throws<OptionsValidationException>()
+        .WithMessageMatching($"*Whizbang:StorageChanges:Watches:incoming watches the storage change source 'feed', which a schedule reads, *{missing}*Register*");
+    }
+  }
+
+  [Test]
+  public async Task AWatchOfAPolledSource_IsAccepted_WithBoth_AndIsWhatIsPolledAsync() {
+    var services = _watchingAFeed();
+    _addTemporalEngine(services);
+    _addTransport(services);
+    await using var provider = services.BuildServiceProvider();
+
+    provider.GetRequiredService<IStartupValidator>().Validate();
+
+    await Assert.That(provider.GetRequiredService<StorageChangePoller>().Sources).IsEquivalentTo(["feed"]);
+  }
+
+  [Test]
+  public async Task AContainerThatCannotSayWhatIsRegistered_RefusesNothingAsync() {
+    var options = new StorageChangeOptions();
+    options.Watches["w"] = new StorageChangeWatch();
+
+    var refusal = StorageChangePollRequirements.Refusal(options, [new FakeStorageChangeSource(StorageChangeCapabilities.ObjectDeleted)], new Mute());
+
+    await Assert.That(refusal).IsNull();
+  }
+
+  private sealed class Mute : IServiceProvider {
+    public object? GetService(Type serviceType) => null;
   }
 }

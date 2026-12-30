@@ -4,8 +4,9 @@
 namespace Whizbang.Core.StorageChanges;
 
 /// <summary>
-/// Where storage changes come from (#3241): one provider's feed of changes for one account, read by the reader that holds
-/// its lock (one per fleet) and dispatched as <see cref="IStorageChangeEvent"/>s. Each storage provider implements it, and
+/// Where storage changes come from (#3241): one provider's feed of changes for one account, dispatched as
+/// <see cref="IStorageChangeEvent"/>s. A source that declares <see cref="StorageChangeCapabilities.Push"/> is received from on
+/// every instance; any other is read on a schedule, on one instance at a time. Each storage provider implements it, and
 /// declares on <see cref="Capabilities"/> exactly what it can report; a watch that asks for more is refused at start with
 /// <see cref="DescribeFix"/>'s advice. Register one with <c>services.TryAddEnumerable</c> as a singleton.
 /// </summary>
@@ -16,9 +17,9 @@ namespace Whizbang.Core.StorageChanges;
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeReaderTests.cs</tests>
 public interface IStorageChangeSource {
   /// <summary>
-  /// The source's stable name, unique among the service's sources: the key its position is saved under, the key of the
-  /// lock that lets one instance read it, and the name a watch's <c>Source</c> setting gives. Keep it the same across
-  /// deployments, or the source starts again from its beginning.
+  /// The source's stable name, unique among the service's sources: the key its position is saved under, the name its
+  /// schedule's ticks give, and the name a watch's <c>Source</c> setting gives. Keep it the same across deployments, or the
+  /// source starts again from its beginning.
   /// </summary>
   string Name { get; }
 

@@ -3,57 +3,43 @@
 
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
-using Whizbang.Core.Locks;
+using Whizbang.Core.RunControl;
 using Whizbang.Core.StorageChanges;
 using Whizbang.Testing.StorageChanges;
 
 namespace Whizbang.Core.Component.Tests.StorageChanges;
 
 /// <summary>
-/// #3241: the storage change worker as a hosted worker. One instance of the fleet reads each watched source, holding its
-/// lock, and another takes over when it stops or loses the lock; a read that found nothing waits the poll interval on the
-/// worker's clock, while a push source is read again at once; a failed read is reported and read again; with no watch the
-/// worker ends at once. Every wait is on the worker's own signals.
+/// #3241: the storage change worker as a hosted worker. It receives from each watched source that pushes its changes, on
+/// every instance at once, and from no other; a receive that fails is reported and tried again after a delay on the worker's
+/// clock; each receive holds the instance's run permit; with nothing to receive from it ends at once. Every wait
+/// is on the worker's own signals.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/StorageChanges/StorageChangeWorker.cs</code-under-test>
-/// <docs>fundamentals/storage/storage-change-events#one-reader-per-source</docs>
+/// <docs>fundamentals/storage/storage-change-events#a-source-that-pushes</docs>
 public class StorageChangeWorkerTests {
   private static readonly TimeSpan _deadline = TimeSpan.FromSeconds(30);
-  private static readonly TimeSpan _poll = TimeSpan.FromMinutes(1);
+  private const StorageChangeCapabilities QUEUE = StorageChangeCapabilities.AllKinds | StorageChangeCapabilities.Push;
 
   private sealed class Fleet {
     public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero));
-    public InMemoryNamedLockStore Store { get; }
     public InMemoryStorageChangeLedger Ledger { get; } = new();
     public RecordingPublisher Publisher { get; } = new();
 
-    public Fleet() {
-      Store = new InMemoryNamedLockStore(Time);
-    }
-
     public StorageChangeSaveServices Services => new(Ledger, Publisher, new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>());
 
-    public NamedLocks Locks() => new(Store, new LockOptions(), Time, () => Guid.CreateVersion7(), () => null, new NullSink(),
-      NullLogger<NamedLocks>.Instance);
+    public InMemoryStorageChangeSource Queue() => new("queue", capabilities: QUEUE, timeProvider: Time);
 
-    public StorageChangeWorker Worker(IStorageChangeSource source, StorageChangeOptions? options = null, NamedLocks? locks = null,
-        ILocks? inner = null) {
-      options ??= _watching();
-      return new StorageChangeWorker([source], Options.Create(options), Services, inner ?? locks ?? Locks(), Time, null);
-    }
+    public StorageChangeWorker Worker(IStorageChangeSource source, StorageChangeOptions? options = null, WhizbangRunPermit? permit = null) =>
+      new([source], Options.Create(options ?? _watching()), Services, permit, Time, null);
   }
 
   private static StorageChangeOptions _watching() {
-    var options = new StorageChangeOptions { PollInterval = _poll };
+    var options = new StorageChangeOptions();
     options.Watches["all"] = new StorageChangeWatch();
     return options;
-  }
-
-  private sealed class NullSink : ILockEventSink {
-    public ValueTask PublishAsync(ILockEvent lockEvent, CancellationToken cancellationToken) => ValueTask.CompletedTask;
   }
 
   private sealed class RecordingPublisher : IStorageChangePublisher {
@@ -93,31 +79,156 @@ public class StorageChangeWorkerTests {
     }
   }
 
-  private static TaskCompletionSource<string> _signal(Action<Action<string>> subscribe) {
-    var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-    subscribe(name => done.TrySetResult(name));
-    return done;
+  [Test]
+  public async Task TheWorker_DispatchesEachChangeAsItIsPushed_AndStopsQuietlyWhileItWaitsForOneAsync() {
+    var fleet = new Fleet();
+    var source = fleet.Queue();
+    source.Record(StorageChangeKind.ObjectCreated, "uploads", "a.txt");
+    using var worker = fleet.Worker(source);
+    var passes = new Passes(worker);
+
+    await worker.StartAsync(CancellationToken.None);
+    await passes.WaitForAsync(1);
+    source.Record(StorageChangeKind.ObjectDeleted, "uploads", "a.txt");
+    var second = await passes.WaitForAsync(2);
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(second.Dispatched).IsEqualTo(1).Because("the receive waited for the change; no time passed");
+    await Assert.That(fleet.Publisher.Published.Select(e => e.GetType())).IsEquivalentTo(
+      [typeof(StorageObjectCreated), typeof(StorageObjectDeleted)], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
   }
 
   [Test]
-  public async Task ASourceItsProviderCalls_IsNotRead_AndTakesNoLockAsync() {
+  public async Task EveryInstanceReceives_AtOnce_WithNothingToWaitForAsync() {
     var fleet = new Fleet();
-    using var worker = fleet.Worker(new CalledSource());
-    var reading = 0;
-    worker.ReadingStarted += _ => reading++;
+    // Both instances' receives are in the source at the same time, which one reader at a time would never let happen.
+    var source = new MeetingSource(expected: 2);
+    using var first = fleet.Worker(source);
+    using var second = fleet.Worker(source);
 
-    await worker.StartAsync(default);
-    await worker.ExecuteTask!.WaitAsync(_deadline);
+    await first.StartAsync(CancellationToken.None);
+    await second.StartAsync(CancellationToken.None);
+    await source.AllIn.WaitAsync(_deadline);
+    await first.StopAsync(CancellationToken.None);
+    await second.StopAsync(CancellationToken.None);
 
-    await Assert.That(reading).IsEqualTo(0).Because("any instance answers a call, so nothing reads it and nothing holds its lock");
+    await Assert.That(first.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
+    await Assert.That(second.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
   }
 
-  /// <summary>A source with a watch and nothing to read.</summary>
+  /// <summary>A pushing source whose receives wait for a change that never comes, and that says when enough wait at once.</summary>
+  private sealed class MeetingSource(int expected, Action? onRead = null) : IStorageChangeSource {
+    private readonly TaskCompletionSource _allIn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _in;
+
+    public Task AllIn => _allIn.Task;
+    public string Name => "meeting";
+    public string Provider => "p";
+    public string Account => "a";
+    public StorageChangeCapabilities Capabilities => QUEUE;
+    public string DescribeFix(StorageChangeCapabilities missing) => "none";
+
+    public async Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) {
+      onRead?.Invoke();
+      if (Interlocked.Increment(ref _in) == expected) {
+        _allIn.TrySetResult();
+      }
+      await Task.Delay(Timeout.Infinite, cancellationToken);
+      return StorageChangeBatch.Empty(cursor);
+    }
+
+    public Task AcknowledgeAsync(StorageChangeBatch batch, CancellationToken cancellationToken) => Task.CompletedTask;
+  }
+
+  [Test]
+  public async Task AFailedReceive_IsReported_AndTriedAgainAfterTheDelayAsync() {
+    var fleet = new Fleet();
+    var source = fleet.Queue();
+    source.FailNextRead = new TimeoutException("unreachable");
+    source.Record(StorageChangeKind.ObjectCreated, "uploads", "a.txt");
+    var options = _watching();
+    options.ReceiveRetryDelay = TimeSpan.FromSeconds(7);
+    using var worker = fleet.Worker(source, options);
+    var failed = new TaskCompletionSource<(string, Exception)>(TaskCreationOptions.RunContinuationsAsynchronously);
+    worker.ReceiveFailed += (name, ex) => failed.TrySetResult((name, ex));
+    var passes = new Passes(worker);
+
+    await worker.StartAsync(CancellationToken.None);
+    var (name, failure) = await failed.Task.WaitAsync(_deadline);
+    var readsBeforeTheDelay = source.Reads;
+    fleet.Time.Advance(options.ReceiveRetryDelay);
+    var pass = await passes.WaitForAsync(1);
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(name).IsEqualTo("queue");
+    await Assert.That(failure).IsTypeOf<TimeoutException>();
+    await Assert.That(readsBeforeTheDelay).IsEqualTo(1);
+    await Assert.That(pass.Dispatched).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task AStopDuringTheDelay_EndsTheWorkerQuietlyAsync() {
+    var fleet = new Fleet();
+    var source = fleet.Queue();
+    source.FailNextRead = new TimeoutException("unreachable");
+    using var worker = fleet.Worker(source);
+    var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    worker.ReceiveFailed += (_, _) => failed.TrySetResult();
+
+    await worker.StartAsync(CancellationToken.None);
+    await failed.Task.WaitAsync(_deadline);
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(source.Reads).IsEqualTo(1);
+    await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
+  }
+
+  [Test]
+  public async Task EveryReceive_IsAHoldOfTheInstancesRunPermit_AndAStoppedPermitEndsTheWorkerAsync() {
+    var fleet = new Fleet();
+    var permit = new WhizbangRunPermit();
+    var held = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var receiving = fleet.Worker(new MeetingSource(expected: 1, () => held.TrySetResult(permit.Held)), permit: permit);
+    var stopped = new WhizbangRunPermit();
+    await stopped.ChangeAsync(RunState.Stopped, CancellationToken.None);
+    var source = fleet.Queue();
+    using var standingDown = fleet.Worker(source, permit: stopped);
+
+    await receiving.StartAsync(CancellationToken.None);
+    var whileReceiving = await held.Task.WaitAsync(_deadline);
+    await receiving.StopAsync(CancellationToken.None);
+    await standingDown.StartAsync(CancellationToken.None);
+    await standingDown.ExecuteTask!.WaitAsync(_deadline);
+
+    await Assert.That(whileReceiving).IsEqualTo(1).Because("a pause or a stand-down waits for the receive in hand and starts no other");
+    await Assert.That(source.Reads).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task APolledSource_ASourceItsProviderCalls_AndOneNoWatchWants_AreNotReceivedFromAsync() {
+    var fleet = new Fleet();
+    var polled = new InMemoryStorageChangeSource("feed", capabilities: StorageChangeCapabilities.AllKinds | StorageChangeCapabilities.Replayable);
+    var unwatched = fleet.Queue();
+    using var feed = fleet.Worker(polled);
+    using var called = fleet.Worker(new CalledSource());
+    using var idle = fleet.Worker(unwatched, new StorageChangeOptions());
+
+    foreach (var worker in (StorageChangeWorker[])[feed, called, idle]) {
+      await worker.StartAsync(CancellationToken.None);
+      await worker.ExecuteTask!.WaitAsync(_deadline);
+    }
+
+    await Assert.That(polled.Reads).IsEqualTo(0).Because("its schedule reads it");
+    await Assert.That(unwatched.Reads).IsEqualTo(0);
+  }
+
+  /// <summary>A source with a watch and nothing to read: reading it throws.</summary>
   private sealed class CalledSource : IStorageChangeWebhookSource {
     public string Name => "called";
     public string Provider => "p";
     public string Account => "a";
-    public StorageChangeCapabilities Capabilities => StorageChangeCapabilities.AllKinds | StorageChangeCapabilities.Push;
+    public StorageChangeCapabilities Capabilities => QUEUE;
 
     public string DescribeFix(StorageChangeCapabilities missing) => "none";
 
@@ -132,218 +243,14 @@ public class StorageChangeWorkerTests {
   }
 
   [Test]
-  public async Task TheWorker_DispatchesWhatIsThere_ThenWaitsThePollIntervalBeforeReadingAgainAsync() {
-    var fleet = new Fleet();
-    var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time);
-    source.Record(StorageChangeKind.ObjectCreated, "uploads", "a.txt");
-    using var worker = fleet.Worker(source);
-    var passes = new Passes(worker);
-    var started = _signal(h => worker.ReadingStarted += h);
-
-    await worker.StartAsync(CancellationToken.None);
-    var reading = await started.Task.WaitAsync(_deadline);
-    var first = await passes.WaitForAsync(1);
-    var idle = await passes.WaitForAsync(2);
-    source.Record(StorageChangeKind.ObjectDeleted, "uploads", "a.txt");
-    var readsBeforeTheInterval = source.Reads;
-    fleet.Time.Advance(_poll);
-    var third = await passes.WaitForAsync(3);
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(reading).IsEqualTo("mem");
-    await Assert.That(first.Dispatched).IsEqualTo(1);
-    await Assert.That(idle.Read).IsEqualTo(0).Because("a read that found something is followed at once by another");
-    await Assert.That(readsBeforeTheInterval).IsEqualTo(2).Because("after a read that found nothing, the worker waits the interval");
-    await Assert.That(third.Dispatched).IsEqualTo(1);
-    await Assert.That(fleet.Publisher.Published.Select(e => e.GetType())).IsEquivalentTo(
-      [typeof(StorageObjectCreated), typeof(StorageObjectDeleted)], TUnit.Assertions.Enums.CollectionOrdering.Matching);
-    await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
-  }
-
-  [Test]
-  public async Task AnotherInstance_WaitsWhileTheLockIsHeld_AndTakesOverWhenTheReaderStopsAsync() {
-    var fleet = new Fleet();
-    var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time);
-    using var first = fleet.Worker(source);
-    using var second = fleet.Worker(source);
-    var firstStarted = _signal(h => first.ReadingStarted += h);
-    var heldElsewhere = _signal(h => second.HeldElsewhere += h);
-    var secondStarted = _signal(h => second.ReadingStarted += h);
-    var secondPasses = new Passes(second);
-
-    await first.StartAsync(CancellationToken.None);
-    await firstStarted.Task.WaitAsync(_deadline);
-    await second.StartAsync(CancellationToken.None);
-    var held = await heldElsewhere.Task.WaitAsync(_deadline);
-    await first.StopAsync(CancellationToken.None);
-    source.Record(StorageChangeKind.ObjectCreated, "uploads", "a.txt");
-    fleet.Time.Advance(_poll);
-    var takenOver = await secondStarted.Task.WaitAsync(_deadline);
-    var pass = await secondPasses.WaitForAsync(1);
-    await second.StopAsync(CancellationToken.None);
-
-    await Assert.That(held).IsEqualTo("mem");
-    await Assert.That(takenOver).IsEqualTo("mem");
-    await Assert.That(pass.Dispatched).IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task AReaderThatLosesItsLock_StopsReading_AndAsksForItAgainAsync() {
-    var fleet = new Fleet();
-    var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time);
-    var locks = fleet.Locks();
-    using var worker = fleet.Worker(source, locks: locks);
-    var starts = 0;
-    var restarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var passes = new Passes(worker);
-    worker.ReadingStarted += _ => {
-      if (Interlocked.Increment(ref starts) == 2) {
-        restarted.TrySetResult();
-      }
-    };
-
-    await worker.StartAsync(CancellationToken.None);
-    await passes.WaitForAsync(1);
-    var admin = new LockAdministration(locks, () => null);
-    var holding = (await admin.ListHoldingsAsync("whizbang.storage-change-reader", CancellationToken.None)).Single();
-    await admin.ForceReleaseAsync(holding.Token, "test", "lose the reader's lock", CancellationToken.None);
-    // The session renews at a third of its 30 second lease; the refused renewal loses it.
-    fleet.Time.Advance(TimeSpan.FromSeconds(10));
-    await restarted.Task.WaitAsync(_deadline);
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(starts).IsEqualTo(2);
-    await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
-  }
-
-  [Test]
-  public async Task AFailedRead_IsReported_AndReadAgainAfterTheIntervalAsync() {
-    var fleet = new Fleet();
-    var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time) { FailNextRead = new TimeoutException("unreachable") };
-    source.Record(StorageChangeKind.ObjectCreated, "uploads", "a.txt");
-    using var worker = fleet.Worker(source);
-    var failed = new TaskCompletionSource<(string, Exception)>(TaskCreationOptions.RunContinuationsAsynchronously);
-    worker.ReadFailed += (name, ex) => failed.TrySetResult((name, ex));
-    var passes = new Passes(worker);
-
-    await worker.StartAsync(CancellationToken.None);
-    var (name, failure) = await failed.Task.WaitAsync(_deadline);
-    fleet.Time.Advance(_poll);
-    var pass = await passes.WaitForAsync(1);
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(name).IsEqualTo("mem");
-    await Assert.That(failure).IsTypeOf<TimeoutException>();
-    await Assert.That(pass.Dispatched).IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task APushSource_IsReadAgainAtOnce_WithoutWaitingTheIntervalAsync() {
-    var fleet = new Fleet();
-    var source = new InMemoryStorageChangeSource("push", capabilities: StorageChangeCapabilities.AllKinds | StorageChangeCapabilities.Push,
-      timeProvider: fleet.Time);
-    source.Record(StorageChangeKind.ObjectCreated, "uploads", "a.txt");
-    using var worker = fleet.Worker(source);
-    var passes = new Passes(worker);
-
-    await worker.StartAsync(CancellationToken.None);
-    await passes.WaitForAsync(1);
-    source.Record(StorageChangeKind.ObjectDeleted, "uploads", "a.txt");
-    var second = await passes.WaitForAsync(2);
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(second.Dispatched).IsEqualTo(1).Because("the push read waited for the change; no time passed");
-    await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue().Because("a stop during a push read ends the worker quietly");
-  }
-
-  [Test]
-  public async Task WithNoWatch_TheWorkerEndsAtOnce_AndReadsNothingAsync() {
-    var fleet = new Fleet();
-    var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time);
-    using var worker = fleet.Worker(source, new StorageChangeOptions());
-
-    await worker.StartAsync(CancellationToken.None);
-    await worker.ExecuteTask!.WaitAsync(_deadline);
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(source.Reads).IsEqualTo(0);
-  }
-
-  [Test]
-  public async Task StoppingWhileAnotherInstanceHoldsTheLock_EndsTheWorkerQuietlyAsync() {
-    var fleet = new Fleet();
-    var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time);
-    using var holder = fleet.Worker(source);
-    using var waiter = fleet.Worker(source);
-    var holderStarted = _signal(h => holder.ReadingStarted += h);
-    var heldElsewhere = _signal(h => waiter.HeldElsewhere += h);
-
-    await holder.StartAsync(CancellationToken.None);
-    await holderStarted.Task.WaitAsync(_deadline);
-    await waiter.StartAsync(CancellationToken.None);
-    await heldElsewhere.Task.WaitAsync(_deadline);
-    await waiter.StopAsync(CancellationToken.None);
-    await holder.StopAsync(CancellationToken.None);
-
-    await Assert.That(waiter.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
-    await Assert.That(holder.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
-  }
-
-  [Test]
-  public async Task ALockStoreThatCannotBeReached_IsReported_AndTheLockIsAskedForAgainAsync() {
-    var fleet = new Fleet();
-    var source = new InMemoryStorageChangeSource("mem", timeProvider: fleet.Time);
-    var locks = new FailingOnceLocks(fleet.Locks());
-    using var worker = fleet.Worker(source, locks: null, inner: locks);
-    var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
-    worker.ReadFailed += (_, ex) => failed.TrySetResult(ex);
-    var started = _signal(h => worker.ReadingStarted += h);
-
-    await worker.StartAsync(CancellationToken.None);
-    var failure = await failed.Task.WaitAsync(_deadline);
-    fleet.Time.Advance(_poll);
-    var reading = await started.Task.WaitAsync(_deadline);
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(failure).IsTypeOf<InvalidOperationException>();
-    await Assert.That(reading).IsEqualTo("mem").Because("the lock is asked for again after the interval, and taken");
-    await Assert.That(locks.Calls).IsEqualTo(2);
-  }
-
-  /// <summary>Named locks whose first session request fails, as when the lock store cannot be reached.</summary>
-  private sealed class FailingOnceLocks(ILocks inner) : ILocks {
-    private int _calls;
-
-    public int Calls => Volatile.Read(ref _calls);
-
-    public Task<ILockSession> AcquireSessionAsync<TLock>(string key, LockAcquireOptions? options = null, CancellationToken cancellationToken = default)
-        where TLock : ISessionLock =>
-      Interlocked.Increment(ref _calls) == 1
-        ? Task.FromException<ILockSession>(new InvalidOperationException("the lock store cannot be reached"))
-        : inner.AcquireSessionAsync<TLock>(key, options, cancellationToken);
-
-    public Task<LockGrant> AcquireAsync<TLock>(string key, Guid operationId, LockAcquireOptions? options = null, CancellationToken cancellationToken = default)
-        where TLock : IOperationLock => throw new NotSupportedException();
-    public Task<IReadOnlyList<LockGrant>> AcquireAsync(IReadOnlyList<LockUse> uses, Guid operationId, LockAcquireOptions? options = null,
-        CancellationToken cancellationToken = default) => throw new NotSupportedException();
-    public Task<IReadOnlyList<LockVacancy>> ReleaseAsync<TLock>(Guid operationId, CancellationToken cancellationToken = default) where TLock : IOperationLock =>
-      throw new NotSupportedException();
-    public Task<IReadOnlyList<LockVacancy>> ReleaseOperationAsync(Guid operationId, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException();
-    public Task<bool> IsHeldAsync(long token, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-    public Task<IReadOnlyList<LockRefusedWait>> CancelWaitAsync(Guid operationId, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException();
-  }
-
-  [Test]
-  public async Task Constructor_RefusesAMissingPartAsync() {
+  public async Task Constructor_RefusesAMissingPart_AndRunsUnderNoControlWithoutAPermitAsync() {
     var fleet = new Fleet();
     var options = Options.Create(_watching());
-    var locks = fleet.Locks();
 
-    await Assert.That(() => new StorageChangeWorker(null!, options, fleet.Services, locks, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeWorker([], null!, fleet.Services, locks, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeWorker([], options, null!, locks, null, null)).Throws<ArgumentNullException>();
-    await Assert.That(() => new StorageChangeWorker([], options, fleet.Services, null!, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeWorker(null!, options, fleet.Services, null, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeWorker([], null!, fleet.Services, null, null, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StorageChangeWorker([], options, null!, null, null, null)).Throws<ArgumentNullException>();
+    using var bare = new StorageChangeWorker([], options, fleet.Services, null, null, null);
+    await Assert.That(bare.RunPermit.IsRunning).IsTrue();
   }
 }
