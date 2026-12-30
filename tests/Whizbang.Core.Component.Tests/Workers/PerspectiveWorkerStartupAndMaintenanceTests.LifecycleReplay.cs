@@ -114,7 +114,7 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
   [Timeout(30000)]
   public async Task Replay_NoLifecycleCoordinator_ReadsNothingAsync(CancellationToken cancellationToken) {
     var coordinator = new StartupCoordinator { Orphans = [_orphan()] };
-    var fx = _build(coordinator, _registryWithOnePerspective(), _replayOptions(), registerLifecycleCoordinator: false);
+    var fx = _build(coordinator, _registryWithOnePerspective(), _replayOptions(), registerLifecycleCoordinator: false, registerDutyElector: false);
 
     await _runReplayAsync(fx, cancellationToken);
 
@@ -157,6 +157,45 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
     await _runReplayAsync(fx, cancellationToken);
 
     await Assert.That(coordinator.RecordedLifecycleCompletions).IsEquivalentTo([healthy.EventId]);
+  }
+
+  /// <summary>
+  /// A stop while an event's stages run ends the replay there, quietly: the event keeps no marker, so the next start
+  /// replays it, and its tracking ends.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task Replay_StoppedWhileAnEventsStagesRun_EndsThere_WithNoMarkerAsync(CancellationToken cancellationToken) {
+    var (stopped, notReached) = (_orphan(), _orphan());
+    var log = new ReplayLog();
+    using var cts = new CancellationTokenSource();
+    var coordinator = new StartupCoordinator { Orphans = [stopped, notReached] };
+    var lifecycle = new SpyLifecycleCoordinator { AdvanceFailure = new OperationCanceledException(), OnAdvance = cts.Cancel };
+    lifecycle.ThrowOnAdvanceFor.Add(stopped.EventId);
+    var fx = _build(coordinator, _registryWithOnePerspective(), _replayOptions(), lifecycleCoordinator: lifecycle, logger: log);
+
+    await fx.Worker.StartAsync(cts.Token);
+    await lifecycle.WaitForAbandonedAsync(1, cancellationToken);
+    await fx.Worker.ExecuteTask!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+    await Assert.That(fx.Worker.LifecycleReplay.IsCompletedSuccessfully).IsTrue();
+    await Assert.That(coordinator.RecordedLifecycleCompletions).IsEmpty();
+    await Assert.That(lifecycle.Abandoned).IsEquivalentTo([stopped.EventId]);
+    await Assert.That(log.Entries.Where(e => e.Level >= LogLevel.Warning)).IsEmpty();
+    await fx.Worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>A read that is canceled when nothing stopped the worker is a failed replay, and is logged as one.</summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task Replay_AReadCanceledByItself_IsLoggedAsAFailureAsync(CancellationToken cancellationToken) {
+    var log = new ReplayLog();
+    var coordinator = new StartupCoordinator { ThrowOnOrphanQuery = true, OrphanQueryFailure = new OperationCanceledException("a timeout of its own") };
+    var fx = _build(coordinator, _registryWithOnePerspective(), _replayOptions(), logger: log);
+
+    await _runReplayAsync(fx, cancellationToken);
+
+    await Assert.That(log.Entries.Count(e => e.Level == LogLevel.Error)).IsEqualTo(1);
   }
 
   /// <summary>Another instance is replaying: this one asks again until it is its turn, then releases the duty when done.</summary>

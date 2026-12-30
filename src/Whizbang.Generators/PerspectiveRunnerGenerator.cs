@@ -1201,7 +1201,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     // leaving them unset on the empty model.
     foreach (var property in ModelStreamId.PropertiesOf(modelType)) {
       var isAssignedStreamKey = streamKeyAssigned && property.Name == streamKeyProperty.Name;
-      if (property.IsRequired && property.SetMethod is not null && !isAssignedStreamKey) {
+      if (property.IsRequired && !isAssignedStreamKey) {
         assignments.Add($"{property.Name} = default!");
       }
     }

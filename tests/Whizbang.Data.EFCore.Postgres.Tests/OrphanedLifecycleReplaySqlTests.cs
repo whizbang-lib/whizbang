@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -113,6 +114,27 @@ public class OrphanedLifecycleReplaySqlTests : EFCoreTestBase {
     var withOne = await coordinator.CountOrphanedLifecycleEventsAsync(_expected, null, now.AddDays(-1));
 
     await Assert.That((withNoMarker, withOne)).IsEqualTo((0L, 1L));
+  }
+
+  /// <summary>
+  /// Under a coordinator gate each statement takes a slot of its own: with one slot in all, a day of slices, the count and
+  /// the recheck each run to their end, and the slot is free after them.
+  /// </summary>
+  [Test]
+  public async Task UnderAGateOfOneSlot_EveryReadRuns_AndTheSlotIsFreeAfterwardsAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    using var gate = new WorkCoordinatorGate(maxConcurrent: 1, logger: NullLogger<WorkCoordinatorGate>.Instance);
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(dbContext, JsonContextRegistry.CreateCombinedOptions(), gate: gate);
+    var now = await coordinator.GetDatabaseTimeAsync();
+    var eventId = await _storeAsync(connection, now.AddHours(-3));
+
+    var page = await coordinator.GetOrphanedLifecycleEventsAsync(_expected, new OrphanedLifecycleWindow(now.AddHours(-24), now));
+    var count = await coordinator.CountOrphanedLifecycleEventsAsync(_expected, now.AddHours(-24), now);
+
+    await Assert.That(page.Events.Select(e => e.EventId)).IsEquivalentTo([eventId]);
+    await Assert.That(count).IsEqualTo(1L);
+    using var free = await gate.AcquireAsync(CancellationToken.None);
   }
 
   /// <summary>The recheck before an event is replayed sees its marker as soon as it is recorded.</summary>

@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using TUnit.Assertions;
@@ -87,6 +88,8 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
     public int OrphanQueryCount => _orphanQueryCount;
     public int? CapturedMaxOrphans { get; private set; }
     public bool ThrowOnOrphanQuery { get; init; }
+    /// <summary>What the orphan query throws when <see cref="ThrowOnOrphanQuery"/> is set.</summary>
+    public Exception OrphanQueryFailure { get; init; } = new InvalidOperationException("simulated orphan-query failure");
     public TaskCompletionSource OrphanQueryCalled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     /// <summary>The database's clock.</summary>
     public DateTimeOffset DatabaseTime { get; init; } = new(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
@@ -188,7 +191,7 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
       OnOrphanQuery?.Invoke(asked);
       cancellationToken.ThrowIfCancellationRequested();
       if (ThrowOnOrphanQuery) {
-        throw new InvalidOperationException("simulated orphan-query failure");
+        throw OrphanQueryFailure;
       }
       if (OrphanQueryHold is not null) {
         await OrphanQueryHold.WaitAsync(cancellationToken);
@@ -228,11 +231,12 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
     }
   }
 
-  private sealed class SpyTracking(Guid eventId, List<LifecycleStage> stages, Exception? throwOnAdvance) : ILifecycleTracking {
+  private sealed class SpyTracking(Guid eventId, List<LifecycleStage> stages, Exception? throwOnAdvance, Action? onAdvance) : ILifecycleTracking {
     public Guid EventId { get; } = eventId;
     public LifecycleStage CurrentStage { get; private set; }
     public bool IsComplete { get; private set; }
     public ValueTask AdvanceToAsync(LifecycleStage stage, IServiceProvider scopedProvider, CancellationToken ct) {
+      onAdvance?.Invoke();
       if (throwOnAdvance is not null) {
         throw throwOnAdvance;
       }
@@ -250,6 +254,8 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
     public HashSet<Guid> ThrowOnAdvanceFor { get; } = [];
     /// <summary>What an event in <see cref="ThrowOnAdvanceFor"/> throws.</summary>
     public Exception AdvanceFailure { get; init; } = new InvalidOperationException("simulated lifecycle replay failure");
+    /// <summary>Runs as each stage starts.</summary>
+    public Action? OnAdvance { get; init; }
     /// <summary>Events another path of this process is tracking.</summary>
     public HashSet<Guid> TrackedElsewhere { get; } = [];
     public ConcurrentDictionary<Guid, List<LifecycleStage>> AdvancedByEvent { get; } = new();
@@ -261,11 +267,11 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
         LifecycleTrackingPath path, Guid eventId, IMessageEnvelope envelope, LifecycleStage entryStage,
         MessageSource source, Guid? streamId = null, Type? perspectiveType = null) {
       var stages = AdvancedByEvent.GetOrAdd(eventId, _ => []);
-      return new SpyTracking(eventId, stages, ThrowOnAdvanceFor.Contains(eventId) ? AdvanceFailure : null);
+      return new SpyTracking(eventId, stages, ThrowOnAdvanceFor.Contains(eventId) ? AdvanceFailure : null, OnAdvance);
     }
 
     public ILifecycleTracking? GetTracking(LifecycleTrackingPath path, Guid eventId) =>
-      TrackedElsewhere.Contains(eventId) ? new SpyTracking(eventId, [], null) : null;
+      TrackedElsewhere.Contains(eventId) ? new SpyTracking(eventId, [], null, null) : null;
     public void ExpectCompletionsFrom(LifecycleTrackingPath path, Guid eventId, params PostLifecycleCompletionSource[] sources) { }
     public ValueTask SignalSegmentCompleteAsync(
         LifecycleTrackingPath path, Guid eventId, PostLifecycleCompletionSource source,
@@ -432,6 +438,7 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
       Microsoft.Extensions.Logging.ILogger<PerspectiveWorker>? logger = null,
       IWorkChannelWriter? workChannelWriter = null,
       Whizbang.Core.Startup.IDutyElector? dutyElector = null,
+      bool registerDutyElector = true,
       int? lifecycleCompletionRetentionDays = null) {
     var harness = new PerspectiveWorkerTestHarness();
     var lifecycle = lifecycleCoordinator ?? new SpyLifecycleCoordinator();
@@ -442,6 +449,9 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
     services.AddSingleton<IWorkCoordinator>(coordinator);
     if (dutyElector is not null) {
       services.AddSingleton(dutyElector);
+    }
+    if (!registerDutyElector) {
+      services.RemoveAll<Whizbang.Core.Startup.IDutyElector>();
     }
     if (lifecycleCompletionRetentionDays is { } days) {
       services.Configure<MaintenanceWorkerOptions>(o => o.LifecycleCompletionRetentionDays = days);
