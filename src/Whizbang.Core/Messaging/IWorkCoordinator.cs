@@ -5307,6 +5307,32 @@ public interface IWorkCoordinator {
     => FetchOutboxBatchAsync(streamIds, instanceId, maxPerStream, cancellationToken);
 
   /// <summary>
+  /// The byte-budgeted outbox fetch, told whether the calling instance has a transport (#3426). An instance with none
+  /// never sends a row that has a destination and its claim leaves such a row unleased
+  /// (<see cref="ClaimWorkRequest.HasTransport"/>), so for it that row does not hold back the rows the instance holds
+  /// behind it on the stream: they are returned past it. A separate overload for the reason the byte-budgeted one is.
+  /// The default ignores the fact and delegates, so an engine that has not implemented this fetches as before.
+  /// </summary>
+  /// <param name="streamIds">Streams to drain.</param>
+  /// <param name="instanceId">The claiming instance.</param>
+  /// <param name="maxPerStream">Row cap per stream.</param>
+  /// <param name="maxBytes">Payload-byte cap per stream; null disables it.</param>
+  /// <param name="hasTransport">Whether the calling instance has a transport registered.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#an-instance-with-no-transport</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:TheTransportAwareOutboxCalls_DefaultToTheCallsThatIgnoreTheFactAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TransportlessClaimCoordinatorTests.cs:TheDrainsFetchAndContinuation_ForAnInstanceWithNoTransport_PassTheRowsThatNeedOneAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTransportlessClaimTests.cs:TheDrainsFetchAndContinuation_ForAnInstanceWithNoTransport_PassTheRowsThatNeedOneAsync</tests>
+  Task<IReadOnlyList<OutboxBatchRow>> FetchOutboxBatchAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    bool hasTransport,
+    CancellationToken cancellationToken = default)
+    => FetchOutboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, cancellationToken);
+
+  /// <summary>
   /// Continues outbox streams from the lease this instance already holds, without waiting for the
   /// next claim cycle. For each stream whose lease this instance holds, leases up to
   /// <paramref name="runLength"/> of the stream's next consecutive rows (stopping at the first row it
@@ -5334,6 +5360,30 @@ public interface IWorkCoordinator {
     long? maxBytes,
     CancellationToken cancellationToken = default)
     => Task.FromResult<IReadOnlyList<OutboxBatchRow>>([]);
+
+  /// <summary>
+  /// The continuation, told whether the calling instance has a transport (#3426). For an instance with none, a row that
+  /// has a destination is skipped: it is neither leased nor counted an attempt, and the run goes on behind it. The
+  /// default ignores the fact and delegates, so an engine that has not implemented this continues as before.
+  /// </summary>
+  /// <param name="streams">Each stream to continue and the last message the drain published on it.</param>
+  /// <param name="instanceId">The instance holding the streams' leases.</param>
+  /// <param name="runLength">Most rows returned per stream.</param>
+  /// <param name="maxBytes">Payload-byte cap per stream, as the fetch applies it; null disables it.</param>
+  /// <param name="hasTransport">Whether the calling instance has a transport registered.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#an-instance-with-no-transport</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:TheTransportAwareOutboxCalls_DefaultToTheCallsThatIgnoreTheFactAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TransportlessClaimCoordinatorTests.cs:TheDrainsFetchAndContinuation_ForAnInstanceWithNoTransport_PassTheRowsThatNeedOneAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTransportlessClaimTests.cs:TheDrainsFetchAndContinuation_ForAnInstanceWithNoTransport_PassTheRowsThatNeedOneAsync</tests>
+  Task<IReadOnlyList<OutboxBatchRow>> ContinueOutboxStreamsAsync(
+    IReadOnlyList<OutboxStreamCursor> streams,
+    Guid instanceId,
+    int runLength,
+    long? maxBytes,
+    bool hasTransport,
+    CancellationToken cancellationToken = default)
+    => ContinueOutboxStreamsAsync(streams, instanceId, runLength, maxBytes, cancellationToken);
 
   /// <summary>
   /// Per-stream-id payload fetch for the InboxDrainWorker. Mirror of

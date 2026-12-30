@@ -51,6 +51,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// <summary>The tracker this worker's transient database failures are reported to (#1986).</summary>
   internal DatabaseFailureEscalation DatabaseFailures => _databaseFailures;
   private readonly PerspectiveMetrics? _perspectiveMetrics;
+  // #3426: whether a transport is registered on this host, from its publish strategy; every claim says so.
+  private readonly bool _hasTransport;
   private readonly AdaptiveOutstandingBudget _outstandingBudget;
 
   /// <summary>
@@ -208,7 +210,11 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // #1986: when a run of transient database failures escalates to one Error; null takes the defaults.
     DatabaseFailureEscalationOptions? databaseFailureEscalation = null,
     // #2045: the instance's run permit; every claim is a hold of it. A worker built without one is under no run control.
-    Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null) {
+    Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
+    // #3426: the host's publish strategy, which says whether a transport is registered. A worker built without one
+    // claims as an instance that has a transport does.
+    IMessagePublishStrategy? publishStrategy = null) {
+    _hasTransport = publishStrategy?.IsConfigured ?? true;
     RunPermit = runPermit ?? new Whizbang.Core.RunControl.WhizbangRunPermit();
     _priorityHooks = priorityHooks;
     _perspectiveMetrics = perspectiveMetrics;
@@ -1212,6 +1218,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       InFlightOutboxStreams = inFlightOutbox,
       InFlightInboxStreams = inFlightInbox,
       InFlightPerspectiveStreams = inFlightPerspective,
+      // #3426: an instance with no transport leases only the outbox rows it can deliver, the ones with no destination.
+      HasTransport = _hasTransport,
     }, ct);
     var claimElapsed = _time.GetElapsedTime(claimStarted);
     _perspectiveMetrics?.ClaimDuration.Record(claimElapsed.TotalMilliseconds);

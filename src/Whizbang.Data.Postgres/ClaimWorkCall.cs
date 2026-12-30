@@ -27,6 +27,8 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunCoordinatorTests.cs</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimOutboxAndInboxTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DriverDataPlaneParityTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TransportlessClaimCoordinatorTests.cs</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTransportlessClaimTests.cs</tests>
 internal static class ClaimWorkCall {
   private static object _toUuidArrayOrDbNull(IReadOnlyList<Guid>? streams) =>
     streams is { Count: > 0 } ? (streams as Guid[] ?? [.. streams]) : DBNull.Value;
@@ -53,7 +55,7 @@ internal static class ClaimWorkCall {
       "c.source, c.work_id, c.work_stream_id, c.partition_number, c.destination, c.message_type, c.envelope_type, "
       + "c.message_data, c.metadata, c.status, c.attempts, c.is_newly_stored, c.is_orphaned, c.perspective_name, c.priority, "
       + "c.received_at",
-      $"{prefix}claim_work(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores, @p_minimum_share, @p_outbox_head_overfetch, @p_in_flight_outbox, @p_in_flight_inbox, @p_in_flight_perspective)",
+      $"{prefix}claim_work(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores, @p_minimum_share, @p_outbox_head_overfetch, @p_in_flight_outbox, @p_in_flight_inbox, @p_in_flight_perspective, @p_has_transport)",
       "@p_id", "@p_part");
     if (request.IncludeOutstanding) {
       // #635: the outstanding-budget counts ride the claim's round trip as a second result set,
@@ -126,6 +128,8 @@ internal static class ClaimWorkCall {
     cmd.Parameters.Add(new NpgsqlParameter("p_in_flight_perspective", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
       Value = _toUuidArrayOrDbNull(request.InFlightPerspectiveStreams)
     });
+    // 1840 (#3426): an instance with no transport leases only the outbox rows it can deliver, the ones with no destination.
+    cmd.Parameters.Add(new NpgsqlParameter("p_has_transport", NpgsqlTypes.NpgsqlDbType.Boolean) { Value = request.HasTransport });
 
     var rows = new List<ClaimedWorkRow>();
     OutstandingWork? outstanding = null;

@@ -375,6 +375,32 @@ public class WorkCoordinatorDefaultInterfaceTests {
       .Because("a store that cannot continue a stream leaves it to the next claim cycle, the behavior before continuation existed");
   }
 
+  /// <summary>
+  /// #3426: the outbox fetch and the continuation each have a form that says whether the calling instance has a
+  /// transport. A store that has not implemented them ignores the fact: each defaults to the form without it, with the
+  /// same arguments, so the store fetches and continues as it did.
+  /// </summary>
+  [Test]
+  public async Task TheTransportAwareOutboxCalls_DefaultToTheCallsThatIgnoreTheFactAsync() {
+    var store = new TransportUnawareCoordinator();
+    IWorkCoordinator coordinator = store;
+    var instance = (Guid)TrackedGuid.New();
+    IReadOnlyList<Guid> streamIds = [(Guid)TrackedGuid.New()];
+    IReadOnlyList<OutboxStreamCursor> cursors = [new OutboxStreamCursor(streamIds[0], (Guid)TrackedGuid.New())];
+
+    var fetched = await coordinator.FetchOutboxBatchAsync(streamIds, instance, 7, maxBytes: 99, hasTransport: false);
+    var continued = await coordinator.ContinueOutboxStreamsAsync(cursors, instance, runLength: 5, maxBytes: 42, hasTransport: false);
+    var defaulted = await _coordinator.FetchOutboxBatchAsync(streamIds, instance, 7, maxBytes: 99, hasTransport: false);
+    var defaultedContinuation = await _coordinator.ContinueOutboxStreamsAsync(cursors, instance, runLength: 5, maxBytes: 42, hasTransport: false);
+
+    await Assert.That(fetched).IsSameReferenceAs(store.Fetched);
+    await Assert.That(continued).IsSameReferenceAs(store.Continued);
+    await Assert.That(store.FetchCalls).IsEquivalentTo([(streamIds, instance, 7, (long?)99)]);
+    await Assert.That(store.ContinueCalls).IsEquivalentTo([(cursors, instance, 5, (long?)42)]);
+    await Assert.That(defaulted).IsEmpty().Because("a store with no fetch at all still returns nothing");
+    await Assert.That(defaultedContinuation).IsEmpty();
+  }
+
   [Test]
   public async Task FetchInboxBatchAsync_DefaultImplementation_ReturnsEmptyListAsync() {
     IReadOnlyList<Guid> streamIds = [(Guid)TrackedGuid.New()];
@@ -501,6 +527,46 @@ public class WorkCoordinatorDefaultInterfaceTests {
     await Assert.That(reported).IsNull()
       .Because("a backend that has not implemented the count must report UNMEASURABLE, not zero — "
              + "zero is a reading, and the budget would size itself from a number nobody took");
+  }
+
+  /// <summary>
+  /// A store written before the transport fact (#3426): it implements the byte-budgeted outbox fetch and the
+  /// continuation, and neither of the forms that carry the fact.
+  /// </summary>
+  private sealed class TransportUnawareCoordinator : IWorkCoordinator {
+    public IReadOnlyList<OutboxBatchRow> Fetched { get; } = [];
+    public IReadOnlyList<OutboxBatchRow> Continued { get; } = [];
+    public List<(IReadOnlyList<Guid> Streams, Guid Instance, int MaxPerStream, long? MaxBytes)> FetchCalls { get; } = [];
+    public List<(IReadOnlyList<OutboxStreamCursor> Streams, Guid Instance, int RunLength, long? MaxBytes)> ContinueCalls { get; } = [];
+
+    public Task<IReadOnlyList<OutboxBatchRow>> FetchOutboxBatchAsync(
+        IReadOnlyList<Guid> streamIds, Guid instanceId, int maxPerStream, long? maxBytes, CancellationToken cancellationToken = default) {
+      FetchCalls.Add((streamIds, instanceId, maxPerStream, maxBytes));
+      return Task.FromResult(Fetched);
+    }
+
+    public Task<IReadOnlyList<OutboxBatchRow>> ContinueOutboxStreamsAsync(
+        IReadOnlyList<OutboxStreamCursor> streams, Guid instanceId, int runLength, long? maxBytes, CancellationToken cancellationToken = default) {
+      ContinueCalls.Add((streams, instanceId, runLength, maxBytes));
+      return Task.FromResult(Continued);
+    }
+
+    public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) =>
+      Task.FromResult(new WorkCoordinatorStatistics());
+
+    public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) =>
+      Task.CompletedTask;
+
+    public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) =>
+      Task.CompletedTask;
+
+    public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) =>
+      Task.CompletedTask;
+
+    public Task<PerspectiveCursorInfo?> GetPerspectiveCursorAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) =>
+      Task.FromResult<PerspectiveCursorInfo?>(null);
   }
 
   /// <summary>

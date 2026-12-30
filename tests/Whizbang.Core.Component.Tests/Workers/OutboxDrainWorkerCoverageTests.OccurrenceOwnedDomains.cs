@@ -120,6 +120,45 @@ public partial class OutboxDrainWorkerCoverageTests {
     await Assert.That(failure.All).IsEmpty();
   }
 
+  /// <summary>
+  /// The exemption covers the detached pre-outbox stage too: a receptor at PreOutboxDetached is handed a scheduled owned
+  /// command and a scheduled event of a namespace owned elsewhere, once each, on either path, where the filter used to
+  /// skip both. An ordinary message of each kind through the same workers is still filtered there.
+  /// </summary>
+  [Test]
+  public async Task AScheduledMessage_ReachesItsReceptorAtPreOutboxDetached_InAServiceWithOwnedDomains_AndAnOrdinaryOneIsStillFilteredAsync() {
+    var commands = new OwnedDomainRegistry(typeof(JsonElement));
+    var commandReceptor = commands.Add("Detached", LifecycleStage.PreOutboxDetached);
+    var events = new OwnedDomainRegistry(typeof(ScheduledElsewhereEvent));
+    var eventReceptor = events.Add("Detached", LifecycleStage.PreOutboxDetached);
+    var failure = new FailureChannel();
+    var completion = new CompletionChannel();
+    await using var commandServices = _servicesWithOwnedDomains(commands);
+    await using var eventServices = _servicesWithOwnedDomains(events);
+    var commandBulk = _ownedDomainWorker(commandServices, commands, failure, completion, new BulkSuccessStrategy(), new PassthroughDeserializer());
+    var commandSingle = _ownedDomainWorker(commandServices, commands, failure, completion, new PublishStrategy(), new PassthroughDeserializer());
+    var eventBulk = _ownedDomainWorker(eventServices, events, failure, completion, new BulkSuccessStrategy(), new EventDeserializer());
+    var eventSingle = _ownedDomainWorker(eventServices, events, failure, completion, new PublishStrategy(), new EventDeserializer());
+    Guid[] scheduled = [(Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()];
+    Guid[] ordinary = [(Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()];
+
+    await commandBulk.PublishBulkAsync([_firedOccurrenceRow(scheduled[0], (Guid)TrackedGuid.New())], CancellationToken.None);
+    await commandSingle.PublishOneAsync(_firedOccurrenceRow(scheduled[1], (Guid)TrackedGuid.New()), CancellationToken.None);
+    await eventBulk.PublishBulkAsync([_firedOccurrenceRow(scheduled[2], (Guid)TrackedGuid.New())], CancellationToken.None);
+    await eventSingle.PublishOneAsync(_firedOccurrenceRow(scheduled[3], (Guid)TrackedGuid.New()), CancellationToken.None);
+    await commandSingle.PublishOneAsync(_row(ordinary[0], (Guid)TrackedGuid.New()), CancellationToken.None);
+    await eventSingle.PublishOneAsync(_row(ordinary[1], (Guid)TrackedGuid.New()), CancellationToken.None);
+    foreach (var worker in new[] { commandBulk, commandSingle, eventBulk, eventSingle }) {
+      await worker.DetachedWork.DrainAsync(CancellationToken.None);
+    }
+
+    await Assert.That(commandReceptor).IsEquivalentTo([scheduled[0], scheduled[1]])
+      .Because("a scheduled command was never dispatched, so the detached stage observes no echo of it either");
+    await Assert.That(eventReceptor).IsEquivalentTo([scheduled[2], scheduled[3]]);
+    await Assert.That(completion.AllIds).IsEquivalentTo([.. scheduled, .. ordinary]);
+    await Assert.That(failure.All).IsEmpty();
+  }
+
   /// <summary>An event in this test's namespace, which the service under test does not own.</summary>
   private sealed record ScheduledElsewhereEvent([property: StreamId] Guid Id = default) : IEvent;
 

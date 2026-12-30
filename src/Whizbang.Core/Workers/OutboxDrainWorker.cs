@@ -40,8 +40,10 @@ namespace Whizbang.Core.Workers;
 /// </para>
 /// <para>
 /// On a host with no transport (the registered <see cref="IMessagePublishStrategy"/> reports
-/// <see cref="IMessagePublishStrategy.IsConfigured"/> false) the worker still runs (#3408): it delivers the schedule
-/// occurrences that have no destination, whose only delivery is here, and leaves every other row as it found it.
+/// <see cref="IMessagePublishStrategy.IsConfigured"/> false) the worker still runs (#3408): every row with no
+/// destination is local to it, so a schedule occurrence is delivered here, its only delivery, and any other such row is
+/// completed with nothing sent, as a transport's strategy completes it. A row that has a destination is left as it was
+/// found and holds back nothing behind it on its stream.
 /// <see cref="OutboxDrainWorkerOptions.Enabled"/> set to false is what turns the worker off.
 /// </para>
 /// </remarks>
@@ -110,8 +112,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private readonly Whizbang.Core.Observability.DeadLetterMetrics? _dlqMetrics;
   // #1558: the lease a held row's renewal extends it by, while the transport reports not ready.
   private readonly int _holdLeaseSeconds;
-  // #3408: no transport is registered. The drain then delivers only what needs none, a schedule occurrence with no
-  // destination, and leaves every other row as it found it (_leftForATransport).
+  // #3408: no transport is registered. The drain then handles only what needs none, the rows with no destination, and
+  // leaves every row that has one as it found it (_leftForATransport).
   private readonly bool _noTransport;
   // Slice 26.6b: cached local service identity from wh_service_config; resolved once
   // on first drain and reused for envelope publish-time
@@ -280,8 +282,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       return;
     }
     if (_noTransport) {
-      // #3408: the worker still runs. A schedule occurrence with no destination is delivered here and needs no
-      // transport; every row that needs one is left as it is.
+      // #3408: the worker still runs. A row with no destination needs no transport: an occurrence is delivered here
+      // and any other is completed; every row that has a destination is left as it is.
       LogNoTransportRegistered(_logger);
     }
 
@@ -466,8 +468,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       try {
         using var scope = _scopeFactory.CreateScope();
         var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
+        // #3426: the store is told whether this instance has a transport; with none, a row that needs one is no gate.
         rowsRaw = await coordinator.FetchOutboxBatchAsync(
-          streamIds, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          streamIds, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
       } catch (Exception ex) when (!ct.IsCancellationRequested) {
         // One batched fetch means one shared failure: a single poisoned stream would take its
         // siblings down with it, losing the per-stream fault isolation the old fan-out gave for
@@ -632,7 +635,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       } else {
         LogFetchBatchStart(_logger, streamId, fetchCount);
         rowsRaw = await coordinator.FetchOutboxBatchAsync(
-          [streamId], _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          [streamId], _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
         LogFetchBatchReturned(_logger, streamId, fetchCount, rowsRaw.Count);
       }
 
@@ -656,9 +659,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       var newRowList = new List<OutboxBatchRow>(rows.Count);
       foreach (var row in rows) {
         if (_leftForATransport(row)) {
-          // #3408: before the attempt ladder, so the row is neither dropped nor dead-lettered here. Order within the
-          // stream is kept: nothing behind this row is delivered ahead of it.
-          break;
+          // #3408: before the attempt ladder, so the row is neither dropped nor dead-lettered here. It is never sent on
+          // this host, so it holds nothing back: the rows behind it on its stream go on past it.
+          continue;
         }
         if (!seen.Add(row.MessageId)) {
           // Already published this session — completion flush lagging. Skip.
@@ -1061,7 +1064,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// its retry.
   /// </remarks>
   internal Task<bool> PublishOneAsync(OutboxBatchRow row, CancellationToken ct) =>
-    // #3408: a row that needs a transport this host does not have is left before anything of it is read.
+    // #3408: a row that needs a transport this host does not have is left before anything of it is read. The drain
+    // loop passes such a row over before it gets here, so this answer stops no stream.
     _leftForATransport(row) ? Task.FromResult(false) : _publishRowAsync(row, ct);
 
   private async Task<bool> _publishRowAsync(OutboxBatchRow row, CancellationToken ct) {
@@ -1185,40 +1189,49 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   }
 
   /// <summary>
-  /// Records that this stream is stopped for the cycle: a row of it failed (#917), is a schedule occurrence that is
-  /// waiting (#3394), or needs a transport this host does not have (#3408); see <see cref="_failedStreams"/>.
+  /// Records that this stream is stopped for the cycle: a row of it failed (#917) or is a schedule occurrence that is
+  /// waiting (#3394); see <see cref="_failedStreams"/>.
   /// </summary>
   private void _markStreamFailed(OutboxBatchRow row) => _failedStreams[_drainKey(row)] = 0;
 
   /// <summary>
-  /// Whether <paramref name="row"/> is left alone because it needs a transport and none is registered (#3408). With no
-  /// transport the drain delivers only a schedule occurrence that has no destination, whose one delivery is here, to
-  /// this service's receptors. Every other row is left exactly as it was found: not handed to the publish strategy,
-  /// not completed, not reported as failed (a failure's report releases the row and its re-claim charges an attempt),
-  /// not dropped or dead-lettered, its lease not renewed. Its stream is stopped for the cycle, so a row behind it is
-  /// not delivered ahead of it and the stream is not continued. Asked before anything of the row is read, at each of
-  /// the three places a row can enter a publish: the stream's drain loop and the two publish paths. Always false on a
-  /// host with a transport.
+  /// Whether <paramref name="row"/> is left alone because it needs a transport and none is registered (#3408): a row
+  /// that has a destination, on a host with no transport. Every row with no destination is local to such a host and
+  /// goes on down the same path it takes on a host with a transport: a schedule occurrence is delivered to this
+  /// service's receptors, its one delivery, and any other (an event stored for the event store only, a locally routed
+  /// message) is completed with nothing sent and no receptor run, so the outbox does not grow without bound. A row
+  /// that is left is left exactly as it was found: not handed to the publish strategy, not completed, not reported as
+  /// failed (a failure's report releases the row and its re-claim charges an attempt), not dropped or dead-lettered,
+  /// its lease not renewed. It is never sent on this host, so it does not stop its stream: the rows behind it are
+  /// delivered past it. Asked before anything of the row is read, at each of the three places a row can enter a
+  /// publish: the stream's drain loop and the two publish paths. Always false on a host with a transport.
   /// </summary>
+  /// <remarks>
+  /// A safety net on the PostgreSQL drivers, whose claim, fetch and continuation leave such a row unleased for an
+  /// instance that has a transport (#3426, <see cref="ClaimWorkRequest.HasTransport"/>). A row reaches it when the
+  /// instance leased it before it lost its transport, or through a store that does not read that fact.
+  /// </remarks>
   /// <docs>fundamentals/temporal/temporal-engine#a-host-with-no-transport</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowThatNeedsATransport_IsLeftExactlyAsItWas_HoweverOftenItIsOfferedAsync</tests>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrenceWaitsBehindARowThatNeedsATransport_AndOneAheadOfItIsDeliveredAsync</tests>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_EitherPublishPath_HandedARowThatNeedsATransport_LeavesItAndStopsItsStreamAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrencePassesTheRowsOnItsStreamThatNeedATransport_AndTheyAreLeftAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowWithNoDestination_IsCompletedWithNothingSentAndNoReceptorRun_ExactlyAsOnAHostWithATransportAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowAContinuationBrings_IsLeftToo_AndTheStreamIsContinuedPastItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_EitherPublishPath_HandedARowThatNeedsATransport_LeavesIt_AndDeliversWhatFollowsItOnItsStreamAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithATransport_TheStrategyIsAskedAndHandedEveryRow_AsBeforeAsync</tests>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AHostWithNoTransport_LeavesARowThatNeedsOne_Pending_HoweverOftenItIsClaimed_AndDeliversItsOccurrencesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AHostWithNoTransport_LeavesARowThatNeedsOne_Unleased_AndDeliversItsOccurrencesAsync</tests>
   private bool _leftForATransport(OutboxBatchRow row) {
-    if (!_noTransport || OutboxLifecycleReach.IsLocalOccurrence(row)) {
+    if (!_noTransport || string.IsNullOrEmpty(row.Destination)) {
       return false;
     }
     var stream = _drainKey(row);
-    _failedStreams[stream] = 0;
     LogLeftForATransport(_logger, row.MessageId, stream);
     return true;
   }
 
   /// <summary>
-  /// Hands one row to the transport, or, with no transport (#3408), reports the occurrence as delivered: its receptors
-  /// have run by now, and that was its delivery. The strategy registered when there is no transport is asked nothing.
+  /// Hands one row to the transport, or, with no transport (#3408), reports the row as done: it has no destination, so
+  /// an occurrence's receptors have run by now, which was its delivery, and any other row has nothing to be sent. The
+  /// strategy registered when there is no transport is asked nothing.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrenceReachesItsReceptor_AndIsCompleted_OnTheSingleRowPathAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnUnconfiguredSingleRowStrategy_IsNeverAskedAsync</tests>
@@ -1338,7 +1351,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         using var scope = _scopeFactory.CreateScope();
         var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
         return await coordinator.ContinueOutboxStreamsAsync(
-          cursors, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          cursors, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
       } catch (Exception ex) when (attempt < CONTINUATION_TRANSIENT_ATTEMPTS
                                    && TransientDatabaseFailure.TryClassify(ex, out var transient)
                                    && transient.Reason is TransientDatabaseFailure.DEADLOCK or TransientDatabaseFailure.SERIALIZATION_FAILURE) {
@@ -1698,11 +1711,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   static partial void LogDisabled(ILogger logger);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Warning,
-    Message = "OutboxDrainWorker: no transport is registered (no IMessagePublishStrategy registered). Only a schedule occurrence with no destination is delivered, to this service's receptors; every other outbox message stays in the outbox, unpublished")]
+    Message = "OutboxDrainWorker: no transport is registered (no IMessagePublishStrategy registered). An outbox message with no destination is handled here: a schedule occurrence is delivered to this service's receptors, and any other is completed with nothing sent. A message that has a destination stays in the outbox, unpublished")]
   static partial void LogNoTransportRegistered(ILogger logger);
 
   [LoggerMessage(EventId = 63, Level = LogLevel.Debug,
-    Message = "OutboxDrainWorker: message {MessageId} needs a transport and none is registered; it is left in the outbox, and stream {StreamId} waits behind it")]
+    Message = "OutboxDrainWorker: message {MessageId} needs a transport and none is registered; it is left in the outbox, and the rest of stream {StreamId} goes on past it")]
   static partial void LogLeftForATransport(ILogger logger, Guid messageId, Guid streamId);
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Error,

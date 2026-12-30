@@ -20,8 +20,8 @@ namespace Whizbang.Core.Tests.Messaging {
   /// message this service dispatched, and its receptors ran (or will run) where the message is handled. An occurrence
   /// was never dispatched. The temporal engine writes it straight into the outbox, and the outbox drain's hand-off at
   /// PreOutboxInline is the only place its receptors run, so the filter used to complete a scheduled owned command, and
-  /// a scheduled event of another service's namespace, with no receptor run and one Debug line. The exemption is the
-  /// occurrence delivery's alone: every other message at the PreOutbox stages is filtered exactly as before.
+  /// a scheduled event of another service's namespace, with no receptor run and one Debug line. The exemption covers both
+  /// pre-outbox stages and is the occurrence delivery's alone: every other message there is filtered exactly as before.
   /// </summary>
   /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorInvoker.cs</code-under-test>
   /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
@@ -77,19 +77,41 @@ namespace Whizbang.Core.Tests.Messaging {
     }
 
     /// <summary>
-    /// The exemption is the delivery's, which is the hand-off at PreOutboxInline. The drain's context marks an
-    /// occurrence at its other outbox stages too, and there the filter still applies.
+    /// The exemption holds at the detached pre-outbox stage too, for the same reason as at the inline one: an
+    /// occurrence was never dispatched, so a receptor observing it at PreOutboxDetached is no echo either. The detached
+    /// stage runs its own receptors only; the default-registration receptors run once, at the inline hand-off.
     /// </summary>
     [Test]
     [Arguments(typeof(OwnedCommand))]
     [Arguments(typeof(NonOwnedEvent))]
-    public async Task AnOccurrenceAtPreOutboxDetached_IsStillFilteredAsync(Type messageType) {
+    [Arguments(typeof(OwnedEvent))]
+    [Arguments(typeof(NonOwnedCommand))]
+    public async Task AnOccurrenceAtPreOutboxDetached_IsExemptFromTheOwnedDomainFilter_AndRunsOnlyThatStagesReceptorsAsync(Type messageType) {
       var registry = new TypedRegistry();
+      registry.Add(messageType, "AttributeFree", _defaultStages);
       registry.Add(messageType, "AtTheStage", LifecycleStage.PreOutboxDetached);
 
       await _invokeAsync(registry, messageType, LifecycleStage.PreOutboxDetached, occurrence: true);
 
-      await Assert.That(registry.Ran).IsEmpty();
+      await Assert.That(registry.Ran).IsEquivalentTo(["AtTheStage"])
+        .Because("an occurrence was never dispatched, at either pre-outbox stage, and its default receptors run at the inline hand-off only");
+    }
+
+    /// <summary>
+    /// The exemption is the pre-outbox stages' alone. The drain's context marks an occurrence at its post-outbox stages
+    /// too, where the owned-domain filter never applied; a marked delivery there runs its stage's receptors as any does.
+    /// </summary>
+    [Test]
+    [Arguments(typeof(OwnedCommand), LifecycleStage.PostOutboxInline)]
+    [Arguments(typeof(NonOwnedEvent), LifecycleStage.PostOutboxDetached)]
+    public async Task AnOccurrenceAtAPostOutboxStage_RunsThatStagesReceptors_AsBeforeAsync(Type messageType, LifecycleStage stage) {
+      var registry = new TypedRegistry();
+      registry.Add(messageType, "AttributeFree", _defaultStages);
+      registry.Add(messageType, "AtTheStage", stage);
+
+      await _invokeAsync(registry, messageType, stage, occurrence: true);
+
+      await Assert.That(registry.Ran).IsEquivalentTo(["AtTheStage"]);
     }
 
     /// <summary>With no owned domains nothing is filtered, occurrence or not, as before.</summary>

@@ -23,6 +23,7 @@ This directory contains focused documentation topics to help Claude Code underst
 - [read-only-session-heal.md](read-only-session-heal.md): every Postgres statement is a `WhizbangNpgsqlCommand` so a pooled session another client left read-only is healed; why the retry is an explicit transaction and how the bypasses are refused
 - [load-under-bulk-import.md](load-under-bulk-import.md) — where a bulk load's database CPU went, measured: the claim poll priced by the backlog, maintenance running at the peak, the stamper sorting on every wake, DDL at startup under load, idle polling; the rule each became, and how to measure without being misled by cumulative counters
 - [driver-data-plane-parity.md](driver-data-plane-parity.md): the claim is one call for both Postgres drivers, what a Dapper-registered service runs, the tests that hold the two drivers alike, and how to write a hosted data-plane test without waiting on time
+- [transportless-instances.md](transportless-instances.md): what a host with no transport does with each kind of outbox row, what a host with one does with a destinationless row, where `HasTransport` travels (claim, fetch, continuation), and what it leaves open
 - [efcore-test-parallelism.md](efcore-test-parallelism.md): the EF Core Postgres tests run in parallel by default; when a test serializes, on what, and the guards that enforce it
 - [dapper-test-parallelism.md](dapper-test-parallelism.md): the Dapper Postgres tests follow the same rules; the schema template every base-class test copies, the classification and the guards
 - [test-sharding.md](test-sharding.md) — how CI splits slow test projects across runners, and the guard that stops a class silently running in no shard
@@ -65,6 +66,7 @@ This directory contains focused documentation topics to help Claude Code underst
   - **When to use:** Touching `claim_work`, `HousekeepingCoordinator` or `ServiceBacklog`, the commit-order stamper, `SchemaBootstrapPhase`, or a poll source; investigating database CPU under load
   - **Critical:** Snapshot and diff the statistics, sample sessions; cumulative counters and a thrashing statement cache both mislead
 - **[driver-data-plane-parity.md](driver-data-plane-parity.md)** - The messaging data plane is one implementation on both Postgres drivers: the shared claim call and the tests that hold it
+- **[transportless-instances.md](transportless-instances.md)** - An instance with no transport: one rule by destination, the claim parameter, and the open ownership question
   - **When to use:** Touching the claim's call or its reading, a coordinator's fetch, completion, failure or lease-renewal member, or a hosted test of a Dapper-registered service
   - **Critical:** Nothing about the claim is written per driver; a hosted test waits on the transition's signal and makes a retry due on the database's clock
 - **[startup-registration-invariants.md](startup-registration-invariants.md)** - Six invariants for startup and DI registration, each from a shipped defect

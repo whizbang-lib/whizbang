@@ -377,11 +377,18 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
 
   /// <summary>
   /// Whether this invocation is a schedule occurrence's one delivery: the outbox drain's hand-off at PreOutboxInline.
-  /// It runs the default-registration receptors too (<see cref="_receptorsFor"/>), and it is exempt from the
-  /// owned-domain filter (<see cref="_shouldSkipOwnedDomainFilter"/>), and no other invocation is.
+  /// It runs the default-registration receptors too (<see cref="_receptorsFor"/>), and no other invocation does.
   /// </summary>
   private static bool _isOccurrenceDelivery(LifecycleStage stage, ILifecycleContext? context) =>
     stage == LifecycleStage.PreOutboxInline && context is LifecycleExecutionContext { IsOccurrenceDelivery: true };
+
+  /// <summary>
+  /// Whether the outbox drain marked this invocation as a schedule occurrence's. At either pre-outbox stage, inline or
+  /// detached, such an invocation is exempt from the owned-domain filter (<see cref="_shouldSkipOwnedDomainFilter"/>,
+  /// which only applies at those two stages).
+  /// </summary>
+  private static bool _isOccurrenceHandOff(ILifecycleContext? context) =>
+    context is LifecycleExecutionContext { IsOccurrenceDelivery: true };
 
   /// <summary>At an event's PostLifecycle, releases the locks it ends (7.2); nothing at any other stage.</summary>
   private async ValueTask _endLocksAsync(LifecycleStage stage, object message, IMessageEnvelope envelope, CancellationToken cancellationToken) {
@@ -498,12 +505,14 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// A schedule occurrence's delivery is exempt (#3398). The filter stops the outbox echo of a message this service dispatched, and an occurrence was never
   /// dispatched: the temporal engine writes it straight into the outbox, and the drain's hand-off at PreOutboxInline
   /// is the only place its receptors run. Filtered, a scheduled command in an owned namespace, or a scheduled event
-  /// in a namespace owned elsewhere, completed with no receptor run.
+  /// in a namespace owned elsewhere, completed with no receptor run. The exemption covers PreOutboxDetached as well,
+  /// for the same reason: a receptor observing the occurrence there is observing no echo either.
   /// </summary>
   /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceOwnedDomainTests.cs:AnOccurrenceDelivery_ReachesItsReceptors_WhateverTheOwnedDomainFilterSaysOfItsTypeAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceOwnedDomainTests.cs:ADeliveryThatIsNotAnOccurrences_IsFilteredByOwnedDomain_AsBeforeAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceOwnedDomainTests.cs:AnOccurrenceAtPreOutboxDetached_IsStillFilteredAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceOwnedDomainTests.cs:AnOccurrenceAtPreOutboxDetached_IsExemptFromTheOwnedDomainFilter_AndRunsOnlyThatStagesReceptorsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerOccurrenceOwnedDomainTests.cs:AnOccurrenceAtAPostOutboxStage_RunsThatStagesReceptors_AsBeforeAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceOwnedDomains.cs</tests>
   private bool _shouldSkipOwnedDomainFilter(
       IMessageEnvelope envelope,
@@ -513,8 +522,8 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       IReadOnlyList<ReceptorInfo> receptors,
       bool isPreOutbox,
       ILifecycleContext? context) {
-    // #3398: an occurrence's delivery is no echo of a dispatch, so it is never filtered
-    if (_ownedDomains.Count == 0 || receptors.Count == 0 || !isPreOutbox || _isOccurrenceDelivery(stage, context)) {
+    // #3398: an occurrence's delivery is no echo of a dispatch, so it is never filtered, at either pre-outbox stage
+    if (_ownedDomains.Count == 0 || receptors.Count == 0 || !isPreOutbox || _isOccurrenceHandOff(context)) {
       return false;
     }
     var isOwned = _isOwnedNamespace(TypeNameFormatter.NamespaceOf(messageType));

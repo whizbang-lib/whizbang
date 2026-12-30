@@ -16,13 +16,16 @@ namespace Whizbang.Core.Tests.Workers;
 
 /// <summary>
 /// A host with no transport still delivers its schedule occurrences (#3408). Such a host gets the publish strategy that
-/// reports itself unconfigured, and the outbox drain used to wait out the life of the process on it. A schedule
-/// occurrence with no destination needs no transport: the drain is its only delivery, to this service's receptors. So
-/// the drain now runs without a transport for those rows alone. A row that needs a transport is left exactly as it
-/// was: not handed to the strategy, not completed, not reported as failed, not dead-lettered, its lease not renewed;
-/// and an occurrence behind such a row on its stream waits behind it. The transport is never asked whether it is
-/// ready, and <see cref="OutboxDrainWorkerOptions.Enabled"/> still turns the worker off. Every wait here is on the
-/// worker's own idle transition after the pass that read the stream.
+/// reports itself unconfigured, and the outbox drain used to wait out the life of the process on it. A row with no
+/// destination needs no transport, so the drain now runs without one for those rows: a schedule occurrence is
+/// delivered to this service's receptors, here, its only delivery; every other row with no destination (an event stored
+/// for the event store only, a locally routed message) is completed with nothing sent and no receptor run, exactly as a
+/// transport's strategy completes it, so the outbox does not grow without bound. A row that has a destination needs a
+/// transport and is left exactly as it was: not handed to the strategy, not completed, not reported as failed, not
+/// dead-lettered, its lease not renewed. Such a row is never sent on this host, so it holds nothing back: the rows
+/// behind it on its stream are delivered past it. The transport is never asked whether it is ready, and
+/// <see cref="OutboxDrainWorkerOptions.Enabled"/> still turns the worker off. Every wait here is on the worker's own
+/// idle transition after the pass that read the stream.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Workers/OutboxDrainWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Workers/OutboxLifecycleReach.cs</code-under-test>
@@ -85,10 +88,10 @@ public partial class OutboxDrainWorkerCoverageTests {
   }
 
   /// <summary>
-  /// The rows a transportless host cannot deliver: one with a destination, an occurrence that is also sent, and a row
-  /// stored for the event store only. Each is past its attempts and the host has a dead-letter store, so a drain that
-  /// treated them as its own would move them there; and the stream is offered twice, as the claim re-offers what an
-  /// instance holds. Nothing is done to any of them, and each offer costs one read.
+  /// The rows a transportless host cannot deliver, each with a destination: a message that is sent, an occurrence that
+  /// is also sent, and a control-plane message. Each is past its attempts and the host has a dead-letter store, so a
+  /// drain that treated them as its own would move or drop them; and the stream is offered twice, as a claim re-offers
+  /// what an instance holds. Nothing is done to any of them, and each offer costs one read.
   /// </summary>
   [Test]
   public async Task WithNoTransport_ARowThatNeedsATransport_IsLeftExactlyAsItWas_HoweverOftenItIsOfferedAsync() {
@@ -98,13 +101,11 @@ public partial class OutboxDrainWorkerCoverageTests {
     var receptor = host.Registry.AddGenerated("AttributeFreeReceptor", _defaultStages);
     var sent = (Guid)TrackedGuid.New();
     var sentOccurrence = (Guid)TrackedGuid.New();
-    var storedOnly = (Guid)TrackedGuid.New();
     var controlPlane = (Guid)TrackedGuid.New();
     host.Coordinator.Hold(sent, _row(sent, sent, attempts: 9));
     host.Coordinator.Hold(sentOccurrence, _firedOccurrenceRow(sentOccurrence, sentOccurrence) with { Destination = "coverage-test-topic", Attempts = 9 });
-    host.Coordinator.Hold(storedOnly, _row(storedOnly, storedOnly, attempts: 9) with { Destination = null });
     host.Coordinator.Hold(controlPlane, _row(controlPlane, controlPlane, attempts: 9) with { MessageType = _droppedControlPlaneType() });
-    Guid[] streams = [sent, sentOccurrence, storedOnly, controlPlane];
+    Guid[] streams = [sent, sentOccurrence, controlPlane];
 
     await host.RunAsync(async () => {
       foreach (var streamId in streams) {
@@ -120,7 +121,8 @@ public partial class OutboxDrainWorkerCoverageTests {
     await Assert.That(deadLetters.Moved).IsEmpty().Because("a row this host cannot send did not fail to send");
     await Assert.That(host.Coordinator.Renewals).IsEqualTo(0).Because("its lease is left to lapse or be renewed as it always was");
     await Assert.That(host.Coordinator.Continuations).IsEqualTo(0).Because("a stream that delivered nothing has no cursor to continue from");
-    await Assert.That(receptor.Attempted).IsEmpty().Because("a row that is not a destinationless occurrence is not the drain's to deliver");
+    await Assert.That(receptor.Attempted).IsEmpty().Because("a row with a destination is not the drain's to deliver here");
+    await Assert.That(host.Published).IsEmpty();
     await Assert.That(host.Coordinator.Fetches).IsEqualTo(streams.Length * 2)
       .Because("each offer of a stream reads it once and stops: no tail fetch, no retry loop");
     await Assert.That(host.Coordinator.Held.Select(r => (r.MessageId, r.Attempts, r.Status)))
@@ -128,50 +130,178 @@ public partial class OutboxDrainWorkerCoverageTests {
   }
 
   /// <summary>
-  /// Order within a stream is kept: nothing goes out ahead of a row before it. An occurrence behind a row that needs a
-  /// transport therefore waits behind it, on a host that will never send that row; an occurrence ahead of one is
-  /// delivered, and the row behind it is left. Another stream is not held by either.
+  /// Every row with no destination is local on a host with no transport, and completes (#3408): a transport's strategy
+  /// completes such a row with nothing sent, so a host without one does the same and its outbox does not grow without
+  /// bound. The same rows go through a host with a transport and one without, on either publish path, and everything
+  /// the drain does to them is the same: no receptor runs at any stage (a row that is not an occurrence had its
+  /// receptors run when it was dispatched), the published signal fires with no destination, the row is completed, and
+  /// nothing is reported failed. Only the strategy differs: the configured one is handed the rows and sends nothing,
+  /// the unconfigured one is never asked.
   /// </summary>
   [Test]
-  public async Task WithNoTransport_AnOccurrenceWaitsBehindARowThatNeedsATransport_AndOneAheadOfItIsDeliveredAsync() {
-    var deadLetters = new RecordingDeadLetterStore();
-    // A page of one row, so the stream's second row is read by the drain's tail fetch.
-    var host = new TransportlessHost(NullMessagePublishStrategy.Instance, deadLetters,
-      new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 1, MaxOutboxAttempts = 1 });
-    var receptor = host.Registry.AddGenerated("AttributeFreeReceptor", _defaultStages);
-    var blocked = (Guid)TrackedGuid.New();
-    var sentFirst = (Guid)TrackedGuid.New();
-    var occurrenceBehind = (Guid)TrackedGuid.New();
-    var leading = (Guid)TrackedGuid.New();
-    var occurrenceAhead = (Guid)TrackedGuid.New();
-    var sentBehind = (Guid)TrackedGuid.New();
-    var other = (Guid)TrackedGuid.New();
-    var otherOccurrence = (Guid)TrackedGuid.New();
-    host.Coordinator.Hold(blocked,
-      _row(sentFirst, blocked, attempts: 9) with { StreamPosition = 1 },
-      _firedOccurrenceRow(occurrenceBehind, blocked) with { StreamPosition = 2 });
-    host.Coordinator.Hold(leading,
-      _firedOccurrenceRow(occurrenceAhead, leading) with { StreamPosition = 1 },
-      _row(sentBehind, leading, attempts: 9) with { StreamPosition = 2 });
-    host.Coordinator.Hold(other, _firedOccurrenceRow(otherOccurrence, other));
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task WithNoTransport_ARowWithNoDestination_IsCompletedWithNothingSentAndNoReceptorRun_ExactlyAsOnAHostWithATransportAsync(bool bulk) {
+    var without = new RecordingStrategy(configured: false, bulk);
+    var with = new RecordingStrategy(configured: true, bulk);
+    var transportless = new TransportlessHost(without);
+    var transported = new TransportlessHost(with);
+    LifecycleStage[] everyStage = [
+      LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline, LifecycleStage.PostOutboxDetached, LifecycleStage.PostOutboxInline,
+      .. _defaultStages,
+    ];
+    var transportlessReceptor = transportless.Registry.AddGenerated("AtEveryStage", everyStage);
+    var transportedReceptor = transported.Registry.AddGenerated("AtEveryStage", everyStage);
+    var streamId = (Guid)TrackedGuid.New();
+    var storedEvent = (Guid)TrackedGuid.New();
+    var localCommand = (Guid)TrackedGuid.New();
+    var emptyDestination = (Guid)TrackedGuid.New();
+    var singleton = (Guid)TrackedGuid.New();
+    OutboxBatchRow[] onTheStream = [
+      _row(storedEvent, streamId) with { Destination = null, IsEvent = true, StreamPosition = 1 },
+      _row(localCommand, streamId) with { Destination = null, StreamPosition = 2 },
+      _row(emptyDestination, streamId) with { Destination = "", StreamPosition = 3 },
+    ];
+    foreach (var host in new[] { transportless, transported }) {
+      host.Coordinator.Hold(streamId, onTheStream);
+      host.Coordinator.Hold(singleton, _row(singleton, singleton) with { Destination = null });
+    }
+    Guid[] all = [storedEvent, localCommand, emptyDestination, singleton];
 
-    await host.RunAsync(async () => {
-      await host.OfferAsync(blocked);
-      await host.OfferAsync(leading);
-      await host.OfferAsync(other);
+    await transportless.RunAsync(async () => {
+      await transportless.OfferAsync(streamId);
+      await transportless.OfferAsync(singleton);
+    });
+    await transported.RunAsync(async () => {
+      await transported.OfferAsync(streamId);
+      await transported.OfferAsync(singleton);
     });
 
-    await Assert.That(receptor.Attempted).IsEquivalentTo([occurrenceAhead, otherOccurrence])
-      .Because("the occurrence behind a row that was not sent waits behind it; the others are delivered");
-    await Assert.That(host.Completion.AllIds).IsEquivalentTo([occurrenceAhead, otherOccurrence]);
-    await Assert.That(host.Failure.All).IsEmpty();
-    await Assert.That(deadLetters.Moved).IsEmpty();
-    await Assert.That(host.Coordinator.Held.Select(r => r.MessageId)).IsEquivalentTo([sentFirst, occurrenceBehind, sentBehind]);
+    await Assert.That(transportless.Completion.AllIds).IsEquivalentTo(all)
+      .Because("a row with no destination is done once it is stored, on a host with a transport or without");
+    await Assert.That(transported.Completion.AllIds).IsEquivalentTo(all);
+    await Assert.That(transportless.Completion.AllIds.Take(3)).IsEquivalentTo(transported.Completion.AllIds.Take(3), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the stream's rows complete in the stream's order on both");
+    await Assert.That(transportlessReceptor.Attempted).IsEmpty()
+      .Because("a row that is not an occurrence had its receptors run when it was dispatched; the drain runs none of them again");
+    await Assert.That(transportedReceptor.Attempted).IsEmpty();
+    (Guid, string?)[] signaled = [(storedEvent, null), (localCommand, null), (emptyDestination, ""), (singleton, null)];
+    await Assert.That(transportless.Published).IsEquivalentTo(signaled);
+    await Assert.That(transported.Published).IsEquivalentTo(transportless.Published);
+    await Assert.That(transportless.Failure.All).IsEmpty();
+    await Assert.That(transported.Failure.All).IsEmpty();
+    await Assert.That(transportless.Coordinator.Held).IsEmpty();
+    await Assert.That(with.Handed).IsEquivalentTo(all).Because("a transport's strategy is handed the row and sends nothing for it");
+    await Assert.That(without.Handed).IsEmpty().Because("there is no transport to hand it to");
+    await Assert.That(without.ReadyAsked).IsEqualTo(0);
   }
 
-  /// <summary>The rows a continuation brings are read by the same rule: the occurrences are delivered, the first row that needs a transport ends the stream's run.</summary>
+  /// <summary>
+  /// The attempt ladder is the row's, not the transport's: a row with no destination that is past its attempts is
+  /// dead-lettered on a host with no transport as it is on one with a transport, and a control-plane one is dropped.
+  /// </summary>
   [Test]
-  public async Task WithNoTransport_ARowAContinuationBrings_IsLeftToo_AndTheStreamIsNotContinuedPastItAsync() {
+  public async Task WithNoTransport_ARowWithNoDestinationPastItsAttempts_IsDeadLetteredOrDropped_AsOnAHostWithATransportAsync() {
+    var deadLetters = new RecordingDeadLetterStore();
+    var transportedDeadLetters = new RecordingDeadLetterStore();
+    var options = new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100, MaxOutboxAttempts = 1 };
+    var transportless = new TransportlessHost(NullMessagePublishStrategy.Instance, deadLetters, options);
+    var transported = new TransportlessHost(new RecordingStrategy(configured: true, bulk: false), transportedDeadLetters, options);
+    var spent = (Guid)TrackedGuid.New();
+    var controlPlane = (Guid)TrackedGuid.New();
+    foreach (var host in new[] { transportless, transported }) {
+      host.Coordinator.Hold(spent, _row(spent, spent, attempts: 9) with { Destination = null });
+      host.Coordinator.Hold(controlPlane, _row(controlPlane, controlPlane, attempts: 9) with { Destination = null, MessageType = _droppedControlPlaneType() });
+    }
+
+    foreach (var host in new[] { transportless, transported }) {
+      await host.RunAsync(async () => {
+        await host.OfferAsync(spent);
+        await host.OfferAsync(controlPlane);
+      });
+    }
+
+    await Assert.That(deadLetters.Moved).IsEquivalentTo([spent]);
+    await Assert.That(transportedDeadLetters.Moved).IsEquivalentTo([spent]);
+    await Assert.That(transportless.Completion.AllIds).IsEquivalentTo([controlPlane]).Because("a dropped control-plane row completes, so it is removed");
+    await Assert.That(transported.Completion.AllIds).IsEquivalentTo([controlPlane]);
+    await Assert.That(transportless.Published).IsEmpty();
+  }
+
+  /// <summary>
+  /// A row that needs a transport is never sent on a host with none, so it holds nothing back (#3408): the rows behind
+  /// it on its stream are delivered past it, an occurrence to its receptor and a row with no destination to its
+  /// completion, in the stream's order, and the row itself is left as it was. Before, the occurrence waited behind it
+  /// for the life of the host.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task WithNoTransport_AnOccurrencePassesTheRowsOnItsStreamThatNeedATransport_AndTheyAreLeftAsync(bool bulk) {
+    var strategy = new RecordingStrategy(configured: false, bulk);
+    var deadLetters = new RecordingDeadLetterStore();
+    var host = new TransportlessHost(strategy, deadLetters,
+      new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100, MaxOutboxAttempts = 100 });
+    var receptor = host.Registry.AddGenerated("AttributeFreeReceptor", _defaultStages);
+    var streamId = (Guid)TrackedGuid.New();
+    var sentFirst = (Guid)TrackedGuid.New();
+    var occurrenceBehind = (Guid)TrackedGuid.New();
+    var sentBetween = (Guid)TrackedGuid.New();
+    var storedOnly = (Guid)TrackedGuid.New();
+    var sentLast = (Guid)TrackedGuid.New();
+    var secondOccurrence = (Guid)TrackedGuid.New();
+    host.Coordinator.Hold(streamId,
+      _row(sentFirst, streamId, attempts: 9) with { StreamPosition = 1 },
+      _firedOccurrenceRow(occurrenceBehind, streamId) with { StreamPosition = 2 },
+      _row(sentBetween, streamId, attempts: 9) with { StreamPosition = 3 },
+      _row(storedOnly, streamId) with { Destination = null, StreamPosition = 4 },
+      _row(sentLast, streamId, attempts: 9) with { StreamPosition = 5 },
+      _firedOccurrenceRow(secondOccurrence, streamId) with { StreamPosition = 6 });
+
+    await host.RunAsync(async () => await host.OfferAsync(streamId));
+
+    await Assert.That(receptor.Received).IsEquivalentTo([occurrenceBehind, secondOccurrence], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a row this host will never send does not hold the occurrences behind it");
+    await Assert.That(host.Completion.AllIds).IsEquivalentTo([occurrenceBehind, storedOnly, secondOccurrence], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("what is delivered here keeps the stream's order");
+    await Assert.That(host.Failure.All).IsEmpty();
+    await Assert.That(deadLetters.Moved).IsEmpty();
+    await Assert.That(strategy.Handed).IsEmpty();
+    await Assert.That(host.Coordinator.Held.Select(r => (r.MessageId, r.Attempts)))
+      .IsEquivalentTo([(sentFirst, 9), (sentBetween, 9), (sentLast, 9)]);
+  }
+
+  /// <summary>
+  /// A page that holds only rows that need a transport delivers nothing and ends the stream's pass: the drain does not
+  /// read on for what may follow them. This is the safety net's bound, reached only for rows leased to the instance
+  /// before it lost its transport or by a store whose claim does not leave them (the PostgreSQL claim does, #3426).
+  /// </summary>
+  [Test]
+  public async Task WithNoTransport_APageOfOnlyRowsThatNeedATransport_EndsTheStreamsPassAfterOneReadAsync() {
+    var host = new TransportlessHost(NullMessagePublishStrategy.Instance, options:
+      new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 1 });
+    var receptor = host.Registry.AddGenerated("AttributeFreeReceptor", _defaultStages);
+    var streamId = (Guid)TrackedGuid.New();
+    var sentFirst = (Guid)TrackedGuid.New();
+    var occurrenceBehind = (Guid)TrackedGuid.New();
+    host.Coordinator.Hold(streamId,
+      _row(sentFirst, streamId) with { StreamPosition = 1 },
+      _firedOccurrenceRow(occurrenceBehind, streamId) with { StreamPosition = 2 });
+
+    await host.RunAsync(async () => await host.OfferAsync(streamId));
+
+    await Assert.That(host.Coordinator.Fetches).IsEqualTo(1);
+    await Assert.That(receptor.Attempted).IsEmpty();
+    await Assert.That(host.Completion.AllIds).IsEmpty();
+    await Assert.That(host.Failure.All).IsEmpty();
+  }
+
+  /// <summary>
+  /// The rows a continuation brings are read by the same rule: the occurrences are delivered, a row that needs a
+  /// transport is passed, and the stream is continued from the last row delivered, past the row that was left.
+  /// </summary>
+  [Test]
+  public async Task WithNoTransport_ARowAContinuationBrings_IsLeftToo_AndTheStreamIsContinuedPastItAsync() {
     var host = new TransportlessHost(NullMessagePublishStrategy.Instance, options:
       new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100, ContinueStreamRuns = true, MaxContinuationRounds = 5 });
     var receptor = host.Registry.AddGenerated("AttributeFreeReceptor", _defaultStages);
@@ -180,20 +310,22 @@ public partial class OutboxDrainWorkerCoverageTests {
     var second = (Guid)TrackedGuid.New();
     var sent = (Guid)TrackedGuid.New();
     var third = (Guid)TrackedGuid.New();
+    var fourth = (Guid)TrackedGuid.New();
     host.Coordinator.Hold(streamId, _firedOccurrenceRow(first, streamId) with { StreamPosition = 1 });
     host.Coordinator.BroughtByContinuation.Enqueue([
       _firedOccurrenceRow(second, streamId) with { StreamPosition = 2 },
       _row(sent, streamId) with { StreamPosition = 3 },
       _firedOccurrenceRow(third, streamId) with { StreamPosition = 4 },
     ]);
+    host.Coordinator.BroughtByContinuation.Enqueue([_firedOccurrenceRow(fourth, streamId) with { StreamPosition = 5 }]);
 
     await host.RunAsync(async () => await host.OfferAsync(streamId));
 
-    await Assert.That(receptor.Received).IsEquivalentTo([first, second], TUnit.Assertions.Enums.CollectionOrdering.Matching);
-    await Assert.That(host.Completion.AllIds).IsEquivalentTo([first, second]);
+    await Assert.That(receptor.Received).IsEquivalentTo([first, second, third, fourth], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(host.Completion.AllIds).IsEquivalentTo([first, second, third, fourth], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(host.Failure.All).IsEmpty();
-    await Assert.That(host.Coordinator.Continuations).IsEqualTo(1)
-      .Because("the row that needs a transport stopped its stream, so no further round is asked for");
+    await Assert.That(host.Coordinator.ContinuedFrom).IsEquivalentTo([(streamId, 1L), (streamId, 4L), (streamId, 5L)], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the cursor is the last row delivered, which is past the row that was left; the third round finds nothing");
   }
 
   /// <summary>
@@ -245,11 +377,12 @@ public partial class OutboxDrainWorkerCoverageTests {
   }
 
   /// <summary>
-  /// The two publish paths refuse a row that needs a transport on their own, whatever handed it to them: the single-row
-  /// path reports it unsent, so its stream stops, and the bulk path passes over it and over what follows it on its stream.
+  /// The two publish paths refuse a row that needs a transport on their own, whatever handed it to them, before
+  /// anything of it is read: the single-row path reports it unsent and the bulk path passes over it. Neither stops the
+  /// row's stream, so what follows it on the stream is delivered on either path.
   /// </summary>
   [Test]
-  public async Task WithNoTransport_EitherPublishPath_HandedARowThatNeedsATransport_LeavesItAndStopsItsStreamAsync() {
+  public async Task WithNoTransport_EitherPublishPath_HandedARowThatNeedsATransport_LeavesIt_AndDeliversWhatFollowsItOnItsStreamAsync() {
     var single = new RecordingStrategy(configured: false, bulk: false);
     var bulk = new RecordingStrategy(configured: false, bulk: true);
     var singleHost = new TransportlessHost(single);
@@ -265,7 +398,7 @@ public partial class OutboxDrainWorkerCoverageTests {
 
     var published = await singleHost.Worker.PublishOneAsync(_row(sent, streamId), CancellationToken.None);
     var publishedUnreadable = await singleHost.Worker.PublishOneAsync(unreadable, CancellationToken.None);
-    await singleHost.Worker.PublishBulkAsync([_firedOccurrenceRow(behind, streamId)], CancellationToken.None);
+    var publishedBehind = await singleHost.Worker.PublishOneAsync(_firedOccurrenceRow(behind, streamId), CancellationToken.None);
     await bulkHost.Worker.PublishBulkAsync([
       _row(sent, streamId),
       unreadable,
@@ -275,13 +408,14 @@ public partial class OutboxDrainWorkerCoverageTests {
     await singleHost.Worker.DetachedWork.DrainAsync(CancellationToken.None);
     await bulkHost.Worker.DetachedWork.DrainAsync(CancellationToken.None);
 
-    await Assert.That(published).IsFalse().Because("a row that was not sent stops its stream");
+    await Assert.That(published).IsFalse().Because("a row that needs a transport was not sent");
     await Assert.That(publishedUnreadable).IsFalse();
-    await Assert.That(singleReceptor.Attempted).IsEmpty().Because("the stream stays stopped for the cycle on either path");
-    await Assert.That(singleHost.Completion.AllIds).IsEmpty();
+    await Assert.That(publishedBehind).IsTrue();
+    await Assert.That(singleReceptor.Attempted).IsEquivalentTo([behind]).Because("the row that was left does not stop its stream");
+    await Assert.That(singleHost.Completion.AllIds).IsEquivalentTo([behind]);
     await Assert.That(singleHost.Failure.All).IsEmpty();
-    await Assert.That(bulkReceptor.Attempted).IsEquivalentTo([otherOccurrence]);
-    await Assert.That(bulkHost.Completion.AllIds).IsEquivalentTo([otherOccurrence]);
+    await Assert.That(bulkReceptor.Attempted).IsEquivalentTo([behind, otherOccurrence]);
+    await Assert.That(bulkHost.Completion.AllIds).IsEquivalentTo([behind, otherOccurrence]);
     await Assert.That(bulkHost.Failure.All).IsEmpty();
     await Assert.That(single.Handed).IsEmpty();
     await Assert.That(bulk.Handed).IsEmpty();
@@ -336,7 +470,8 @@ public partial class OutboxDrainWorkerCoverageTests {
 
     var warning = running.Logger.Entries.Single(e => e.EventId == NO_TRANSPORT_EVENT);
     await Assert.That(warning.Level).IsEqualTo(LogLevel.Warning);
-    await Assert.That(warning.Message).Contains("no transport").And.Contains("schedule occurrence").And.DoesNotContain("disabled");
+    await Assert.That(warning.Message).Contains("no transport").And.Contains("schedule occurrence").And.Contains("no destination")
+      .And.Contains("has a destination").And.DoesNotContain("disabled");
     await Assert.That(running.Logger.Entries.Any(e => e.EventId == DISABLED_EVENT)).IsFalse()
       .Because("a worker that is delivering occurrences is not disabled");
     await Assert.That(running.Completion.AllIds).IsEquivalentTo([occurrence]);
@@ -383,7 +518,11 @@ public partial class OutboxDrainWorkerCoverageTests {
         generationProvider: new DefaultGenerationProvider(),
         governor: OutboxDrainWorker.CreateDefaultGovernor(options),
         leaseRenewalOptions: Microsoft.Extensions.Options.Options.Create(new LeaseRenewalWorkerOptions()));
+      Worker.OnOutboxMessagePublished += published => Published.Enqueue((published.MessageId, published.Destination));
     }
+
+    /// <summary>Each published signal the worker raised: the row and the destination it carried.</summary>
+    public ConcurrentQueue<(Guid MessageId, string? Destination)> Published { get; } = new();
 
     public OutboxDrainWorker Worker { get; }
     public StagedRegistry Registry { get; } = new();
@@ -438,6 +577,9 @@ public partial class OutboxDrainWorkerCoverageTests {
     public int Renewals => Volatile.Read(ref _renewals);
     public int Continuations => Volatile.Read(ref _continuations);
 
+    /// <summary>Each cursor a continuation round was asked to continue from: the stream and the last position published.</summary>
+    public ConcurrentQueue<(Guid StreamId, long Position)> ContinuedFrom { get; } = new();
+
     /// <summary>The rows each continuation round returns, in turn; none once they run out.</summary>
     public ConcurrentQueue<OutboxBatchRow[]> BroughtByContinuation { get; } = new();
 
@@ -474,6 +616,9 @@ public partial class OutboxDrainWorkerCoverageTests {
     public Task<IReadOnlyList<OutboxBatchRow>> ContinueOutboxStreamsAsync(
         IReadOnlyList<OutboxStreamCursor> streams, Guid instanceId, int runLength, long? maxBytes, CancellationToken cancellationToken = default) {
       Interlocked.Increment(ref _continuations);
+      foreach (var cursor in streams) {
+        ContinuedFrom.Enqueue((cursor.StreamId, cursor.LastPublishedPosition));
+      }
       return Task.FromResult<IReadOnlyList<OutboxBatchRow>>(BroughtByContinuation.TryDequeue(out var rows) ? rows : []);
     }
 
