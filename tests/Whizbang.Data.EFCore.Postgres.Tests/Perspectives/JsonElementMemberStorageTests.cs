@@ -200,7 +200,7 @@ public class JsonElementMemberStorageTests {
       INSERT INTO {{TABLE}} (id, created_at, updated_at, version, data, metadata, scope)
       VALUES (@id, now(), now(), 1, @data::jsonb, '{}', '{}');
       """, db);
-    command.Parameters.AddWithValue("id", id);
+    command.Parameters.AddWithValue(nameof(id), id);
     command.Parameters.AddWithValue("data", document);
     await command.ExecuteNonQueryAsync();
   }
