@@ -27,6 +27,11 @@
      (recorded as the old types removed, which replaces the entries for their removed members), and the constructors
      that took the old type changed with it. IMessageDiscardPolicy.EvaluateOutbox, MessageDiscardGate.Outbox and the
      two WorkCoordinatorMetrics publisher counters had no user and are removed. Upgrade note in changelog.d/3397.md. -->
+<!-- #3397, the perspective signal (2026-12-30, pre-1.0 break, owner decision): nothing raised
+     SignalNewPerspectiveWorkAvailable, so it, OnNewPerspectiveWorkAvailable and the PerspectiveWorker constructor
+     parameter that existed for the subscription are removed, and INewWorkSignal is one signal. They add no entry: the
+     removed IWorkChannelWriter and WorkChannelWriter types and the PerspectiveWorker constructor recorded for the
+     rename already cover them. Upgrade note in changelog.d/3397.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
