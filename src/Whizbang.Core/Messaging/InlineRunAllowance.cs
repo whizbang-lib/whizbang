@@ -8,7 +8,7 @@ namespace Whizbang.Core.Messaging;
 /// long-running, so the work may run for the stated maximum instead of the default renewal cap.
 /// </summary>
 /// <docs>fundamentals/receptors/long-running-receptors</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerLongHandlerLeaseTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerLongHandlerLeaseTests.cs</tests>
 internal interface IInlineRunBudget {
   /// <summary>Allows the dispatch of <paramref name="workId"/> to run for <paramref name="maxDuration"/> from now.</summary>
   /// <param name="workId">The row being dispatched.</param>

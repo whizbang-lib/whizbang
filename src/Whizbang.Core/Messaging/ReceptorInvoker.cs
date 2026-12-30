@@ -370,7 +370,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// A refusal is the message's outcome, not a failure (#2653), and keeps the claim.
   /// </remarks>
   /// <docs>fundamentals/receptors/exactly-once-firing</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerStageRetryTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Messaging/ReceptorInvokerStageRetryTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerIsolatedStageRetryTests.cs</tests>
   private async ValueTask _invokeClaimedStageAsync(
       IReadOnlyList<ReceptorInfo> receptors,

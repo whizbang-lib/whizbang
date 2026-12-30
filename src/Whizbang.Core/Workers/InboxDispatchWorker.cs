@@ -359,7 +359,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService, IInlineRunB
   /// dispatch's deadline, so there is nothing for the declaration to extend.
   /// </remarks>
   /// <docs>fundamentals/receptors/long-running-receptors</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerLongHandlerLeaseTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerLongHandlerLeaseTests.cs</tests>
   void IInlineRunBudget.Allow(Guid workId, TimeSpan maxDuration) {
     if (_leaseRegistry is null || !_leaseRegistry.TryGet(WorkCategory.Inbox, workId, out var handle)) {
       return;
@@ -375,7 +375,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService, IInlineRunB
   /// half lease, rounded up. A renewal falls once half the lease is spent, and the first can fall as the dispatch
   /// starts (the row waited in the queue), so N renewals are sure to cover N half leases.
   /// </summary>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerLongHandlerLeaseTests.cs:TheRenewalsAStatedMaximumNeeds_AreOnePerHalfLease_RoundedUpAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerLongHandlerLeaseTests.cs:TheRenewalsAStatedMaximumNeeds_AreOnePerHalfLease_RoundedUpAsync</tests>
   internal static int RenewalsFor(TimeSpan maxDuration, int leaseSeconds) =>
     (int)Math.Min(int.MaxValue, Math.Ceiling(maxDuration.TotalSeconds / (Math.Max(1, leaseSeconds) / 2.0)));
 
