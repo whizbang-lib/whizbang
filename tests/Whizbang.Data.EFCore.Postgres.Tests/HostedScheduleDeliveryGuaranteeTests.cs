@@ -1,0 +1,128 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Temporal;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests;
+
+/// <summary>
+/// #3413: a schedule's delivery guarantee when its receptor fails, through a service started the way a consumer starts
+/// it. The host's schedule worker fires the schedule, its outbox drain hands the occurrence to a receptor that throws,
+/// and the host's own failure flush records the failure: an at-least-once occurrence is kept for a retry at a later
+/// time, an at-most-once occurrence is parked for good and its receptor is never called for it again. Nothing here calls
+/// the claim, the receptor or <c>process_outbox_failures</c>; see <see cref="TemporalEngineHost"/> for how the tests
+/// control time and what they wait on. That the retry runs the receptor again is not held here yet: issue #3364.
+/// </summary>
+/// <remarks>
+/// The hosts hand a failure to the failure flush and go on once it is written
+/// (<see cref="TemporalHostSetup.OutcomesLandInTheDrain"/>), so what a failure leaves behind does not depend on whether
+/// the failed occurrence's stream is drained again before the flush lands.
+/// </remarks>
+/// <code-under-test>src/Whizbang.Core/Workers/OutboxDrainWorker.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Workers/FailureFlushWorker.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Temporal/ScheduleDeliveryGuarantee.cs</code-under-test>
+/// <docs>fundamentals/temporal/temporal-engine</docs>
+[Category("Integration")]
+[Category("Shard4")]
+public class HostedScheduleDeliveryGuaranteeTests {
+  private const string FAILURE = "the receptor failed on purpose";
+
+  // The one clock here is the engine's own: a failed at-least-once occurrence is retried no sooner than thirty seconds
+  // after its failure, and its row is read on the failure flush's report, long before that.
+  [Test]
+  [Timeout(300_000)]
+  public async Task AtLeastOnce_AFailedOccurrence_IsRecorded_AndKeptForARetryAtALaterTimeAsync(CancellationToken testToken) =>
+    await TemporalEngineHost.RunAsync("deliveralo", TemporalHostSetup.OutcomesLandInTheDrain, async (engine, cancellationToken) => {
+      var (id, occurrence) = await _failOnceAsync(engine, cancellationToken);
+
+      var failed = (await engine.PendingOccurrencesAsync(id, cancellationToken)).Single();
+      await Assert.That(failed.MessageId).IsEqualTo(occurrence);
+      await Assert.That(failed.Failed).IsTrue();
+      await Assert.That(failed.Error!).Contains(FAILURE).Because("the outbox row carries the receptor's failure");
+      await Assert.That(await _isKeptForARetryAsync(engine, occurrence, cancellationToken)).IsTrue()
+        .Because("an at-least-once occurrence is released and rescheduled for a retry, later than its failure and not never");
+      await Assert.That((await engine.RunsAsync(id, cancellationToken))
+          .Count(r => r.OccurrenceId == occurrence && r.Status == TemporalEngineHost.RUN_FAILED && r.Note!.Contains(FAILURE, StringComparison.Ordinal)))
+        .IsEqualTo(1).Because("the run history records the failed run once, with its error");
+      await Assert.That(engine.Probe.CallsOf("retried").Count).IsEqualTo(1);
+      await Assert.That((await engine.ScheduleAsync(id, cancellationToken)).Occurrences).IsEqualTo(1L)
+        .Because("the retry is the same occurrence: the schedule fires no other for it");
+    }, testToken);
+
+  [Test]
+  [Timeout(300_000)]
+  public async Task AtMostOnce_AFailedOccurrence_IsRecorded_Parked_AndItsReceptorIsNeverCalledForItAgainAsync(CancellationToken testToken) =>
+    await TemporalEngineHost.RunAsync("deliveramo", TemporalHostSetup.Hook | TemporalHostSetup.OutcomesLandInTheDrain, async (engine, cancellationToken) => {
+      var firstFire = (await engine.DatabaseNowAsync(cancellationToken)).AddHours(-12);
+      var once = TemporalEngineHost.Definition("once", RecurrenceKind.Interval) with {
+        StartAt = firstFire,
+        DeliveryGuarantee = ScheduleDeliveryGuarantee.AtMostOnce,
+      };
+      var id = once.ScheduleId!.Value;
+      engine.Probe.FailWhen("once", call => call == 1 ? new InvalidOperationException(FAILURE) : null);
+
+      engine.Step("waiting for the receptor to be called and fail");
+      _ = await engine.Schedules.CreateAsync(once, cancellationToken);
+      var failedCall = await engine.Probe.CallAsync("once", 1).WaitAsync(cancellationToken);
+      await engine.WhenAsync("waiting for the failure flush to record the failure",
+        async () => (await engine.PendingOccurrencesAsync(id, cancellationToken)) is [{ Failed: true, Leased: false }], cancellationToken);
+
+      var parked = (await engine.PendingOccurrencesAsync(id, cancellationToken)).Single();
+      await Assert.That(parked.MessageId).IsEqualTo(failedCall.MessageId!.Value);
+      await Assert.That(parked.ScheduledFor).IsEqualTo("infinity").Because("an at-most-once occurrence that failed is parked for good");
+      await Assert.That(parked.Error!).Contains(FAILURE);
+      await Assert.That((await engine.RunsAsync(id, cancellationToken))
+          .Count(r => r.OccurrenceId == parked.MessageId && r.Status == TemporalEngineHost.RUN_FAILED && r.Note!.Contains(FAILURE, StringComparison.Ordinal)))
+        .IsEqualTo(1).Because("the failure is recorded in the run history, which is what makes not retrying it safe");
+
+      // A claim pass that takes a released row that is due, made after the occurrence was parked: it left the parked one.
+      await engine.ClaimPassSentinelAsync(cancellationToken);
+      await Assert.That(engine.Probe.CallsOf("once").Count).IsEqualTo(1)
+        .Because("the claim pass that took a due row left the parked occurrence");
+      await Assert.That(engine.Hook!.AsksOf(id).Count).IsEqualTo(1)
+        .Because("the parked occurrence was not offered again, so the hook was not asked about it again");
+
+      engine.Step("firing the schedule's next occurrence, on the same stream, and waiting for it to be delivered");
+      var next = await engine.Schedules.TriggerNowAsync(id, cancellationToken);
+      var nextCall = await engine.Probe.CallAsync("once", 2).WaitAsync(cancellationToken);
+      await engine.WhenAsync("waiting for the next occurrence's completion to land",
+        async () => (await engine.PendingOccurrencesAsync(id, cancellationToken)).Count == 1, cancellationToken);
+
+      await Assert.That(nextCall.MessageId).IsEqualTo(next).Because("the parked occurrence does not hold its stream: the next one is delivered");
+      await Assert.That(engine.Probe.CallsOf("once").Select(c => c.MessageId)).IsEquivalentTo(
+        [(Guid?)parked.MessageId, next], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+        .Because("draining the stream again delivers the new occurrence only; the failed one is never run again");
+      await Assert.That((await engine.PendingOccurrencesAsync(id, cancellationToken)).Single()).IsEqualTo(parked)
+        .Because("the parked occurrence is as the failure flush left it: not leased, not attempted again");
+    }, testToken);
+
+  // Fires an at-least-once one-shot whose receptor fails its first call, and returns its occurrence once the host's
+  // failure flush has recorded the failure: the run history's failed row, which is written with the outbox row's.
+  private static async Task<(Guid ScheduleId, Guid OccurrenceId)> _failOnceAsync(TemporalEngineHost engine, CancellationToken cancellationToken) {
+    var retried = TemporalEngineHost.Definition("retried") with {
+      StartAt = TemporalEngineHost.AlreadyDue,
+      DeliveryGuarantee = ScheduleDeliveryGuarantee.AtLeastOnce,
+    };
+    var id = retried.ScheduleId!.Value;
+    engine.Probe.FailWhen("retried", call => call == 1 ? new InvalidOperationException(FAILURE) : null);
+
+    engine.Step("waiting for the receptor to be called and fail");
+    _ = await engine.Schedules.CreateAsync(retried, cancellationToken);
+    var first = await engine.Probe.CallAsync("retried", 1).WaitAsync(cancellationToken);
+    await engine.WhenAsync("waiting for the failure flush to record the failure",
+      async () => (await engine.RunsAsync(id, cancellationToken)).Any(r => r.Status == TemporalEngineHost.RUN_FAILED), cancellationToken);
+    return (id, first.MessageId!.Value);
+  }
+
+  // Whether the occurrence's outbox row waits, released, for a retry later than the time its failure was recorded at,
+  // and not for "never". Both times are stored, so the answer does not depend on when it is asked.
+  private static Task<bool> _isKeptForARetryAsync(TemporalEngineHost engine, Guid occurrenceId, CancellationToken cancellationToken) =>
+    engine.ScalarAsync<bool>("""
+      SELECT EXISTS (SELECT 1 FROM wh_outbox o
+                     JOIN wh_schedule_runs r ON r.occurrence_id = o.message_id AND r.status = 1
+                     WHERE o.message_id = $1 AND o.scheduled_for > r.fired_at AND o.scheduled_for < 'infinity' AND o.instance_id IS NULL)
+      """, cancellationToken, occurrenceId);
+}
