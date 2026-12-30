@@ -68,7 +68,7 @@ public sealed class DispatcherStorageChangePublisher(IServiceScopeFactory scopes
   };
 }
 
-/// <summary>What the save of one batch did (#3241), raised by the worker after every read.</summary>
+/// <summary>What the save of one batch did (#3241), raised by the worker after every receive.</summary>
 /// <param name="Source">The source's name.</param>
 /// <param name="Read">How many changes the source returned.</param>
 /// <param name="Dispatched">How many were dispatched as events.</param>
@@ -79,10 +79,13 @@ public sealed class DispatcherStorageChangePublisher(IServiceScopeFactory scopes
 /// Whether nothing was saved because another reader moved the source's position first; the batch is not acknowledged, and the
 /// next read resumes from the position that reader saved.
 /// </param>
+/// <param name="Advanced">
+/// Whether it saved a new position. A source with a position that returned no change and yet advanced may hold more after it.
+/// </param>
 /// <docs>fundamentals/storage/storage-change-events#monitoring</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeReaderTests.cs</tests>
 public sealed record StorageChangePass(
-  string Source, int Read, int Dispatched, int Duplicates, int Unwatched, string? Cursor, bool PositionMoved = false);
+  string Source, int Read, int Dispatched, int Duplicates, int Unwatched, string? Cursor, bool PositionMoved = false, bool Advanced = false);
 
 /// <summary>
 /// Reads one source, one batch per <see cref="ReadNextAsync"/> (#3241): from the saved position, through the

@@ -76,6 +76,9 @@ public static class FrameworkNonTimeOrderedIds {
     new("src/Whizbang.Core/StorageChanges/StorageObjectLocation.cs:For", 5, NonTimeOrderedIdUse.StreamId,
       "The stream of one stored object's change events, derived from its provider, account, container and path so every "
       + "instance appends an object's changes to the same stream (#3241); the events' own message ids are minted."),
+    new("src/Whizbang.Core/StorageChanges/StorageChangePollDue.cs:StreamFor", 5, NonTimeOrderedIdUse.StreamId,
+      "The control stream of one polled storage change source's ticks, derived from the source's name so every instance "
+      + "registers the same schedule (#3241); each tick's own message id is minted."),
     new("src/Whizbang.Sagas/SagaItemStreams.cs:Of", 5, NonTimeOrderedIdUse.StreamId,
       "A saga item's stream, derived from the saga and the item (open item 1 on #2528)."),
     new("src/Whizbang.Core/ValueObjects/NameBasedGuid.cs:V5", 5, NonTimeOrderedIdUse.NotAMessageId,

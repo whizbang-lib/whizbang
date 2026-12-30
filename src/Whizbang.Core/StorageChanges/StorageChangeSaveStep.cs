@@ -122,7 +122,7 @@ public sealed class StorageChangeSaveStep {
     }
     await Source.AcknowledgeAsync(batch, cancellationToken).ConfigureAwait(false);
     await _pruneAsync(cancellationToken).ConfigureAwait(false);
-    return new StorageChangePass(Source.Name, batch.Changes.Count, held.Count, wanted.Count - held.Count, unwatched, batch.Cursor);
+    return new StorageChangePass(Source.Name, batch.Changes.Count, held.Count, wanted.Count - held.Count, unwatched, batch.Cursor, Advanced: moved);
   }
 
   // Publishes one event with its outbox writes held, and returns them. The hold and the cleared handling end with this

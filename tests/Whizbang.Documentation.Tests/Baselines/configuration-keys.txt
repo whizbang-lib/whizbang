@@ -541,7 +541,10 @@ Whizbang:Storage:AzureBlob:Offloads:ServiceUri
 Whizbang:Storage:AzureBlob:ServiceUri
 Whizbang:StorageChanges:BatchSize
 Whizbang:StorageChanges:DeduplicationWindow
+Whizbang:StorageChanges:MaxBatchesPerPoll
 Whizbang:StorageChanges:PollInterval
+Whizbang:StorageChanges:PollRunRetention
+Whizbang:StorageChanges:ReceiveRetryDelay
 Whizbang:StorageChanges:Watches:*:Containers:*
 Whizbang:StorageChanges:Watches:*:Kinds
 Whizbang:StorageChanges:Watches:*:PathPrefix

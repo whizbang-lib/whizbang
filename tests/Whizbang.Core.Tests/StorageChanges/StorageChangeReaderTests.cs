@@ -65,7 +65,7 @@ public class StorageChangeReaderTests {
 
     var pass = await harness.Reader().ReadNextAsync(default);
 
-    await Assert.That(pass).IsEqualTo(new StorageChangePass("fake", Read: 3, Dispatched: 2, Duplicates: 0, Unwatched: 1, "cursor-1"));
+    await Assert.That(pass).IsEqualTo(new StorageChangePass("fake", Read: 3, Dispatched: 2, Duplicates: 0, Unwatched: 1, "cursor-1", Advanced: true));
     await Assert.That(harness.Publisher.Published.Select(e => e.ProviderEventId)).IsEquivalentTo(["e1", "e3"],
       TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(harness.Publisher.Published[0]).IsTypeOf<StorageObjectCreated>();
@@ -125,7 +125,7 @@ public class StorageChangeReaderTests {
 
     await Assert.That(ackedAfterFailure).IsEqualTo(0);
     await Assert.That(cursorAfterFailure).IsNull();
-    await Assert.That(retry).IsEqualTo(new StorageChangePass("fake", 2, 1, 1, 0, "after-e2"));
+    await Assert.That(retry).IsEqualTo(new StorageChangePass("fake", 2, 1, 1, 0, "after-e2", Advanced: true));
     await Assert.That(harness.Publisher.Published.Select(e => e.ProviderEventId)).IsEquivalentTo(["e1", "e2"],
       TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("e1 was published once, before the failure, and not again");
   }

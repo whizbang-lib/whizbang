@@ -122,7 +122,7 @@ public sealed class StorageChangeWatch {
 }
 
 /// <summary>
-/// Storage change events (#3241), bound from <c>Whizbang:StorageChanges</c>: the watches, and how the reader reads.
+/// Storage change events (#3241), bound from <c>Whizbang:StorageChanges</c>: the watches, and how the sources are read.
 /// With no watch, nothing is read. Every watch is checked against its source when the host starts, and one that asks for
 /// what its source cannot report stops the start (<see cref="Refusal"/>).
 /// </summary>
@@ -139,11 +139,28 @@ public sealed class StorageChangeOptions {
   public int BatchSize { get; set; } = 100;
 
   /// <summary>
-  /// How long the reader waits after a read that found nothing before it reads again, and before an instance that does
-  /// not hold a source's lock asks for it again (<c>PollInterval</c>, default 10 seconds). A push source is read again at
-  /// once, since its read waits for a change itself.
+  /// How often a polled source, such as a change feed, is read (<c>PollInterval</c>, default 60 seconds): the interval of its
+  /// schedule. A source that pushes its changes is not polled.
   /// </summary>
-  public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(10);
+  public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(60);
+
+  /// <summary>
+  /// The most batches of <see cref="BatchSize"/> one poll reads before it leaves the rest to the next
+  /// (<c>MaxBatchesPerPoll</c>, default 50): what bounds a poll that starts far behind. Whatever else its instance's outbox
+  /// drain took together with the tick is published only after the poll, so keep it to what is read in seconds.
+  /// </summary>
+  public int MaxBatchesPerPoll { get; set; } = 50;
+
+  /// <summary>
+  /// How long the runs of a polled source's schedule are kept in the run history (<c>PollRunRetention</c>, default 60 days).
+  /// </summary>
+  public TimeSpan PollRunRetention { get; set; } = TimeSpan.FromDays(60);
+
+  /// <summary>
+  /// How long an instance waits after a failed receive from a source that pushes its changes before it receives again
+  /// (<c>ReceiveRetryDelay</c>, default 10 seconds).
+  /// </summary>
+  public TimeSpan ReceiveRetryDelay { get; set; } = TimeSpan.FromSeconds(10);
 
   /// <summary>
   /// How long a dispatched change's provider id is remembered, so a redelivery of it is not dispatched again
@@ -163,14 +180,8 @@ public sealed class StorageChangeOptions {
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeOptionsTests.cs</tests>
   public string? Refusal(IReadOnlyCollection<IStorageChangeSource> sources, IReadOnlyCollection<string>? inactive = null) {
     ArgumentNullException.ThrowIfNull(sources);
-    if (BatchSize <= 0) {
-      return _notPositive(nameof(BatchSize), BatchSize.ToString(CultureInfo.InvariantCulture), COUNT);
-    }
-    if (PollInterval <= TimeSpan.Zero) {
-      return _notPositive(nameof(PollInterval), PollInterval.ToString("c", CultureInfo.InvariantCulture), TIME_SPAN);
-    }
-    if (DeduplicationWindow <= TimeSpan.Zero) {
-      return _notPositive(nameof(DeduplicationWindow), DeduplicationWindow.ToString("c", CultureInfo.InvariantCulture), TIME_SPAN);
+    if (_settingsRefusal() is { } setting) {
+      return setting;
     }
     foreach (var (name, watch) in Watches) {
       if (_refusal(name, watch, sources, inactive ?? []) is { } refusal) {
@@ -178,6 +189,23 @@ public sealed class StorageChangeOptions {
       }
     }
     return _writesRefusal(sources);
+  }
+
+  // The first setting that is out of range, or null.
+  private string? _settingsRefusal() {
+    foreach (var (key, count) in ((string, int)[])[(nameof(BatchSize), BatchSize), (nameof(MaxBatchesPerPoll), MaxBatchesPerPoll)]) {
+      if (count <= 0) {
+        return _notPositive(key, count.ToString(CultureInfo.InvariantCulture), COUNT);
+      }
+    }
+    foreach (var (key, span) in ((string, TimeSpan)[])[
+        (nameof(PollInterval), PollInterval), (nameof(PollRunRetention), PollRunRetention), (nameof(ReceiveRetryDelay), ReceiveRetryDelay),
+        (nameof(DeduplicationWindow), DeduplicationWindow)]) {
+      if (span <= TimeSpan.Zero) {
+        return _notPositive(key, span.ToString("c", CultureInfo.InvariantCulture), TIME_SPAN);
+      }
+    }
+    return null;
   }
 
   // Why two watches cannot run together, or null: a write is dispatched once, as one event, so two that can match the same
@@ -208,7 +236,7 @@ public sealed class StorageChangeOptions {
     var key = _keyOf(name);
     if (sources.Count == 0) {
       return $"{key} watches for storage changes, and no storage change source is registered. Reference a storage provider that "
-        + "reports changes (Whizbang.Storage.AzureBlob, with Whizbang:Storage:AzureBlob:Changes:Source set), or register an "
+        + "reports changes (Whizbang.Storage.AzureBlob, with an account under Whizbang:Storage:AzureBlob), or register an "
         + $"{nameof(IStorageChangeSource)}." + (inactive.Count == 0 ? "" : $" Not active: {string.Join("; ", inactive)}.");
     }
     var registered = string.Join(", ", sources.Select(static s => s.Name));
@@ -256,12 +284,11 @@ public sealed class StorageChangeOptions {
   public void Bind(IConfiguration configuration) {
     ArgumentNullException.ThrowIfNull(configuration);
     var section = configuration.GetSection(SECTION);
-    if (section[nameof(BatchSize)] is { Length: > 0 } batch) {
-      BatchSize = int.TryParse(batch, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size) && size > 0
-        ? size
-        : throw new InvalidOperationException(_notPositive(nameof(BatchSize), batch, COUNT));
-    }
+    BatchSize = _count(section, nameof(BatchSize), BatchSize);
+    MaxBatchesPerPoll = _count(section, nameof(MaxBatchesPerPoll), MaxBatchesPerPoll);
     PollInterval = _timeSpan(section, nameof(PollInterval), PollInterval);
+    PollRunRetention = _timeSpan(section, nameof(PollRunRetention), PollRunRetention);
+    ReceiveRetryDelay = _timeSpan(section, nameof(ReceiveRetryDelay), ReceiveRetryDelay);
     DeduplicationWindow = _timeSpan(section, nameof(DeduplicationWindow), DeduplicationWindow);
     foreach (var child in section.GetSection(nameof(Watches)).GetChildren()) {
       if (!Watches.TryGetValue(child.Key, out var watch)) {
@@ -312,6 +339,15 @@ public sealed class StorageChangeOptions {
 
   private const string COUNT = "count";
   private const string TIME_SPAN = "time span";
+
+  private static int _count(IConfigurationSection section, string key, int current) {
+    if (section[key] is not { Length: > 0 } text) {
+      return current;
+    }
+    return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0
+      ? value
+      : throw new InvalidOperationException(_notPositive(key, text, COUNT));
+  }
 
   private static TimeSpan _timeSpan(IConfigurationSection section, string key, TimeSpan current) {
     if (section[key] is not { Length: > 0 } text) {

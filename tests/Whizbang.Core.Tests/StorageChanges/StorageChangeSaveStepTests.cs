@@ -132,7 +132,7 @@ public class StorageChangeSaveStepTests {
 
     var pass = await harness.Step.SaveAsync(_batch("1", "e1", "e2"), readPosition: null, default);
 
-    await Assert.That(pass).IsEqualTo(new StorageChangePass("fake", 2, 2, 0, 0, "1"));
+    await Assert.That(pass).IsEqualTo(new StorageChangePass("fake", 2, 2, 0, 0, "1", Advanced: true));
     await Assert.That(storedWhilePublishing).IsEqualTo(0).Because("a publish only holds its messages; the save stores them");
     await Assert.That(harness.Coordinator.Stored).IsEquivalentTo(["e1", "e2"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(harness.Coordinator.PartitionCount).IsEqualTo(7).Because("the messages are stored with the service's partition count");
@@ -223,7 +223,7 @@ public class StorageChangeSaveStepTests {
 
     var pass = await harness.Step.SaveAsync(_batch("1", "e1"), null, default);
 
-    await Assert.That(pass).IsEqualTo(new StorageChangePass("fake", 1, 0, 1, 0, "1"));
+    await Assert.That(pass).IsEqualTo(new StorageChangePass("fake", 1, 0, 1, 0, "1", Advanced: true));
     await Assert.That(harness.Coordinator.Stored.Count).IsEqualTo(0);
     await Assert.That(harness.Source.Acknowledged.Count).IsEqualTo(1);
     await Assert.That(await harness.Ledger.ReadCursorAsync("fake", default)).IsEqualTo("1");

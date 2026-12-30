@@ -24,7 +24,10 @@ public class StorageChangeOptionsTests {
 
     await Assert.That(options.Watches.Count).IsEqualTo(0);
     await Assert.That(options.BatchSize).IsEqualTo(100);
-    await Assert.That(options.PollInterval).IsEqualTo(TimeSpan.FromSeconds(10));
+    await Assert.That(options.PollInterval).IsEqualTo(TimeSpan.FromSeconds(60));
+    await Assert.That(options.MaxBatchesPerPoll).IsEqualTo(50);
+    await Assert.That(options.PollRunRetention).IsEqualTo(TimeSpan.FromDays(60));
+    await Assert.That(options.ReceiveRetryDelay).IsEqualTo(TimeSpan.FromSeconds(10));
     await Assert.That(options.DeduplicationWindow).IsEqualTo(TimeSpan.FromDays(7));
     await Assert.That(options.Refusal([])).IsNull().Because("with no watch, no source is needed");
   }
@@ -39,6 +42,9 @@ public class StorageChangeOptionsTests {
     options.Bind(_config(
       ("Whizbang:StorageChanges:BatchSize", "50"),
       ("Whizbang:StorageChanges:PollInterval", "00:00:30"),
+      ("Whizbang:StorageChanges:MaxBatchesPerPoll", "8"),
+      ("Whizbang:StorageChanges:PollRunRetention", "14.00:00:00"),
+      ("Whizbang:StorageChanges:ReceiveRetryDelay", "00:00:03"),
       ("Whizbang:StorageChanges:DeduplicationWindow", "2.00:00:00"),
       ("Whizbang:StorageChanges:Watches:incoming:Source", "azure-blob:acct:change-feed"),
       ("Whizbang:StorageChanges:Watches:incoming:Containers:0", "uploads"),
@@ -50,6 +56,9 @@ public class StorageChangeOptionsTests {
 
     await Assert.That(options.BatchSize).IsEqualTo(50);
     await Assert.That(options.PollInterval).IsEqualTo(TimeSpan.FromSeconds(30));
+    await Assert.That(options.MaxBatchesPerPoll).IsEqualTo(8);
+    await Assert.That(options.PollRunRetention).IsEqualTo(TimeSpan.FromDays(14));
+    await Assert.That(options.ReceiveRetryDelay).IsEqualTo(TimeSpan.FromSeconds(3));
     await Assert.That(options.DeduplicationWindow).IsEqualTo(TimeSpan.FromDays(2));
     await Assert.That(options.Watches.Count).IsEqualTo(2);
     var incoming = options.Watches["incoming"];
@@ -95,6 +104,9 @@ public class StorageChangeOptionsTests {
   [Arguments("Whizbang:StorageChanges:PollInterval", "-00:00:01", "not a positive time span")]
   [Arguments("Whizbang:StorageChanges:PollInterval", "soon", "not a positive time span")]
   [Arguments("Whizbang:StorageChanges:DeduplicationWindow", "00:00:00", "not a positive time span")]
+  [Arguments("Whizbang:StorageChanges:MaxBatchesPerPoll", "-1", "not a positive count")]
+  [Arguments("Whizbang:StorageChanges:PollRunRetention", "00:00:00", "not a positive time span")]
+  [Arguments("Whizbang:StorageChanges:ReceiveRetryDelay", "later", "not a positive time span")]
   [Arguments("Whizbang:StorageChanges:Watches:w:Kinds", "ObjectCreated, ObjectMoved", "comma-separated list of ObjectCreated")]
   [Arguments("Whizbang:StorageChanges:Watches:w:Writes", "Both", "it is Specific or Written")]
   [Arguments("Whizbang:StorageChanges:Watches:w:Writes", "1", "it is Specific or Written")]
@@ -113,6 +125,12 @@ public class StorageChangeOptionsTests {
       "Whizbang:StorageChanges:PollInterval is '00:00:00', which is not a positive time span.");
     await Assert.That(new StorageChangeOptions { DeduplicationWindow = TimeSpan.FromDays(-1) }.Refusal([])).IsEqualTo(
       "Whizbang:StorageChanges:DeduplicationWindow is '-1.00:00:00', which is not a positive time span.");
+    await Assert.That(new StorageChangeOptions { MaxBatchesPerPoll = 0 }.Refusal([])).IsEqualTo(
+      "Whizbang:StorageChanges:MaxBatchesPerPoll is '0', which is not a positive count.");
+    await Assert.That(new StorageChangeOptions { PollRunRetention = TimeSpan.Zero }.Refusal([])).IsEqualTo(
+      "Whizbang:StorageChanges:PollRunRetention is '00:00:00', which is not a positive time span.");
+    await Assert.That(new StorageChangeOptions { ReceiveRetryDelay = TimeSpan.Zero }.Refusal([])).IsEqualTo(
+      "Whizbang:StorageChanges:ReceiveRetryDelay is '00:00:00', which is not a positive time span.");
   }
 
   [Test]
@@ -124,7 +142,7 @@ public class StorageChangeOptionsTests {
 
     await Assert.That(refusal).IsEqualTo(
       "Whizbang:StorageChanges:Watches:incoming watches for storage changes, and no storage change source is registered. Reference a "
-      + "storage provider that reports changes (Whizbang.Storage.AzureBlob, with Whizbang:Storage:AzureBlob:Changes:Source set), or "
+      + "storage provider that reports changes (Whizbang.Storage.AzureBlob, with an account under Whizbang:Storage:AzureBlob), or "
       + "register an IStorageChangeSource.");
   }
 
