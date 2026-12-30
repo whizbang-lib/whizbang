@@ -125,17 +125,40 @@ public class CompiledModelCompilationTests {
       .IsEqualTo("1798246923456789");
   }
 
+  /// <summary>
+  /// A JSON value in every position of a document reads and writes through the one instance (#3210), which a compiled
+  /// model names as <c>Type.Instance</c>.
+  /// </summary>
+  [Test]
+  public async Task GeneratedContext_JsonElementMembers_UseTheJsonReaderWriterAsync() {
+    await using var context = CompiledModelHarness.NewContext();
+    var form = context.Model.FindEntityType(typeof(PerspectiveRow<FormView>))!.FindComplexProperty("Data")!.ComplexType;
+    JsonValueReaderWriter?[] used = [
+      form.FindProperty(nameof(FormView.Header))!.GetJsonValueReaderWriter(),
+      form.FindProperty(nameof(FormView.Footer))!.GetJsonValueReaderWriter(),
+      form.FindComplexProperty(nameof(FormView.Fields))!.ComplexType.FindProperty(nameof(FormField.Answer))!.GetJsonValueReaderWriter(),
+      form.FindProperty(nameof(FormView.Attachments))!.GetElementType()!.GetJsonValueReaderWriter(),
+    ];
+
+    var source = string.Concat(CompiledModelHarness.Generate(context).Select(f => f.Code));
+
+    await Assert.That(used).All(u => ReferenceEquals(u, JsonElementMemberReaderWriter.Instance));
+    await Assert.That(source).Contains($"{nameof(JsonElementMemberReaderWriter)}.Instance");
+  }
+
   [Test]
   public async Task RunTimeModel_RequiredJsonElement_HasASentinelTheProviderRendersAsJsonAsync() {
     await using var context = CompiledModelHarness.NewContext();
 
+    // The members of a perspective's document included (#3210).
     var properties = context.Model.GetEntityTypes()
-      .SelectMany(e => e.GetProperties())
+      .SelectMany(e => e.GetFlattenedProperties())
       .Where(p => p.ClrType == typeof(JsonElement))
       .ToList();
 
     await Assert.That(properties.Select(p => $"{p.DeclaringType.ClrType.Name}.{p.Name}"))
-      .Contains($"{nameof(EventBodyRecord)}.{nameof(EventBodyRecord.EventData)}");
+      .Contains($"{nameof(EventBodyRecord)}.{nameof(EventBodyRecord.EventData)}")
+      .And.Contains($"{nameof(FormView)}.{nameof(FormView.Header)}");
     foreach (var property in properties) {
       // What the compiled model runs while it initializes: the provider's literal for the sentinel (#3327).
       var literal = property.GetTypeMapping().GenerateCodeLiteral(property.Sentinel!);

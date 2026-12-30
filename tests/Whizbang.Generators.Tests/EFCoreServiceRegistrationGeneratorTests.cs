@@ -670,7 +670,12 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var ids = sourceText.IndexOf("WhizbangIdConvention.Apply(modelBuilder, this);", StringComparison.Ordinal);
     var temporal = sourceText.IndexOf("CanonicalTemporalConvention.Apply(modelBuilder);", StringComparison.Ordinal);
     var protectedMembers = sourceText.IndexOf("Perspectives.ProtectedDocumentMembers.Apply(modelBuilder);", StringComparison.Ordinal);
+    var jsonMembers = sourceText.IndexOf("Perspectives.JsonElementMemberConvention.Apply(modelBuilder);", StringComparison.Ordinal);
     await Assert.That(temporal).IsGreaterThan(0);
+    await Assert.That(jsonMembers).IsGreaterThan(sourceText.IndexOf("OnModelCreatingExtended(modelBuilder);", StringComparison.Ordinal))
+      .Because("the walk has to see what the consumer configured (#3210)");
+    await Assert.That(protectedMembers).IsGreaterThan(jsonMembers)
+      .Because("a protected member keeps the protected reader");
     await Assert.That(ids).IsGreaterThan(temporal);
     await Assert.That(protectedMembers).IsGreaterThan(ids);
   }

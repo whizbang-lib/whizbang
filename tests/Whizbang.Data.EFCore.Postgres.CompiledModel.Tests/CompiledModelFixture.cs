@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Whizbang.Core;
 using Whizbang.Core.Perspectives;
@@ -123,6 +124,48 @@ public class SchedulePerspective : IPerspectiveFor<ScheduleView, ScheduleSet> {
   /// <inheritdoc />
   public ScheduleView Apply(ScheduleView currentData, ScheduleSet eventData) {
     currentData.ScheduleId = eventData.ScheduleId;
+    return currentData;
+  }
+}
+
+/// <summary>An event a form perspective applies.</summary>
+public record FormFiled : IEvent {
+  /// <summary>The form's stream.</summary>
+  [StreamId] public Guid FormId { get; init; }
+}
+
+/// <summary>A field of a form, whose answer's shape varies.</summary>
+public class FormField {
+  /// <summary>The field's name.</summary>
+  public string Name { get; set; } = string.Empty;
+
+  /// <summary>The answer.</summary>
+  public JsonElement? Answer { get; set; }
+}
+
+/// <summary>A mapped model with a JSON value in every position a document has (#3210).</summary>
+public class FormView {
+  /// <summary>The form's stream.</summary>
+  [StreamId] public Guid FormId { get; set; }
+
+  /// <summary>A required value.</summary>
+  public JsonElement Header { get; set; }
+
+  /// <summary>A nullable value.</summary>
+  public JsonElement? Footer { get; set; }
+
+  /// <summary>Values inside the elements of a collection.</summary>
+  public List<FormField> Fields { get; set; } = [];
+
+  /// <summary>A collection of values, whose element carries the reader/writer.</summary>
+  public List<JsonElement> Attachments { get; set; } = [];
+}
+
+/// <summary>Projects <see cref="FormView"/>.</summary>
+public class FormPerspective : IPerspectiveFor<FormView, FormFiled> {
+  /// <inheritdoc />
+  public FormView Apply(FormView currentData, FormFiled eventData) {
+    currentData.FormId = eventData.FormId;
     return currentData;
   }
 }
