@@ -31,7 +31,7 @@ public class EventCompletionAwaiterTests {
     tracker.TrackEvent(typeof(string), eventId, streamId, "Perspective1");
     tracker.TrackEvent(typeof(string), eventId, streamId, "Perspective2");
 
-    var waitTask = awaiter.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5));
+    var waitTask = awaiter.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard);
 
     // Act - process first perspective
     tracker.MarkProcessedByPerspective([eventId], "Perspective1");
@@ -119,7 +119,7 @@ public class EventCompletionAwaiterTests {
     tracker.TrackEvent(typeof(string), eventId1, streamId, "Perspective1");
     tracker.TrackEvent(typeof(string), eventId2, streamId, "Perspective1");
 
-    var waitTask = awaiter.WaitForEventsAsync([eventId1, eventId2], TimeSpan.FromSeconds(5));
+    var waitTask = awaiter.WaitForEventsAsync([eventId1, eventId2], SyncWaitSignals.HangGuard);
 
     // Act - process first event
     tracker.MarkProcessedByPerspective([eventId1], "Perspective1");
@@ -149,7 +149,7 @@ public class EventCompletionAwaiterTests {
     using var cts = new CancellationTokenSource();
 
     // Act - start waiting then cancel
-    var waitTask = awaiter.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(30), cts.Token);
+    var waitTask = awaiter.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard, cts.Token);
     await Task.Delay(50);
     await cts.CancelAsync();
 
@@ -289,7 +289,7 @@ public class EventCompletionAwaiterTests {
     var untrackedEventId = Guid.NewGuid();
 
     // Act — should return true immediately (nothing to wait for)
-    var result = await awaiter.WaitForEventsAsync([untrackedEventId], TimeSpan.FromSeconds(5));
+    var result = await awaiter.WaitForEventsAsync([untrackedEventId], SyncWaitSignals.HangGuard);
 
     // Assert — this is documented behavior: "never tracked" = "completed"
     await Assert.That(result).IsTrue()
@@ -329,7 +329,7 @@ public class EventCompletionAwaiterTests {
     tracker.TrackEvent(typeof(string), eventId, streamId, "InventoryLevels");
     tracker.TrackEvent(typeof(string), eventId, streamId, "AnalyticsView");
 
-    var waitTask = awaiter.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5));
+    var waitTask = awaiter.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard);
 
     // Act — apply on subscriber 1; wait MUST stay blocked.
     tracker.MarkProcessedByPerspective([eventId], "ProductCatalog");
@@ -368,7 +368,7 @@ public class EventCompletionAwaiterTests {
       tracker.TrackEvent(typeof(string), eventId, streamId, "A");
       tracker.TrackEvent(typeof(string), eventId, streamId, "B");
 
-      var waitTask = awaiter.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5));
+      var waitTask = awaiter.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard);
 
       if (reverseOrder) {
         tracker.MarkProcessedByPerspective([eventId], "B");
