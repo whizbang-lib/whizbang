@@ -80,8 +80,9 @@ public sealed class AzureBlobStorageOptions {
   public AzureBlobArchiveOptions? Archive { get; set; }
 
   /// <summary>
-  /// Storage change events from the account (#3241), or <see langword="null"/> to report none. Active when its
-  /// <see cref="AzureBlobChangeOptions.Source"/> is set and an account is named for it.
+  /// How the account's changes are reported as storage change events (#3241). <see langword="null"/> takes the defaults: the
+  /// change feed of the shared account, read once a watch is configured. Read back, it is <see langword="null"/> when no
+  /// account is named or <see cref="AzureBlobChangeOptions.Source"/> is <see cref="AzureBlobChangeSource.None"/>.
   /// </summary>
   public AzureBlobChangeOptions? Changes { get; set; }
 
@@ -98,7 +99,7 @@ public sealed class AzureBlobStorageOptions {
   internal string ArchiveReason { get; set; } = $"{ARCHIVE_SECTION} is not set";
 
   /// <summary>Why the account reports storage changes, or why it does not; quoted by the refusal of a watch with no source.</summary>
-  internal string ChangesReason { get; set; } = $"{CHANGES_SECTION}:Source is not set";
+  internal string ChangesReason { get; set; } = "";
 
   /// <summary>Why body offload uses Azure Blob Storage, as the startup report writes it.</summary>
   internal string OffloadReason { get; set; } = $"{OFFLOADS_SECTION} is not set";

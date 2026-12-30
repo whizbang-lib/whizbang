@@ -11,9 +11,9 @@ namespace Whizbang.Storage.AzureBlob.Tests;
 
 /// <summary>
 /// #3241: <c>Whizbang:Storage:AzureBlob:Changes</c> binds with working defaults on the shared account (or its own), names the
-/// source, and activates it with no registration call: the change feed source on the account, or the Event Grid source on
-/// the transport's Service Bus client. With no source named the account reports nothing, and a watch's start refusal says
-/// why; a value that cannot be read, an Event Grid source with no queue, and an Event Grid source with no Service Bus client
+/// source, and activates it with no registration call: the change feed source on the account, which is the default, or the
+/// Event Grid source on the transport's Service Bus client. With no watch nothing is built; with no account, or the source
+/// None, a watch's start refusal says why; a value that cannot be read, an Event Grid source with no queue, and an Event Grid source with no Service Bus client
 /// are refused naming the key and the fix.
 /// </summary>
 /// <code-under-test>src/Whizbang.Storage.AzureBlob/AzureBlobStorageConfiguration.cs</code-under-test>
@@ -91,18 +91,53 @@ public class AzureBlobChangeConfigurationTests {
   }
 
   [Test]
-  public async Task WithNoSourceNamed_TheAccountReportsNothing_AndAWatchsRefusalSaysWhyAsync() {
+  public async Task WithTheSourceNone_TheAccountReportsNothing_AndAWatchsRefusalSaysWhyAsync() {
     await using var provider = _provider(_config(
       ("Whizbang:Storage:AzureBlob:ConnectionString", EMULATOR),
-      ("Whizbang:Storage:AzureBlob:Changes:BlobVersioning", "true"),
+      ("Whizbang:Storage:AzureBlob:Changes:Source", "none"),
       ("Whizbang:StorageChanges:Watches:incoming:Kinds", "ObjectDeleted")),
       services => services.AddWhizbangStorageChanges());
 
     await Assert.That(provider.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value.Changes).IsNull();
     await Assert.That(StorageChangeSourceSelection.Resolve(provider)).IsEmpty();
-    await Assert.That(StorageChangeSourceSelection.ResolveInactive(provider)).IsEquivalentTo(["Whizbang:Storage:AzureBlob:Changes:Source is not set"]);
+    await Assert.That(StorageChangeSourceSelection.ResolveInactive(provider)).IsEquivalentTo(["Whizbang:Storage:AzureBlob:Changes:Source is None"]);
     await Assert.That(() => provider.GetRequiredService<IStartupValidator>().Validate()).Throws<OptionsValidationException>()
-      .WithMessageMatching("*no storage change source is registered*Not active: Whizbang:Storage:AzureBlob:Changes:Source is not set*");
+      .WithMessageMatching("*no storage change source is registered*Not active: Whizbang:Storage:AzureBlob:Changes:Source is None*");
+  }
+
+  [Test]
+  public async Task WithNoSourceNamed_AWatchReadsTheSharedAccountsChangeFeedAsync() {
+    await using var provider = _provider(_config(
+      ("Whizbang:Storage:AzureBlob:ConnectionString", EMULATOR),
+      ("Whizbang:StorageChanges:Watches:incoming:Kinds", "ObjectDeleted")),
+      services => {
+        services.AddSingleton<Whizbang.Core.Temporal.IScheduleManager>(static _ => throw new NotSupportedException());
+        services.AddSingleton<Whizbang.Core.Transports.ITransport>(static _ => throw new NotSupportedException());
+      });
+
+    provider.GetRequiredService<IStartupValidator>().Validate();
+
+    await Assert.That(provider.GetRequiredService<StorageChangePoller>().Sources).IsEquivalentTo(["azure-blob:devstoreaccount1:change-feed"]);
+    await Assert.That(provider.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value.Notices).IsEmpty();
+  }
+
+  [Test]
+  public async Task WithNoWatch_NothingIsRead_AndNoSourceIsBuiltAsync() {
+    // A service endpoint with no credential: building the source would throw.
+    await using var provider = _provider(_config(("Whizbang:Storage:AzureBlob:ServiceUri", "https://acct1.blob.core.windows.net")));
+
+    provider.GetRequiredService<IStartupValidator>().Validate();
+
+    await Assert.That(provider.GetRequiredService<StorageChangePoller>().Sources).IsEmpty();
+  }
+
+  [Test]
+  public async Task AWatchWithNoAccount_IsRefused_SayingWhereToNameOne_WithNoWarningForWhatWasNotSetAsync() {
+    await using var provider = _provider(_config(("Whizbang:StorageChanges:Watches:incoming:Kinds", "ObjectDeleted")));
+
+    await Assert.That(() => provider.GetRequiredService<IStartupValidator>().Validate()).Throws<OptionsValidationException>()
+      .WithMessageMatching("*no storage change source is registered*Not active: no account is named: set Whizbang:Storage:AzureBlob:ServiceUri*");
+    await Assert.That(provider.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value.Notices).IsEmpty();
   }
 
   [Test]
@@ -112,7 +147,8 @@ public class AzureBlobChangeConfigurationTests {
     var options = provider.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value;
 
     await Assert.That(options.Changes).IsNull();
-    await Assert.That(StorageChangeSourceSelection.ResolveInactive(provider)).IsEquivalentTo(["Whizbang:Storage:AzureBlob:Changes names no account"]);
+    await Assert.That(StorageChangeSourceSelection.ResolveInactive(provider)).IsEquivalentTo(
+      ["no account is named: set Whizbang:Storage:AzureBlob:ServiceUri, :ConnectionString or :ConnectionName"]);
     await Assert.That(options.Notices.Single()).Contains("no storage changes are read");
   }
 
@@ -129,8 +165,8 @@ public class AzureBlobChangeConfigurationTests {
   }
 
   [Test]
-  [Arguments("Whizbang:Storage:AzureBlob:Changes:Source", "Feed", "it is ChangeFeed, EventGrid or EventGridWebhook")]
-  [Arguments("Whizbang:Storage:AzureBlob:Changes:Source", "1", "it is ChangeFeed, EventGrid or EventGridWebhook")]
+  [Arguments("Whizbang:Storage:AzureBlob:Changes:Source", "Feed", "it is ChangeFeed, EventGrid, EventGridWebhook or None")]
+  [Arguments("Whizbang:Storage:AzureBlob:Changes:Source", "1", "it is ChangeFeed, EventGrid, EventGridWebhook or None")]
   [Arguments("Whizbang:Storage:AzureBlob:Changes:StartFrom", "Yesterday", "it is Now or Beginning")]
   [Arguments("Whizbang:Storage:AzureBlob:Changes:BlobVersioning", "yes", "not a valid value")]
   [Arguments("Whizbang:Storage:AzureBlob:Changes:ReceiveWaitTime", "soon", "not a valid value")]

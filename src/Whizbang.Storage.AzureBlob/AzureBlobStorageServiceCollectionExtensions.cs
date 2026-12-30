@@ -63,7 +63,8 @@ public static class AzureBlobStorageServiceCollectionExtensions {
       return new StorageFeatureActivation(StorageFeatureActivation.OFFLOAD, options.Offloads?.ProviderName ?? string.Empty, options.OffloadReason);
     });
 
-    // #3241: the account's storage change source, when Whizbang:Storage:AzureBlob:Changes names one.
+    // #3241: the account's storage change source, built once a watch is configured: the change feed, or the one
+    // Whizbang:Storage:AzureBlob:Changes names.
     services.AddWhizbangStorageChangeSource(_changes);
     // The webhook source's own: how it checks a caller's token (Event Grid waits 30 seconds for an answer), and that its
     // endpoint is mapped.
@@ -133,7 +134,8 @@ public static class AzureBlobStorageServiceCollectionExtensions {
     return new ArchiveObjectStoreSelection(store, options.ArchiveReason) { Replicas = replicas };
   }
 
-  // The storage change source Whizbang:Storage:AzureBlob:Changes names, on its account; none, with the reason, otherwise.
+  // The change feed, or the storage change source Whizbang:Storage:AzureBlob:Changes names, on its account; none, with the
+  // reason, when there is no account or the source is None.
   private static StorageChangeSourceSelection _changes(IServiceProvider services) {
     var options = services.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value;
     if (options.Changes is not { } changes) {

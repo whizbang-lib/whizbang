@@ -198,10 +198,11 @@ internal static class AzureBlobStorageConfiguration {
   internal static void BindChanges(IConfiguration section, string sectionName, AzureBlobChangeOptions options) {
     var source = section[nameof(AzureBlobChangeOptions.Source)];
     if (!string.IsNullOrWhiteSpace(source)) {
-      options.Source = _named(source, AzureBlobChangeSource.ChangeFeed, AzureBlobChangeSource.EventGrid, AzureBlobChangeSource.EventGridWebhook)
+      options.Source = _named(source, AzureBlobChangeSource.ChangeFeed, AzureBlobChangeSource.EventGrid, AzureBlobChangeSource.EventGridWebhook,
+          AzureBlobChangeSource.None)
         ?? throw new InvalidOperationException(
           $"{sectionName}:{nameof(AzureBlobChangeOptions.Source)} is '{source}'; it is {nameof(AzureBlobChangeSource.ChangeFeed)}, "
-          + $"{nameof(AzureBlobChangeSource.EventGrid)} or {nameof(AzureBlobChangeSource.EventGridWebhook)}.");
+          + $"{nameof(AzureBlobChangeSource.EventGrid)}, {nameof(AzureBlobChangeSource.EventGridWebhook)} or {nameof(AzureBlobChangeSource.None)}.");
     }
     if (_uri(section, sectionName, SERVICE_URI) is { } uri) {
       options.ServiceUri = uri;
@@ -338,23 +339,25 @@ internal static class AzureBlobStorageConfiguration {
     }
   }
 
-  // #3241: storage changes are reported when a source is named and an account is named for them.
+  // #3241: the account can report its changes when one is named, through the change feed unless another source is, or None.
+  // That alone reads nothing: the source is built and read once a watch wants it.
   private static void _completeChanges(AzureBlobStorageOptions options) {
-    if (options.Changes is not { } changes) {
-      return;
-    }
+    var asked = options.Changes is not null;
+    var changes = options.Changes ??= new AzureBlobChangeOptions();
     if (changes.Source == AzureBlobChangeSource.None) {
       options.Changes = null;
-      options.ChangesReason = $"{AzureBlobStorageOptions.CHANGES_SECTION}:Source is not set";
+      options.ChangesReason = $"{AzureBlobStorageOptions.CHANGES_SECTION}:Source is None";
       return;
     }
     var reason = _inherit(options, changes.ServiceUri, changes.ConnectionString, changes.AccountSource,
       (uri, connectionString) => { changes.ServiceUri = uri; changes.ConnectionString = connectionString; });
     if (reason is null) {
       options.Changes = null;
-      options.Notices.Add($"{AzureBlobStorageOptions.CHANGES_SECTION} is set, but no account is named for it, so no storage changes are "
-        + $"read from Azure Blob Storage. Set {AzureBlobStorageOptions.CONFIGURATION_SECTION}:ServiceUri, :ConnectionString or :ConnectionName.");
-      options.ChangesReason = $"{AzureBlobStorageOptions.CHANGES_SECTION} names no account";
+      options.ChangesReason = $"no account is named: set {AzureBlobStorageOptions.CONFIGURATION_SECTION}:ServiceUri, :ConnectionString or :ConnectionName";
+      if (asked) {
+        options.Notices.Add($"{AzureBlobStorageOptions.CHANGES_SECTION} is set, but no account is named for it, so no storage changes are "
+          + $"read from Azure Blob Storage. Set {AzureBlobStorageOptions.CONFIGURATION_SECTION}:ServiceUri, :ConnectionString or :ConnectionName.");
+      }
       return;
     }
     options.ChangesReason = $"azure-blob {changes.Source}, account from {reason}";

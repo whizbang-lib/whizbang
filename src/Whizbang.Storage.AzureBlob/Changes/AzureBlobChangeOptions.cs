@@ -9,7 +9,7 @@ namespace Whizbang.Storage.AzureBlob;
 /// <docs>fundamentals/storage/azure-blob-change-events#choosing-a-source</docs>
 /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeConfigurationTests.cs</tests>
 public enum AzureBlobChangeSource {
-  /// <summary>No source: storage change events are not read from Azure Blob Storage.</summary>
+  /// <summary>No source: the account's changes are not reported, whatever is watched. For a service that watches another source.</summary>
   None = 0,
 
   /// <summary>
@@ -51,8 +51,11 @@ public enum AzureBlobChangeFeedStart {
 /// <docs>fundamentals/storage/azure-blob-change-events#configuration</docs>
 /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeConfigurationTests.cs</tests>
 public sealed class AzureBlobChangeOptions {
-  /// <summary>The source (<c>Source</c>: <c>ChangeFeed</c>, <c>EventGrid</c> or <c>EventGridWebhook</c>); <see cref="AzureBlobChangeSource.None"/> by default.</summary>
-  public AzureBlobChangeSource Source { get; set; }
+  /// <summary>
+  /// The source (<c>Source</c>: <c>ChangeFeed</c>, the default, <c>EventGrid</c>, <c>EventGridWebhook</c> or <c>None</c>). It is
+  /// read once a watch is configured (<c>Whizbang:StorageChanges:Watches</c>), and not before.
+  /// </summary>
+  public AzureBlobChangeSource Source { get; set; } = AzureBlobChangeSource.ChangeFeed;
 
   /// <summary>This feature's own Blob service endpoint (<c>ServiceUri</c>); the shared account's when unset.</summary>
   public Uri? ServiceUri { get; set; }
