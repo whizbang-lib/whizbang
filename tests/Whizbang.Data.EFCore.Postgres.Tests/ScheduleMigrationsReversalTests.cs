@@ -13,20 +13,20 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// functions the release before them registers, fires, triggers and sweeps schedules with.
 /// </summary>
 /// <docs>operations/infrastructure/migrations#how-a-migration-is-reversed</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1610_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.down.sql</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1611_AScheduleCanSkipAFireWhileItsLastOneIsPending.down.sql</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1612_AScheduleKeepsItsRunsForItsOwnTime.down.sql</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1613_AScheduledEventHonorsItsEphemeralMode.down.sql</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1614_AnOccurrenceFiresUnderItsTypesCurrentName.down.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1871_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.down.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1872_AScheduleCanSkipAFireWhileItsLastOneIsPending.down.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1873_AScheduleKeepsItsRunsForItsOwnTime.down.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1874_AScheduledEventHonorsItsEphemeralMode.down.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1875_AnOccurrenceFiresUnderItsTypesCurrentName.down.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
 public class ScheduleMigrationsReversalTests : ScheduleEngineTestBase {
   private static readonly string[] _newestFirst = [
-    "1614_AnOccurrenceFiresUnderItsTypesCurrentName",
-    "1613_AScheduledEventHonorsItsEphemeralMode",
-    "1612_AScheduleKeepsItsRunsForItsOwnTime",
-    "1611_AScheduleCanSkipAFireWhileItsLastOneIsPending",
-    "1610_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged",
+    "1875_AnOccurrenceFiresUnderItsTypesCurrentName",
+    "1874_AScheduledEventHonorsItsEphemeralMode",
+    "1873_AScheduleKeepsItsRunsForItsOwnTime",
+    "1872_AScheduleCanSkipAFireWhileItsLastOneIsPending",
+    "1871_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged",
   ];
 
   [Test]

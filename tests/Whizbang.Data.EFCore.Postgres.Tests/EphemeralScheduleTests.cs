@@ -29,7 +29,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// firing permanent ones: an ephemeral one there would be refused, and the schedule would do nothing.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#ephemeral-occurrences</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1613_AScheduledEventHonorsItsEphemeralMode.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1874_AScheduledEventHonorsItsEphemeralMode.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PgScheduleManager.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/IntegritySweepScheduler.cs</code-under-test>
 [Category("Integration")]

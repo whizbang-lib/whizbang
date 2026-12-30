@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1610_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql
+-- Migration: 1871_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql
 -- Date: 2026-12-22
 -- Description: Registering a schedule under a key it already has no longer undoes a pause or pushes its next fire back
 --              (#3282).
@@ -13,9 +13,9 @@
 --              1. wh_schedules.start_at   the start the definition names, which was used to compute the first fire and not
 --                 kept. It is part of when a schedule fires, so a registration is compared with it. NULL on a row an
 --                 earlier release wrote: the first registration that names a start is a change, and records it.
---                 skip_while_pending   the option 1611's claim reads, off by default.
---                 run_retention_ms     how long the schedule's runs are kept, read by 1612's sweep; NULL for the service's.
---                 event_flags, ephemeral_ttl_seconds   whether the schedule's occurrences are ephemeral, which 1613 stores
+--                 skip_while_pending   the option 1872's claim reads, off by default.
+--                 run_retention_ms     how long the schedule's runs are kept, read by 1873's sweep; NULL for the service's.
+--                 event_flags, ephemeral_ttl_seconds   whether the schedule's occurrences are ephemeral, which 1874 stores
 --                                      them by; 0 (permanent) on every row stored before.
 --                 event_type_pinned_id  the event type's pinned id, with an index: schedules are found by it, among every
 --                                      one-shot ever set.
@@ -72,22 +72,22 @@ COMMENT ON COLUMN __SCHEMA__.wh_schedules.start_at IS
 
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.skip_while_pending IS
   '#3282: whether a recurring schedule skips a fire that comes due while its previous occurrence (last_occurrence_id) is '
-  'still pending. Read by wh_claim_due_schedules (1611).';
+  'still pending. Read by wh_claim_due_schedules (1872).';
 
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.run_retention_ms IS
   '#3282: how long the schedule''s runs are kept in wh_schedule_runs; NULL keeps them for the service''s window '
-  '(schedule_run_retention_days). Read by reap_unbounded_ledgers (1612).';
+  '(schedule_run_retention_days). Read by reap_unbounded_ledgers (1873).';
 
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.event_flags IS
   '#3282: the EventFlags every occurrence of the schedule is stored with, decided when it is registered: 8 (Ephemeral) or '
   '0, which is what an earlier release''s row holds. The at-most-once flag is added at the fire. Read by '
-  '_wh_spawn_occurrence (1613).';
+  '_wh_spawn_occurrence (1874).';
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.ephemeral_ttl_seconds IS
   '#3282: the time to live of the schedule''s ephemeral occurrences, for an AfterTtl event type; NULL otherwise.';
 
 COMMENT ON COLUMN __SCHEMA__.wh_schedules.event_type_pinned_id IS
   '#3282: the pinned id of the event type, which a rename leaves as it is where event_type is a name. NULL when the type '
-  'has none, or the row is an earlier release''s. Schedules are found by it, and 1614 fires by it.';
+  'has none, or the row is an earlier release''s. Schedules are found by it, and 1875 fires by it.';
 
 -- ---------------------------------------------------------------------------------------------
 -- wh_create_schedule: 069's, rewritten where the key exists.
@@ -167,7 +167,7 @@ DECLARE
   v_same_bounds BOOLEAN;
   v_written BOOLEAN;     -- whether the row was written, which is what the doorbell is for
   v_status SMALLINT;
-  -- 1610 (#3282): every caller from this migration's release on names its partition count; the release before it does not.
+  -- 1871 (#3282): every caller from this migration's release on names its partition count; the release before it does not.
   v_earlier_release CONSTANT BOOLEAN := p_partition_count IS NULL;
   -- The partition the definition names, else the one the stream's own work is claimed by; 0 for a schedule with no stream.
   v_partition INTEGER := COALESCE(p_partition_number, __SCHEMA__.compute_partition(p_stream_id, p_partition_count), 0);
@@ -225,7 +225,7 @@ BEGIN
     o_schedule_id := v_stored.schedule_id;
   END IF;
 
-  -- 1610 (#3282): an ephemeral occurrence is refused on a stream that holds permanent events (WHIZ133), so the schedule
+  -- 1871 (#3282): an ephemeral occurrence is refused on a stream that holds permanent events (WHIZ133), so the schedule
   -- stays permanent there. Judged by the rule every append is judged by, over the one occurrence it would store next. The
   -- rule locks the stream, so it is asked once the schedule's row is held: the claim locks the row and then the stream
   -- (the occurrence's append), and the other order could deadlock with it.
@@ -242,13 +242,13 @@ BEGIN
       UPDATE __SCHEMA__.wh_schedules s SET event_flags = v_flags, ephemeral_ttl_seconds = v_ttl WHERE s.schedule_id = o_schedule_id;
     END IF;
   ELSE
-    -- 1610 (#3282): when a schedule fires is its cadence; a one-shot has none, its time is given each time it is armed.
+    -- 1871 (#3282): when a schedule fires is its cadence; a one-shot has none, its time is given each time it is armed.
     v_same_cadence := p_recurrence_kind <> 0
       AND (v_stored.recurrence_kind, v_stored.interval_ms, v_stored.cron, COALESCE(v_stored.timezone, 'UTC'), v_stored.start_at)
           IS NOT DISTINCT FROM (p_recurrence_kind, p_interval_ms, p_cron, COALESCE(p_timezone, 'UTC'), p_start_at);
     v_same_bounds := (v_stored.until_at, v_stored.max_occurrences) IS NOT DISTINCT FROM (p_until_at, p_max_occurrences);
 
-    -- The earlier release does not know the options added with 1610, so its registration leaves them as they are; and it
+    -- The earlier release does not know the options added with 1871, so its registration leaves them as they are; and it
     -- sends 0 for a partition nobody named, so that leaves the stored number alone.
     IF v_earlier_release THEN
       v_partition := COALESCE(NULLIF(v_partition, 0), v_stored.partition_number);
@@ -331,15 +331,15 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_create_schedule IS
-  'Creates a schedule, or registers it again under its schedule_key (069). 1610 (#3282): a recurring schedule whose cadence '
+  'Creates a schedule, or registers it again under its schedule_key (069). 1871 (#3282): a recurring schedule whose cadence '
   '(kind, interval, cron, time zone, start) is unchanged keeps its next fire and a registration that changes nothing writes '
   'nothing; a paused schedule stays paused; a canceled one, and a one-shot, is armed again at the time computed from the '
   'definition; a schedule that names no partition is stored under its stream''s (p_partition_count, which only the release '
-  'before 1610 leaves out). Returns (schedule_id, next_fire_at, was_created, kept_permanent: an ephemeral schedule on a '
+  'before 1871 leaves out). Returns (schedule_id, next_fire_at, was_created, kept_permanent: an ephemeral schedule on a '
   'stream that holds permanent events is stored permanent, or its occurrences would be refused).';
 
 -- ---------------------------------------------------------------------------------------------
--- wh_update_schedule: copied from its last word (070), with the 1610 delta: the start is recorded, and the options it
+-- wh_update_schedule: copied from its last word (070), with the 1871 delta: the start is recorded, and the options it
 -- names are set.
 -- ---------------------------------------------------------------------------------------------
 SELECT __SCHEMA__.drop_all_overloads('wh_update_schedule');
@@ -392,7 +392,7 @@ BEGIN
       interval_ms = p_interval_ms,
       cron = p_cron,
       timezone = p_timezone,
-      start_at = p_start_at,                                   -- 1610 (#3282)
+      start_at = p_start_at,                                   -- 1871 (#3282)
       next_fire_at = v_next,
       until_at = p_until_at,
       max_occurrences = p_max_occurrences,
@@ -401,7 +401,7 @@ BEGIN
       event_data = p_event_data,
       scope = p_scope,
       catch_up_lookback_ms = p_catch_up_lookback_ms,
-      -- 1610 (#3282): an option the update does not name (an earlier release names none) stays as it is.
+      -- 1871 (#3282): an option the update does not name (an earlier release names none) stays as it is.
       skip_while_pending = COALESCE(p_skip_while_pending, skip_while_pending),
       run_retention_ms = COALESCE(p_run_retention_ms, run_retention_ms),
       version = version + 1
@@ -424,5 +424,5 @@ $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_update_schedule IS
   'Reconfigures a non-terminal schedule (recurrence / bounds / payload) and recomputes next_fire_at, '
-  'honoring an optional optimistic-concurrency version check. Rings the arm-on-mutation doorbell. 1610 (#3282): records the '
+  'honoring an optional optimistic-concurrency version check. Rings the arm-on-mutation doorbell. 1871 (#3282): records the '
   'start it was given, which the next registration by key is compared with, and leaves an option it does not name as it is.';

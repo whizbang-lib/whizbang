@@ -20,7 +20,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// registering it again re-arms it at the time given.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#registering-a-schedule-again</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1610_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1871_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PgScheduleManager.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]

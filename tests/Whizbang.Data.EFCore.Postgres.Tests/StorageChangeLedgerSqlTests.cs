@@ -15,7 +15,7 @@ using Whizbang.Data.Postgres.StorageChanges;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #3241: the storage change ledger in the service's database (migration 1600): a save moves a source's position only from
+/// #3241: the storage change ledger in the service's database (migration 1870): a save moves a source's position only from
 /// the one it was read from, and records provider ids only when none of them was dispatched; anything else saves nothing.
 /// Ids are found per source, and the ones dispatched before a cutoff are forgotten.
 /// </summary>

@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 1613_AScheduledEventHonorsItsEphemeralMode.sql (#3282): _wh_spawn_occurrence goes back to 1307's
+-- The reverse of 1874_AScheduledEventHonorsItsEphemeralMode.sql (#3282): _wh_spawn_occurrence goes back to 1307's
 -- definition, so every occurrence is permanent.
 -- Objects: _wh_spawn_occurrence
 -- Constants: the double-underscore tokens in this file (for example __ENVELOPE_FIELD_MESSAGE_ID__) are substituted from

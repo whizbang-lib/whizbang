@@ -1,38 +1,10 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1614_AnOccurrenceFiresUnderItsTypesCurrentName.sql
--- Date: 2026-12-22
--- Description: An occurrence whose event type was renamed since its schedule was set is stored under the type's current
---              name (#3282).
---
---              A schedule stores its event type by name. A one-shot set before a rename fired under the old name. Its
---              receptors still received it (the payload is read through the type's former names, and receptors are found by
---              the type it is read as), but the emit chain queues an event's perspectives by its stored name, so no
---              perspective of the type saw it, and the event stood in the store under a name nothing new is stored under.
---
---              The release that claims a schedule knows its own renames: the pinned-type ledger records each former name,
---              and the message type catalog carries them with the type's pinned id. It hands the claim the current name of
---              every renamed type by pinned id (p_current_type_names), and a schedule whose recorded pinned id
---              (event_type_pinned_id, 1610) is there fires under that name.
---
---              Rolling deploys: the names are the claimer's own, not read from a table one release writes for all, so while
---              both releases run each fires the name it can read itself. An earlier release's call names none, and a
---              schedule without a pinned id matches none: both fire the stored name, as before.
---
---              1. wh_claim_due_schedules    1611's definition copied whole, with the delta above.
---              2. wh_trigger_schedule_now   626's definition copied whole, with the same delta.
---
---              Cost: one lookup in the parameter per fired schedule, no table read. A service with no renamed type sends
---              NULL.
---
--- Reversal: reversible (the down file restores 1611's wh_claim_due_schedules and 626's wh_trigger_schedule_now)
--- Dependencies: 1611 (wh_claim_due_schedules), 626 (wh_trigger_schedule_now), 1610 (event_type_pinned_id)
+-- The reverse of 1875_AnOccurrenceFiresUnderItsTypesCurrentName.sql (#3282): wh_claim_due_schedules goes back to 1872's
+-- definition and wh_trigger_schedule_now to 626's, which fire the stored type name.
 -- Objects: wh_claim_due_schedules, wh_trigger_schedule_now
 
--- ---------------------------------------------------------------------------------------------
--- wh_claim_due_schedules: copied from its last word (1611), with the 1614 delta: the type's current name.
--- ---------------------------------------------------------------------------------------------
 SELECT __SCHEMA__.drop_all_overloads('wh_claim_due_schedules');
 
 -- <docs>fundamentals/temporal/temporal-engine#which-instance-fires-a-schedule</docs>
@@ -61,18 +33,12 @@ SELECT __SCHEMA__.drop_all_overloads('wh_claim_due_schedules');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:ASkipThatReachesTheEndBound_CompletesTheScheduleAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:AOneShot_ArmedAgainWhileItsLastOccurrenceIsPending_StillFiresAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:ATriggeredOccurrence_IsExtra_AndTheNextFireDoesNotWaitForItAsync</tests>
--- <docs>fundamentals/temporal/temporal-engine#an-event-type-that-is-renamed</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleEventTypeIdentityTests.cs:AFire_StoresItsOccurrenceUnderTheNameTheTypeHasNowAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleEventTypeIdentityTests.cs:AFireOfARenamedType_ReachesThePerspectivesOfTheTypeAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleEventTypeIdentityTests.cs:AnInstanceThatDoesNotKnowTheRename_FiresUnderTheStoredNameAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleEventTypeIdentityTests.cs:AScheduleWithNoPinnedId_FiresUnderTheStoredNameAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_claim_due_schedules(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
   p_partition_count INTEGER,
   p_limit INTEGER DEFAULT 100,
-  p_now TIMESTAMPTZ DEFAULT NULL,
-  p_current_type_names JSONB DEFAULT NULL
+  p_now TIMESTAMPTZ DEFAULT NULL
 ) RETURNS TABLE(
   o_schedule_id UUID,
   o_occurrence_id UUID,
@@ -90,7 +56,7 @@ DECLARE
   v_cursor TIMESTAMPTZ;
   v_horizon TIMESTAMPTZ;
   v_skipped BOOLEAN;
-  -- 1611 (#3282): the previous occurrence is still pending and the schedule skips a fire while it is.
+  -- 1872 (#3282): the previous occurrence is still pending and the schedule skips a fire while it is.
   v_pending BOOLEAN;
   -- DB clock is authority for the due decision (avoids multi-instance skew). p_now is a test seam.
   v_now TIMESTAMPTZ := COALESCE(p_now, NOW());
@@ -124,7 +90,7 @@ BEGIN
     v_occurrence_id := __SCHEMA__.wh_schedule_occurrence_id(v_sched.schedule_id, v_sched.occurrence_count, v_sched.next_fire_at);
     v_cursor := v_sched.next_fire_at;
     v_skipped := FALSE;
-    -- 1611 (#3282): asked only for a recurring schedule that opted in; one primary-key probe of the outbox.
+    -- 1872 (#3282): asked only for a recurring schedule that opted in; one primary-key probe of the outbox.
     v_pending := v_sched.skip_while_pending AND v_sched.recurrence_kind <> 0
       AND __SCHEMA__._wh_occurrence_pending(v_sched.last_occurrence_id);
 
@@ -148,7 +114,7 @@ BEGIN
     -- grind through every missed occurrence.
     IF v_next IS NOT NULL AND v_next <= v_now THEN
       IF v_pending THEN
-        -- 1611 (#3282): every fire missed while the occurrence waits is skipped in this one step, whatever the policy.
+        -- 1872 (#3282): every fire missed while the occurrence waits is skipped in this one step, whatever the policy.
         v_next := __SCHEMA__._wh_advance_past(
           v_sched.recurrence_kind, v_sched.cron, v_sched.interval_ms, v_sched.timezone, v_cursor, v_now);
       ELSIF v_sched.misfire_policy = 0 THEN
@@ -178,7 +144,7 @@ BEGIN
     v_completed := (v_next IS NULL);
 
     IF v_skipped THEN
-      -- No occurrence spawned: record the skip so it stays auditable (2 = Skipped; 1611 says why when the previous
+      -- No occurrence spawned: record the skip so it stays auditable (2 = Skipped; 1872 says why when the previous
       -- occurrence is what it waits for). One row where a fire writes an outbox row, its event and a run.
       INSERT INTO __SCHEMA__.wh_schedule_runs
         (schedule_id, occurrence_id, fired_at, status, error_message, instance_id)
@@ -190,9 +156,7 @@ BEGIN
       -- Spawn the occurrence transactionally through the shared emit (run status 0 = fired).
       PERFORM __SCHEMA__._wh_spawn_occurrence(
         v_sched.schedule_id, v_occurrence_id, v_sched.occurrence_count,
-        -- 1614 (#3282): the name the claiming release has for the type now, when it was renamed; the stored one otherwise.
-        COALESCE(p_current_type_names ->> v_sched.event_type_pinned_id::TEXT, v_sched.event_type),
-        v_sched.event_data, v_sched.scope, v_sched.stream_id,
+        v_sched.event_type, v_sched.event_data, v_sched.scope, v_sched.stream_id,
         v_sched.delivery_guarantee, p_instance_id, p_lease_expiry, v_now, p_partition_count,
         0::SMALLINT, v_sched.authority_principal_id, v_sched.authority_claims);
     END IF;
@@ -203,7 +167,7 @@ BEGIN
     SET last_fire_at = CASE WHEN v_skipped THEN last_fire_at ELSE v_now END,
         next_fire_at = COALESCE(v_next, next_fire_at),
         occurrence_count = occurrence_count + CASE WHEN v_skipped THEN 0 ELSE 1 END,
-        -- 1611 (#3282): recorded in the update a fire already makes.
+        -- 1872 (#3282): recorded in the update a fire already makes.
         last_occurrence_id = CASE WHEN v_skipped THEN last_occurrence_id ELSE v_occurrence_id END,
         status = CASE WHEN v_completed THEN 2 ELSE status END,
         version = version + 1
@@ -219,33 +183,25 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_claim_due_schedules(UUID, TIMESTAMPTZ, INTEGER, INTEGER, TIMESTAMPTZ, JSONB) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_claim_due_schedules(UUID, TIMESTAMPTZ, INTEGER, INTEGER, TIMESTAMPTZ) IS
   'Temporal engine authoritative fire: leases due Active schedules this instance may fire (SKIP LOCKED), spawns each '
   'occurrence into the outbox, advances next_fire_at (wh_schedule_next_fire + until/max bounds; completion => status 2), '
   'and logs a wh_schedule_runs row, all atomically (exactly-once creation). 566: in map mode the owner of the schedule''s '
   'partition (wh_i_own). 601 (#2575): otherwise the stream''s stored owner, or any instance when no live instance holds '
   'the stream (wh_schedule_owner_admits). 626 (#2599): the occurrence id is wh_schedule_occurrence_id, a deterministic '
-  'UUIDv7 of the scheduled fire time. 1611 (#3282): a recurring schedule with skip_while_pending skips (run status 2) every '
-  'fire due while its previous occurrence (last_occurrence_id, recorded here) is pending (_wh_occurrence_pending). '
-  '1614 (#3282): p_current_type_names maps the pinned ids of the types the claiming release renamed to their current '
-  'stored names, which their occurrences are stored under.';
+  'UUIDv7 of the scheduled fire time. 1872 (#3282): a recurring schedule with skip_while_pending skips (run status 2) every '
+  'fire due while its previous occurrence (last_occurrence_id, recorded here) is pending (_wh_occurrence_pending).';
 
--- ---------------------------------------------------------------------------------------------
--- wh_trigger_schedule_now: copied from its last word (626), with the 1614 delta: the type's current name.
--- ---------------------------------------------------------------------------------------------
 SELECT __SCHEMA__.drop_all_overloads('wh_trigger_schedule_now');
 
 -- <docs>fundamentals/temporal/temporal-engine#occurrence-ids</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:ATriggerNow_MintsAFreshUuidV7_StampedWithTheDatabaseClockAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:ATriggerNowAsync_IsPublishedThroughTheOutboxUnderItsOccurrenceIdAsync</tests>
--- <docs>fundamentals/temporal/temporal-engine#an-event-type-that-is-renamed</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleEventTypeIdentityTests.cs:AManualTrigger_DoesTheSameAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_trigger_schedule_now(
   p_schedule_id UUID,
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
-  p_partition_count INTEGER,
-  p_current_type_names JSONB DEFAULT NULL
+  p_partition_count INTEGER
 ) RETURNS TABLE(o_triggered BOOLEAN, o_occurrence_id UUID)
 LANGUAGE plpgsql
 SET timezone = 'UTC'
@@ -275,8 +231,7 @@ BEGIN
 
   PERFORM __SCHEMA__._wh_spawn_occurrence(
     v_sched.schedule_id, v_occurrence_id, v_sched.occurrence_count,
-    COALESCE(p_current_type_names ->> v_sched.event_type_pinned_id::TEXT, v_sched.event_type),   -- 1614 (#3282)
-    v_sched.event_data, v_sched.scope, v_sched.stream_id,
+    v_sched.event_type, v_sched.event_data, v_sched.scope, v_sched.stream_id,
     v_sched.delivery_guarantee, p_instance_id, p_lease_expiry, v_now, p_partition_count,
     3::SMALLINT,   -- 3 = TriggeredEarly
     v_sched.authority_principal_id, v_sched.authority_claims);

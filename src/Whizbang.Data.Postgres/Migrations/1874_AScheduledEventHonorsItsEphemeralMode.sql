@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1613_AScheduledEventHonorsItsEphemeralMode.sql
+-- Migration: 1874_AScheduledEventHonorsItsEphemeralMode.sql
 -- Date: 2026-12-22
 -- Description: An occurrence of an ephemeral event type is stored ephemeral, so its body is removed once it is handled
 --              (#3282).
@@ -11,7 +11,7 @@
 --              tick of every schedule was stored for good.
 --
 --              The database has no event types to ask, so the mark is decided when a schedule is registered and travels on
---              its row (wh_schedules.event_flags and ephemeral_ttl_seconds, 1610). A row an earlier release stored carries
+--              its row (wh_schedules.event_flags and ephemeral_ttl_seconds, 1871). A row an earlier release stored carries
 --              none and goes on firing permanent occurrences until it is registered again.
 --
 --              _wh_spawn_occurrence: 1307's definition copied whole; the delta reads the two off the schedule and adds the
@@ -26,7 +26,7 @@
 -- Reversal: reversible (the down file restores 1307's definition). An ephemeral schedule then fires permanent occurrences
 --           on a stream that holds ephemeral ones, which are refused (WHIZ133) until the older release registers it: the
 --           framework's own checks go back to their earlier control stream when that release starts.
--- Dependencies: 1307 (_wh_spawn_occurrence), 1610 (event_flags, ephemeral_ttl_seconds), 080 (the emit chain reads 'ett')
+-- Dependencies: 1307 (_wh_spawn_occurrence), 1871 (event_flags, ephemeral_ttl_seconds), 080 (the emit chain reads 'ett')
 -- Objects: _wh_spawn_occurrence
 -- Constants: the double-underscore tokens in this file (for example __ENVELOPE_FIELD_MESSAGE_ID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
@@ -66,7 +66,7 @@ DECLARE
   v_flags INTEGER;
   v_ttl INTEGER;
 BEGIN
-  -- 1613 (#3282): the marking the schedule was registered with, by its primary key: the row both callers hold locked.
+  -- 1874 (#3282): the marking the schedule was registered with, by its primary key: the row both callers hold locked.
   SELECT s.event_flags, s.ephemeral_ttl_seconds INTO v_flags, v_ttl
   FROM __SCHEMA__.wh_schedules s WHERE s.schedule_id = p_schedule_id;
 
@@ -89,7 +89,7 @@ BEGIN
       'deliveryGuarantee', p_delivery_guarantee,
       'authorityPrincipalId', p_authority_principal_id,
       'authorityClaims', p_authority_claims)
-      -- 1613 (#3282): the time to live under the key the dispatcher writes it, which the emit chain dates the body's
+      -- 1874 (#3282): the time to live under the key the dispatcher writes it, which the emit chain dates the body's
       -- expiry from. Absent otherwise.
       || CASE WHEN v_ttl IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('ett', v_ttl) END,
     'Scope', COALESCE(p_scope, 'null'::jsonb),
@@ -97,7 +97,7 @@ BEGIN
     'IsEvent', true,
     -- 214 (#1484): an at-most-once occurrence carries EventFlags.AtMostOnce. store_outbox_messages writes it to
     -- wh_outbox.flags and the emit chain copies it to wh_event_store.flags, where every exclusion reads it.
-    -- 1613 (#3282): with the flags the schedule carries (EventFlags.Ephemeral, or none).
+    -- 1874 (#3282): with the flags the schedule carries (EventFlags.Ephemeral, or none).
     __ENVELOPE_FIELD_FLAGS__, COALESCE(v_flags, 0) | CASE WHEN p_delivery_guarantee = 1 THEN c_flag_at_most_once ELSE 0 END
   ));
   PERFORM __SCHEMA__.store_outbox_messages(
@@ -113,5 +113,5 @@ COMMENT ON FUNCTION __SCHEMA__._wh_spawn_occurrence IS
   'Emits one schedule occurrence through the normal outbox/event-store chain and logs a wh_schedule_runs '
   'row. Shared by the scheduled fire (status 0) and trigger-now (status 3 TriggeredEarly). 214: an '
   'at-most-once occurrence carries EventFlags.AtMostOnce (32) in its flags. 1307: its envelope is written in the stored '
-  'envelope form (p, id, h), which the outbox drain reads. 1613 (#3282): it also carries the flags of its schedule '
+  'envelope form (p, id, h), which the outbox drain reads. 1874 (#3282): it also carries the flags of its schedule '
   '(EventFlags.Ephemeral, 8) and its time to live, so an ephemeral type''s occurrence is stored as the dispatcher stores it.';

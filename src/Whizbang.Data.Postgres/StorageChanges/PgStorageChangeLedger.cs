@@ -18,7 +18,7 @@ using Whizbang.Data.Postgres.Notifications;
 namespace Whizbang.Data.Postgres.StorageChanges;
 
 /// <summary>
-/// The storage change ledger in the service's own database (#3241; migration 1600): each source's saved position
+/// The storage change ledger in the service's own database (#3241; migration 1870): each source's saved position
 /// (<c>wh_storage_change_cursors</c>) and the provider ids it dispatched (<c>wh_storage_change_dispatched</c>), saved with
 /// the changes' events by one call of <c>wh_save_storage_changes</c>, which is one transaction. Registered by both Postgres
 /// drivers in place of the in-process ledger.

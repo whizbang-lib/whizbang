@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// and each occurrence is stored under the name the type has in the release that fires it.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#an-event-type-that-is-renamed</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1614_AnOccurrenceFiresUnderItsTypesCurrentName.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1875_AnOccurrenceFiresUnderItsTypesCurrentName.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PgScheduleManager.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PgScheduleClaimer.cs</code-under-test>
 [Category("Integration")]

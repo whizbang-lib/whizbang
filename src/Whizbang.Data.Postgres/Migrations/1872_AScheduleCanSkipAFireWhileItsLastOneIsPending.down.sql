@@ -1,9 +1,9 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 1614_AnOccurrenceFiresUnderItsTypesCurrentName.sql (#3282): wh_claim_due_schedules goes back to 1611's
--- definition and wh_trigger_schedule_now to 626's, which fire the stored type name.
--- Objects: wh_claim_due_schedules, wh_trigger_schedule_now
+-- The reverse of 1872_AScheduleCanSkipAFireWhileItsLastOneIsPending.sql (#3282): wh_claim_due_schedules goes back to 626's
+-- definition, which stores every due fire, and the probe and its column are dropped.
+-- Objects: wh_schedules.last_occurrence_id, _wh_occurrence_pending, wh_claim_due_schedules
 
 SELECT __SCHEMA__.drop_all_overloads('wh_claim_due_schedules');
 
@@ -27,12 +27,6 @@ SELECT __SCHEMA__.drop_all_overloads('wh_claim_due_schedules');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:ASkippedMisfire_LogsItsRunUnderAUuidV7Async</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:ARunLoggedUnderTheOldId_KeepsItsId_WhenTheNextOccurrenceFiresAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:AScheduledFire_IsPublishedThroughTheOutboxUnderItsOccurrenceIdAsync</tests>
--- <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:ADueFire_WhileTheLastOccurrenceIsPending_IsSkipped_Recorded_AndNotMadeUpForAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:FiresMissedWhilePending_AreSkippedInOneStep_UnderEveryMisfirePolicyAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:ASkipThatReachesTheEndBound_CompletesTheScheduleAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:AOneShot_ArmedAgainWhileItsLastOccurrenceIsPending_StillFiresAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleSkipWhilePendingTests.cs:ATriggeredOccurrence_IsExtra_AndTheNextFireDoesNotWaitForItAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_claim_due_schedules(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
@@ -56,8 +50,6 @@ DECLARE
   v_cursor TIMESTAMPTZ;
   v_horizon TIMESTAMPTZ;
   v_skipped BOOLEAN;
-  -- 1611 (#3282): the previous occurrence is still pending and the schedule skips a fire while it is.
-  v_pending BOOLEAN;
   -- DB clock is authority for the due decision (avoids multi-instance skew). p_now is a test seam.
   v_now TIMESTAMPTZ := COALESCE(p_now, NOW());
   -- 566 (#2554, #2555): the service's switch, read once: on, the partition ownership table alone decides.
@@ -90,9 +82,6 @@ BEGIN
     v_occurrence_id := __SCHEMA__.wh_schedule_occurrence_id(v_sched.schedule_id, v_sched.occurrence_count, v_sched.next_fire_at);
     v_cursor := v_sched.next_fire_at;
     v_skipped := FALSE;
-    -- 1611 (#3282): asked only for a recurring schedule that opted in; one primary-key probe of the outbox.
-    v_pending := v_sched.skip_while_pending AND v_sched.recurrence_kind <> 0
-      AND __SCHEMA__._wh_occurrence_pending(v_sched.last_occurrence_id);
 
     -- CatchUp burst bound: never replay occurrences older than the lookback horizon. Jump the cursor
     -- forward to the horizon first so a long outage can't unleash an unbounded replay storm.
@@ -113,11 +102,7 @@ BEGIN
     -- time / owner was down). Without this, an interval schedule would advance one step per claim and
     -- grind through every missed occurrence.
     IF v_next IS NOT NULL AND v_next <= v_now THEN
-      IF v_pending THEN
-        -- 1611 (#3282): every fire missed while the occurrence waits is skipped in this one step, whatever the policy.
-        v_next := __SCHEMA__._wh_advance_past(
-          v_sched.recurrence_kind, v_sched.cron, v_sched.interval_ms, v_sched.timezone, v_cursor, v_now);
-      ELSIF v_sched.misfire_policy = 0 THEN
+      IF v_sched.misfire_policy = 0 THEN
         -- Coalesce (default): fire ONCE now, then fast-forward past the whole missed window.
         v_next := __SCHEMA__._wh_advance_past(
           v_sched.recurrence_kind, v_sched.cron, v_sched.interval_ms, v_sched.timezone, v_cursor, v_now);
@@ -131,8 +116,6 @@ BEGIN
       -- (bounded by catch_up_lookback_ms above).
     END IF;
 
-    v_skipped := v_skipped OR v_pending;
-
     -- Bounds. A skipped fire doesn't consume a max_occurrences slot.
     IF v_next IS NOT NULL AND v_sched.until_at IS NOT NULL AND v_next > v_sched.until_at THEN
       v_next := NULL;
@@ -144,14 +127,10 @@ BEGIN
     v_completed := (v_next IS NULL);
 
     IF v_skipped THEN
-      -- No occurrence spawned: record the skip so it stays auditable (2 = Skipped; 1611 says why when the previous
-      -- occurrence is what it waits for). One row where a fire writes an outbox row, its event and a run.
+      -- No occurrence spawned: record the misfire so the skip stays auditable.
       INSERT INTO __SCHEMA__.wh_schedule_runs
-        (schedule_id, occurrence_id, fired_at, status, error_message, instance_id)
-      VALUES (v_sched.schedule_id, v_occurrence_id, v_now, 2,
-              CASE WHEN v_pending
-                   THEN format('skipped: the previous occurrence %s is still pending', v_sched.last_occurrence_id) END,
-              p_instance_id);
+        (schedule_id, occurrence_id, fired_at, status, instance_id)
+      VALUES (v_sched.schedule_id, v_occurrence_id, v_now, 2, p_instance_id);   -- 2 = Skipped (misfire)
     ELSE
       -- Spawn the occurrence transactionally through the shared emit (run status 0 = fired).
       PERFORM __SCHEMA__._wh_spawn_occurrence(
@@ -167,8 +146,6 @@ BEGIN
     SET last_fire_at = CASE WHEN v_skipped THEN last_fire_at ELSE v_now END,
         next_fire_at = COALESCE(v_next, next_fire_at),
         occurrence_count = occurrence_count + CASE WHEN v_skipped THEN 0 ELSE 1 END,
-        -- 1611 (#3282): recorded in the update a fire already makes.
-        last_occurrence_id = CASE WHEN v_skipped THEN last_occurrence_id ELSE v_occurrence_id END,
         status = CASE WHEN v_completed THEN 2 ELSE status END,
         version = version + 1
     WHERE schedule_id = v_sched.schedule_id;
@@ -189,60 +166,10 @@ COMMENT ON FUNCTION __SCHEMA__.wh_claim_due_schedules(UUID, TIMESTAMPTZ, INTEGER
   'and logs a wh_schedule_runs row, all atomically (exactly-once creation). 566: in map mode the owner of the schedule''s '
   'partition (wh_i_own). 601 (#2575): otherwise the stream''s stored owner, or any instance when no live instance holds '
   'the stream (wh_schedule_owner_admits). 626 (#2599): the occurrence id is wh_schedule_occurrence_id, a deterministic '
-  'UUIDv7 of the scheduled fire time. 1611 (#3282): a recurring schedule with skip_while_pending skips (run status 2) every '
-  'fire due while its previous occurrence (last_occurrence_id, recorded here) is pending (_wh_occurrence_pending).';
+  'UUIDv7 of the scheduled fire time.';
 
-SELECT __SCHEMA__.drop_all_overloads('wh_trigger_schedule_now');
+SELECT __SCHEMA__.drop_all_overloads('_wh_occurrence_pending');
 
--- <docs>fundamentals/temporal/temporal-engine#occurrence-ids</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:ATriggerNow_MintsAFreshUuidV7_StampedWithTheDatabaseClockAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:ATriggerNowAsync_IsPublishedThroughTheOutboxUnderItsOccurrenceIdAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_trigger_schedule_now(
-  p_schedule_id UUID,
-  p_instance_id UUID,
-  p_lease_expiry TIMESTAMPTZ,
-  p_partition_count INTEGER
-) RETURNS TABLE(o_triggered BOOLEAN, o_occurrence_id UUID)
-LANGUAGE plpgsql
-SET timezone = 'UTC'
-AS $$
-DECLARE
-  v_sched RECORD;
-  v_occurrence_id UUID;
-  v_now TIMESTAMPTZ := NOW();
-BEGIN
-  -- Only a non-terminal schedule can be triggered (Active or Paused: a paused schedule may still be
-  -- run manually by an operator). Completed/Canceled are terminal.
-  SELECT * INTO v_sched
-  FROM __SCHEMA__.wh_schedules
-  WHERE schedule_id = p_schedule_id
-    AND status IN (0, 1)
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RETURN QUERY SELECT FALSE, NULL::UUID;
-    RETURN;
-  END IF;
-
-  -- Fresh random id: the cadence ids are hashed from (schedule, occurrence#), so a random id can never collide
-  -- with the next scheduled occurrence (and each manual trigger is a distinct occurrence). 626 (#2599): a UUIDv7
-  -- stamped with the database clock, because the occurrence id is the outbox message id.
-  v_occurrence_id := __SCHEMA__.wh_new_uuid_v7(v_now);
-
-  PERFORM __SCHEMA__._wh_spawn_occurrence(
-    v_sched.schedule_id, v_occurrence_id, v_sched.occurrence_count,
-    v_sched.event_type, v_sched.event_data, v_sched.scope, v_sched.stream_id,
-    v_sched.delivery_guarantee, p_instance_id, p_lease_expiry, v_now, p_partition_count,
-    3::SMALLINT,   -- 3 = TriggeredEarly
-    v_sched.authority_principal_id, v_sched.authority_claims);
-
-  -- Deliberately NOT advancing next_fire_at / last_fire_at / occurrence_count: the regular cadence
-  -- continues exactly as it would have, and the manual fire does not consume a max_occurrences slot.
-  RETURN QUERY SELECT TRUE, v_occurrence_id;
-END;
-$$;
-
-COMMENT ON FUNCTION __SCHEMA__.wh_trigger_schedule_now IS
-  'Fires an extra occurrence for a non-terminal schedule immediately, without disturbing its cadence '
-  '(next_fire_at / last_fire_at / occurrence_count untouched). Logged as run status 3 (TriggeredEarly). '
-  '626 (#2599): the occurrence id is a fresh UUIDv7 stamped with the database clock (wh_new_uuid_v7).';
+-- RECLAIM: not required: wh_schedules holds one row per schedule, which every fire rewrites.
+ALTER TABLE __SCHEMA__.wh_schedules
+  DROP COLUMN IF EXISTS last_occurrence_id;

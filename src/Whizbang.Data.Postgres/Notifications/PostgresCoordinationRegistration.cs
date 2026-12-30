@@ -98,7 +98,7 @@ internal static class PostgresCoordinationRegistration {
         sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>() ?? new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
         () => sp.GetService<INotificationConnectionStringFallback>(),
         () => sp.GetService<ICoordinationDataSource>())));
-    // #3241: the storage change reader's positions and dispatched ids in this database (migration 1600); it replaces the
+    // #3241: the storage change reader's positions and dispatched ids in this database (migration 1870); it replaces the
     // in-process ledger whichever registration ran first, so what a save writes, it writes in one transaction.
     services.Replace(ServiceDescriptor.Singleton<Whizbang.Core.StorageChanges.IStorageChangeLedger>(
       static sp => new Whizbang.Data.Postgres.StorageChanges.PgStorageChangeLedger(

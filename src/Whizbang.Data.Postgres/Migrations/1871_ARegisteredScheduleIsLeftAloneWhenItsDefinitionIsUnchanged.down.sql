@@ -1,8 +1,8 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 1610_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql (#3282): wh_create_schedule goes back
--- to 069's definition and wh_update_schedule to 070's, and the columns 1610 added are dropped.
+-- The reverse of 1871_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql (#3282): wh_create_schedule goes back
+-- to 069's definition and wh_update_schedule to 070's, and the columns 1871 added are dropped.
 -- Objects: wh_schedules.start_at, wh_schedules.skip_while_pending, wh_schedules.run_retention_ms,
 --          wh_schedules.event_flags, wh_schedules.ephemeral_ttl_seconds,
 --          wh_schedules.event_type_pinned_id, idx_wh_schedules_event_type_pinned_id, wh_create_schedule, wh_update_schedule

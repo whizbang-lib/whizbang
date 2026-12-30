@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 1600_StorageChangesAreCheckpointedAndDeduplicated.sql (#3241): drops the storage change ledger's
+-- Down migration for 1870_StorageChangesAreCheckpointedAndDeduplicated.sql (#3241): drops the storage change ledger's
 -- functions and tables. Each source is read again from its beginning on the next start, and a change dispatched before is
 -- dispatched again.
 -- Objects: wh_storage_change_cursors, wh_storage_change_dispatched, wh_storage_change_dispatched_age_idx,

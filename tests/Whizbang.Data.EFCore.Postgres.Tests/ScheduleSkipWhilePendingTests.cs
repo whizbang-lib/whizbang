@@ -14,7 +14,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// occurrence is completed, dead-lettered, given up on or lost: none of those may stop the schedule for good.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#skipping-a-fire-while-the-last-one-is-pending</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1611_AScheduleCanSkipAFireWhileItsLastOneIsPending.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1872_AScheduleCanSkipAFireWhileItsLastOneIsPending.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
 public class ScheduleSkipWhilePendingTests : ScheduleEngineTestBase {

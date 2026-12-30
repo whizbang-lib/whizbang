@@ -14,7 +14,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// newest run.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#how-long-runs-are-kept</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1612_AScheduleKeepsItsRunsForItsOwnTime.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1873_AScheduleKeepsItsRunsForItsOwnTime.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
 public class ScheduleRunRetentionTests : ScheduleEngineTestBase {

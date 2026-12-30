@@ -13,7 +13,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// stored under partition 0 and one instance fired them all.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#a-schedules-partition</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1610_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1871_ARegisteredScheduleIsLeftAloneWhenItsDefinitionIsUnchanged.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Temporal/ScheduleDefinition.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]

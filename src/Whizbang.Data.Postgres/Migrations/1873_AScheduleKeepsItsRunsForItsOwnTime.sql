@@ -1,8 +1,22 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 1612_AScheduleKeepsItsRunsForItsOwnTime.sql (#3282): reap_unbounded_ledgers goes back to 1360's
--- definition, which keeps every schedule's runs for the service's window.
+-- Migration: 1873_AScheduleKeepsItsRunsForItsOwnTime.sql
+-- Date: 2026-12-22
+-- Description: A schedule's run history is kept for the time the schedule names (#3282).
+--
+--              wh_schedule_runs had one window for every schedule (schedule_run_retention_days, 30), so the history of a
+--              schedule that fires every minute and of one that fires once a quarter were kept alike.
+--
+--              reap_unbounded_ledgers: 1360's definition copied whole. The delta is in its wh_schedule_runs sweep: a run is
+--              past its time by its schedule's run_retention_ms (1871) when that is set, and by the service's window
+--              otherwise, a run whose schedule is no longer stored included. The newest run of a schedule is still never
+--              removed, and the batch and per-call bounds are as before.
+--
+--              Cost: the sweep joins wh_schedules, one row per schedule, by its primary key. Maintenance only.
+--
+-- Reversal: reversible (the down file restores 1360's definition)
+-- Dependencies: 1360 (reap_unbounded_ledgers, copied with the delta above), 1871 (run_retention_ms)
 -- Objects: reap_unbounded_ledgers
 
 -- <docs>fundamentals/workers/maintenance-steps#ledger-retention</docs>
@@ -30,6 +44,10 @@
 -- <docs>fundamentals/messaging/collective-events#a-collective-stream-keeps-its-history</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyRecordSweepTests.cs:ARecordWithStampsOrAnOpenAbsence_IsNotSweptAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyRecordSweepTests.cs:TheSweep_ProbesForRealStamps_NeverTrustingTheCountAsync</tests>
+-- <docs>fundamentals/temporal/temporal-engine#how-long-runs-are-kept</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs:TheSweep_KeepsAScheduleRunsForItsOwnTime_OrTheServicesWhenItNamesNoneAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs:TheSweep_NeverRemovesTheNewestRun_HoweverShortTheTimeAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunRetentionTests.cs:RunsOfAScheduleThatIsNoLongerStored_AreKeptForTheServicesTimeAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.reap_unbounded_ledgers(p_batch_size INTEGER DEFAULT 5000)
 RETURNS TABLE(
   task_name TEXT,
@@ -143,7 +161,9 @@ BEGIN
       DELETE FROM __SCHEMA__.wh_schedule_runs
       WHERE run_id IN (
         SELECT r.run_id FROM __SCHEMA__.wh_schedule_runs r
-        WHERE r.fired_at < NOW() - (v_run_days * INTERVAL '1 day')
+        -- 1873 (#3282): the time the run's schedule names, else the service's (a run whose schedule is gone included).
+        LEFT JOIN __SCHEMA__.wh_schedules s ON s.schedule_id = r.schedule_id
+        WHERE r.fired_at < NOW() - COALESCE(s.run_retention_ms * INTERVAL '1 millisecond', v_run_days * INTERVAL '1 day')
           AND EXISTS (
             SELECT 1 FROM __SCHEMA__.wh_schedule_runs newer
             WHERE newer.schedule_id = r.schedule_id AND newer.fired_at > r.fired_at)
@@ -337,4 +357,5 @@ COMMENT ON FUNCTION __SCHEMA__.reap_unbounded_ledgers(INTEGER) IS
   'way), and routes not taken for route_idle_days. '
   'Issue #2321: each task deletes at most ledger_sweep_max_batches (default 20) batches per call, saying capped when '
   'rows past its window remain, and a default partition its sweep has drained is truncated so its space returns. '
-  'Issue #3028 E30 (1360): never a record a stamp still names, nor one an open absence may still need.';
+  'Issue #3028 E30 (1360): never a record a stamp still names, nor one an open absence may still need. '
+  'Issue #3282 (1873): a schedule''s runs are kept for the time it names (wh_schedules.run_retention_ms), if any.';

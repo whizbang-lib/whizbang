@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1600_StorageChangesAreCheckpointedAndDeduplicated.sql
+-- Migration: 1870_StorageChangesAreCheckpointedAndDeduplicated.sql
 -- Date: 2026-12-20
 -- Description: Storage changes are dispatched once (#3241): one call saves the events of a batch of changes, the provider
 --              ids of those changes and the source's new position, in one transaction, and only while the position is the
@@ -32,7 +32,6 @@
 --              Rolling deploys: new tables and functions; an instance on an earlier release reads no storage changes and
 --              never touches them.
 --
---              Number 1600: the range above the one reserved for the parallel round (1550 to 1569).
 --
 -- Reversal: reversible (the down file drops the functions and the tables, and with them the saved positions: each
 --           source is then read again from its beginning)
@@ -49,7 +48,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_storage_change_cursors (
 );
 
 COMMENT ON TABLE __SCHEMA__.wh_storage_change_cursors IS
-'1600 (#3241): the position each storage change source is read from next, moved by wh_save_storage_changes with the changes read up to it, so a restart or another reader resumes there.';
+'1870 (#3241): the position each storage change source is read from next, moved by wh_save_storage_changes with the changes read up to it, so a restart or another reader resumes there.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_storage_change_dispatched (
   source_name TEXT NOT NULL,
@@ -59,7 +58,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_storage_change_dispatched (
 );
 
 COMMENT ON TABLE __SCHEMA__.wh_storage_change_dispatched IS
-'1600 (#3241): the provider ids of the storage changes dispatched from each source, saved with their events, so a change delivered again is not dispatched again; forgotten once older than the deduplication window.';
+'1870 (#3241): the provider ids of the storage changes dispatched from each source, saved with their events, so a change delivered again is not dispatched again; forgotten once older than the deduplication window.';
 
 CREATE INDEX IF NOT EXISTS wh_storage_change_dispatched_age_idx
   ON __SCHEMA__.wh_storage_change_dispatched (source_name, dispatched_at);
@@ -72,7 +71,7 @@ RETURNS TEXT AS $$
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_read_storage_change_cursor(TEXT) IS
-'1600 (#3241): the saved position of a storage change source, or NULL when none was saved.';
+'1870 (#3241): the saved position of a storage change source, or NULL when none was saved.';
 
 -- <docs>fundamentals/storage/storage-change-events#checkpoints-and-deduplication</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StorageChangeLedgerSqlTests.cs:Dispatched_IsFoundPerSource_AndForgottenBeforeTheCutoffAsync</tests>
@@ -84,7 +83,7 @@ RETURNS SETOF TEXT AS $$
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_find_dispatched_storage_changes(TEXT, TEXT[]) IS
-'1600 (#3241): which of the given provider ids were dispatched from a storage change source and are still remembered.';
+'1870 (#3241): which of the given provider ids were dispatched from a storage change source and are still remembered.';
 
 -- <docs>fundamentals/storage/storage-change-events#one-save</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StorageChanges/StorageChangeSaveTests.cs</tests>
@@ -156,7 +155,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_save_storage_changes(TEXT, TEXT, TEXT, TEXT[], TIMESTAMPTZ, JSONB, JSONB, TIMESTAMPTZ, INTEGER) IS
-'1600 (#3241): saves a batch of storage changes in one transaction: their messages (store_outbox_messages), the same events in this service''s inbox for its own handlers (store_inbox_messages), their provider ids and the source''s position, only while the position is the one the batch was read from. Answers saved, position_moved or already_dispatched (with the ids); on the last two nothing is kept.';
+'1870 (#3241): saves a batch of storage changes in one transaction: their messages (store_outbox_messages), the same events in this service''s inbox for its own handlers (store_inbox_messages), their provider ids and the source''s position, only while the position is the one the batch was read from. Answers saved, position_moved or already_dispatched (with the ids); on the last two nothing is kept.';
 
 -- <docs>fundamentals/storage/storage-change-events#checkpoints-and-deduplication</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StorageChangeLedgerSqlTests.cs:Dispatched_IsFoundPerSource_AndForgottenBeforeTheCutoffAsync</tests>
@@ -171,4 +170,4 @@ RETURNS INTEGER AS $$
 $$ LANGUAGE sql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_forget_dispatched_storage_changes(TEXT, TIMESTAMPTZ) IS
-'1600 (#3241): forgets the storage changes of a source dispatched before the cutoff (the deduplication window), and returns how many.';
+'1870 (#3241): forgets the storage changes of a source dispatched before the cutoff (the deduplication window), and returns how many.';
