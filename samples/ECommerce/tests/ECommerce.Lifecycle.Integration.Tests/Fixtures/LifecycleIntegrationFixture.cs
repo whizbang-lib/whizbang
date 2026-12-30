@@ -4,8 +4,8 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using ECommerce.Integration.TestUtilities.Fixtures;
 using ECommerce.Integration.Tests.Fixtures;
+using ECommerce.Integration.TestUtilities.Fixtures;
 using ECommerce.Lifecycle.Integration.Tests.Domain;
 using ECommerce.Lifecycle.Integration.Tests.Generated;
 using Microsoft.EntityFrameworkCore;
