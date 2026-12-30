@@ -34,8 +34,8 @@ public class SyncEventTrackerCoverageTests {
     var eventId = Guid.NewGuid();
     tracker.TrackEvent(typeof(TestEventA), eventId, streamId, "P1");
 
-    var eventWaitTask = tracker.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5));
-    var allPerspectivesWaitTask = tracker.WaitForAllPerspectivesAsync([eventId], TimeSpan.FromSeconds(5));
+    var eventWaitTask = tracker.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard);
+    var allPerspectivesWaitTask = tracker.WaitForAllPerspectivesAsync([eventId], SyncWaitSignals.HangGuard);
 
     var removedCount = tracker.CleanupStaleEntries(TimeSpan.Zero);
 
@@ -65,7 +65,7 @@ public class SyncEventTrackerCoverageTests {
     for (var i = 0; i < entryCount; i++) {
       var eventId = Guid.NewGuid();
       tracker.TrackEvent(typeof(TestEventA), eventId, Guid.NewGuid(), "P1");
-      waitTasks[i] = tracker.WaitForEventsAsync([eventId], TimeSpan.FromSeconds(5));
+      waitTasks[i] = tracker.WaitForEventsAsync([eventId], SyncWaitSignals.HangGuard);
     }
 
     var barrier = new Barrier(2);

@@ -156,7 +156,8 @@ public class AsbFinalPassBranchTests {
         probes++;
         return 0L;
       },
-      _ => {
+      (_, _, _, _) => Task.FromResult<long?>(null),
+      (_, _, _) => {
         recoveries++;
         return Task.CompletedTask;
       },

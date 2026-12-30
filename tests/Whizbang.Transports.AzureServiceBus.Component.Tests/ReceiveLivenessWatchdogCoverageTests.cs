@@ -31,10 +31,12 @@ public class ReceiveLivenessWatchdogCoverageTests {
     var watchdog = new ReceiveLivenessWatchdog(
       new AzureServiceBusOptions {
         ReceiveLivenessSilenceThreshold = TimeSpan.FromSeconds(30),
-        ReceiveLivenessProbeInterval = interval
+        ReceiveLivenessProbeInterval = interval,
+        ReceiveLivenessStallConfirmation = TimeSpan.Zero
       },
       (_, _, _) => Task.FromResult(5L),
-      async ct => {
+      (_, _, _, _) => Task.FromResult<long?>(100L),
+      async (_, _, ct) => {
         recoverInvoked.TrySetResult();
         // Blocks on the very token DisposeAsync cancels below -- that cancellation is what makes
         // this throw with stopToken.IsCancellationRequested already true, the exact condition the
@@ -44,6 +46,9 @@ public class ReceiveLivenessWatchdogCoverageTests {
       time,
       logger);
     watchdog.Track("topic-a", "sub-a");
+    time.Advance(interval);
+    // The first reading only suspects the subscription; the loop's first tick finds the same message and recovers it.
+    await watchdog.ProbeAsync();
 
     watchdog.Start();
     time.Advance(interval);
@@ -76,10 +81,12 @@ public class ReceiveLivenessWatchdogCoverageTests {
     var watchdog = new ReceiveLivenessWatchdog(
       new AzureServiceBusOptions {
         ReceiveLivenessSilenceThreshold = TimeSpan.FromSeconds(30),
-        ReceiveLivenessProbeInterval = interval
+        ReceiveLivenessProbeInterval = interval,
+        ReceiveLivenessStallConfirmation = TimeSpan.Zero
       },
       (_, _, _) => Task.FromResult(5L),
-      _ => {
+      (_, _, _, _) => Task.FromResult<long?>(100L),
+      (_, _, _) => {
         var n = Interlocked.Increment(ref attempt);
         if (n == 1) {
           firstAttemptSeen.TrySetResult();
@@ -91,6 +98,9 @@ public class ReceiveLivenessWatchdogCoverageTests {
       time,
       NullLogger.Instance);
     watchdog.Track("topic-a", "sub-a");
+    time.Advance(interval);
+    // The first reading only suspects the subscription; the loop's first tick finds the same message and recovers it.
+    await watchdog.ProbeAsync();
 
     watchdog.Start();
     time.Advance(interval);

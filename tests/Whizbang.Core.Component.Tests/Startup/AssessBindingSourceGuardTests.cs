@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Startup;
 
@@ -30,16 +31,14 @@ public partial class AssessBindingSourceGuardTests {
 
   [Test]
   public async Task EverySchemaRunner_ReadsTheVerdict_OrDelegatesToThePassThatDoesAsync() {
-    var runners = Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)
-      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-      .Select(f => (Path: Path.GetRelativePath(_repoRoot, f).Replace('\\', '/'), Code: File.ReadAllText(f)))
-      .Where(f => _runnerDeclaration().IsMatch(f.Code))
+    var runners = SourceTree.Repository.Read("src", "*.cs")
+      .Where(f => _runnerDeclaration().IsMatch(f.Text))
       .ToList();
 
     await Assert.That(runners.Select(r => r.Path)).Contains("src/Whizbang.Data.Dapper.Postgres/DapperSchemaInitializationRunner.cs")
       .Because("the scan must recognize a runner, or it is not reading the source tree");
     var unbound = runners
-      .Where(r => !_delegatesToTheGeneratedPass.Contains(r.Path) && !r.Code.Contains("StartupVerdictBinding.ReadAsync", StringComparison.Ordinal))
+      .Where(r => !_delegatesToTheGeneratedPass.Contains(r.Path) && !r.Text.Contains("StartupVerdictBinding.ReadAsync", StringComparison.Ordinal))
       .Select(r => r.Path)
       .ToList();
     await Assert.That(unbound).IsEmpty()

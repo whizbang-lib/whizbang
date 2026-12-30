@@ -778,6 +778,7 @@ Whizbang:Transports:AzureServiceBus:PrefetchCount
 Whizbang:Transports:AzureServiceBus:PublishMaxConcurrency
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessProbeInterval
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessSilenceThreshold
+Whizbang:Transports:AzureServiceBus:ReceiveLivenessStallConfirmation
 Whizbang:Transports:AzureServiceBus:RetryIndefinitely
 Whizbang:Transports:AzureServiceBus:SendTimeout
 Whizbang:Transports:AzureServiceBus:SessionIdleTimeout

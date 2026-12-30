@@ -21,7 +21,10 @@ public sealed class PinnedPoolMetrics {
   /// <summary>Time from borrow request to connection handed back. Tag: <c>worker</c>.</summary>
   public Histogram<double> BorrowDuration { get; }
 
-  /// <summary>Count of borrow attempts that timed out waiting for an available connection. Tag: <c>worker</c>.</summary>
+  /// <summary>
+  /// Count of borrow attempts that reached <c>BorrowTimeoutMilliseconds</c> without a connection. Tag: <c>worker</c>. A
+  /// borrow with no deadline never counts here; one the server failed is an error, not a timeout.
+  /// </summary>
   public PassiveCounter<long> BorrowTimeouts { get; }
 
   /// <summary>Count of pinned-connection recycles (driven by <c>ConnectionLifetimeSeconds</c>).</summary>

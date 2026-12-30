@@ -54,6 +54,7 @@ internal sealed class AzureServiceBusOptionsPostConfigure(IConfiguration? config
     _bindBool(section, "EnableReceiveLivenessWatchdog", v => options.EnableReceiveLivenessWatchdog = v);
     _bindTimeSpan(section, "ReceiveLivenessProbeInterval", v => options.ReceiveLivenessProbeInterval = v);
     _bindTimeSpan(section, "ReceiveLivenessSilenceThreshold", v => options.ReceiveLivenessSilenceThreshold = v);
+    _bindTimeSpan(section, "ReceiveLivenessStallConfirmation", v => options.ReceiveLivenessStallConfirmation = v);
     _bindInt(section, "InitialRetryAttempts", v => options.InitialRetryAttempts = v);
     _bindTimeSpan(section, "InitialRetryDelay", v => options.InitialRetryDelay = v);
     _bindTimeSpan(section, "MaxRetryDelay", v => options.MaxRetryDelay = v);

@@ -32,7 +32,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The unit project's in-memory directory, shared rather than copied. -->
+    <!-- The unit project's in-memory directory and issuer fixture, shared rather than copied. -->
+    <Compile Include="../Whizbang.Central.Tests/CentralFixture.cs" Link="CentralFixture.cs" />
     <Compile Include="../Whizbang.Central.Tests/InMemoryCentralDirectory.cs" Link="InMemoryCentralDirectory.cs" />
   </ItemGroup>
 
