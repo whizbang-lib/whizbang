@@ -1437,7 +1437,7 @@
         "dependencies": {
           "Bogus": "[35.6.5, )",
           "Microsoft.Testing.Extensions.CodeCoverage": "[18.12.0, )",
-          "Npgsql": "[10.0.1, )",
+          "Npgsql": "[11.0.0, )",
           "SSH.NET": "[2026.0.0, )",
           "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )",
           "TUnit": "[1.87.0, )",
