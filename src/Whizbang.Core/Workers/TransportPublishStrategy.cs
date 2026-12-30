@@ -347,9 +347,11 @@ public partial class TransportPublishStrategy(
     // a routed item and an unrouted item to the same address are two different brokers.
     // Unrouted traffic all resolves to the same default key, so single-namespace hosts group
     // exactly as they do today.
+    // A transport that takes several streams in one call keeps the given order, so they all go in one group (#3369).
+    var oneCallPerStream = !_transport.Capabilities.HasFlag(TransportCapabilities.MultiStreamBatch);
     var groups = transportableItems.GroupBy(item => (
       item.Destination.Address,
-      item.Work.StreamId,
+      StreamId: oneCallPerStream ? item.Work.StreamId : null,
       NamespaceKey: TransportNamespaces.FromMetadata(item.Destination.Metadata)));
 
     foreach (var group in groups) {

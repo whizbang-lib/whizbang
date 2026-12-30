@@ -19,7 +19,7 @@ using Whizbang.Testing.Containers;
 using Whizbang.Testing.Transport;
 
 #pragma warning disable CA1707 // Identifiers should not contain underscores (test method names use underscores by convention)
-#pragma warning disable TUnit0023 // Disposable field disposed in the fire-and-forget cleanup, per this suite's idiom
+#pragma warning disable TUnit0023 // The [After(Test)] hook hands the pool to RabbitMqTestTeardown, which disposes it
 
 namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 

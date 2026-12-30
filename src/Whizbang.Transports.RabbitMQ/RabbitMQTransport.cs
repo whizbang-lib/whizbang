@@ -200,6 +200,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     TransportCapabilities.PublishSubscribe |
     TransportCapabilities.Reliable |
     TransportCapabilities.BulkPublish |
+    TransportCapabilities.MultiStreamBatch |
     (_options.EnableSingleActiveConsumer ? TransportCapabilities.Ordered : TransportCapabilities.None);
   // Note: Ordered only when SAC is enabled - RabbitMQ doesn't guarantee ordering in multi-consumer scenarios
 
