@@ -68,10 +68,24 @@ internal static class DeclaredContractReader {
           current = next;
           break;
         default:
-          return (null, current);
+          return _keyInMetadata(current, type) is { } locked ? (locked, null) : (null, current);
       }
     }
     return (null, null);
+  }
+
+  /// <summary>The key another assembly says its renamed type is locked as (<see cref="MessageContractKeyGenerator"/>), or null.</summary>
+  private static string? _keyInMetadata(INamedTypeSymbol type, INamedTypeSymbol from) {
+    var assembly = TypeNameUtilities.AssemblyOf(type);
+    if (SymbolEqualityComparer.Default.Equals(assembly, TypeNameUtilities.AssemblyOf(from))) {
+      return null; // Its locks are at hand.
+    }
+    var entry = TypeNameUtilities.BuildClrTypeName(type) + "=";
+    return assembly.GetAttributes()
+      .Where(static a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, "global::System.Reflection.AssemblyMetadataAttribute")
+        && a.ConstructorArguments[0].Value as string == MessageContractKeyGenerator.METADATA_KEY)
+      .Select(static a => a.ConstructorArguments[1].Value as string)
+      .FirstOrDefault(value => value?.StartsWith(entry, StringComparison.Ordinal) == true)?[entry.Length..];
   }
 
   private static ContractAnchor _anchorOf(INamedTypeSymbol type, ILookup<string, string> formerNames) {

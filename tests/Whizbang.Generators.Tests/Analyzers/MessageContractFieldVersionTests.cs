@@ -128,6 +128,29 @@ public class MessageContractFieldVersionTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task WhyAFieldWasRemoved_DoesNotReplaceWhyItWasAddedAsync() {
+    // The attribute has one reason, and by now it is about version 3. Version 2's is in its lock.
+    const string removed = """
+        public record Cart : IEvent {
+          public required string CustomerName { get; init; }
+          public decimal Total { get; init; }
+          [InVersions(From = 2, Through = 2, Reason = "Coupons failed")] public string? Coupon { get; init; }
+        }
+        """;
+
+    await Assert.That((await _runAsync(removed, "update", _locked(VERSION_1, 1), _locked(AS_IT_WAS_IN_2, 2))).Length).IsEqualTo(0);
+    var third = await _runAsync(removed, "new", _locked(VERSION_1, 1), _locked(AS_IT_WAS_IN_2, 2));
+    await Assert.That(third.Select(static d => MessageContractLock.Parse(_content(d), out _)!).Select(static l => $"v{l.Version} {l.Reasons[0]}").ToArray())
+      .IsEquivalentTo(["v3 Coupons failed"]);
+
+    // With no lock to keep it from, the one reason there is stands for both.
+    var both = await _runAsync(removed, "new", _locked(VERSION_1, 1));
+    await Assert.That(both.Select(static d => MessageContractLock.Parse(_content(d), out _)!).Select(static l => $"v{l.Version} {l.Reasons[0]}").ToArray())
+      .IsEquivalentTo(["v2 Coupons failed", "v3 Coupons failed"]);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task AVersionWithNoReasonAnywhere_IsMissingOneAsync() {
     // A10.
     var silent = VERSION_2.Replace(", Reason = \"Coupons\"", "");
