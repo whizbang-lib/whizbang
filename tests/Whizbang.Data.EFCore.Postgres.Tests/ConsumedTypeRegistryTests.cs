@@ -75,10 +75,10 @@ public class ConsumedTypeRegistryTests : EFCoreTestBase {
     await coordinator.RequeueConsumedTypeBackfillAsync("Legacy.TypeA", seen.FirstSeenAt.Value);
     var again = (await coordinator.GetConsumedTypeRegistrationsAsync()).Single();
 
-    await Assert.That(seen.BackfillRequestedAt).IsNull();
+    await Assert.That(seen.BackfillRequestedAt.HasValue).IsFalse();
     await Assert.That(requeued.Status).IsEqualTo(ConsumedTypeBackfillStatus.Pending);
     await Assert.That(leftover).IsEmpty();
-    await Assert.That(requested.BackfillRequestedAt).IsNotNull();
+    await Assert.That(requested.BackfillRequestedAt.HasValue).IsTrue();
     await Assert.That(again.Status).IsEqualTo(ConsumedTypeBackfillStatus.Requested);
   }
 }
