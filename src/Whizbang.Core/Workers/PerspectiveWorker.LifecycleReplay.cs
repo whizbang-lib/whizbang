@@ -98,17 +98,19 @@ public partial class PerspectiveWorker {
       await _replayWindowAsync(windows, ct).ConfigureAwait(false);
       return true;
     }
+    bool finished;
     await using (grant.ConfigureAwait(false)) {
       await using var keepalive = DutyGrantKeepalive.Start(grant, _timeProvider, _logger).ConfigureAwait(false);
       using var held = CancellationTokenSource.CreateLinkedTokenSource(ct, grant.LostToken);
       try {
         await _replayWindowAsync(windows, held.Token).ConfigureAwait(false);
-        return true;
+        finished = true;
       } catch (OperationCanceledException) when (grant.LostToken.IsCancellationRequested) {
         LogLifecycleReplayDutyLost(_logger);
-        return false;
+        finished = false;
       }
     }
+    return finished;
   }
 
   /// <summary>Replays every page of the window, oldest first, then counts what is too old for it.</summary>
