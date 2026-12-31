@@ -402,7 +402,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// list, so a member typed as the event base or a saga contract interface would not resolve them.
   ///
   /// <para>Every saga names its event classes identically, so two sagas in one assembly collide on
-  /// the simple-name discriminator — see <see cref="_assignPolymorphicDiscriminators"/>, which is
+  /// the simple-name discriminator — see <see cref="PolymorphicDiscriminators.Assign"/>, which is
   /// what makes registering them here safe.</para>
   /// </summary>
   private static ImmutableArray<InheritanceInfo> _synthesizeSagaEventInheritance(
@@ -2570,11 +2570,11 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       HashSet<string> processedTypes,
       Queue<JsonMessageTypeInfo> typesToProcess) {
 
-    if (!_hasJsonPolymorphicAttribute(typeSymbol)) {
+    if (!PolymorphicBases.IsDeclared(typeSymbol)) {
       return;
     }
 
-    var derivedTypes = _discoverDerivedTypesFromAttributes(typeSymbol);
+    var derivedTypes = PolymorphicBases.DeclaredDerivedTypes(typeSymbol);
     var derivedTypeNames = new List<string>();
 
     foreach (var derivedType in derivedTypes) {
@@ -3869,60 +3869,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Checks if a type has the [JsonPolymorphic] attribute.
-  /// Types with this attribute indicate they have derived types that should be discovered.
-  /// </summary>
-  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_WithJsonPolymorphicAbstractType_DiscoversDerivedTypesAsync</tests>
-  private static bool _hasJsonPolymorphicAttribute(INamedTypeSymbol typeSymbol) {
-    return typeSymbol.GetAttributes().Any(a =>
-        TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, "global::System.Text.Json.Serialization.JsonPolymorphicAttribute"));
-  }
-
-  /// <summary>
-  /// Discovers derived types from [JsonDerivedType] attributes on a polymorphic base type.
-  /// Returns public, non-abstract derived types that can be instantiated.
-  /// </summary>
-  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_WithJsonDerivedTypeAttributes_DiscoversDerivedTypesAsync</tests>
-  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_WithJsonDerivedTypeInDifferentNamespace_DiscoversAsync</tests>
-  private static List<INamedTypeSymbol> _discoverDerivedTypesFromAttributes(
-      INamedTypeSymbol polymorphicBaseType) {
-
-    var discoveredTypes = new List<INamedTypeSymbol>();
-
-    foreach (var attr in polymorphicBaseType.GetAttributes()) {
-      // Check for [JsonDerivedType(typeof(DerivedType), ...)]
-      if (attr.AttributeClass is not { } attributeClass || TypeNameUtilities.FullyQualified(attributeClass) !=
-          "global::System.Text.Json.Serialization.JsonDerivedTypeAttribute") {
-        continue;
-      }
-
-      // First constructor argument is the derived type
-      if (attr.ConstructorArguments.Length == 0) {
-        continue;
-      }
-
-      var typeArg = attr.ConstructorArguments[0];
-      if (typeArg.Value is not INamedTypeSymbol derivedType) {
-        continue;
-      }
-
-      // Skip abstract types (they need their own discovery)
-      if (derivedType.IsAbstract) {
-        continue;
-      }
-
-      // Skip non-public types
-      if (derivedType.DeclaredAccessibility != Accessibility.Public) {
-        continue;
-      }
-
-      discoveredTypes.Add(derivedType);
-    }
-
-    return discoveredTypes;
-  }
-
-  /// <summary>
   /// Attempts to get a public type symbol from the compilation.
   /// Returns null if type doesn't exist or isn't public.
   /// Handles nested types by trying progressively converting '.' to '+' from right to left.
@@ -4304,7 +4250,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         continue;
       }
 
-      var simpleName = _extractSimpleName(baseTypeName);
+      var simpleName = PolymorphicDiscriminators.SimpleName(baseTypeName);
 
       // Get all derived type names, excluding abstract and non-public types
       var derivedTypes = _getConcretePublicDerivedTypes(group, compilation, synthesizedDerivedTypes);
@@ -4332,7 +4278,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       return false;
     }
 
-    if (_hasJsonPolymorphicAttribute(baseSymbol)) {
+    if (PolymorphicBases.IsDeclared(baseSymbol)) {
       return true;
     }
 
@@ -4375,16 +4321,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // resolved when the inheritance was collected, so it resolves here too.
     var symbol = _tryGetTypeSymbolByName(typeName, compilation)!;
     return !symbol.IsAbstract && symbol.DeclaredAccessibility == Accessibility.Public;
-  }
-
-  /// <summary>
-  /// Extracts simple type name from fully qualified name.
-  /// E.g., "global::MyApp.Events.BaseEvent" → "BaseEvent"
-  /// </summary>
-  private static string _extractSimpleName(string fullyQualifiedName) {
-    var name = fullyQualifiedName.Replace(PLACEHOLDER_GLOBAL, "");
-    var lastDot = name.LastIndexOf('.');
-    return lastDot >= 0 ? name[(lastDot + 1)..] : name;
   }
 
   /// <summary>
@@ -4458,7 +4394,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
 
     foreach (var polyType in polymorphicTypes) {
       // Build derived type registrations
-      var discriminators = _assignPolymorphicDiscriminators(polyType.DerivedTypes);
+      var discriminators = PolymorphicDiscriminators.Assign(polyType.DerivedTypes);
       var registrations = new System.Text.StringBuilder();
       foreach (var derivedType in polyType.DerivedTypes) {
         var registration = derivedRegistrationSnippet
@@ -4477,41 +4413,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     }
 
     return sb.ToString();
-  }
-
-  /// <summary>
-  /// Assigns each derived type its <c>$type</c> discriminator for one polymorphic base.
-  ///
-  /// <para>The simple name is the discriminator — it is the wire format already in stored payloads,
-  /// so it must not change for a base whose derived types have distinct simple names. But simple
-  /// names are NOT unique in general: two types with the same name in different namespaces (or two
-  /// sagas, whose generated event classes are named identically by construction) collide, and STJ
-  /// rejects a duplicate discriminator by throwing when it configures the base — taking down the
-  /// whole base typeinfo, not just the colliding pair. Where that happens, the colliding types
-  /// (and only those) fall back to their fully qualified name, which is unique by definition.</para>
-  ///
-  /// <para>This changes no discriminator that works today: a base whose simple names are already
-  /// distinct emits byte-identical output, and a base with a collision could not be configured at
-  /// all, so it had no working wire format to preserve.</para>
-  /// </summary>
-  /// <returns>Map of fully qualified derived type name to the discriminator to emit.</returns>
-  /// <docs>extending/source-generators/polymorphic-serialization</docs>
-  private static Dictionary<string, string> _assignPolymorphicDiscriminators(EquatableArray<string> derivedTypes) {
-    var collidingSimpleNames = derivedTypes
-        .GroupBy(_extractSimpleName, StringComparer.Ordinal)
-        .Where(g => g.Count() > 1)
-        .Select(g => g.Key)
-        .ToImmutableHashSet(StringComparer.Ordinal);
-
-    var assigned = new Dictionary<string, string>(StringComparer.Ordinal);
-    foreach (var derivedType in derivedTypes) {
-      var simpleName = _extractSimpleName(derivedType);
-      assigned[derivedType] = collidingSimpleNames.Contains(simpleName)
-          ? derivedType.Replace(PLACEHOLDER_GLOBAL, "")
-          : simpleName;
-    }
-
-    return assigned;
   }
 
   /// <summary>

@@ -156,7 +156,7 @@ Built in slices, each committed red, then green.
 - [x] `[SchemaVersion]` by version, name or type (`SchemaVersionAttributeTests`).
 - [x] The full nested shape and its hash (`MessageContractShapeReader`, `MessageContractShapeReaderTests`: A1, A4 to A7, A12). Nested types are numbered in the hash, not named, so renaming one is no change. Framework types are named and not opened. An initializer in another assembly isn't recorded, because an editor sees it and a command-line build doesn't.
 - [x] The lock file (`MessageContractLock`, `MessageContractLockTests`: B7, C5, C6, C12, G3). It also records the type's name and pinned id at lock time, which finds the message again after a rename, and a hash that shows an edit by hand.
-- [ ] Derived types and their `$type` values in the shape.
+- [x] Derived types and their `$type` values in the shape. The generated JSON and the shape share one rule (`PolymorphicDiscriminators`, `PolymorphicBases`), and `ASecondVariantOfTheSameSimpleName_ChangesTheValueOfTheFirst_AndTheHashAsync` proves the trap is seen. A lock that describes a type nothing refers to is refused.
 - [ ] Keys: which message and version a type is (D1 to D8, D10), and file names (C13).
 - [ ] The build check and its errors (A2, A3, A8 to A11, C4), with a diagnostic id each.
 - [ ] `[InVersions]` on fields.

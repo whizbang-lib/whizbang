@@ -21,6 +21,7 @@ public class MessageContractLockTests {
     ["Promotions need to know which \"coupon\" was used", "A second reason: naïve, 日本 & <b>"],
     new MessageContractShape("event",
       [
+        new("Art", "{Domain.Shape}", Nullable: true),
         new("CartId", "guid", Required: true, StreamId: true),
         new("Email", "string", Nullable: true, Protected: "personal/marketing"),
         new("Lines", "list<{Domain.Line}?>", Default: "[ ]"),
@@ -34,7 +35,7 @@ public class MessageContractLockTests {
       ]));
 
   private static readonly MessageContractShape _small = new("event",
-    [new("CartId", "guid", Required: true, StreamId: true), new("Total", "decimal")],
+    [new("CartId", "guid", Required: true, StreamId: true), new("Status", "{Domain.Status}")],
     [new("Domain.Status", "enum", [], ["Open=0"])]);
 
   [Test]
@@ -54,7 +55,7 @@ public class MessageContractLockTests {
           ],
           "fields": [
             { "name": "CartId", "type": "guid", "required": true, "streamId": true },
-            { "name": "Total", "type": "decimal" }
+            { "name": "Status", "type": "{Domain.Status}" }
           ],
           "types": [
             {
@@ -180,6 +181,7 @@ public class MessageContractLockTests {
   [Arguments("\"name\": \"Domain.Line\"", "\"name\": \"Domain.Money\"")]
   [Arguments("  \"hash\": ", "  \"sum\": ")]
   [Arguments("\"$type\": \"Circle\", ", "")]
+  [Arguments("\"type\": \"{Domain.Status}\"", "\"type\": \"string\"")]
   [Arguments("\"type\": \"{Domain.Money}\"", "\"type\": \"{Domain.Nowhere}\"")]
   public async Task AMissingOrWrongPart_IsMalformedAsync(string before, string after) {
     var text = _cart.ToJson();

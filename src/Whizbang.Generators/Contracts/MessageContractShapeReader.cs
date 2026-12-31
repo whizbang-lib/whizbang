@@ -41,6 +41,10 @@ public static class MessageContractShapeReader {
     ["global::System.TimeSpan"] = "timespan",
     ["global::System.Uri"] = "uri",
     ["global::System.Text.Json.JsonElement"] = "json",
+    // Any message at all: each has a lock of its own, and is stored by its full name.
+    [StandardInterfaceNames.I_MESSAGE] = "any message",
+    [StandardInterfaceNames.I_EVENT] = "any event",
+    [StandardInterfaceNames.I_COMMAND] = "any command",
   };
 
   private static readonly HashSet<string> _sets = new(System.StringComparer.Ordinal) {
@@ -158,7 +162,19 @@ public static class MessageContractShapeReader {
     if (type.TypeKind == TypeKind.Enum) {
       return named with { Kind = "enum", Members = _membersOf(type) };
     }
-    return named.Converter is null ? named with { Fields = _fieldsOf(type, context) } : named with { Kind = "converter" };
+    return named.Converter is null
+      ? named with { Fields = _fieldsOf(type, context), Variants = _variantsOf(type, context) }
+      : named with { Kind = "converter" };
+  }
+
+  /// <summary>The types that stand in for <paramref name="type"/>, by the value each is written with, or null when none do.</summary>
+  private static EquatableArray<ContractVariant>? _variantsOf(INamedTypeSymbol type, ReadContext context) {
+    var derived = PolymorphicBases.DerivedFrom(type, context.Compilation).ToDictionary(TypeNameUtilities.FullyQualified, System.StringComparer.Ordinal);
+    return derived.Count == 0
+      ? null
+      : [.. PolymorphicDiscriminators.Assign(derived.Keys)
+        .Select(assigned => new ContractVariant(assigned.Value, _describe(derived[assigned.Key], context)))
+        .OrderBy(static variant => variant.Value, System.StringComparer.Ordinal)];
   }
 
   private static EquatableArray<string> _membersOf(INamedTypeSymbol type) =>

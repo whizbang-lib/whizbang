@@ -26,10 +26,17 @@ internal sealed class MessageContractShapeText {
   /// <summary>The canonical text of <paramref name="shape"/>.</summary>
   public static string Of(MessageContractShape shape) {
     var writer = new MessageContractShapeText(shape);
-    writer._write(shape.Kind, shape.Fields, [], null);
+    writer._write(shape.Kind, shape.Fields);
     while (writer._waiting.Count > 0) {
       var type = writer._waiting.Dequeue();
-      writer._write(type.Kind, type.Fields, type.Members, type.Converter);
+      writer._append("type", type.Converter);
+      writer._write(type.Kind, type.Fields);
+      foreach (var member in type.Members.OrderBy(static m => m, System.StringComparer.Ordinal)) {
+        writer._append("member", member);
+      }
+      foreach (var variant in (type.Variants ?? []).OrderBy(static v => v.Value, System.StringComparer.Ordinal)) {
+        writer._append("variant", variant.Value, writer._numbered(variant.Type));
+      }
     }
     return writer._text.ToString();
   }
@@ -37,11 +44,8 @@ internal sealed class MessageContractShapeText {
   /// <summary>The names of the described types a field's type holds, which it has in braces.</summary>
   public static IEnumerable<string> DescribedIn(string type) => type.Split('{', '}').Where(static (_, i) => i % 2 == 1);
 
-  private void _write(string kind, IEnumerable<ContractField> fields, IEnumerable<string> members, string? converter) {
-    _append(kind, converter);
-    foreach (var member in members.OrderBy(static m => m, System.StringComparer.Ordinal)) {
-      _append("member", member);
-    }
+  private void _write(string kind, IEnumerable<ContractField> fields) {
+    _append(kind);
     foreach (var field in fields.OrderBy(static f => f.Name, System.StringComparer.Ordinal)) {
       _append("field", field.Name, _numbered(field.Type), field.Required ? "required" : null,
         field.Nullable ? "nullable" : null, field.Default, field.StreamId ? "stream" : null, field.Protected, field.Ignored);

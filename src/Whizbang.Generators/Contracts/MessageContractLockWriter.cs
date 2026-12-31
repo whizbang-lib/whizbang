@@ -56,8 +56,14 @@ internal static class MessageContractLockWriter {
     if (type.Members.Length > 0) {
       parts.Add(_part("members", _lines(type.Members.Select(_text), "      ")));
     }
+    if (type.Variants is { } variants) {
+      parts.Add(_part("variants", _lines(variants.Select(_variant), "      ")));
+    }
     return _block(parts, "    ");
   }
+
+  private static string _variant(ContractVariant variant) =>
+    $"{{ {_part("$type", _text(variant.Value))}, {_part("type", _text(variant.Type))} }}";
 
   private static void _addWhen(List<string> parts, string name, bool value) {
     if (value) {

@@ -64,14 +64,22 @@ internal static class MessageContractLockReader {
   private static ContractType _type(JsonElement type) => new(
     _text(type, "name"), _text(type, "kind"),
     [.. _optionalItems(type, "fields").Select(_field)], [.. _optionalItems(type, "members").Select(_textOf)],
-    _optionalText(type, "converter"));
+    _optionalText(type, "converter"),
+    _find(type, "variants") is { } variants ? [.. _itemsOf(variants).Select(_variant)] : null);
 
-  /// <summary>Refuses a shape that describes one type twice, or names one it doesn't describe.</summary>
+  private static ContractVariant _variant(JsonElement variant) => new(_text(variant, "$type"), _text(variant, "type"));
+
+  /// <summary>
+  /// Refuses a shape that describes one type twice, names one it doesn't describe, or describes one nothing names: the
+  /// hash doesn't reach that one, so an edit to it would go unseen.
+  /// </summary>
   private static void _requireEveryTypeOnce(MessageContractShape shape) {
-    var described = new HashSet<string>(StringComparer.Ordinal);
-    if (!shape.Types.All(type => described.Add(type.Name))
-        || !shape.Fields.Concat(shape.Types.SelectMany(static t => t.Fields))
-          .SelectMany(static field => MessageContractShapeText.DescribedIn(field.Type)).All(described.Contains)) {
+    var described = shape.Types.Select(static type => type.Name).ToList();
+    var named = shape.Fields.Concat(shape.Types.SelectMany(static type => type.Fields)).Select(static field => field.Type)
+      .Concat(shape.Types.SelectMany(static type => type.Variants ?? []).Select(static variant => variant.Type))
+      .SelectMany(MessageContractShapeText.DescribedIn);
+    var once = new HashSet<string>(named, StringComparer.Ordinal);
+    if (once.Count != described.Count || !once.SetEquals(described)) {
       throw new FormatException("The types described and the types named are not the same.");
     }
   }
