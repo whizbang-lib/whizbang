@@ -10,7 +10,7 @@ namespace Whizbang.Core.Routing;
 /// <summary>
 /// Adds the former names of each handled message a rename moved to the handled messages the inbox subscriptions are
 /// derived from. A command is sent to the inbox of its namespace, so a sender not yet released since the rename still
-/// sends to the former one, where nothing would receive it.
+/// sends to the former one, where nothing would receive it. A command a local type represents is added the same way.
 /// </summary>
 /// <docs>fundamentals/identity/pinned-type-ledger#what-a-rename-keeps</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/CommandSubscriptionFormerNamespaceTests.cs</tests>

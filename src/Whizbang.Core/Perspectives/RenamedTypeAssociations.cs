@@ -8,9 +8,11 @@ using Whizbang.Core.Messaging;
 
 namespace Whizbang.Core.Perspectives;
 
-/// <summary>A message type and the names its messages were stored under before it was renamed.</summary>
+/// <summary>A message type and the other names its messages are stored under.</summary>
 /// <param name="CurrentName">The type's stored name now (<c>Ns.Type, Assembly</c>).</param>
-/// <param name="FormerNames">Its former stored names, ordered.</param>
+/// <param name="FormerNames">
+/// The names it had before it was renamed, and those of the messages it represents (<c>[RepresentsMessage]</c>), ordered.
+/// </param>
 /// <docs>fundamentals/identity/pinned-type-ledger</docs>
 public sealed record RenamedMessageType(string CurrentName, IReadOnlyList<string> FormerNames);
 
@@ -19,6 +21,10 @@ public sealed record RenamedMessageType(string CurrentName, IReadOnlyList<string
 /// names the type as it is stored, so without them a start after a rename removed the former name's association as an
 /// orphan, deleted the perspective work still queued under it, and left events an older sender emits under it unqueued.
 /// </summary>
+/// <remarks>
+/// A message a local type represents reaches it the same way: its name is one more this service has to subscribe to,
+/// advertise, ask for and associate. Everything that does so for a former name asks here, and so does it for both.
+/// </remarks>
 /// <docs>fundamentals/identity/pinned-type-ledger</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RenamedTypeAssociationsTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MessageAssociationsHashSyncTests.cs:RenamedType_KeepsItsFormerNamesAssociation_AndTheWorkQueuedUnderItAsync</tests>
@@ -27,11 +33,12 @@ public static class RenamedTypeAssociations {
   private const string PERSPECTIVE_KIND = "perspective";
 
   /// <summary>
-  /// The renamed messages of <paramref name="catalog"/>. A former name that is a living type's name now is left out: its
-  /// messages are that type's, and associating it here would hand them to the wrong handler.
+  /// The renamed messages of <paramref name="catalog"/>, and the local types that represent other services' messages. A name
+  /// that is a living type's now is left out: its messages are that type's, and associating it here would hand them to the
+  /// wrong handler.
   /// </summary>
   /// <param name="catalog">The application's message types, or null.</param>
-  /// <returns>One entry per renamed type, ordered by name; empty when nothing was renamed.</returns>
+  /// <returns>One entry per type with another name, ordered by name; empty when there is none.</returns>
   public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog) => From(catalog, MessageRepresentations.Registered);
 
   /// <summary><see cref="From(IMessageTypeCatalog?)"/>, with the representations to read.</summary>
@@ -39,18 +46,20 @@ public static class RenamedTypeAssociations {
   /// <param name="representations">The local types that stand for other services' messages.</param>
   internal static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog, MessageRepresentations representations) {
     ArgumentNullException.ThrowIfNull(representations);
-    if (catalog is not { IsAvailable: true }) {
-      return [];
-    }
-    var messages = catalog.GetAll().Where(e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal)).ToList();
-    if (messages.TrueForAll(e => e.FormerNames.Count == 0)) {
+    List<MessageTypeCatalogEntry> messages = catalog is { IsAvailable: true }
+      ? [.. catalog.GetAll().Where(e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal))]
+      : [];
+    if (representations.IsEmpty && messages.TrueForAll(e => e.FormerNames.Count == 0)) {
       return [];
     }
     var living = messages.Select(e => TypeNameFormatter.Format(e.Type)).ToHashSet(StringComparer.Ordinal);
-    return [.. messages
+    var former = messages.SelectMany(e => e.FormerNames.Where(n => !string.IsNullOrWhiteSpace(n))
+      .Select(n => (e.Type, Name: TypeNameFormatter.FormatFormerName(e.Type, n))));
+    // One this service has a type for is read as that type, so it is no stand-in's.
+    var represented = representations.All.Where(static r => !StoredTypeResolver.TryResolve(r.Message, out _)).Select(static r => (r.Type, Name: r.Message));
+    return [.. former.Concat(represented)
       .GroupBy(e => TypeNameFormatter.Format(e.Type), StringComparer.Ordinal)
-      .Select(g => new RenamedMessageType(g.Key, [.. g
-        .SelectMany(e => e.FormerNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => TypeNameFormatter.FormatFormerName(e.Type, n)))
+      .Select(g => new RenamedMessageType(g.Key, [.. g.Select(e => e.Name)
         .Where(n => !living.Contains(n))
         .Distinct(StringComparer.Ordinal)
         .Order(StringComparer.Ordinal)]))

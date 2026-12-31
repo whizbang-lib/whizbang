@@ -2,7 +2,7 @@
 
 Examples of every approach: [message-contract-versioning-examples.md](message-contract-versioning-examples.md).
 
-**Status:** phase 0 done 2026-12-28 (findings below); 1a (#3389, PR #3390) merged 2026-12-30; phase 1 in progress since 2026-12-29 on `feat/message-versioning` (rename faults first, then the shared resolver); phase 2 started 2026-12-31; phases 3 to 6 not started. Issues: #3370 (phase 0), #3389 (1a), #3371, #3372, #3373, #3374, #3375, #3376 (phase 6); #2837 is answered by phase 4.
+**Status:** phase 0 done 2026-12-28 (findings below); 1a (#3389, PR #3390) merged 2026-12-30; phase 1 in progress since 2026-12-29 on `feat/message-versioning` (rename faults first, then the shared resolver); phase 2 started 2026-12-31 (what is left waits for the message key decision); phases 3 and 4 in progress since 2026-12-31; 5 and 6 not started. Issues: #3370 (phase 0), #3389 (1a), #3371, #3372, #3373, #3374, #3375, #3376 (phase 6); #2837 is answered by phase 4.
 
 **Outcome that matters most:** services that share one Contracts assembly can each deploy only when their own logic changes. One service can change a message while older services keep running and still understand it.
 
@@ -192,12 +192,22 @@ Built like phase 2: each slice red, then green. ADO 22663 and the card are in pr
 - [x] Generated registration of each representation (`MessageRepresentationGenerator`, `MessageRepresentations`), with the members it requires, and a startup error when two assemblies represent one message and version (`MessageRepresentationsValidator`, on every host). A message whose sender gave it a name of its own (`[SchemaVersion("cart", 1)]`) is found by its type name only until the key is on the wire.
 - [x] Reading a stored payload (`RepresentedMessageReader`, asked by both deserializers only when no real type is registered): the newest type that can hold the message, which means its required members are there and every value fits. The envelope of such a message is received with its payload left as raw JSON, so the sender's fields are never dropped. A stand-in is not a name of the message: `TryResolve`, `TryGetCurrentName` and every writer still find nothing.
 - [x] Reading events from the event store, on both Postgres drivers (`TryResolveReadType`, the payload-aware `IsReadAs`; `EventStoreRepresentedReadTests`, `DapperEventStoreRepresentedReadTests`). Which local type reads an event is one answer for the service: a reader that handles only another one skips it, and an event none can hold fails the read of whoever asked for it. `TryResolveType` still doesn't know stand-ins, because audit, tags, retention and integrity ask what an event is, not how to read it. The keys of protected members are not fetched ahead for a represented event (`AcquireForStreamEventsAsync`), so its read waits for them; that is slower and not wrong.
-- [ ] For phase 4, found while reading the drain (`PerspectiveWorker._failUnreadableDrainRowsAsync`): a row whose event another local type reads has to be completed for this perspective, or it is leased again forever; one that is refused has to fail as this build's gap (`SerializerRegistrationMissing`), so a later build replays it. Today both are left alone, as an event of an unknown type is.
 - [x] A refusal (`MessageRepresentationRefusedException`) says what each type is missing, is counted (`whizbang.messages.representation_refused`), and dead-letters the message as this build's gap, so a later build replays it. Before that was added the dispatch worker would have completed the message, and lost it.
 - [x] A value its sender sealed is refused for a member the local type doesn't protect, even when the member could hold it, so ciphertext never passes for data.
 - [ ] Waiting for the version and hash on the wire: checking once per hash, choosing by version, and a sender that opts out.
 
 Decided while planning: `Version` left out means any version no other type claims. Meaning version 1 would stop a reader the day its sender made version 2, although it can still read it.
+
+### Phase 4 progress
+Same way of working. ADO 22664 and the card are in progress since 2026-12-31.
+- [x] The receive gate (`WhizbangReceptorRegistryQueryAdapter`, `ReceiveConsumerGate.IsHandledEvent`, `ReceivedInboxMessageBuilder`): a message is consumed here when a local type that represents it is, and it is an event when that type is. Asked by name, before the payload is read, so one of several types being consumed is enough. The echo rule doesn't count stand-ins: a service with no type for an event never wrote it.
+- [x] `[RepresentsMessage]` takes the name as it is sent, `Namespace.Type, Assembly`, and the build refuses one without the assembly (WHIZ230). Topics, adverts, backfill and stored events are all matched by the whole name, so SQL keeps its exact match and needs no migration. A sender's locks are found by the type name they record, so a message with a name of its own works too, and none of this waits for the message key.
+- [x] Subscriptions, command inboxes, the advertised set, the consumed set, backfill of a new consumption, and the associations and their hash on both drivers: all ask `RenamedTypeAssociations.From`, which lists what a type represents beside its former names. Swapping a shared type for a local one is the same consumption and backfills nothing.
+- [x] A represented event in a namespace the service owns is refused when it starts, unless the namespace is absorbed: it would never be subscribed, and nothing would say so.
+- [ ] The drain (`PerspectiveWorker._failUnreadableDrainRowsAsync`): a row whose event another local type reads has to be completed for this perspective, or it is leased again forever; one that is refused has to fail as this build's gap (`SerializerRegistrationMissing`), so a later build replays it. Today both are left alone, as an event of an unknown type is.
+- [ ] `PendingStreamEvents`, `ArchivedStreamHistorySql.AnyHandledOrArchived`, and tag hooks (`HookedTagTypes`).
+- [ ] A represented event inside a composite (`CompositeInboxFanout`).
+- [ ] Rebuild and rewind: which event types feed each read model, as an association used for rebuild decisions only (#2837).
 
 ## Scenario matrix for contract locks (2026-12-29)
 

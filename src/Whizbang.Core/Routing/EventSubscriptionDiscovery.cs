@@ -125,8 +125,9 @@ public sealed class EventSubscriptionDiscovery {
       namespaces.Add(NamespaceRoutingStrategy.DefaultTypeToTopic(subscription.EventType));
     }
 
-    // A sender not yet released since a rename moved the type publishes to the former namespace's topic.
-    namespaces.UnionWith(_formerNamespacesOfConsumedEvents());
+    // A sender not yet released since a rename moved the type publishes to the former namespace's topic, and a message a
+    // local type represents is published to its own sender's.
+    namespaces.UnionWith(_otherNamespacesOfConsumedEvents());
 
     // Add manual subscriptions from RoutingOptions
     foreach (var ns in _routingOptions.SubscribedNamespaces) {
@@ -149,18 +150,37 @@ public sealed class EventSubscriptionDiscovery {
     return namespaces;
   }
 
-  private IEnumerable<string> _formerNamespacesOfConsumedEvents() {
+  private IEnumerable<string> _otherNamespacesOfConsumedEvents() {
     var renamed = RenamedTypeAssociations.From(_catalog);
     if (renamed.Count == 0) {
       return [];
     }
     var consumed = new HashSet<string>(_consumers?.GetConsumedEventTypes() ?? [], StringComparer.Ordinal);
     consumed.UnionWith(RuntimeEventTypes.Select(TypeNameFormatter.Format));
-    return renamed.Where(type => consumed.Contains(type.CurrentName))
+    var wanted = renamed.Where(type => consumed.Contains(type.CurrentName)).ToList();
+    _throwIfRepresentedEventIsOwned(wanted);
+    return wanted
       .SelectMany(type => type.FormerNames)
       .Select(TypeNameFormatter.GetNamespace)
       .OfType<string>()
       .Select(ns => ns.ToLowerInvariant());
+  }
+
+  // A former name in an owned namespace is this service's own and needs no subscription. A represented one never is: this
+  // service has no type for it, so somebody else publishes it, and dropped with the owned namespaces it would never arrive.
+  private void _throwIfRepresentedEventIsOwned(List<RenamedMessageType> wanted) {
+    var represented = MessageRepresentations.Registered.All.Select(static r => r.Message).ToHashSet(StringComparer.Ordinal);
+    var contradictions = wanted
+      .SelectMany(type => type.FormerNames.Where(represented.Contains).Select(message => (type.CurrentName, Message: message, Namespace: TypeNameFormatter.GetNamespace(message)?.ToLowerInvariant())))
+      .Where(r => r.Namespace is not null && !_routingOptions.AbsorbedNamespaces.Contains(r.Namespace)
+        && OwnedNamespaceMatcher.IsOwned(r.Namespace, _routingOptions.OwnedDomains))
+      .Select(static r => $"'{r.Message}' (represented by '{r.CurrentName}')").ToList();
+    if (contradictions.Count > 0) {
+      throw new InvalidOperationException(
+        "This service represents events of namespaces that are also declared as owned: " + string.Join(", ", contradictions)
+        + ". A service does not subscribe to the namespaces it owns, so these events would never arrive. Either remove the "
+        + "ownership, or call AbsorbNamespaces(...) for the namespace to subscribe to it anyway.");
+    }
   }
 
   /// <summary>The events consumed through receptors registered at startup (<see cref="IRuntimeEventSubscription"/>):

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Generated;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Routing;
 
@@ -68,7 +69,7 @@ public class RepresentedMessageSubscriptionTests {
   public async Task ARepresentedEventInAnOwnedNamespace_IsRefused_UnlessTheNamespaceIsAbsorbedAsync() {
     await using var owned = _provider(options => options.OwnDomains("elsewhere.billing"));
     await Assert.That(() => owned.GetRequiredService<EventSubscriptionDiscovery>().DiscoverEventNamespaces())
-      .Throws<InvalidOperationException>().WithMessageMatching("*Elsewhere.Billing.InvoiceSent*InvoiceForShipping*owned*AbsorbNamespaces*");
+      .Throws<InvalidOperationException>().WithMessageMatching("*owned*Elsewhere.Billing.InvoiceSent*InvoiceForShipping*AbsorbNamespaces*");
 
     await using var absorbed = _provider(options => options.OwnDomains("elsewhere.billing").AbsorbNamespaces("elsewhere.billing"));
     await Assert.That(absorbed.GetRequiredService<EventSubscriptionDiscovery>().DiscoverEventNamespaces()).Contains("elsewhere.billing");
@@ -89,6 +90,6 @@ public class RepresentedMessageSubscriptionTests {
     public bool HasAnyConsumer(string messageType) => true;
     public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => [new(TypeNameFormatter.Format(typeof(InvoiceForShipping)), IsEvent: true)];
     public IReadOnlyList<HandledMessageInfo> GetHandledMessages() =>
-      [new(typeof(PrintLabel).FullName!, typeof(PrintLabel).Namespace!.ToLowerInvariant(), MessageKind.Command)];
+      [new(WhizbangReceptorRegistryQuery.NormalizeTypeName(TypeNameFormatter.Format(typeof(PrintLabel))), typeof(PrintLabel).Namespace!.ToLowerInvariant(), MessageKind.Command)];
   }
 }
