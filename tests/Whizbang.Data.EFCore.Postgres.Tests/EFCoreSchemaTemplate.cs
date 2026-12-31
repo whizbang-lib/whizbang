@@ -223,7 +223,14 @@ internal static partial class EFCoreSchemaTemplate {
   /// <returns>The database and its connection string.</returns>
   internal static async Task<PerTestDatabase> CreateCopyAsync(
       string server, string template, string namePrefix, CancellationToken cancellationToken) {
-    var database = await PerTestDatabaseFactory.CreateFromTemplateOnServerAsync(server, namePrefix, template, cancellationToken);
+    PerTestDatabase database;
+    // The template's lock, shared: copies run side by side, while a rebuild, which holds it exclusively from its check
+    // to its rename, waits for the copies under way and holds back new ones until the name is a template again.
+    await using (var lease = new NpgsqlConnection(_adminConnectionString(server))) {
+      await lease.OpenAsync(cancellationToken);
+      await _executeAsync(lease, "SELECT pg_advisory_lock_shared(@key)", cancellationToken, ("key", LockKey(template)));
+      database = await PerTestDatabaseFactory.CreateFromTemplateOnServerAsync(server, namePrefix, template, cancellationToken);
+    }
     // The copy is a database of its own, so it gets its own values where a migration seeded one per database.
     var connectionString = new NpgsqlConnectionStringBuilder(PerTestDatabaseFactory.ForSetup(database.ConnectionString)) {
       Pooling = false,
@@ -273,8 +280,12 @@ internal static partial class EFCoreSchemaTemplate {
       string templateName,
       string fingerprint,
       Func<WorkCoordinationDbContext, CancellationToken, Task> migrate,
-      CancellationToken cancellationToken) =>
-    EnsureTemplateAsync(SharedPostgresContainer.ConnectionString, templateName, fingerprint, migrate, cancellationToken);
+      CancellationToken cancellationToken) {
+    // Refused before the shared container is asked for its address, so a bad name fails the same way whether or not
+    // the container is up yet.
+    _requirePlainIdentifier(templateName);
+    return EnsureTemplateAsync(SharedPostgresContainer.ConnectionString, templateName, fingerprint, migrate, cancellationToken);
+  }
 
   /// <summary>
   /// Ensures a current template named <paramref name="templateName"/> exists on <paramref name="server"/>, building or
@@ -292,10 +303,7 @@ internal static partial class EFCoreSchemaTemplate {
       string fingerprint,
       Func<WorkCoordinationDbContext, CancellationToken, Task> migrate,
       CancellationToken cancellationToken) {
-    if (!_plainIdentifier().IsMatch(templateName)) {
-      // The name goes into DDL, which takes no parameters.
-      throw new ArgumentException($"'{templateName}' is not a plain lower-case identifier.", nameof(templateName));
-    }
+    _requirePlainIdentifier(templateName);
 
     // No pooling: the session advisory lock goes with the connection when it closes, however this method ends.
     await using var admin = new NpgsqlConnection(_adminConnectionString(server));
@@ -359,6 +367,13 @@ internal static partial class EFCoreSchemaTemplate {
       await _dropAsync(admin, name, cancellationToken);
     }
     return stale.Count;
+  }
+
+  /// <summary>Refuses a template name that is not a plain lower-case identifier: the name goes into DDL, which takes no parameters.</summary>
+  private static void _requirePlainIdentifier(string templateName) {
+    if (!_plainIdentifier().IsMatch(templateName)) {
+      throw new ArgumentException($"'{templateName}' is not a plain lower-case identifier.", nameof(templateName));
+    }
   }
 
   private static string _adminConnectionString(string server) =>

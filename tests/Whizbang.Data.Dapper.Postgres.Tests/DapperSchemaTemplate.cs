@@ -255,7 +255,14 @@ internal static partial class DapperSchemaTemplate {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The database and its connection string.</returns>
   internal static async Task<PerTestDatabase> CreateCopyAsync(string template, string namePrefix, CancellationToken cancellationToken) {
-    var database = await PerTestDatabaseFactory.CreateFromTemplateAsync(namePrefix, template, cancellationToken);
+    PerTestDatabase database;
+    // The template's lock, shared: copies run side by side, while a rebuild, which holds it exclusively from its check
+    // to its rename, waits for the copies under way and holds back new ones until the name is a template again.
+    await using (var lease = new NpgsqlConnection(_unpooledSetup(SharedPostgresContainer.ConnectionString))) {
+      await lease.OpenAsync(cancellationToken);
+      await _executeAsync(lease, "SELECT pg_advisory_lock_shared(@key)", cancellationToken, ("key", LockKey(template)));
+      database = await PerTestDatabaseFactory.CreateFromTemplateAsync(namePrefix, template, cancellationToken);
+    }
     // The copy is a database of its own, so it gets its own values where a migration seeded one per database.
     await using var connection = new NpgsqlConnection(_unpooledSetup(database.ConnectionString));
     await connection.OpenAsync(cancellationToken);

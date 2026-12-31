@@ -29,6 +29,20 @@ public class DapperSchemaTemplateTests {
     new("tiny-schema", "CREATE TABLE public.tiny (id int PRIMARY KEY); INSERT INTO public.tiny VALUES (1);", SchemaStepKind.Script),
   ];
 
+  /// <summary>
+  /// The tiny schema plus the two tables a copy renews its per-database values in, for the tests that copy through
+  /// <see cref="DapperSchemaTemplate.CreateCopyAsync"/>.
+  /// </summary>
+  private static readonly SchemaStep[] _copyableSchema = [
+    .. _tinySchema,
+    new("copyable-schema",
+      "CREATE TABLE public.wh_service_config (service_id uuid, created_at timestamptz); "
+      + "CREATE TABLE public.wh_settings (setting_key text, setting_value text);", SchemaStepKind.Script),
+  ];
+
+  private static Task _copyableMigrateAsync(string connectionString, CancellationToken cancellationToken) =>
+    DapperSchemaTemplate.ApplyStepsAsync(connectionString, _copyableSchema, cancellationToken);
+
   private static string _newTemplateName() =>
     string.Create(CultureInfo.InvariantCulture, $"{TEST_PREFIX}_{Guid.NewGuid():N}");
 
@@ -366,7 +380,7 @@ public class DapperSchemaTemplateTests {
     var key = DapperSchemaTemplate.LockKey(name);
     Task<PerTestDatabase>? copying = null;
     try {
-      await DapperSchemaTemplate.EnsureTemplateAsync(name, "fp-wait", _tinyMigrateAsync, cancellationToken);
+      await DapperSchemaTemplate.EnsureTemplateAsync(name, "fp-wait", _copyableMigrateAsync, cancellationToken);
       await using var rebuild = new NpgsqlConnection(
         new NpgsqlConnectionStringBuilder(PerTestDatabaseFactory.ForSetup(SharedPostgresContainer.ConnectionString)) {
           Pooling = false,
