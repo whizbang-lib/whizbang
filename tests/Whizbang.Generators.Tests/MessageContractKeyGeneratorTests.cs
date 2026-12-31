@@ -31,6 +31,9 @@ public class MessageContractKeyGeneratorTests {
   public async Task ARenamedMessage_CarriesItsKeyAsync() {
     await Assert.That(_generated(_ledger("Shop.Basket", "Shop.Cart"), _cartLock))
       .Contains("""[assembly: global::System.Reflection.AssemblyMetadata("Whizbang.MessageContract", "Shop.Basket=Shop.Cart")]""");
+    // The message carries it too, so a service that only knows the former name still recognizes it.
+    await Assert.That(_generated(_ledger("Shop.Basket", "Shop.Cart"), _cartLock))
+      .Contains("""MessageContracts.Registered.RegisterKey(typeof(global::Shop.Basket), "Shop.Cart");""");
   }
 
   [Test]
