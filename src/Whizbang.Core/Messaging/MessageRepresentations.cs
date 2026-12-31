@@ -1,7 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Frozen;
 using System.ComponentModel;
+using System.Globalization;
 
 namespace Whizbang.Core.Messaging;
 
@@ -23,18 +25,40 @@ public sealed class MessageRepresentations {
   /// <summary>The table generated code registers in, and every reader asks.</summary>
   public static MessageRepresentations Registered { get; } = new();
 
+  private readonly Lock _gate = new();
+  private readonly HashSet<(string Message, int Version, Type Type)> _known = [];
+  private readonly List<MessageRepresentation> _all = [];
+
+  // What a reader asks: rebuilt on the first question after a registration, which happens only while assemblies load.
+  private FrozenDictionary<string, MessageRepresentation[]>? _byMessage = FrozenDictionary<string, MessageRepresentation[]>.Empty;
+
   /// <summary>Whether there are none, which most services never change.</summary>
   public bool IsEmpty { get; private set; } = true;
 
   /// <summary>Two types for one message and version, each described; the host doesn't start while there are any.</summary>
-  public IReadOnlyList<string> Conflicts => IsEmpty ? [] : ["unread"];
+  public IReadOnlyList<string> Conflicts {
+    get {
+      lock (_gate) {
+        return [.. _all.GroupBy(static r => (r.Message, r.Version)).Where(static same => same.Count() > 1)
+          .OrderBy(static same => same.Key.Message, StringComparer.Ordinal).ThenBy(static same => same.Key.Version)
+          .Select(static same => string.Join(" and ", same.Select(static r => $"'{TypeNameFormatter.Format(r.Type)}'"))
+            + $" represent {_named(same.Key.Version)} of message '{same.Key.Message}'. Keep one of them, or give them different versions.")];
+      }
+    }
+  }
 
   /// <summary>Registers a representation. Called by generated code; registering the same one again changes nothing.</summary>
   /// <param name="representation">The representation.</param>
   [EditorBrowsable(EditorBrowsableState.Never)]
   public void Register(MessageRepresentation representation) {
     ArgumentNullException.ThrowIfNull(representation);
-    IsEmpty = representation.Version > int.MaxValue - 1;
+    lock (_gate) {
+      if (_known.Add((representation.Message, representation.Version, representation.Type))) {
+        _all.Add(representation);
+        Volatile.Write(ref _byMessage, null);
+        IsEmpty = false;
+      }
+    }
   }
 
   /// <summary>
@@ -42,5 +66,24 @@ public sealed class MessageRepresentations {
   /// version last. Empty for a message nothing represents.
   /// </summary>
   /// <param name="storedName">The name as stored or sent, with its assembly or without.</param>
-  public IReadOnlyList<MessageRepresentation> Of(string storedName) => IsEmpty ? [] : [new(storedName, -1, GetType(), [])];
+  public IReadOnlyList<MessageRepresentation> Of(string storedName) {
+    ArgumentNullException.ThrowIfNull(storedName);
+    if (IsEmpty || storedName.Length == 0) {
+      return [];
+    }
+    var name = EventTypeMatchingHelper.ExtractTypeFullName(EventTypeMatchingHelper.NormalizeTypeName(storedName));
+    return (Volatile.Read(ref _byMessage) ?? _freeze()).TryGetValue(name, out var found) ? found : [];
+  }
+
+  // Rebuilt under the gate, so it holds every registration made before it; one made after it drops it again.
+  private FrozenDictionary<string, MessageRepresentation[]> _freeze() {
+    lock (_gate) {
+      var byMessage = _all.GroupBy(static r => r.Message, StringComparer.Ordinal)
+        .ToFrozenDictionary(static g => g.Key, static g => g.OrderByDescending(static r => r.Version).ToArray(), StringComparer.Ordinal);
+      Volatile.Write(ref _byMessage, byMessage);
+      return byMessage;
+    }
+  }
+
+  private static string _named(int version) => version == 0 ? "any version" : "version " + version.ToString(CultureInfo.InvariantCulture);
 }

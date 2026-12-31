@@ -158,6 +158,7 @@ internal static class ProcessWideOptionsBinding {
     AddDatabaseFailureEscalation(services);
     AddEventStoreMetadata(services);
     AddRetiredEventTypes(services);
+    AddMessageRepresentations(services);
 
     // #3028 addendum A.3: the consumer's collective defaults, layer 2. A key present in Whizbang:Collectives overrides what
     // code set before AddWhizbang(); a Configure<CollectiveDefaults> after it has the last word. Enums bind by name.
@@ -228,6 +229,17 @@ internal static class ProcessWideOptionsBinding {
     services.AddOptions<RetiredEventTypesOptions>().ValidateOnStart();
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<RetiredEventTypesOptions>, RetiredEventTypesOptionsValidator>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<RetiredEventTypesOptions>, RetiredEventTypesBinding>());
+  }
+
+  /// <summary>
+  /// Has the host check, when it starts, that no two types stand for one message and version (#3373). There is nothing to
+  /// bind: the types come from generated code.
+  /// </summary>
+  /// <docs>fundamentals/events/reading-a-message-as-your-own-type</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MessageRepresentationsTests.cs:EveryHost_RunsTheCheckWhenItStartsAsync</tests>
+  internal static void AddMessageRepresentations(IServiceCollection services) {
+    services.AddOptions<MessageRepresentationsOptions>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<MessageRepresentationsOptions>, MessageRepresentationsValidator>());
   }
 
   /// <summary>Applies <c>Whizbang:EventStore:RetiredTypes</c> to <see cref="RetiredEventTypesOptions"/>.</summary>

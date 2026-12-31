@@ -21,6 +21,7 @@ public sealed class MessageRepresentationsValidator : IValidateOptions<MessageRe
   /// <inheritdoc />
   public ValidateOptionsResult Validate(string? name, MessageRepresentationsOptions options) {
     ArgumentNullException.ThrowIfNull(options);
-    return ValidateOptionsResult.Skip;
+    var conflicts = options.Representations.Conflicts;
+    return conflicts.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(conflicts);
   }
 }

@@ -38,6 +38,8 @@ public class RepresentsMessageAnalyzerTests {
   [Arguments("""[RepresentsMessage("Sales.Cart")] public record Cart;""", "not an event, a command or a message")]
   [Arguments("""[RepresentsMessage("Sales.Cart")] public abstract record Cart : IEvent;""", "abstract")]
   [Arguments("""[RepresentsMessage("Sales.Cart")] public record Cart<T> : IEvent;""", "generic")]
+  [Arguments("""[RepresentsMessage("Sales.Cart")] internal record Cart : IEvent;""", "not public")]
+  [Arguments("""internal static class Mine { [RepresentsMessage("Sales.Cart")] public record Cart : IEvent; }""", "not public")]
   [Arguments("""[RepresentsMessage("Sales.Cart"), SchemaVersion(1)] public record Cart : IEvent;""", "[SchemaVersion]")]
   [Arguments("""[RepresentsMessage("Sales.Cart"), PinnedId("aaaaaaaa-0000-0000-0000-000000000001")] public record Cart : IEvent;""", "[PinnedId]")]
   public async Task WhereItCannotWork_IsAnErrorThatSaysWhyAsync(string type, string because) {

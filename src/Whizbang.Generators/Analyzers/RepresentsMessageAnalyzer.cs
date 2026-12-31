@@ -11,7 +11,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Whizbang.Generators.Contracts;
 using Whizbang.Generators.Shared.Utilities;
-using Whizbang.Generators.Utilities;
 
 namespace Whizbang.Generators.Analyzers;
 
@@ -54,7 +53,7 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
     // By name, so two builds of one source report alike.
     foreach (var type in types.OrderBy(TypeNameUtilities.FullyQualified, StringComparer.Ordinal)) {
       var represented = Representation.Of(type);
-      if (_problemOf(type, represented) is { } problem) {
+      if (Representation.ProblemOf(type, represented) is { } problem) {
         context.ReportDiagnostic(_on(DiagnosticDescriptors.RepresentsMessageInvalid, type, problem));
       } else {
         claims.AddRange(represented.Select(claim => (type, claim)));
@@ -107,34 +106,6 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
   }
 
   private static string _number(int number) => number.ToString(CultureInfo.InvariantCulture);
-
-  private static string? _problemOf(INamedTypeSymbol type, IReadOnlyList<Representation> represented) {
-    if (DeclaredContractReader.KindOf(type) is null) {
-      return "it is not an event, a command or a message.";
-    }
-    if (type.IsAbstract) {
-      return "it is abstract, so nothing can be read as it.";
-    }
-    if (type.IsGenericType) {
-      return "it is generic, so a message can't say which type to read.";
-    }
-    if (DeclaredContractReader.HasVersion(type)) {
-      return "it also has [SchemaVersion], which makes it a message of this project.";
-    }
-    if (_isPinned(type)) {
-      return "it also has [PinnedId], which is for messages of this project.";
-    }
-    if (represented.Any(static r => string.IsNullOrWhiteSpace(r.Message))) {
-      return "the name is blank.";
-    }
-    if (represented.Any(static r => r.Version < 0)) {
-      return "versions count from 1 up.";
-    }
-    return represented.Distinct().Count() < represented.Count ? "it names one message and version twice." : null;
-  }
-
-  private static bool _isPinned(INamedTypeSymbol type) => type.GetAttributes().Any(static a =>
-    TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, StandardInterfaceNames.PINNED_ID_ATTRIBUTE));
 
   private static Diagnostic _on(DiagnosticDescriptor rule, INamedTypeSymbol type, params object?[] arguments) =>
     Diagnostic.Create(rule, LocationUtilities.FirstOrNone(type), [TypeNameUtilities.SimpleName(type), .. arguments]);
