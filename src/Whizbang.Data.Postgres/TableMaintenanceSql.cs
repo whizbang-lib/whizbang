@@ -318,12 +318,23 @@ internal static class TableMaintenanceSql {
   /// Checks the prerequisites a squeeze needs on the connection, then squeezes and analyzes the table; returns the first
   /// unmet prerequisite instead, having run nothing. <c>squeeze_table</c> waits for its background worker, so it has no timeout.
   /// </summary>
+  /// <remarks>
+  /// Every squeeze takes this path, so a table is never squeezed while a column default PostgreSQL never wrote into its
+  /// older rows could leave blank index entries (#3442): the table is made safe first
+  /// (<see cref="UnwrittenDefaultIndexes.MakeSafeAsync"/>), or left for a later cycle when the lock that takes is not free
+  /// within <paramref name="lockTimeouts"/>, and its indexes are read afterwards.
+  /// </remarks>
   internal static async Task<string?> SqueezeAndAnalyzeAsync(
-      DbConnection conn, string qualified, string tableName,
+      DbConnection conn, string prefix, string tableName, SqueezeLockTimeouts lockTimeouts,
       Func<PgSqueezePrerequisiteFacts, string, string?> prerequisitesUnmet, CancellationToken cancellationToken) {
+    var qualified = prefix + tableName;
     var facts = await PgSqueezePrerequisites.ReadAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
     if (prerequisitesUnmet(facts, tableName) is { } unmet) {
       return unmet;
+    }
+    if ((await UnwrittenDefaultIndexes.StoppedReasonAsync(conn, prefix, tableName, cancellationToken).ConfigureAwait(false)
+         ?? await UnwrittenDefaultIndexes.MakeSafeAsync(conn, qualified, lockTimeouts.Guard, cancellationToken).ConfigureAwait(false)) is { } unsafeReason) {
+      return unsafeReason;
     }
     await using (var squeeze = conn.CreateWhizbangCommand()) {
       squeeze.CommandText = """
@@ -336,7 +347,7 @@ internal static class TableMaintenanceSql {
       await squeeze.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     await AnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
-    return null;
+    return await UnwrittenDefaultIndexes.VerifySqueezedAsync(conn, prefix, tableName, lockTimeouts.Rebuild, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>The queue-index survey (<see cref="QueueIndexSql.SURVEY"/>): one catalog read, nothing scans an index.</summary>
@@ -387,7 +398,7 @@ internal static class TableMaintenanceSql {
   /// </summary>
   internal static async Task<bool> DropIndexConcurrentlyAsync(
       DbConnection conn, string qualified, TimeSpan lockTimeout, CancellationToken cancellationToken) {
-    var before = await _boundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
+    var before = await BoundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
     try {
       await using var drop = conn.CreateWhizbangCommand();
       drop.CommandText = $"DROP INDEX CONCURRENTLY IF EXISTS {qualified}";
@@ -395,7 +406,7 @@ internal static class TableMaintenanceSql {
       await drop.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       return true;
     } finally {
-      await _restoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
+      await RestoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
     }
   }
 
@@ -413,7 +424,7 @@ internal static class TableMaintenanceSql {
       now.CommandText = "SELECT clock_timestamp()";
       started = (DateTime)(await now.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
-    var before = await _boundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
+    var before = await BoundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
     try {
       await using var reindex = conn.CreateWhizbangCommand();
       reindex.CommandText = $"REINDEX INDEX CONCURRENTLY {qualified}";
@@ -422,7 +433,7 @@ internal static class TableMaintenanceSql {
     } catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable) {
       return await QueueIndexBlockersAsync(conn, qualified, started, cancellationToken).ConfigureAwait(false);
     } finally {
-      await _restoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
+      await RestoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
     }
     await using var size = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
     size.CommandText = "SELECT pg_relation_size(to_regclass(@q))";
@@ -462,7 +473,7 @@ internal static class TableMaintenanceSql {
   }
 
   /// <summary>Sets the session's <c>lock_timeout</c> to <paramref name="lockTimeout"/> and returns the value it replaced.</summary>
-  private static async Task<string> _boundLockWaitsAsync(DbConnection conn, TimeSpan lockTimeout, CancellationToken cancellationToken) {
+  internal static async Task<string> BoundLockWaitsAsync(DbConnection conn, TimeSpan lockTimeout, CancellationToken cancellationToken) {
     await using var set = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
     set.CommandText = "SELECT current_setting('lock_timeout'), set_config('lock_timeout', @v, false)";
     set.Parameters.Add(new NpgsqlParameter("v",
@@ -473,7 +484,7 @@ internal static class TableMaintenanceSql {
   }
 
   /// <summary>Puts the session's <c>lock_timeout</c> back, even when the caller is being canceled.</summary>
-  private static async Task _restoreLockTimeoutAsync(DbConnection conn, string before) {
+  internal static async Task RestoreLockTimeoutAsync(DbConnection conn, string before) {
     await using var restore = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
     restore.CommandText = "SELECT set_config('lock_timeout', @v, false)";
     restore.Parameters.Add(new NpgsqlParameter("v", before));

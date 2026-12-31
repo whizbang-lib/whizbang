@@ -168,11 +168,16 @@ public partial class DapperWorkCoordinator {
   /// The prerequisites are read on the coordinator's connection, as its role, and pg_squeeze is given the schema and name
   /// the catalog resolves the table to. An unmet prerequisite is reported and nothing runs.
   /// </remarks>
-  public Task<double?> SqueezeTableAsync(string tableName, CancellationToken cancellationToken = default) {
+  public Task<double?> SqueezeTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+    SqueezeTableAsync(tableName, SqueezeLockTimeouts.Default, cancellationToken);
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  public Task<double?> SqueezeTableAsync(string tableName, SqueezeLockTimeouts lockTimeouts, CancellationToken cancellationToken = default) {
     TableMaintenanceSql.RequireFrameworkTable(tableName);
+    ArgumentNullException.ThrowIfNull(lockTimeouts);
     return _withGatedConnectionAsync(async (connection, prefix) => {
-      var qualified = prefix + tableName;
-      if (await TableMaintenanceSql.SqueezeAndAnalyzeAsync(connection, qualified, tableName, SqueezePrerequisitesUnmet, cancellationToken)
+      if (await TableMaintenanceSql.SqueezeAndAnalyzeAsync(connection, prefix, tableName, lockTimeouts, SqueezePrerequisitesUnmet, cancellationToken)
             .ConfigureAwait(false) is { } unmet) {
         _reportTableNotRewritten(tableName, unmet);
         return null;

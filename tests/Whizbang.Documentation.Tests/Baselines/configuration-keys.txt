@@ -995,6 +995,7 @@ Whizbang:Workers:Maintenance:SettledFoldBatchSize
 Whizbang:Workers:Maintenance:SettledFoldClaimWindowHours
 Whizbang:Workers:Maintenance:SettledFoldIdleDays
 Whizbang:Workers:Maintenance:SkipAcquisitionVacuumWithin
+Whizbang:Workers:Maintenance:SqueezeLockTimeout
 Whizbang:Workers:Maintenance:StuckRowSentinelEnabled
 Whizbang:Workers:Maintenance:StuckRowSentinelLimit
 Whizbang:Workers:Maintenance:StuckRowSentinelMaxAttempts

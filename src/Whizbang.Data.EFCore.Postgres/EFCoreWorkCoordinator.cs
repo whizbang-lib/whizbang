@@ -3882,11 +3882,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// name the catalog resolves it to. <c>squeeze_table</c> waits for its background worker, so the call has no timeout.
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OnlineTableRewriteSqlTests.cs</tests>
-  public async Task<double?> SqueezeTableAsync(string tableName, CancellationToken cancellationToken = default) {
+  public Task<double?> SqueezeTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+    SqueezeTableAsync(tableName, SqueezeLockTimeouts.Default, cancellationToken);
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public async Task<double?> SqueezeTableAsync(string tableName, SqueezeLockTimeouts lockTimeouts, CancellationToken cancellationToken = default) {
     TableMaintenanceSql.RequireFrameworkTable(tableName);
+    ArgumentNullException.ThrowIfNull(lockTimeouts);
 
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
-    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), tableName);
+    var prefix = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "");
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
@@ -3895,17 +3901,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
     if (_schemaInitConnectionString() is { } initConnectionString) {
       await using var initConnection = new Npgsql.NpgsqlConnection(initConnectionString);
       await initConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
-      squeezed = await _squeezeAndAnalyzeAsync(initConnection, qualified, tableName, cancellationToken).ConfigureAwait(false);
+      squeezed = await _squeezeAndAnalyzeAsync(initConnection, prefix, tableName, lockTimeouts, cancellationToken).ConfigureAwait(false);
     } else {
-      squeezed = await _squeezeAndAnalyzeAsync(conn, qualified, tableName, cancellationToken).ConfigureAwait(false);
+      squeezed = await _squeezeAndAnalyzeAsync(conn, prefix, tableName, lockTimeouts, cancellationToken).ConfigureAwait(false);
     }
     return squeezed ? await TableMaintenanceSql.MeasureRatioAsync(conn, tableName, _resolveSchema(typeof(OutboxRecord)), cancellationToken).ConfigureAwait(false) : null;
   }
 
   /// <summary>Checks the prerequisites, then squeezes and analyzes the table; false (and logged) when one is unmet.</summary>
   private async Task<bool> _squeezeAndAnalyzeAsync(
-      System.Data.Common.DbConnection conn, string qualified, string tableName, CancellationToken cancellationToken) {
-    if (await TableMaintenanceSql.SqueezeAndAnalyzeAsync(conn, qualified, tableName, SqueezePrerequisitesUnmet, cancellationToken)
+      System.Data.Common.DbConnection conn, string prefix, string tableName, SqueezeLockTimeouts lockTimeouts, CancellationToken cancellationToken) {
+    if (await TableMaintenanceSql.SqueezeAndAnalyzeAsync(conn, prefix, tableName, lockTimeouts, SqueezePrerequisitesUnmet, cancellationToken)
           .ConfigureAwait(false) is { } unmet) {
       EFCoreWorkCoordinatorLog.TableNotRewritten(_log, tableName, unmet);
       return false;

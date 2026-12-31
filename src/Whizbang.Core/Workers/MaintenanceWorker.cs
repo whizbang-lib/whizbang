@@ -2386,6 +2386,17 @@ public sealed class MaintenanceWorkerOptions {
   public TimeSpan ReindexLockTimeout { get; set; } = QueueIndexRebuild.DefaultLockTimeout;
 
   /// <summary>
+  /// The longest a pg_squeeze rewrite waits for the brief exclusive lock that makes a table safe to squeeze
+  /// (<c>Whizbang:Workers:Maintenance:SqueezeLockTimeout</c>, applied as <c>lock_timeout</c>). Default 2 seconds. Needed
+  /// once per table, and only for one with a column default PostgreSQL never wrote into its older rows, which pg_squeeze
+  /// would otherwise index as empty (#3442). Every statement on the table queues behind the wait, so keep it short; past it
+  /// the table is left for a later cycle. Must be positive.
+  /// </summary>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PgSqueezeTableRewriterTests.cs:TheLockTimeout_DefaultsToTwoSeconds_AndBindsFromConfigurationAsync</tests>
+  public TimeSpan SqueezeLockTimeout { get; set; } = SqueezeLockTimeouts.Default.Guard;
+
+  /// <summary>
   /// The bloat ratio at or above which a table is offered for rewrite
   /// (<c>Whizbang:Workers:Maintenance:TableRewriteBloatThreshold</c>, written to <c>wh_settings.table_rewrite_bloat_threshold</c>).
   /// Unset (the default), it is 2.0 when this start rewrites with an online tool (pg_squeeze, pg_repack,

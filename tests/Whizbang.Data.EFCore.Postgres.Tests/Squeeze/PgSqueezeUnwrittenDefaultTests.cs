@@ -14,7 +14,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Squeeze;
 /// facts the guard in <c>TableMaintenanceSql.SqueezeAndAnalyzeAsync</c> stands on. Adding and dropping an empty column
 /// once protects the table across every later squeeze, because the dropped column's catalog row never goes away.
 /// </summary>
-/// <docs>operations/infrastructure/storage-maintenance#online-rewrite</docs>
+/// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
 [Category("Integration")]
 [Category("Docker")]
 [Category("Shard4")]

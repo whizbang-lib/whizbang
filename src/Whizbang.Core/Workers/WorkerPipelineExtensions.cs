@@ -267,7 +267,8 @@ public static class WorkerPipelineExtensions {
       new PgRepackClientRequirementSource(sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>())));
     // The online strategy: pg_squeeze, run from the maintenance cycle within a byte budget when TableRewriteStrategy is
     // PgSqueeze (the step does nothing, not even a scan, for any other strategy).
-    services.TryAddEnumerable(ServiceDescriptor.Singleton<ITableRewriter, PgSqueezeTableRewriter>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<ITableRewriter, PgSqueezeTableRewriter>(sp =>
+      new PgSqueezeTableRewriter(sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>())));
     // #2301: the last online choice under TableRewriteStrategy = Online, a blue-green rebuild of a perspective table.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<ITableRewriter, BlueGreenTableRewriter>(sp =>
       new BlueGreenTableRewriter(

@@ -2281,6 +2281,26 @@ public interface IWorkCoordinator {
     Task.FromResult<double?>(null);
 
   /// <summary>
+  /// Rewrites a table through pg_squeeze as <see cref="SqueezeTableAsync(string, CancellationToken)"/> does, waiting at most
+  /// <paramref name="lockTimeouts"/> for the locks it needs itself (#3442).
+  /// </summary>
+  /// <remarks>
+  /// pg_squeeze leaves blank index entries for rows that rely on a column default PostgreSQL never wrote into them. A table
+  /// with such a column is made safe first, which takes a brief exclusive lock once per table; when that lock is not had in
+  /// time nothing is squeezed and the table waits for a later cycle. Its indexes are read afterwards; one with blank
+  /// entries is rebuilt, and the table is not squeezed again. Default: the squeeze without the timeouts.
+  /// </remarks>
+  /// <param name="tableName">A framework table offered by <see cref="GetTablesNeedingRewriteAsync"/>.</param>
+  /// <param name="lockTimeouts">The longest the squeeze waits for each kind of lock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The re-measured bloat ratio, or null when nothing was rewritten or the rewrite left a damaged index.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  Task<double?> SqueezeTableAsync(string tableName, SqueezeLockTimeouts lockTimeouts, CancellationToken cancellationToken = default) =>
+    SqueezeTableAsync(tableName, cancellationToken);
+
+  /// <summary>
   /// Measures one table's bloat ratio by <paramref name="method"/>, on the same scale as the estimate
   /// <see cref="GetTablesNeedingRewriteAsync"/> reports.
   /// </summary>

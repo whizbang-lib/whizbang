@@ -645,6 +645,7 @@ Whizbang:Workers:Maintenance:SettledFoldBatchSize=1000
 Whizbang:Workers:Maintenance:SettledFoldClaimWindowHours=24
 Whizbang:Workers:Maintenance:SettledFoldIdleDays=90
 Whizbang:Workers:Maintenance:SkipAcquisitionVacuumWithin=00:10:00
+Whizbang:Workers:Maintenance:SqueezeLockTimeout=00:00:02
 Whizbang:Workers:Maintenance:StuckRowSentinelEnabled=true
 Whizbang:Workers:Maintenance:StuckRowSentinelLimit=50
 Whizbang:Workers:Maintenance:StuckRowSentinelMaxAttempts=10
