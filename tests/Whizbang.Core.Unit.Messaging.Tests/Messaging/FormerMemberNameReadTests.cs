@@ -36,7 +36,7 @@ public sealed class OrderRenamed : IEvent {
 }
 
 /// <summary>An event whose key property was renamed.</summary>
-[SchemaVersion(2)]
+[Superseding, SchemaVersion(2)]
 public sealed record RegionRenamed(
   [property: StreamId] Guid Id,
   [property: SupersedingKey, InVersions(Through = 1, Name = "Area", Reason = "Renamed")] Guid RegionId) : IEvent;

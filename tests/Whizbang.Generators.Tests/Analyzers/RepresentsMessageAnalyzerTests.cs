@@ -135,6 +135,16 @@ public class RepresentsMessageAnalyzerTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task ARepresentation_CanSayWhichNamesItsMembersHadAsync() {
+    // The versions are the sender's, and one type reads the message from before and after its sender renamed a member.
+    await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<MessageContractAnalyzer>(_source("""
+        [RepresentsMessage("Sales.Cart, Sales")]
+        public record Mine : IEvent { [InVersions(Through = 1, Name = "Customer", Reason = "Theirs")] public required string Buyer { get; init; } }
+        """))).Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal)).Select(static d => d.Id).ToArray()).IsEmpty();
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task TheSendersLock_SaysWhetherTheTypeCanReadItAsync() {
     const string reader = "public record CartForShipping : IEvent { public required Guid CartId { get; init; } public string? Coupon { get; init; } }";
     var first = _senders(1, [new("Id", "guid", Required: true)]);

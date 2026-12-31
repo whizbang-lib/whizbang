@@ -6,6 +6,7 @@ using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Text.Json;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.Messaging;
 
@@ -49,12 +50,12 @@ internal static class RepresentedMessageReader {
     var reasons = new List<string>();
     JsonException? unreadable = null;
     foreach (var representation in representations) {
-      var missing = representation.RequiredMembers.Where(member => !_isGiven(payload, member)).ToList();
+      var missing = representation.RequiredMembers.Where(member => !_isGiven(representation.Type, payload, member)).ToList();
       if (missing.Count > 0) {
         reasons.Add($"{_named(representation)} requires {string.Join(", ", missing)}");
         continue;
       }
-      var unsealed = representation.UnprotectedMembers.Where(member => _isSealed(payload, member)).ToList();
+      var unsealed = representation.UnprotectedMembers.Where(member => _isSealed(representation.Type, payload, member)).ToList();
       if (unsealed.Count > 0) {
         reasons.Add($"{_named(representation)} doesn't protect {string.Join(", ", unsealed)}, which the message does");
         continue;
@@ -105,11 +106,11 @@ internal static class RepresentedMessageReader {
     return payload.Deserialize(typeInfo) ?? throw new JsonException("The payload is null.");
   }
 
-  private static bool _isGiven(JsonElement payload, string member) =>
-    payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(member, out var value) && value.ValueKind != JsonValueKind.Null;
+  private static bool _isGiven(Type type, JsonElement payload, string member) =>
+    FormerMemberNames.TryGetProperty(type, payload, member, out var value) && value.ValueKind != JsonValueKind.Null;
 
-  private static bool _isSealed(JsonElement payload, string member) =>
-    payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(member, out var value) && ProtectedEnvelopeJson.IsEnvelope(value);
+  private static bool _isSealed(Type type, JsonElement payload, string member) =>
+    FormerMemberNames.TryGetProperty(type, payload, member, out var value) && ProtectedEnvelopeJson.IsEnvelope(value);
 
   private static string _named(MessageRepresentation representation) {
     var version = representation.Version == 0 ? "any version" : "version " + representation.Version.ToString(CultureInfo.InvariantCulture);

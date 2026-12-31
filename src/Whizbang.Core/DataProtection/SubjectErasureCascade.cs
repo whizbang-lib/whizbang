@@ -145,7 +145,8 @@ public sealed partial class SubjectErasureCascade(
     var stored = new Dictionary<string, string>(StringComparer.Ordinal);
     if (ProtectedIndex.PersistenceOptions().TryGetTypeInfo(model, out var info)) {
       foreach (var property in info.Properties) {
-        if (property.CustomConverter is IProtectedDocumentMember converter) {
+        // A member under a former name is only read (#3375): what is stored is under its own.
+        if (property.Get is not null && property.CustomConverter is IProtectedDocumentMember converter) {
           stored[converter.Member.Name] = property.Name;
         }
       }

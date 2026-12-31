@@ -273,6 +273,28 @@ public class MessageContractFieldVersionTests {
     await Assert.That((await _runAsync(source.Replace("FROM", "3"), "new")).Select(static d => d.Id).Distinct().ToArray()).IsEquivalentTo(["WHIZ223"]);
   }
 
+  /// <summary>
+  /// #3375: an older message is read into a member under its former name after the message is constructed. Where that can't
+  /// be done, its value would be lost without a word.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("public record Cart(Guid Id) : IEvent { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; } = \"\"; }", true)]
+  [Arguments("public record Cart<T> : IEvent { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; init; } = \"\"; }", true)]
+  [Arguments("public record struct Cart : IEvent { public Cart() { } [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; set; } = \"\"; }", true)]
+  [Arguments("public record Cart<T> : IEvent { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; set; } = \"\"; }", false)]
+  [Arguments("public record Cart([property: InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] string Buyer) : IEvent;", false)]
+  [Arguments("public record Cart(Guid Id) : IEvent { [InVersions(Through = 1, Reason = \"r\")] public string? Buyer { get; } }", false)]
+  public async Task AFormerNameNothingCanReadInto_IsAnErrorAsync(string type, bool isRefused) {
+    var found = (await _runAsync(type)).Where(static d => d.Id == "WHIZ234").ToArray();
+
+    await Assert.That(found.Length).IsEqualTo(isRefused ? 1 : 0);
+    if (isRefused) {
+      await Assert.That(found[0].Severity).IsEqualTo(DiagnosticSeverity.Error);
+      await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture)).Contains("'Cart.Buyer'").And.Contains("'Customer'");
+    }
+  }
+
   [Test]
   [RequiresAssemblyFiles]
   public async Task OnATypeThatIsNotAMessage_ItIsAnErrorAsync() {

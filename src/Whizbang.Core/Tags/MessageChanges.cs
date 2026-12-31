@@ -126,7 +126,8 @@ public sealed class MessageChanges {
       return known;
     }
     IReadOnlyList<string> names = JsonContextRegistry.CreateCombinedOptions().TryGetTypeInfo(eventType, out var info)
-      ? [.. info.Properties.Select(p => p.AttributeProvider is MemberInfo member ? member.Name : p.Name)]
+      // A member the serializer only reads is one more name of another, from before it was renamed (#3375).
+      ? [.. info.Properties.Where(static p => p.Get is not null).Select(p => p.AttributeProvider is MemberInfo member ? member.Name : p.Name)]
       : [];
     _eventProperties[eventType] = names;
     return names;

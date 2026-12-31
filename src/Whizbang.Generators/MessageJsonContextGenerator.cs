@@ -995,6 +995,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     var derivedTypeRegistrations = _generateDerivedTypeRegistrations(messages);
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "DERIVED_TYPE_REGISTRATIONS", derivedTypeRegistrations);
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "REQUIRED_MEMBER_DECLARATIONS", _generateRequiredMemberDeclarations(allTypes));
+    initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "FORMER_MEMBER_NAMES", _generateFormerMemberNames(allTypes));
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "STORED_VECTOR_PATHS", _generateStoredVectorPathRegistrations(assembly, vectorPaths));
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "PROTECTED_TYPES", _generateProtectedTypeRegistrations(messages));
 
@@ -2157,6 +2158,18 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     var taken = new HashSet<string>(message.Properties.Select(static p => p.WireName), StringComparer.OrdinalIgnoreCase);
     return [.. message.Properties.SelectMany(static p => p.FormerNames.Select(name => (Member: p, Name: name)))
       .GroupBy(static f => f.Name, StringComparer.OrdinalIgnoreCase).Where(g => !taken.Contains(g.Key) && !g.Skip(1).Any()).Select(static g => g.First())];
+  }
+
+  /// <summary>The <c>FormerMemberNames.Register</c> calls for the module initializer, one per renamed member.</summary>
+  private static string _generateFormerMemberNames(ImmutableArray<JsonMessageTypeInfo> types) {
+    var sb = new StringBuilder();
+    foreach (var type in types) {
+      foreach (var member in _formerNamesReadBy(type).GroupBy(static f => f.Member.WireName, StringComparer.Ordinal)) {
+        var names = string.Join(", ", member.Select(static f => $"\"{_stringLiteralContent(f.Name)}\""));
+        sb.AppendLine($"  global::Whizbang.Core.Serialization.FormerMemberNames.Register(typeof({type.FullyQualifiedName}), \"{_stringLiteralContent(member.Key)}\", {names});");
+      }
+    }
+    return sb.ToString();
   }
 
   /// <summary>

@@ -68,7 +68,8 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
       var messages = new ConcurrentBag<INamedTypeSymbol>();
       var others = new ConcurrentBag<INamedTypeSymbol>();
       start.RegisterSymbolAction(symbol => {
-        if (symbol.Symbol is INamedTypeSymbol type) {
+        // A type that stands for another service's message has that sender's versions, which are not this project's to check.
+        if (symbol.Symbol is INamedTypeSymbol type && !Representation.Is(type)) {
           (DeclaredContractReader.IsMessage(type) ? messages : others).Add(type);
         }
       }, SymbolKind.NamedType);
