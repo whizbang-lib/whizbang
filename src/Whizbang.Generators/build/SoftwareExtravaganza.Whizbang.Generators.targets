@@ -243,6 +243,9 @@ public static class WhizbangEmbeddedJsonScanner {
             "- `pinned-type-ledger.json`: the pinned-type rename lockfile. **Commit it.** It records\n" +
             "  rename history (former-name aliases) that cannot be regenerated from source, so old\n" +
             "  serialized events keep deserializing after a type is renamed.\n" +
+            "- `contracts/`: the message contract locks, one file for each version of each message. **Commit them.**\n" +
+            "  The build compares every message with its lock, so a changed message needs a new version. Write them\n" +
+            "  with `whizbang contracts lock` or `dotnet build -p:WhizbangLockContracts=new`, never by hand.\n" +
             "\n" +
             "## Ignored: everything under `cache/`\n" +
             "\n" +

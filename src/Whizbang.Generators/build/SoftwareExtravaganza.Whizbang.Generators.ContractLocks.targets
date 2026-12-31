@@ -265,5 +265,8 @@ public class WhizbangWriteContractLocks : Task {
     <Error Code="WHIZ225"
            Condition="'$(WhizbangContractLockProblem)' != ''"
            Text="The message contracts were not locked: $(WhizbangContractLockProblem)" />
+    <WhizbangWriteFolderReadme
+      OutputFile="$(MSBuildProjectDirectory)/.whizbang/README.md"
+      Condition="'$(WhizbangEmitFolderReadmes)' != 'false' And Exists('$(MSBuildProjectDirectory)/.whizbang/contracts')" />
   </Target>
 </Project>

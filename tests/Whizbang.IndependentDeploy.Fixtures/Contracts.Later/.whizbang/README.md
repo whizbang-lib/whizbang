@@ -7,6 +7,9 @@ Whizbang writes files here in two categories.
 - `pinned-type-ledger.json`: the pinned-type rename lockfile. **Commit it.** It records
   rename history (former-name aliases) that cannot be regenerated from source, so old
   serialized events keep deserializing after a type is renamed.
+- `contracts/`: the message contract locks, one file for each version of each message. **Commit them.**
+  The build compares every message with its lock, so a changed message needs a new version. Write them
+  with `whizbang contracts lock` or `dotnet build -p:WhizbangLockContracts=new`, never by hand.
 
 ## Ignored: everything under `cache/`
 
