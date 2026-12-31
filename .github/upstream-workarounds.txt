@@ -105,3 +105,4 @@ dotnet/efcore#40026 | tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/Pe
 # for default(JsonElement), the default sentinel of a required JsonElement, so a compiled model crashes while it
 # initializes (#3327).
 npgsql/efcore.pg#4213 | src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs | the HasSentinel call on EventBodyRecord.EventData and _requiredJsonElementSentinel; keep the CompiledModelCompilationTests sentinel test, which should then pass with the default sentinel
+npgsql/efcore.pg#4213 | src/Whizbang.Data.EFCore.Postgres/Perspectives/JsonElementMemberConvention.cs | _requiredSentinel and the line that sets it (#3210); the same sentinel test covers it
