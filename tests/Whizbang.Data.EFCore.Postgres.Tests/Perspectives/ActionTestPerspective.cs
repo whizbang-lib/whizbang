@@ -85,6 +85,8 @@ public class ActionTestModel {
 /// <summary>
 /// Event that creates a new ActionTestModel.
 /// </summary>
+/// <remarks>It also stands for another service's event, for the tests of how such an event is queued (#3374).</remarks>
+[global::Whizbang.Core.Attributes.RepresentsMessage("Elsewhere.Associations.ActionCreated, Elsewhere.Contracts")]
 public record ActionTestCreatedEvent : IEvent {
   [StreamId]
   public required Guid StreamId { get; init; }

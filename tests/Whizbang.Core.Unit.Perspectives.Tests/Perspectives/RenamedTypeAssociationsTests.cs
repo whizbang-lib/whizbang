@@ -5,6 +5,7 @@ using System.Text.Json;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Core.Tests.Perspectives;
@@ -51,6 +52,32 @@ public class RenamedTypeAssociationsTests {
 
     await Assert.That(renamed).IsEmpty()
       .Because("messages under a living type's name are that type's; two types that swapped names must not get each other's");
+  }
+
+  [Test]
+  public async Task From_ListsAMessageALocalTypeRepresents_BesideTheTypesFormerNamesAsync() {
+    var represented = _represented(("Sales.Cart, Sales", typeof(First)), ("Sales.Cart, Sales.Contracts", typeof(First)), ("Sales.Order, Sales", typeof(Second)));
+
+    var others = RenamedTypeAssociations.From(new Catalog(_entry(typeof(First), "event", "Old.A")), represented);
+
+    await Assert.That(others.Single(r => r.CurrentName == _first).FormerNames)
+      .IsEquivalentTo([_former("Old.A"), "Sales.Cart, Sales", "Sales.Cart, Sales.Contracts"]);
+    await Assert.That(others.Single(r => r.CurrentName == _second).FormerNames).IsEquivalentTo(["Sales.Order, Sales"]);
+    await Assert.That(RenamedTypeAssociations.From(null, represented).Count).IsEqualTo(2).Because("what a type represents is not the catalog's to say");
+  }
+
+  [Test]
+  public async Task From_LeavesOutARepresentedMessageThisServiceHasTheRealTypeOfAsync() {
+    // The real type reads it, so delivering it to the stand-in's handlers would queue work nothing completes.
+    await Assert.That(RenamedTypeAssociations.From(new Catalog(_entry(typeof(Second), "event")), _represented((_second, typeof(First))))).IsEmpty();
+  }
+
+  private static MessageRepresentations _represented(params (string Message, Type Type)[] claims) {
+    var table = new MessageRepresentations();
+    foreach (var (message, type) in claims) {
+      table.Register(new(message, 0, type, [], []));
+    }
+    return table;
   }
 
   [Test]

@@ -234,6 +234,38 @@ public class SubscriptionExpansionWorkerTests {
     await Assert.That(coordinator.Seeds).Count().IsEqualTo(1).Because("the next start finds it asked for since the rename");
   }
 
+  private const string REPRESENTED_WIRE_TYPE = "Elsewhere.Backfill.OrderTaken, Elsewhere.Contracts";
+
+  private sealed record TakenForShipping : IEvent;
+
+  private static SubscriptionExpansionWorker _representingWorker(RegistryCoordinator coordinator) {
+    MessageRepresentations.Registered.Register(new(REPRESENTED_WIRE_TYPE, 0, typeof(TakenForShipping), [], []));
+    return _buildWorker(coordinator, new CaptureTransport(), new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped },
+      consumed: [new ConsumedMessageInfo(TypeNameFormatter.Format(typeof(TakenForShipping)), IsEvent: true)]);
+  }
+
+  /// <summary>#3374: a local type that starts to represent a message is a new consumption, asked for by the name its origin stored.</summary>
+  [Test]
+  public async Task AMessageNewlyRepresented_IsBackfilledUnderItsOwnNameAsync() {
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry[TypeNameFormatter.GetFullName(TypeNameFormatter.Format(typeof(TakenForShipping)))] = ConsumedTypeBackfillStatus.Baseline;
+
+    await _representingWorker(coordinator).RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Seeds).IsEquivalentTo([new SubscriptionBackfillSeed(Guid.Empty, string.Empty, REPRESENTED_WIRE_TYPE)]);
+  }
+
+  /// <summary>#3374: a service that replaces a shared type with one of its own has had the events all along.</summary>
+  [Test]
+  public async Task ATypeSwappedForAStandIn_IsNotAnExpansion_AndBackfillsNothingAsync() {
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry["Elsewhere.Backfill.OrderTaken"] = ConsumedTypeBackfillStatus.Baseline;
+
+    await _representingWorker(coordinator).RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Seeds).IsEmpty();
+  }
+
   // ── helpers / fakes ─────────────────────────────────────────────────────
 
   private const string RECEPTOR_ONLY_WIRE_TYPE = "Contracts.ReceptorOnlyEvent, Contracts";

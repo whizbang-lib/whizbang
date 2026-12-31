@@ -68,6 +68,21 @@ public class ConsumedMessageTypesTests {
       .Because("a name the audit asks about and the receive gate refuses would have its repairs discarded on receipt");
   }
 
+  /// <summary>#3374: the audit and the backfill ask an origin for a message by the name the origin stored it under.</summary>
+  [Test]
+  public async Task EventTypeNames_AConsumedStandIn_IsListedUnderTheMessageItRepresentsTooAsync() {
+    const string sent = "Elsewhere.Consumed.OrderPacked, Elsewhere.Contracts";
+    MessageRepresentations.Registered.Register(new(sent, 0, typeof(PackedForShipping), [], []));
+    MessageRepresentations.Registered.Register(new("Elsewhere.Consumed.NotWanted, Elsewhere.Contracts", 0, typeof(RenamedUnconsumedEvent), [], []));
+    var services = new ServiceCollection();
+    var local = TypeNameFormatter.Format(typeof(PackedForShipping));
+    services.AddSingleton<IConsumerRegistry>(new FixedRegistry(new ConsumedMessageInfo(local, IsEvent: true)));
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(ConsumedMessageTypes.EventTypeNames(provider)).IsEquivalentTo([sent, local], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  private sealed record PackedForShipping : IEvent;
   private sealed record RenamedConsumedEvent : IEvent;
   private sealed record RenamedUnconsumedEvent : IEvent;
 

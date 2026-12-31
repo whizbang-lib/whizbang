@@ -337,6 +337,32 @@ public class MessageAssociationsHashSyncTests : EFCoreTestBase {
     }
   }
 
+  /// <summary>
+  /// #3374: an event this service only has a local type for, received through the normal path: stored as its sender sent it,
+  /// and queued for every perspective that applies the local type.
+  /// </summary>
+  [Test]
+  public async Task AnEventALocalTypeRepresents_IsStoredAsSent_AndQueuedForThePerspectiveAsync() {
+    const string sent = "Elsewhere.Associations.ActionCreated, Elsewhere.Contracts";
+    await using var dbContext = CreateDbContext();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var instance = Guid.CreateVersion7();
+    var represented = DrainStorePassFixture.Received(Guid.CreateVersion7()) with { MessageType = sent };
+    var local = DrainStorePassFixture.Received(Guid.CreateVersion7()) with { MessageType = TypeNameFormatter.Format(typeof(ActionTestCreatedEvent)) };
+
+    await DrainStorePassFixture.StoreAsync(dbContext, conn, represented, local);
+    await DrainStorePassFixture.LeaseAsync(conn, instance, represented, local);
+    await DrainStorePassFixture.FetchStoredAsync(conn, instance, represented.StreamId!.Value, local.StreamId!.Value);
+
+    var queuedForLocal = await _perspectivesQueuedAsync(conn, local.MessageId);
+    using (Assert.Multiple()) {
+      await Assert.That(queuedForLocal).IsNotEmpty().Because("otherwise nothing here queues work and the comparison proves nothing");
+      await Assert.That(await _perspectivesQueuedAsync(conn, represented.MessageId)).IsEquivalentTo(queuedForLocal);
+      await Assert.That(await conn.QueryFirstAsync<string>($"SELECT event_type FROM wh_event_store WHERE event_id = '{represented.MessageId}'")).IsEqualTo(sent);
+    }
+  }
+
   private static async Task<List<string>> _perspectivesQueuedAsync(NpgsqlConnection conn, Guid eventId) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT perspective_name FROM wh_perspective_events WHERE event_id = @e ORDER BY 1";

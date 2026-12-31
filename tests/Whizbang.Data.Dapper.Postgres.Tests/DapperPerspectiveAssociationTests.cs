@@ -483,6 +483,28 @@ public class DapperPerspectiveAssociationTests : PostgresTestBase {
     }
   }
 
+  /// <summary>#3374: an event is queued for a perspective by the name it is stored under, which for a represented one is its sender's.</summary>
+  [Test]
+  public async Task Initializer_WhenAnAppliedEventRepresentsAnother_AssociatesThePerspectiveWithBothAsync() {
+    const string perspective = "Sample.App.OrderPerspective";
+    var local = TypeNameFormatter.Format(typeof(OrderPlacedElsewhere));
+    var initializer = new PostgresSchemaInitializer(ConnectionString, _orderEntries) {
+      PerspectiveRunnerRegistry = new FixedRunnerRegistry([
+        new PerspectiveRegistrationInfo(perspective, "global::Sample.App.OrderPerspective", "global::Sample.App.OrderModel", [local]) { ServiceName = SERVICE },
+      ]),
+    };
+
+    await initializer.InitializeSchemaAsync();
+
+    await Assert.That(await _associationsForServiceAsync(SERVICE)).IsEquivalentTo([
+      (local, "perspective", perspective), ("Elsewhere.Associations.OrderPlaced, Elsewhere.Contracts", "perspective", perspective),
+    ]);
+    await Assert.That(await initializer.IsCurrentAsync()).IsTrue();
+  }
+
+  [RepresentsMessage("Elsewhere.Associations.OrderPlaced, Elsewhere.Contracts")]
+  public sealed record OrderPlacedElsewhere([property: StreamId] Guid OrderId) : IEvent;
+
   public sealed record OrderPlacedAfterTheRename([property: StreamId] Guid OrderId) : IEvent;
 
   private sealed class RenamedCatalog(string formerName) : IMessageTypeCatalog {

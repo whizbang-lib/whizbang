@@ -123,6 +123,19 @@ public class KeepSetTests {
       .Because("the kept type is wanted under every name it is sent by; a type nothing here consumes is wanted under none");
   }
 
+  /// <summary>#3374: its sender advertises to who wants it by its own name, which no type here has.</summary>
+  [Test]
+  public async Task Enumerate_ATypeThatRepresentsAnotherServicesMessage_AdvertisesThatMessageAsync() {
+    MessageRepresentations.Registered.Register(new("Elsewhere.Advertised.OrderLogged, Elsewhere.Contracts", 0, typeof(RepresentsAnOrder), [], []));
+
+    var set = KeepSetEnumerator.Enumerate(new KeepSetSources(NullMessageTypeCatalog.Instance, new FixedConsumerRegistry(Wire<RepresentsAnOrder>()),
+      new RuntimeRegistry(), null, null, new HashSet<string>(), []));
+
+    await Assert.That(set.Types).IsEquivalentTo([Wire<RepresentsAnOrder>(), "Elsewhere.Advertised.OrderLogged, Elsewhere.Contracts"]);
+  }
+
+  private sealed record RepresentsAnOrder : IEvent;
+
   private sealed class RenamedCatalog(params MessageTypeCatalogEntry[] entries) : IMessageTypeCatalog {
     public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => entries;
   }

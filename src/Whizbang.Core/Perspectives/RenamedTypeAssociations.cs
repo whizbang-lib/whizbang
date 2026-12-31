@@ -32,7 +32,13 @@ public static class RenamedTypeAssociations {
   /// </summary>
   /// <param name="catalog">The application's message types, or null.</param>
   /// <returns>One entry per renamed type, ordered by name; empty when nothing was renamed.</returns>
-  public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog) {
+  public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog) => From(catalog, MessageRepresentations.Registered);
+
+  /// <summary><see cref="From(IMessageTypeCatalog?)"/>, with the representations to read.</summary>
+  /// <param name="catalog">The application's message types, or null.</param>
+  /// <param name="representations">The local types that stand for other services' messages.</param>
+  internal static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog, MessageRepresentations representations) {
+    ArgumentNullException.ThrowIfNull(representations);
     if (catalog is not { IsAvailable: true }) {
       return [];
     }
