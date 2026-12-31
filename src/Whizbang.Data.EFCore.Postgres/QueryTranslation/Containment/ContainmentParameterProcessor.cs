@@ -7,6 +7,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Internal;
 
@@ -37,9 +38,14 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
 /// null candidate matches only rows that carry an explicit null, which the null test matches too,
 /// so nothing has to be removed from the candidates to keep the answer exact.
 /// </para>
+/// <para>
+/// It also writes the null a list member is asked for, <c>r.Data.Tags.Contains(null)</c> (#3322), wherever the test
+/// stands: see <see cref="NullListElement"/>.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/perspectives/jsonb-containment</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/JsonbContainmentSqlMatrixTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/ListMembershipContainmentIntegrationTests.cs:ANullValue_ReturnsTheRowsWhoseListHoldsANullAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/GinContainmentIntegrationTests.cs:AMembershipFilterIncludingANullCandidate_StillMatchesTheRowsWhoseKeyIsAbsentAsync</tests>
 [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
   Justification = "Correcting a translated filter means working with the expressions Entity Framework " +
@@ -54,7 +60,8 @@ public class ContainmentParameterProcessor(
   public override Expression Process(Expression queryExpression, ParametersCacheDecorator parametersDecorator) {
     ArgumentNullException.ThrowIfNull(parametersDecorator);
 
-    var processed = base.Process(queryExpression, parametersDecorator);
+    // Unconditional: the database refuses the provider's form of a null list element whatever else is in force.
+    var processed = NullListElement.Instance.Visit(base.Process(queryExpression, parametersDecorator));
 
     if (!JsonbContainmentSwitch.Enabled || !ProviderCapabilities.ContainmentRewriteRequired) {
       return processed;
@@ -66,6 +73,50 @@ public class ContainmentParameterProcessor(
     finder.Visit(processed);
 
     return finder.Found ? new NullCandidateGuard(parametersDecorator).Visit(processed)! : processed;
+  }
+
+  /// <summary>
+  /// Asks for a JSON null inside a list as <c>[null]</c> (#3322).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The provider asks whether a list holds a value with <c>list @&gt; to_jsonb(value)</c>. By this stage a value that is
+  /// null is the constant <c>NULL</c>, which has no type, and PostgreSQL refuses <c>to_jsonb(NULL)</c> (42804). The null is
+  /// asked for as an array holding one, <c>list @&gt; jsonb_build_array(NULL)</c>, rather than as a bare JSON null, because
+  /// a list that is itself a JSON null contains a bare one and does not contain <c>[null]</c>. Inside the root document
+  /// the reshaped filter builds, the element already stands in an array, so only the wrapper goes.
+  /// </para>
+  /// <para>
+  /// Entity Framework keys the SQL it caches on which parameters are null, so nothing here costs the cache.
+  /// </para>
+  /// </remarks>
+  private sealed class NullListElement : ExpressionVisitor {
+    private const string BUILD_ARRAY = "jsonb_build_array";
+
+    private static readonly bool[] _elementPropagatesNullability = [false];
+
+    public static NullListElement Instance { get; } = new();
+
+    protected override Expression VisitExtension(Expression node) => node switch {
+      PgBinaryExpression { OperatorType: PgExpressionType.Contains, Right: SqlFunctionExpression right } contains
+        when _nullInside(right) is { } element =>
+          contains.Update((SqlExpression)Visit(contains.Left), _arrayOf(element, right)),
+      SqlFunctionExpression { Name: BUILD_ARRAY, Arguments: [SqlFunctionExpression wrapped] } array
+        when _nullInside(wrapped) is { } element => _arrayOf(element, array),
+      _ => base.VisitExtension(node),
+    };
+
+    /// <summary>The null <c>to_jsonb</c> wraps, or null when it wraps a value; a literal arrives cast to its own type.</summary>
+    private static SqlConstantExpression? _nullInside(SqlFunctionExpression wrapped) {
+      if (wrapped is not { Name: "to_jsonb", Arguments: [var argument] }) {
+        return null;
+      }
+      var element = argument is SqlUnaryExpression { OperatorType: ExpressionType.Convert } cast ? cast.Operand : argument;
+      return element is SqlConstantExpression { Value: null } written ? written : null;
+    }
+
+    private static SqlFunctionExpression _arrayOf(SqlConstantExpression element, SqlFunctionExpression like) =>
+      new(BUILD_ARRAY, [element], nullable: true, argumentsPropagateNullability: _elementPropagatesNullability, like.Type, like.TypeMapping);
   }
 
   /// <summary>The marker a set-membership containment test compiles to, or null when this is not one.</summary>

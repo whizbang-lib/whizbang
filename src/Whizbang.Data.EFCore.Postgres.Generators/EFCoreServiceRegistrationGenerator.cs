@@ -1885,6 +1885,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine("    // convention plugin, and the rows it reads were written as numbers. After the extension, so");
       sb.AppendLine("    // the walk sees what the consumer configured too.");
       sb.AppendLine("    global::Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalConvention.Apply(modelBuilder);");
+      sb.AppendLine("    // A JsonElement member of a document is stored and read as the JSON value it holds (#3210).");
+      sb.AppendLine("    global::Whizbang.Data.EFCore.Postgres.Perspectives.JsonElementMemberConvention.Apply(modelBuilder);");
       sb.AppendLine("    // A strongly-typed id is a uuid scalar, stored in a document as the UUID string the atomic upsert");
       sb.AppendLine("    // writes, whether or not this context carries the options extension whose type mapping makes it one");
       sb.AppendLine("    // (#2518).");
