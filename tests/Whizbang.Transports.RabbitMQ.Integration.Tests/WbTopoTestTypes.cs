@@ -41,7 +41,7 @@ namespace WbTopo.Renamed.Commands {
 
 namespace WbTopo.Renamed.Events {
   /// <summary>An event a rename moved here (<see cref="Whizbang.Transports.RabbitMQ.Integration.Tests.RenamedMessageNames"/>).</summary>
-  public sealed record RenamedOrderPlaced(string Marker) : Whizbang.Core.IEvent;
+  public sealed record RenamedOrderPlaced([property: Whizbang.Core.StreamId] Guid OrderId, string Marker) : Whizbang.Core.IEvent;
 }
 
 namespace Whizbang.Transports.RabbitMQ.Integration.Tests {

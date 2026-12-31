@@ -44,12 +44,12 @@ public sealed class RenamedMessageDeliveryTests {
   [Test]
   [Timeout(90000)]
   public async Task AnEventSentUnderItsFormerName_ReachesTheRenamedConsumerAsync(CancellationToken ct) =>
-    await _deliverAsync<RenamedOrderPlaced>(RenamedMessageNames.EVENT, new RenamedOrderPlaced("old sender"),
+    await _deliverAsync<RenamedOrderPlaced>(RenamedMessageNames.EVENT, new RenamedOrderPlaced(Guid.CreateVersion7(), "old sender"),
       new TransportDestination("wbtopolegacy.sales.events", "wbtopolegacy.sales.events.ordersubmitted"), ct);
 
   private static async Task _deliverAsync<TPayload>(
       string formerName, TPayload payload, TransportDestination formerAddress, CancellationToken ct) where TPayload : notnull {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync();
+    await SharedRabbitMqContainer.InitializeOrSkipAsync(ct);
     await using var connection = await new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) }.CreateConnectionAsync(ct);
     await using var transport = new RabbitMQTransport(
       connection, _jsonOptions, new RabbitMQChannelPool(connection, maxChannels: 5), new RabbitMQOptions(), logger: null);
@@ -59,9 +59,9 @@ public sealed class RenamedMessageDeliveryTests {
     var subscriptions = new List<ISubscription>();
     try {
       foreach (var destination in _destinations($"renamed-{Guid.CreateVersion7():N}")) {
-        subscriptions.Add(await transport.SubscribeAsync((envelope, type, _) => {
-          if (envelope.MessageId == id) {
-            _ = received.TrySetResult((envelope, type));
+        subscriptions.Add(await transport.SubscribeAsync((delivered, deliveredType, _) => {
+          if (delivered.MessageId == id) {
+            received.TrySetResult((delivered, deliveredType));
           }
           return Task.CompletedTask;
         }, destination, ct));
