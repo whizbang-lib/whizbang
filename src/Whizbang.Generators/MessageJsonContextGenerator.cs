@@ -2444,7 +2444,13 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // new on the wire.
     ("InnerSourceCommitSequences", "InnerSourceCommitSequences", "iseq", POSITION_LIST_TYPE, true),
     ("InnerSourceStreamVersions", "InnerSourceStreamVersions", "iver", POSITION_LIST_TYPE, true),
+    // #3372: which version of which message the payload was written as. Omitted when null, so a message that never changed
+    // puts nothing new on the wire.
+    ("Contract", "Contract", "cv", CONTRACT_STAMP_TYPE, true),
   ];
+
+  /// <summary>The type of an envelope's contract stamp (#3372), as generated code spells it.</summary>
+  private const string CONTRACT_STAMP_TYPE = "global::Whizbang.Core.Observability.MessageContractStamp?";
 
   /// <summary>The type of an envelope's list of child positions (#3216), as generated code spells it.</summary>
   private const string POSITION_LIST_TYPE = "global::System.Collections.Generic.List<long>?";
@@ -2482,7 +2488,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       sb.AppendLine($"  ctorParams[{position}] = new JsonParameterInfoValues {{");
       sb.AppendLine($"    Name = \"{field.ParameterName}\",");
       // typeof() takes no nullable reference annotation: string? is typeof(string).
-      var parameterType = field.Type is "string?" or POSITION_LIST_TYPE ? field.Type.TrimEnd('?') : field.Type;
+      var parameterType = field.Type is "string?" or POSITION_LIST_TYPE or CONTRACT_STAMP_TYPE ? field.Type.TrimEnd('?') : field.Type;
       sb.AppendLine($"    ParameterType = typeof({parameterType}),");
       sb.AppendLine($"    Position = {position},");
       sb.AppendLine($"    HasDefaultValue = {(isVersion ? "true" : "false")},");

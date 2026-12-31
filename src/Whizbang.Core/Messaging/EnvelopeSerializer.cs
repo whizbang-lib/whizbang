@@ -85,7 +85,7 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
     }
 
     return new SerializedEnvelope(
-      JsonEnvelope: ToStorageForm(envelope, payloadJson),
+      JsonEnvelope: ToStorageForm(envelope, payloadJson, MessageContracts.Registered.StampOf(payloadType)),
       EnvelopeType: envelopeTypeName,
       MessageType: messageTypeName
     );
@@ -96,7 +96,15 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
   /// payload just serialized, or the one its sender wrote (#3389). Everything else is copied, in this one place.
   /// </summary>
   internal static MessageEnvelope<JsonElement> ToStorageForm(IMessageEnvelope envelope, JsonElement payloadJson) =>
+    ToStorageForm(envelope, payloadJson, envelope.Contract);
+
+  /// <summary>
+  /// <see cref="ToStorageForm(IMessageEnvelope, JsonElement)"/>, with what <paramref name="payloadJson"/> was written as (#3372):
+  /// this service's version of a payload it serialized, and the sender's, which may be unknown, for one it kept.
+  /// </summary>
+  internal static MessageEnvelope<JsonElement> ToStorageForm(IMessageEnvelope envelope, JsonElement payloadJson, MessageContractStamp? contract) =>
     new() {
+      Contract = contract,
       MessageId = envelope.MessageId,
       Payload = payloadJson,
       Hops = envelope.CopyHops(),

@@ -5328,6 +5328,8 @@ public abstract partial class Dispatcher(
       DispatchContext = dispatchContext,
       // #2832: the fingerprint of the inputs the id was derived from, as EnvelopeSerializer stamps it on the typed path.
       DerivationFingerprint = DerivationFingerprints.Of(eventData, messageId.Value),
+      // #3372: and the version the payload was just written as.
+      Contract = MessageContracts.Registered.StampOf(eventType),
     };
   }
 
