@@ -496,7 +496,7 @@ public sealed class InboxHandlerWorkerTests {
   [Test]
   [Arguments(true)]
   [Arguments(false)]
-  public async Task CommitFlush_ReleasesTheHeldRow_WhetherItCommittedOrNotAsync(bool success) {
+  public async Task CommitFlush_ReleasesACommittedRow_AndHoldsAFailedOneUntilItsFailureLandsAsync(bool success) {
     var (writer, id) = await _heldCommitPendingAsync();
     var coordinator = new StubCoordinator(reqs =>
       [new HandlerBatchResult(reqs[0].HandlerId, Success: success, ErrorMessage: success ? null : "commit refused")]);
@@ -514,8 +514,44 @@ public sealed class InboxHandlerWorkerTests {
     // StopAsync drains the flusher, so the flush of this request has ended when it returns.
     await worker.StopAsync(cts.Token);
 
-    await Assert.That(writer.IsInFlight(id)).IsFalse()
-      .Because("a committed row is gone from the store, and a failed one must be offered again; neither is held any more");
+    await Assert.That(writer.IsInFlight(id)).IsEqualTo(!success)
+      .Because("a committed row is gone from the store; a failed one is still leased here until its failure is stored, and a drain would run it again (#3421)");
+    writer.ReleaseLandedFailure(id);
+    await Assert.That(writer.IsInFlight(id)).IsFalse().Because("its failure landed, so it is free for its next attempt");
+  }
+
+  [Test]
+  [Arguments(1)]
+  [Arguments(2)]
+  public async Task CommitFlushThatThrows_KeepsTheRowHeld_UntilItLandsOrIsGivenUpAsync(int maxFlushAttempts) {
+    var (writer, id) = await _heldCommitPendingAsync();
+    var calls = 0;
+    var heldAtSecondCall = false;
+    var coordinator = new StubCoordinator(reqs => {
+      if (++calls == 1) {
+        throw new TimeoutException("the store did not answer");
+      }
+      heldAtSecondCall = writer.IsInFlight(id);
+      return [new HandlerBatchResult(reqs[0].HandlerId, Success: true, ErrorMessage: null)];
+    });
+    var options = _enabledOptions();
+    options.Flusher.MaxFlushAttempts = maxFlushAttempts;
+    options.Flusher.FlushRetryBackoffMs = 1;
+    var worker = new InboxHandlerWorker(
+      scopeFactory: new StubScopeFactory(coordinator),
+      failureChannel: new CapturingFailureChannel(),
+      options: Options.Create(options),
+      logger: NullLogger<InboxHandlerWorker>.Instance,
+      pinnedPool: NoOpPinnedConnectionPool.Instance,
+      inboxChannelWriter: writer);
+
+    await worker.StartAsync(CancellationToken.None);
+    await worker.EnqueueAsync(_request(id, id));
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(calls).IsEqualTo(maxFlushAttempts);
+    await Assert.That(heldAtSecondCall).IsEqualTo(maxFlushAttempts == 2).Because("a commit being tried again is still waiting to land");
+    await Assert.That(writer.IsInFlight(id)).IsFalse().Because("it landed, or will never be tried again");
   }
 
   [Test]

@@ -14,6 +14,9 @@ public enum InboxHoldState {
 
   /// <summary>Dispatched; its completion waits in the batched commit channel.</summary>
   CommitPending = 2,
+
+  /// <summary>Its attempt failed; the failure waits to be stored (#3421). Its lease is not renewed.</summary>
+  FailurePending = 3,
 }
 
 /// <summary>

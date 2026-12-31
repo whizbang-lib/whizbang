@@ -462,6 +462,24 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
     await h.Worker.StopAsync(CancellationToken.None);
   }
 
+  [Test]
+  public async Task Composite_WhoseCommitIsCanceled_ReleasesTheRow_AndCountsNoFailedCommitAsync() {
+    using var h = _harness(new Composite(new RowAdded("a")), commitFailure: new OperationCanceledException("the command was canceled"));
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    var canceled = _compositeWork();
+    await h.Inbox.WriteAsync(canceled, cts.Token);
+    await h.Inbox.Released(canceled.MessageId).WaitAsync(TimeSpan.FromSeconds(5));
+
+    var meter = h.MeterFactory.CreatedMeters.Single(m => m.Name == CompositeMetrics.METER_NAME);
+    await Assert.That(ProbeMeterReader.ReadTotal(meter, "whizbang.composites.commit_failures")).IsEqualTo(0)
+      .Because("the commit was not refused: the row is neither gone nor failed, and is offered again");
+
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
   private const int COMPOSITE_COMMIT_FAILED_EVENT_ID = 73;
 
   [Test]

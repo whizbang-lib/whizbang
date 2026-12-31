@@ -46,6 +46,26 @@ public interface IInboxChannelWriter {
   /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
   void MarkCommitPending(Guid messageId) { }
 
+  /// <summary>
+  /// Records that the row's attempt failed and its failure was handed on to be stored, so it stays held until the failure
+  /// lands (<see cref="ReleaseLandedFailure"/>) and no drain dispatches it again on that attempt (#3421). A row whose
+  /// failure never lands is let go by <see cref="SweepLeases"/>, without a renewal: nobody is handling it.
+  /// </summary>
+  /// <param name="messageId">The row.</param>
+  /// <returns>Whether the row is held; false for a row that is not, and from a writer that does not track rows.</returns>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterFailurePendingTests.cs</tests>
+  bool HoldUntilFailureLands(Guid messageId) => false;
+
+  /// <summary>
+  /// Lets go of a row <see cref="HoldUntilFailureLands"/> held, once its failure was stored or is known never to be. A row
+  /// held for any other reason, such as its next attempt, is left alone.
+  /// </summary>
+  /// <param name="messageId">The row.</param>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterFailurePendingTests.cs</tests>
+  void ReleaseLandedFailure(Guid messageId) { }
+
   /// <summary>Ends the row's dispatch: it stops being held unless its commit is pending (#1788).</summary>
   /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
   void EndDispatch(Guid messageId) { }

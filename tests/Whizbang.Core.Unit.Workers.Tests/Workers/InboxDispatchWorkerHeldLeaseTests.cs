@@ -133,10 +133,16 @@ public sealed class InboxDispatchWorkerHeldLeaseTests {
     _ = writer.TryBeginDispatch(dispatching.MessageId);
     _ = writer.TryBeginDispatch(committing.MessageId);
     writer.MarkCommitPending(committing.MessageId);
+    var failing = InboxDispatchUnitHarness.Work();
+    await writer.WriteAsync(failing);
+    _ = writer.TryBeginDispatch(failing.MessageId);
+    _ = writer.HoldUntilFailureLands(failing.MessageId);
 
     h.Time.Advance(_halfLease);
     await h.Worker.RenewHeldLeasesOnceAsync(CancellationToken.None);
 
+    await Assert.That(h.Logs.Single(l => l.Message.Contains(failing.MessageId.ToString(), StringComparison.Ordinal)).Message)
+      .Contains("its failure has not been stored");
     await Assert.That(coordinator.Releases).IsEmpty()
       .Because("a row whose handler ran was dispatched; refunding its attempt would let a crashing handler retry for ever");
     await Assert.That(h.Logs.Any(l => l.Level == LogLevel.Warning && l.Message.Contains(dispatching.MessageId.ToString(), StringComparison.Ordinal)

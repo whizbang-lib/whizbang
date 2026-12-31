@@ -190,7 +190,29 @@ public class InboxChannelWriter : IInboxChannelWriter {
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterHeldRowsTests.cs</tests>
   public void EndDispatch(Guid messageId) {
-    if (_inFlight.TryGetValue(messageId, out var held) && held.State != InboxHoldState.CommitPending) {
+    if (_inFlight.TryGetValue(messageId, out var held) && held.State is not (InboxHoldState.CommitPending or InboxHoldState.FailurePending)) {
+      RemoveInFlight(messageId);
+    }
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterFailurePendingTests.cs</tests>
+  public bool HoldUntilFailureLands(Guid messageId) {
+    if (!_inFlight.TryGetValue(messageId, out var held)) {
+      return false;
+    }
+    lock (held.Gate) {
+      held.State = InboxHoldState.FailurePending;
+      // The wait for the failure is timed from here: the sweep lets the row go once it is due, instead of renewing it.
+      held.LastRenewedAt = _timeProvider.GetUtcNow();
+    }
+    return true;
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterFailurePendingTests.cs</tests>
+  public void ReleaseLandedFailure(Guid messageId) {
+    if (_inFlight.TryGetValue(messageId, out var held) && held.State == InboxHoldState.FailurePending) {
       RemoveInFlight(messageId);
     }
   }
@@ -207,7 +229,7 @@ public class InboxChannelWriter : IInboxChannelWriter {
         if (now - held.LastRenewedAt < renewAfter) {
           continue;
         }
-        if (held.Renewals >= maxRenewals) {
+        if (held.State == InboxHoldState.FailurePending || held.Renewals >= maxRenewals) {
           RemoveInFlight(entry.Key);
           lapsed.Add(new LapsedInboxLease(entry.Key, held.MessageType, held.State, held.Renewals));
           continue;

@@ -450,6 +450,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   internal static string DescribeLapse(InboxHoldState state) => state switch {
     InboxHoldState.Queued => "it was never dispatched and is handed back without charging an attempt",
     InboxHoldState.Dispatching => "its handler is still running and its lease will lapse",
+    InboxHoldState.FailurePending => "its failure has not been stored, and it is offered again once its lease lapses",
     _ => "its commit has not landed and its lease will lapse",
   };
 
@@ -471,8 +472,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       throw;
     } catch (Exception ex) {
       LogDispatchError(_logger, work.MessageId, ex);
-      _inboxChannelWriter.RemoveInFlight(work.MessageId);
-      await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+      await _failAttemptAsync(new MessageFailure {
         MessageId = work.MessageId,
         CompletedStatus = work.Status,
         Error = ex.Message,
@@ -482,6 +482,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       _inboxChannelWriter.EndDispatch(work.MessageId);
     }
   }
+
+  /// <summary>Hands on the failure that ends this attempt, keeping the row held until it is stored (#3421).</summary>
+  private ValueTask _failAttemptAsync(MessageFailure failure, CancellationToken ct) => InboxFailureHold.EnqueueAsync(
+    _inboxChannelWriter, failure.MessageId, () => _failureChannel.EnqueueAsync(WorkCategory.Inbox, failure, ct));
 
   /// <summary>Hands a completion to the batched commit channel, keeping the row held until the commit lands (#1788).</summary>
   /// <remarks>The row's parsed payload is dropped from the cache once the completion is handed on (#1793).</remarks>
@@ -731,9 +735,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       }
       if (secOutcome == SecurityContextEstablishmentOutcome.TimedOut) {
         LogInboxSecurityContextTimedOut(_logger, work.MessageId, secTimeoutSeconds);
-        await SecurityContextHelper.EnqueueSecurityContextTimeoutFailureAsync(
-          _failureChannel, WorkCategory.Inbox, work.MessageId,
-          work.Status, secTimeoutSeconds, ct);
+        await InboxFailureHold.EnqueueAsync(_inboxChannelWriter, work.MessageId,
+          () => SecurityContextHelper.EnqueueSecurityContextTimeoutFailureAsync(
+            _failureChannel, WorkCategory.Inbox, work.MessageId, work.Status, secTimeoutSeconds, ct));
         return;
       }
       LogDiagSecurityEstablished(_logger, work.MessageId);
@@ -1033,7 +1037,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       }
     }
 
-    await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+    await _failAttemptAsync(new MessageFailure {
       MessageId = work.MessageId,
       CompletedStatus = work.Status,
       Error = errorText,
@@ -1083,7 +1087,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       await _deadLetterOrFailAsync(work, reason, detail, cause: null, ct);
       return;
     }
-    await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+    await _failAttemptAsync(new MessageFailure {
       MessageId = work.MessageId,
       CompletedStatus = work.Status,
       Error = detail,
@@ -1402,7 +1406,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// in the batched commit channel (#740). A failed commit leaves the row unprocessed, counts the failure, records
   /// it against the row through the failure channel (so the retry is backed off, the next claim counts the attempt,
   /// and the row is dead-lettered past <see cref="InboxDispatchWorkerOptions.MaxInboxAttempts"/>, #1983), and
-  /// releases the in-flight entry so the re-offer is not filtered; the deterministic child ids make the re-expansion
+  /// releases the in-flight entry once that failure is stored, so the re-offer is not filtered; the deterministic child ids make the re-expansion
   /// a repeat at the key. Without a coordinator in the dispatch scope the batched channel is used as before, with a
   /// warning naming the cost. Returns true only when the commit landed here, so work that must follow a landed
   /// expansion can tell it did.
@@ -1419,22 +1423,25 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     }
     try {
       await coordinator.CommitHandlerResultAsync(request, ct).ConfigureAwait(false);
+      _releaseTerminal(request.HandlerId);
       return true;
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       _compositeMetrics?.CommitFailures.Add(1);
       LogCompositeCommitFailed(_logger, request.HandlerId, childCount, ex);
       // #1983: recorded against the row, so its retry is backed off and released, the next claim counts the attempt,
       // and the attempt bound dead-letters it. Unrecorded, the row stayed leased and was re-offered every poll.
-      await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+      _deserializeCache?.Remove(request.HandlerId);
+      await _failAttemptAsync(new MessageFailure {
         MessageId = request.HandlerId,
         CompletedStatus = MessageProcessingStatus.None,
         Error = ex.Message,
         Reason = MessageFailureReason.Unknown,
       }, ct).ConfigureAwait(false);
       return false;
-    } finally {
-      // Committed: the row is gone and its in-flight entry with it. Failed: the row must be re-offered.
+    } catch (OperationCanceledException) {
+      // Stopped before the commit answered: the row is neither gone nor failed, and is offered again.
       _releaseTerminal(request.HandlerId);
+      throw;
     }
   }
 

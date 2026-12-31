@@ -61,7 +61,9 @@ public sealed partial class InboxHandlerWorker : BackgroundService, IInboxHandle
     _pinnedPool = pinnedPool;
     _time = timeProvider ?? TimeProvider.System;
     // Started when the host starts this worker, at Accept commands (#1636): nothing is flushed before then.
-    _flusher = new BatchFlusher<HandlerCommitRequest>(_flushBatchAsync, _options.Flusher, _logger, timeProvider, started: false);
+    _flusher = new BatchFlusher<HandlerCommitRequest>(_flushBatchAsync, _options.Flusher, _logger, timeProvider, started: false) {
+      OnGivenUp = _letGo,
+    };
     // The queue depth is observable (#740): the one place dispatched-but-uncommitted work waits in memory.
     metrics?.ObserveHandlerCommitQueue(() => _flusher.Pending);
   }
@@ -121,26 +123,30 @@ public sealed partial class InboxHandlerWorker : BackgroundService, IInboxHandle
   }
 
   /// <summary>
-  /// Flushes one batch, then releases its rows from the held set however the flush ended (#1788): a committed row is
-  /// gone from the store, and a row whose commit failed or never ran must be offered again by the next claim.
+  /// Flushes one batch, then releases its rows from the held set (#1788): a committed row is gone from the store, and one
+  /// the killswitch refused must be offered again. A row whose commit failed stays held until that failure lands, and a
+  /// batch whose flush threw stays held while the flusher tries it again (#3421): let go earlier, a drain would run the
+  /// row's handler again on the same attempt.
   /// </summary>
   private async Task _flushBatchAsync(IReadOnlyList<HandlerCommitRequest> batch, CancellationToken ct) {
-    try {
-      await _flushCoreAsync(batch, ct);
-    } finally {
-      foreach (var request in batch) {
-        _inboxChannelWriter.RemoveInFlight(request.HandlerId);
-      }
+    var failed = await _flushCoreAsync(batch, ct);
+    _letGo([.. batch.Where(request => !failed.Contains(request.HandlerId))]);
+  }
+
+  private void _letGo(IReadOnlyList<HandlerCommitRequest> batch) {
+    foreach (var request in batch) {
+      _inboxChannelWriter.RemoveInFlight(request.HandlerId);
     }
   }
 
-  private async Task _flushCoreAsync(IReadOnlyList<HandlerCommitRequest> batch, CancellationToken ct) {
+  /// <summary>Commits one batch and returns the rows whose failed commit was routed to the failure channel.</summary>
+  private async Task<IReadOnlySet<Guid>> _flushCoreAsync(IReadOnlyList<HandlerCommitRequest> batch, CancellationToken ct) {
     if (!_options.Enabled) {
       // Anything already in flight when the killswitch flipped. A bare return here dropped the batch
       // with no log at all — the rows stay unprocessed and are re-claimed until their retry budget
       // is gone, which is indistinguishable from a stuck handler when you are reading a dashboard.
       LogCommitsDisabledOnFlush(_logger, batch.Count);
-      return;
+      return _noneFailed;
     }
     LogDiagFlushEntered(_logger, batch.Count);
 
@@ -172,10 +178,10 @@ public sealed partial class InboxHandlerWorker : BackgroundService, IInboxHandle
     }
     LogDiagFlushCommitted(_logger, batch.Count, successes, failures);
 
-    if (failures > 0) {
-      await _routeFailuresAsync(batch, results, ct);
-    }
+    return failures > 0 ? await _routeFailuresAsync(batch, results, ct) : _noneFailed;
   }
+
+  private static readonly HashSet<Guid> _noneFailed = [];
 
   /// <summary>
   /// Logs each failed row and routes it to the failure flush worker for retry tracking (#1789). The first
@@ -185,8 +191,10 @@ public sealed partial class InboxHandlerWorker : BackgroundService, IInboxHandle
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxHandlerWorkerTests.cs:CommitFailure_IsLoggedAtWarning_WithTheMessageIdTypeAndErrorAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxHandlerWorkerTests.cs:ManyCommitFailuresInOneFlush_LogTheFirstIndividually_ThenOneSummaryOfTheRestAsync</tests>
-  private async Task _routeFailuresAsync(
+  /// <returns>The rows routed, which stay held until their failure lands (#3421).</returns>
+  private async Task<IReadOnlySet<Guid>> _routeFailuresAsync(
       IReadOnlyList<HandlerCommitRequest> batch, IReadOnlyList<HandlerBatchResult> results, CancellationToken ct) {
+    var routed = new HashSet<Guid>();
     var logged = 0;
     var unlogged = 0;
     foreach (var result in results) {
@@ -202,17 +210,20 @@ public sealed partial class InboxHandlerWorker : BackgroundService, IInboxHandle
         unlogged++;
       }
       if (matching is not null) {
-        await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
-          MessageId = matching.InboxCompletion.MessageId,
-          CompletedStatus = MessageProcessingStatus.None,
-          Error = error,
-          Reason = MessageFailureReason.Unknown
-        }, ct);
+        await InboxFailureHold.EnqueueAsync(_inboxChannelWriter, matching.InboxCompletion.MessageId,
+          () => _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+            MessageId = matching.InboxCompletion.MessageId,
+            CompletedStatus = MessageProcessingStatus.None,
+            Error = error,
+            Reason = MessageFailureReason.Unknown
+          }, ct));
+        routed.Add(matching.HandlerId);
       }
     }
     if (unlogged > 0) {
       LogCommitFailuresSummarized(_logger, unlogged, batch.Count);
     }
+    return routed;
   }
 
   private void _logCommitFailure(Guid handlerId, HandlerCommitRequest? matching, string error) {
