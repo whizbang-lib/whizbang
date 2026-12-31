@@ -264,6 +264,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       var envelope = new MessageEnvelope<TMessage> {
         MessageId = MessageId.From(record.Id),
         Payload = eventData,
+        Contract = record.Metadata.Contract,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         // #1738: every read carries the stream version, which is how the archive seam sees a gap at the start of a stream
@@ -313,6 +314,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       var envelope = new MessageEnvelope<TMessage> {
         MessageId = MessageId.From(record.Id),
         Payload = eventData,
+        Contract = record.Metadata.Contract,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         // #1738: every read carries the stream version, which is how the archive seam sees a gap at the start of a stream
@@ -693,6 +695,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     var envelope = new MessageEnvelope<IEvent> {
       MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
       Payload = (IEvent)eventData,
+      Contract = record.Metadata.Contract,
       Hops = hops,
       DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       LocalCommitSequence = record.CommitSequence,
@@ -749,6 +752,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       envelopes.Add(new MessageEnvelope<TMessage> {
         MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
         Payload = eventData,
+        Contract = record.Metadata.Contract,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         LocalStreamVersion = record.Version,  // #1738: see ReadAsync
@@ -814,6 +818,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       envelopes.Add(new MessageEnvelope<IEvent> {
         MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
         Payload = (IEvent)eventData,
+        Contract = record.Metadata.Contract,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         LocalStreamVersion = record.Version,  // #1738: see ReadAsync
@@ -1004,6 +1009,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     return new MessageEnvelope<IEvent> {
       MessageId = EnvelopeMetadata.MessageIdOf(metadata, raw.EventId),
       Payload = (IEvent)eventData,
+      Contract = metadata?.Contract,
       Hops = hops,
       DispatchContext = metadata?.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       // Drain-mode parity with ReadPolymorphicAsync — carry the local commit_sequence stamp

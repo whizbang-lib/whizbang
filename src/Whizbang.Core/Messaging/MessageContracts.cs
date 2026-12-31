@@ -65,7 +65,8 @@ public sealed class MessageContracts {
   /// message named after the type.
   /// </summary>
   /// <param name="type">The type the payload is serialized as.</param>
-  internal Observability.MessageContractStamp? StampOf(Type type) => (Volatile.Read(ref _tables) ?? _freeze()).Stamps.GetValueOrDefault(type);
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public Observability.MessageContractStamp? StampOf(Type type) => (Volatile.Read(ref _tables) ?? _freeze()).Stamps.GetValueOrDefault(type);
 
   /// <summary>The types that are versions of the message <paramref name="key"/> names, the newest first.</summary>
   /// <param name="key">The message's key.</param>

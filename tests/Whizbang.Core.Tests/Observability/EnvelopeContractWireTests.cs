@@ -116,6 +116,25 @@ public class EnvelopeContractWireTests {
   }
 
   [Test]
+  [Arguments("""{ "cv": { "k": "a", "v": 3 } }""", "a", 3)]
+  [Arguments("""{ "cv": { "v": 3, "later": true } }""", null, 3)]
+  [Arguments("""{ "cv": { "k": 7, "v": 3 } }""", null, 3)]
+  [Arguments("""{ "cv": { "k": "a" } }""", null, null)]
+  [Arguments("""{ "cv": { "v": 0 } }""", null, null)]
+  [Arguments("""{ "cv": { "v": 1.5 } }""", null, null)]
+  [Arguments("""{ "cv": { "v": "3" } }""", null, null)]
+  [Arguments("""{ "cv": null }""", null, null)]
+  [Arguments("{ }", null, null)]
+  public async Task StoredMetadata_GivesTheStamp_OrNoneWhereNoVersionCanBeReadAsync(string metadata, string? key, int? version) {
+    var expected = version is { } number ? new MessageContractStamp { Key = key, Version = number } : null;
+    var document = JsonElement.Parse(metadata);
+
+    await Assert.That(MessageContractStamp.In(document)).IsEqualTo(expected);
+    await Assert.That(MessageContractStamp.In(document.EnumerateObject().ToDictionary(static m => m.Name, static m => m.Value))).IsEqualTo(expected);
+    await Assert.That(MessageContractStamp.In(JsonElement.Parse("[]"))).IsNull();
+  }
+
+  [Test]
   public async Task WhatALaterVersionAdds_IsPassedOverAsync() {
     var node = JsonNode.Parse(_wireOf(_serialized(new ContractWireSecond(_order, "n")).JsonEnvelope))!;
     node["cv"]!["later"] = "something";

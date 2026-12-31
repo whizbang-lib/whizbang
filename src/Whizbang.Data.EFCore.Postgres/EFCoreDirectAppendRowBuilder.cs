@@ -76,6 +76,8 @@ internal static class EFCoreEventStoreRows {
       SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(envelope.Payload),
       SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(envelope.Payload),
       // #2850: wh_append_event copies a protected event's subjects ("ds") to the row.
-      SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(envelope.Payload)
+      SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(envelope.Payload),
+      // #3372: the payload is serialized as its own type right here.
+      Contract = Whizbang.Core.Messaging.MessageContracts.Registered.StampOf(envelope.Payload!.GetType()),
     };
 }

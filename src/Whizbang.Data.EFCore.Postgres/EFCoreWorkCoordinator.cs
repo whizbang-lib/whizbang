@@ -8785,7 +8785,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// </summary>
   /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   private MessageEnvelope<JsonElement> _deserializeEventEnvelope(OrphanedEventRow row) =>
-    OrphanedLifecycleEventsSql.ToEnvelope(row.EventId, row.EventData, row.Scope, _jsonOptions,
+    OrphanedLifecycleEventsSql.ToEnvelope(row.EventId, row.EventData, row.Scope, row.Metadata, _jsonOptions,
       ex => EFCoreWorkCoordinatorLog.ReconcileScopeParseFailed(_logger ?? NullLogger<EFCoreWorkCoordinator<TDbContext>>.Instance, ex));
 
   /// <summary>

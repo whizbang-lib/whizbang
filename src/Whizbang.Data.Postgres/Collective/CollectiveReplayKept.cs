@@ -57,6 +57,7 @@ internal sealed class CollectiveReplayKept(int most) {
     Version = read.Version,
     MessageId = read.MessageId,
     Payload = read.Payload,
+    Contract = read.Contract,
     Hops = [.. read.Hops],
     DispatchContext = read.DispatchContext,
     SourceServiceId = read.SourceServiceId,

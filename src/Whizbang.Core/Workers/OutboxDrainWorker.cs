@@ -1552,6 +1552,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       envelope = new MessageEnvelope<JsonElement> {
         MessageId = concrete.MessageId,
         Payload = concrete.Payload,
+        Contract = concrete.Contract,   // #3372: the version its payload was written as
         Hops = concrete.Hops,
         DispatchContext = concrete.DispatchContext,
         Version = concrete.Version,

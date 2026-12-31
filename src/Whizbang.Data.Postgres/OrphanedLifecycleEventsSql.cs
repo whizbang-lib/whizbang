@@ -30,7 +30,7 @@ namespace Whizbang.Data.Postgres;
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3265:Non-flags enums should not be used in bitwise operations", Justification = "NpgsqlDbType composes Array with the element type by design.")]
 internal static class OrphanedLifecycleEventsSql {
   /// <summary>A stored event the reconciliation found orphaned, as read.</summary>
-  internal sealed record Row(Guid EventId, Guid StreamId, string EventData, string EventType, string? Scope);
+  internal sealed record Row(Guid EventId, Guid StreamId, string EventData, string EventType, string? Scope, string? Metadata);
 
   /// <summary>
   /// The query text for the given tables: events inside the lookback window whose expected perspectives all have a
@@ -109,7 +109,8 @@ internal static class OrphanedLifecycleEventsSql {
         reader.GetGuid(0), reader.GetGuid(1),
         await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? string.Empty : reader.GetString(2),
         reader.GetString(4),
-        await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(5)));
+        await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(5),
+        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3)));
     }
     return rows;
   }
@@ -129,7 +130,7 @@ internal static class OrphanedLifecycleEventsSql {
   /// is reported to <paramref name="onScopeUnreadable"/> and the event replays unscoped.
   /// </summary>
   internal static MessageEnvelope<JsonElement> ToEnvelope(
-      Guid eventId, string eventData, string? scope, JsonSerializerOptions jsonOptions, Action<Exception> onScopeUnreadable) {
+      Guid eventId, string eventData, string? scope, string? metadata, JsonSerializerOptions jsonOptions, Action<Exception> onScopeUnreadable) {
     JsonElement payload;
     try {
       // GetTypeInfo answers for exactly the type asked or throws (caught below), so this is the JsonElement contract.
@@ -154,6 +155,7 @@ internal static class OrphanedLifecycleEventsSql {
     return new MessageEnvelope<JsonElement> {
       MessageId = new MessageId(eventId),
       Payload = payload,
+      Contract = string.IsNullOrEmpty(metadata) ? null : MessageContractStamp.In(JsonElement.Parse(metadata)),
       Hops = hops,
       DispatchContext = new MessageDispatchContext {
         Mode = DispatchModes.Local,

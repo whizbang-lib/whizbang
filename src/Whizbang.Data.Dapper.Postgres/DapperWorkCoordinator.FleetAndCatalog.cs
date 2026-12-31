@@ -238,7 +238,7 @@ public partial class DapperWorkCoordinator {
     var orphaned = new List<OrphanedLifecycleEvent>(rows.Count);
     foreach (var row in rows) {
       try {
-        var envelope = OrphanedLifecycleEventsSql.ToEnvelope(row.EventId, row.EventData, row.Scope, _jsonOptions, _reportScopeUnreadable);
+        var envelope = OrphanedLifecycleEventsSql.ToEnvelope(row.EventId, row.EventData, row.Scope, row.Metadata, _jsonOptions, _reportScopeUnreadable);
         orphaned.Add(new OrphanedLifecycleEvent(row.EventId, row.StreamId, envelope));
       } catch (Exception ex) when (ex is not OperationCanceledException) {
         LogOrphanedLifecycleEventUnreadable(_log, ex, row.EventId, row.EventType);

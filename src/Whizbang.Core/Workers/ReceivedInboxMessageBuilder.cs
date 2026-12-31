@@ -187,7 +187,9 @@ internal static class ReceivedInboxMessageBuilder {
         // #2124: and the group its producer stamped.
         SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payload, messageTypeName),
         // #2850: the subjects of a protected event, read from its (never protected) subject id members.
-        SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payload, messageTypeName)
+        SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payload, messageTypeName),
+        // #3372: the version of the payload this row stores: the sender's when it is kept as sent, else this service's.
+        Contract = jsonEnvelope.Contract,
       },
       MessageType = messageTypeName,
       SourceServiceId = envelope.SourceServiceId,

@@ -64,8 +64,12 @@ public class DapperEventStoreContractStampTests : PostgresTestBase {
     var store = _store();
     var stream = Guid.CreateVersion7();
     StreamEventData row(string metadata) => new() {
-      StreamId = stream, EventId = Guid.CreateVersion7(), EventType = TypeNameFormatter.Format(typeof(DapperUnstampedProbe)),
-      EventData = $$"""{ "StreamId": "{{stream}}" }""", Metadata = metadata, EventWorkId = Guid.CreateVersion7(),
+      StreamId = stream,
+      EventId = Guid.CreateVersion7(),
+      EventType = TypeNameFormatter.Format(typeof(DapperUnstampedProbe)),
+      EventData = $$"""{ "StreamId": "{{stream}}" }""",
+      Metadata = metadata,
+      EventWorkId = Guid.CreateVersion7(),
     };
 
     var drained = store.DeserializeStreamEvents([row("""{ "Hops": [], "hops": [], "cv": { "k": "sales/order", "v": 4 } }"""), row("""{ "Hops": [], "hops": [] }""")], _types);

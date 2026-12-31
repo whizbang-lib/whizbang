@@ -179,6 +179,7 @@ public class InMemoryEventStore : IEventStore {
         var typedEnvelope = new MessageEnvelope<IEvent> {
           MessageId = envelope.MessageId,
           Payload = eventPayload,
+          Contract = envelope.Contract,
           Hops = envelope.Hops,
           DispatchContext = new MessageDispatchContext { Mode = Dispatch.DispatchModes.Outbox, Source = MessageSource.Local },
           // Origin identity rides the replay read: the rewind's origin-order slotting keys on
@@ -245,6 +246,7 @@ public class InMemoryEventStore : IEventStore {
         eventEnvelopes.Add(new MessageEnvelope<IEvent> {
           MessageId = envelope.MessageId,
           Payload = eventPayload,
+          Contract = envelope.Contract,
           Hops = envelope.Hops ?? [],
           DispatchContext = new MessageDispatchContext { Mode = Dispatch.DispatchModes.Outbox, Source = MessageSource.Local }
         });

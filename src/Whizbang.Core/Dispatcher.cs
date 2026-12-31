@@ -5420,7 +5420,8 @@ public abstract partial class Dispatcher(
         SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(eventData),
         SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(eventData),
         // #2850: the subjects a protected event's values belong to, which the emit chain copies to the row.
-        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(eventData)
+        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(eventData),
+        Contract = jsonEnvelope.Contract,
       },
 #pragma warning disable RS0030 // versioned on purpose: an envelope type a receiver resolves the envelope from (#2267)
       EnvelopeType = Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(TypeNameFormatter.AssemblyQualifiedName(eventType)),
@@ -6816,7 +6817,8 @@ public abstract partial class Dispatcher(
         SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(payload),
         SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(payload),
         // #2850: the subjects a protected event's values belong to, which the emit chain copies to the row.
-        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(payload)
+        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(payload),
+        Contract = serialized.JsonEnvelope.Contract,
       },
       EnvelopeType = serialized.EnvelopeType,
       StreamId = streamId,

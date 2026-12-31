@@ -445,6 +445,7 @@ public static partial class CompositeInboxFanout {
         MessageId = new MessageId(childId),
         DerivationFingerprint = childFingerprint,
         Payload = payloads[i],
+        Contract = null,   // #3372: unknown, and never the composite's own
         Hops = childHops,
         SourceServiceId = sourceServiceId,
         SourceCommitSequence = sourceCommitSequence,
@@ -490,6 +491,7 @@ public static partial class CompositeInboxFanout {
           SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payloads[i], wireTypeName),
           // #2850: and the subjects of a protected child.
           SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payloads[i], wireTypeName),
+          Contract = childEnvelope.Contract,
         },
         MessageType = wireTypeName,
         SourceServiceId = sourceServiceId,
@@ -604,6 +606,7 @@ public static partial class CompositeInboxFanout {
       childFingerprint = derivedFingerprint;
     }
     MessageEnvelope<TPayload> envelopeOf<TPayload>(TPayload payload) => new() {
+      Contract = null,   // #3372: said when the child is serialized here, unknown when it is kept as sent
       Version = source.Version,
       DispatchContext = source.DispatchContext,
       // Identity-preserving composites (re-delivery) keep the child's ORIGINAL id — consumer
@@ -640,7 +643,7 @@ public static partial class CompositeInboxFanout {
       if (sentInner is { } sent && !DataProtection.ProtectedTypes.IsProtected(innerType)) {
         // #3389: the child its sender wrote, with the fields this build does not know. A protected type keeps the payload
         // just serialized, which is what seals a member an older sender sent unsealed.
-        serialized.JsonEnvelope.Payload = _withoutDiscriminator(sent);
+        serialized = serialized with { JsonEnvelope = EnvelopeSerializer.ToStorageForm(serialized.JsonEnvelope, _withoutDiscriminator(sent), contract: null) };
       }
     }
     serialized.JsonEnvelope.Priority = source.Priority;   // the storage form carries it whatever the serializer copied
@@ -686,6 +689,7 @@ public static partial class CompositeInboxFanout {
         SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(inner),
         // #2850: and the subjects of a protected child.
         SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(inner),
+        Contract = serialized.JsonEnvelope.Contract,
       },
       MessageType = messageTypeName,
       SourceServiceId = sourceServiceId,

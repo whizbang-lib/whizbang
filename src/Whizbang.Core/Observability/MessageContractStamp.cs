@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Whizbang.Core.Observability;
@@ -25,4 +26,31 @@ public sealed record MessageContractStamp {
   /// <summary>The version.</summary>
   [JsonPropertyName("v")]
   public int Version { get; init; }
+
+  /// <summary>The member's name in stored metadata, as on the wire.</summary>
+  public const string NAME = "cv";
+
+  /// <summary>
+  /// The stamp in stored metadata read as a dictionary, or null when it has none, or one that says nothing a version can be
+  /// read from.
+  /// </summary>
+  /// <param name="metadata">The metadata's members.</param>
+  public static MessageContractStamp? In(IReadOnlyDictionary<string, JsonElement> metadata) {
+    ArgumentNullException.ThrowIfNull(metadata);
+    return metadata.TryGetValue(NAME, out var stamp) ? _read(stamp) : null;
+  }
+
+  /// <summary>The stamp in a stored metadata document, or null as <see cref="In(IReadOnlyDictionary{string, JsonElement})"/>.</summary>
+  /// <param name="metadata">The metadata document.</param>
+  public static MessageContractStamp? In(JsonElement metadata) =>
+    metadata.ValueKind == JsonValueKind.Object && metadata.TryGetProperty(NAME, out var stamp) ? _read(stamp) : null;
+
+  private static MessageContractStamp? _read(JsonElement stamp) {
+    if (stamp.ValueKind != JsonValueKind.Object || !stamp.TryGetProperty("v", out var version)
+        || version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number < 1) {
+      return null;
+    }
+    var hasKey = stamp.TryGetProperty("k", out var key) && key.ValueKind == JsonValueKind.String;
+    return new() { Version = number, Key = hasKey ? key.GetString() : null };
+  }
 }

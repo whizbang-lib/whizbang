@@ -350,7 +350,8 @@ public sealed partial class CoalesceShipWorker(
       Envelope = serialized.JsonEnvelope,
       Metadata = new EnvelopeMetadata {
         MessageId = envelope.MessageId,
-        Hops = envelope.CopyHops()
+        Hops = envelope.CopyHops(),
+        Contract = serialized.JsonEnvelope.Contract,
       },
       EnvelopeType = serialized.EnvelopeType,
       StreamId = composite.StreamId,

@@ -214,6 +214,7 @@ public sealed class AuditingEventStoreDecorator(
       Priority = _options.AuditPriority,
       MessageId = envelope.MessageId,
       Payload = serializedPayload,
+      Contract = MessageContracts.Registered.StampOf(typeof(EventAudited)),
       Hops = envelope.Hops,
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox }
     };
@@ -226,7 +227,8 @@ public sealed class AuditingEventStoreDecorator(
       Envelope = jsonEnvelope,
       Metadata = new EnvelopeMetadata {
         MessageId = envelope.MessageId,
-        Hops = envelope.CopyHops()
+        Hops = envelope.CopyHops(),
+        Contract = jsonEnvelope.Contract,
       },
 #pragma warning disable RS0030 // versioned on purpose: an envelope type a receiver resolves the envelope from (#2267)
       EnvelopeType = Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(TypeNameFormatter.AssemblyQualifiedName(eventType)),

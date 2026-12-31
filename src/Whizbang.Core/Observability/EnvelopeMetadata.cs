@@ -130,6 +130,7 @@ public sealed class EnvelopeMetadata {
         SupersedingKey = SupersedingKey,
         SupersedingGroup = SupersedingGroup,
         SubjectIds = SubjectIds,
+        Contract = Contract,
       };
     }
 
@@ -147,6 +148,7 @@ public sealed class EnvelopeMetadata {
       SupersedingKey = SupersedingKey,
       SupersedingGroup = SupersedingGroup,
       SubjectIds = SubjectIds,
+      Contract = Contract,
       Hops = [
         new MessageHop {
           Type = HopType.Current,

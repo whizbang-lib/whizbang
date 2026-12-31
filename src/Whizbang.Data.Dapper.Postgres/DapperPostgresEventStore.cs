@@ -591,9 +591,9 @@ public partial class DapperPostgresEventStore(
           EventId = raw.Metadata is null ? null : raw.EventId,
         };
         var eventData = _deserializeEventData(jsonb, concreteType);
-        var (messageId, hops) = _deserializeMetadataAndHops(jsonb);
+        var (messageId, hops, contract) = _deserializeMetadataAndHops(jsonb);
         StoredScope.RestoreInto(hops, StoredScope.Read(jsonb.ScopeJson, JsonOptions));
-        var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, jsonb);
+        var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, contract, jsonb);
         envelope.LocalCommitSequence = raw.CommitSequence;
         // 576 (#2551): the event's stream position, which the drain applies the stream in, never its id.
         envelope.LocalStreamVersion = raw.Version;
@@ -620,10 +620,10 @@ public partial class DapperPostgresEventStore(
     var jsonb = _rowToJsonbModel(row);
     var eventData = _deserializeEventData(jsonb, concreteType);
 
-    var (messageId, hops) = _deserializeMetadataAndHops(jsonb);
+    var (messageId, hops, contract) = _deserializeMetadataAndHops(jsonb);
     StoredScope.RestoreInto(hops, StoredScope.Read(jsonb.ScopeJson, JsonOptions));
 
-    var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, jsonb);
+    var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, contract, jsonb);
     envelope.LocalStreamVersion = row.Version;
     envelope.IsFirstInLocalStream = row.IsFirstInStream;
     // #3193: the event's commit sequence, null while unstamped: a replay decides "committed after" by it alone (#3154).
@@ -684,6 +684,7 @@ public partial class DapperPostgresEventStore(
     object eventData,
     Guid messageId,
     List<MessageHop> hops,
+    MessageContractStamp? contract,
     JsonbPersistenceModel jsonb) {
 
     if (eventData is not IEvent eventPayload) {
@@ -694,6 +695,7 @@ public partial class DapperPostgresEventStore(
     return new MessageEnvelope<IEvent> {
       MessageId = MessageId.From(messageId),
       Payload = eventPayload,
+      Contract = contract,
       Hops = hops,
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       // #2509: the event's origin, when the read selected it, as the EF Core store's replay read carries it.
@@ -703,7 +705,7 @@ public partial class DapperPostgresEventStore(
     };
   }
 
-  private (Guid messageId, List<MessageHop> hops) _deserializeMetadataAndHops(JsonbPersistenceModel jsonb) {
+  private (Guid messageId, List<MessageHop> hops, MessageContractStamp? contract) _deserializeMetadataAndHops(JsonbPersistenceModel jsonb) {
     var metadataDictTypeInfo = JsonOptions.GetTypeInfo(typeof(Dictionary<string, JsonElement>));
     var metadataDict = JsonSerializer.Deserialize(jsonb.MetadataJson, metadataDictTypeInfo) as Dictionary<string, JsonElement>
                        ?? throw new InvalidOperationException("Failed to deserialize metadata JSON");
@@ -719,6 +721,6 @@ public partial class DapperPostgresEventStore(
       hops = [];
     }
 
-    return (messageId, hops);
+    return (messageId, hops, MessageContractStamp.In(metadataDict));
   }
 }

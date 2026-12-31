@@ -85,6 +85,11 @@ public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions, Whizba
       metadataDict["ds"] = JsonSerializer.SerializeToElement(subjectIds, _jsonOptions.GetTypeInfo(typeof(List<Guid>)));
     }
 
+    // #3372: and the version the payload was just serialized as, when there is anything to say.
+    if (Whizbang.Core.Messaging.MessageContracts.Registered.StampOf(payloadType) is { } contract) {
+      metadataDict[MessageContractStamp.NAME] = JsonSerializer.SerializeToElement(contract, _jsonOptions.GetTypeInfo(typeof(MessageContractStamp)));
+    }
+
     var metadataDictTypeInfo = _jsonOptions.GetTypeInfo(typeof(Dictionary<string, JsonElement>));
     var metadataJson = JsonSerializer.Serialize(metadataDict, metadataDictTypeInfo);
 
@@ -158,6 +163,7 @@ public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions, Whizba
     return new MessageEnvelope<TMessage> {
       MessageId = Core.ValueObjects.MessageId.From(messageId),
       Payload = (TMessage)payload,
+      Contract = MessageContractStamp.In(metadataDict),
       Hops = hops,
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       // #2509: the event's origin, when the read selected it, so a replay deals a received stream into its origin's order.

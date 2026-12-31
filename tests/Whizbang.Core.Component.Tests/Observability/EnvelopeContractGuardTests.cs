@@ -22,7 +22,7 @@ public partial class EnvelopeContractGuardTests {
     ["src/Whizbang.Core/Addressing/AddressedDeliveryHandshake.cs"] = (1, "a new control message"),
     ["src/Whizbang.Core/Addressing/AddressedDeliveryWorker.cs"] = (1, "hands a control payload to the serializer to read; the envelope goes no further"),
     ["src/Whizbang.Core/DataProtection/SubjectErasureNotice.cs"] = (1, "a new control message, one number written by hand"),
-    ["src/Whizbang.Core/Dispatcher.cs"] = (7, "new messages, serialized later"),
+    ["src/Whizbang.Core/Dispatcher.cs"] = (8, "new messages, serialized later"),
     ["src/Whizbang.Core/Messaging/CompositeInboxFanout.cs"] = (1, "hands a child's payload to the serializer to read; the envelope goes no further"),
     ["src/Whizbang.Core/Messaging/InMemoryEventStore.cs"] = (1, "a bare message appended"),
     ["src/Whizbang.Core/Messaging/IntegrityWire.cs"] = (1, "a new control message"),
