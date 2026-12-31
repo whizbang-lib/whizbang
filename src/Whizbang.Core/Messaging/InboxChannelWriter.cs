@@ -111,6 +111,10 @@ public class InboxChannelWriter : IInboxChannelWriter {
 
   /// <inheritdoc />
   public void RemoveInFlight(Guid messageId) {
+    // Remembered before it goes, so a drain that no longer finds the row held finds it here (#3421).
+    if (_inFlight.TryGetValue(messageId, out var leaving)) {
+      _rememberForOpenFetches(messageId, leaving.State == InboxHoldState.FailurePending);
+    }
     // Every removal comes through here, so the held bytes are released exactly once per row (#1793).
     if (_inFlight.TryRemove(messageId, out var held)) {
       var nowHeld = Interlocked.Add(ref _heldBytes, -held.Bytes);
@@ -192,6 +196,68 @@ public class InboxChannelWriter : IInboxChannelWriter {
   public void EndDispatch(Guid messageId) {
     if (_inFlight.TryGetValue(messageId, out var held) && held.State is not (InboxHoldState.CommitPending or InboxHoldState.FailurePending)) {
       RemoveInFlight(messageId);
+    }
+  }
+
+  // The fetches under way and the rows let go since the oldest of them began, on one count that orders both.
+  private readonly Lock _fetchGate = new();
+  private readonly SortedSet<long> _openFetches = [];
+  private readonly Dictionary<Guid, (long At, bool Failed)> _letGoDuringAFetch = [];
+  private long _fetchCount;
+
+  /// <summary>How many fetches are under way, and how many rows are remembered for them. Diagnostic.</summary>
+  internal (int Open, int Remembered) OpenFetches {
+    get {
+      lock (_fetchGate) {
+        return (_openFetches.Count, _letGoDuringAFetch.Count);
+      }
+    }
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterOpenFetchTests.cs</tests>
+  public long BeginFetch() {
+    lock (_fetchGate) {
+      _openFetches.Add(++_fetchCount);
+      return _fetchCount;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterOpenFetchTests.cs</tests>
+  public void EndFetch(long mark) {
+    lock (_fetchGate) {
+      _ = _openFetches.Remove(mark);
+      if (_openFetches.Count == 0) {
+        _letGoDuringAFetch.Clear();
+        return;
+      }
+      var oldest = _openFetches.Min;
+      foreach (var (messageId, _) in _letGoDuringAFetch.Where(row => row.Value.At < oldest).ToList()) {
+        _ = _letGoDuringAFetch.Remove(messageId);
+      }
+    }
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterOpenFetchTests.cs</tests>
+  public InboxFetchedRow Examine(Guid messageId, long mark) {
+    if (_inFlight.TryGetValue(messageId, out var held)) {
+      return held.State == InboxHoldState.FailurePending ? InboxFetchedRow.Failed : InboxFetchedRow.Held;
+    }
+    lock (_fetchGate) {
+      if (!_letGoDuringAFetch.TryGetValue(messageId, out var letGo) || letGo.At < mark) {
+        return InboxFetchedRow.New;
+      }
+      return letGo.Failed ? InboxFetchedRow.Failed : InboxFetchedRow.Held;
+    }
+  }
+
+  private void _rememberForOpenFetches(Guid messageId, bool failed) {
+    lock (_fetchGate) {
+      if (_openFetches.Count > 0) {
+        _letGoDuringAFetch[messageId] = (++_fetchCount, failed);
+      }
     }
   }
 

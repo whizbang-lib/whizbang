@@ -450,7 +450,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   internal static string DescribeLapse(InboxHoldState state) => state switch {
     InboxHoldState.Queued => "it was never dispatched and is handed back without charging an attempt",
     InboxHoldState.Dispatching => "its handler is still running and its lease will lapse",
-    InboxHoldState.FailurePending => "its failure has not been stored, and it is offered again once its lease lapses",
+    InboxHoldState.FailurePending => "its failure has not been stored, so it is let go and can be offered again at once, on the same attempt",
     _ => "its commit has not landed and its lease will lapse",
   };
 
