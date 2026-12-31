@@ -312,7 +312,7 @@ public sealed class InboxDispatchWorkerHeldLeaseTests {
   }
 
   [Test]
-  public async Task Dispatch_ThatThrows_IsRoutedToTheFailureChannel_AndReleasesTheRowAsync() {
+  public async Task Dispatch_ThatThrows_IsRoutedToTheFailureChannel_AndReleasesTheRowOnceItsFailureLandsAsync() {
     var (h, writer, _) = _harness();
     h.Commits.Throw = new InvalidOperationException("commit channel closed");
     var work = InboxDispatchUnitHarness.Work(attempts: 11, messageType: TypeNameFormatter.Format(typeof(IntegrityCheckpoint)));
@@ -323,6 +323,8 @@ public sealed class InboxDispatchWorkerHeldLeaseTests {
     var failure = h.Failures.All.Single();
     await Assert.That(failure.MessageId).IsEqualTo(work.MessageId);
     await Assert.That(failure.Error).IsEqualTo("commit channel closed");
+    await Assert.That(writer.IsInFlight(work.MessageId)).IsTrue().Because("until its failure is stored a drain would run it again on the same attempt (#3421)");
+    writer.ReleaseLandedFailure(work.MessageId);
     await Assert.That(writer.IsInFlight(work.MessageId)).IsFalse()
       .Because("a failed dispatch must be offered again by the next claim, not stay held");
   }

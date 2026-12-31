@@ -17,7 +17,11 @@ namespace Whizbang.Core.Tests.Workers;
 /// <docs>fundamentals/work-coordinator/batched-flushers</docs>
 public class BatchFlusherGivenUpTests {
   private static BatchFlusherOptions _options(int drainTimeoutMs = 5000) => new() {
-    CoalesceWindowMs = 0, MaxBatchSize = 1, ImmediateFlushThreshold = 1, MaxFlushAttempts = 1, DrainTimeoutMs = drainTimeoutMs,
+    CoalesceWindowMs = 0,
+    MaxBatchSize = 1,
+    ImmediateFlushThreshold = 1,
+    MaxFlushAttempts = 1,
+    DrainTimeoutMs = drainTimeoutMs,
   };
 
   [Test]

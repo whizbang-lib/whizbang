@@ -123,7 +123,7 @@ public sealed class InboxChannelWriterFailurePendingTests {
     public void RemoveInFlight(Guid messageId) => throw new NotSupportedException();
     public bool ShouldRenewLease(Guid messageId) => throw new NotSupportedException();
     public void Complete() => throw new NotSupportedException();
-    public event Action? OnNewInboxWorkAvailable { add { } remove { } }
-    public void SignalNewInboxWorkAvailable() => throw new NotSupportedException();
+    public event Action? OnNewInboxWorkAvailable;
+    public void SignalNewInboxWorkAvailable() => OnNewInboxWorkAvailable?.Invoke();
   }
 }
