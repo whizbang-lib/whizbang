@@ -58,7 +58,7 @@ public class SharedContainerConnectGuardTests {
     var bounds = typeof(ColdBootJourneyE2ETests)
       .GetMethods(BindingFlags.Public | BindingFlags.Instance)
       .Where(m => m.GetCustomAttribute<TestAttribute>() is not null)
-      .Select(m => (m.Name, Timeout: m.GetCustomAttribute<TimeoutAttribute>()?.Timeout))
+      .Select(m => (m.Name, m.GetCustomAttribute<TimeoutAttribute>()?.Timeout))
       .ToList();
 
     await Assert.That(bounds).IsNotEmpty();
