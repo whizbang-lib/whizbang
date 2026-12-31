@@ -28,8 +28,11 @@ public sealed class MessageContracts {
   // What is asked: rebuilt on the first question after a registration, which happens only while assemblies load.
   private Tables? _tables = Tables.Empty;
 
-  private sealed record Tables(FrozenDictionary<Type, MessageContract> ByType, FrozenDictionary<string, Type[]> ByKey) {
-    public static Tables Empty { get; } = new(FrozenDictionary<Type, MessageContract>.Empty, FrozenDictionary<string, Type[]>.Empty);
+  private sealed record Tables(
+      FrozenDictionary<Type, MessageContract> ByType, FrozenDictionary<string, Type[]> ByKey,
+      FrozenDictionary<Type, Observability.MessageContractStamp> Stamps) {
+    public static Tables Empty { get; } = new(
+      FrozenDictionary<Type, MessageContract>.Empty, FrozenDictionary<string, Type[]>.Empty, FrozenDictionary<Type, Observability.MessageContractStamp>.Empty);
   }
 
   /// <summary>Registers a type's version, and its message's key when it isn't the type's own name.</summary>
@@ -57,6 +60,13 @@ public sealed class MessageContracts {
   /// <param name="type">The message type.</param>
   public MessageContract? Of(Type type) => (Volatile.Read(ref _tables) ?? _freeze()).ByType.GetValueOrDefault(type);
 
+  /// <summary>
+  /// What to put beside a payload serialized as <paramref name="type"/>, or null when there is nothing to say: version 1 of a
+  /// message named after the type.
+  /// </summary>
+  /// <param name="type">The type the payload is serialized as.</param>
+  internal Observability.MessageContractStamp? StampOf(Type type) => (Volatile.Read(ref _tables) ?? _freeze()).Stamps.GetValueOrDefault(type);
+
   /// <summary>The types that are versions of the message <paramref name="key"/> names, the newest first.</summary>
   /// <param name="key">The message's key.</param>
   public IReadOnlyList<Type> TypesOf(string key) {
@@ -79,7 +89,12 @@ public sealed class MessageContracts {
         static e => e.Key, static e => new MessageContract(e.Value.Key ?? TypeNameFormatter.GetFullName(TypeNameFormatter.Format(e.Key)), e.Value.Version));
       var byKey = byType.GroupBy(static e => e.Value.Key, StringComparer.Ordinal)
         .ToFrozenDictionary(static g => g.Key, static g => g.OrderByDescending(static e => e.Value.Version).Select(static e => e.Key).ToArray(), StringComparer.Ordinal);
-      var tables = new Tables(byType, byKey);
+      // One instance per type: every message of it carries the same.
+      var stamps = byType.ToFrozenDictionary(static e => e.Key, static e => new Observability.MessageContractStamp {
+        Key = e.Value.Key == TypeNameFormatter.GetFullName(TypeNameFormatter.Format(e.Key)) ? null : e.Value.Key,
+        Version = e.Value.Version,
+      });
+      var tables = new Tables(byType, byKey, stamps);
       Volatile.Write(ref _tables, tables);
       return tables;
     }
