@@ -23,6 +23,7 @@ public sealed record MessageContractLockSet(
   public static MessageContractLockSet Read(IEnumerable<KeyValuePair<string, string>> files) {
     var locks = new List<MessageContractLock>();
     var unusable = new List<UnusableLock>();
+    var folders = new Dictionary<string, string>(System.StringComparer.Ordinal);
     var seen = new HashSet<(string, int)>();
     // By path, so which of two duplicates is reported doesn't depend on the order the build lists them in.
     foreach (var file in files.Where(static f => MessageContractPaths.IsLockPath(f.Key)).OrderBy(static f => f.Key, System.StringComparer.Ordinal)) {
@@ -32,11 +33,12 @@ public sealed record MessageContractLockSet(
       }
       if (problem == ContractLockProblem.None) {
         locks.Add(read!);
+        folders[read!.Message] = MessageContractPaths.FolderOf(file.Key);
       } else {
         unusable.Add(new(file.Key, problem));
       }
     }
-    return new(locks, unusable, new Dictionary<string, string>());
+    return new(locks, unusable, folders);
   }
 
   private static ContractLockProblem _problemOfPlace(string path, MessageContractLock read, HashSet<(string, int)> seen) {

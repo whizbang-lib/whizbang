@@ -49,6 +49,9 @@ public static class MessageContractPaths {
   /// <summary>Whether <paramref name="path"/> is a message contract lock file.</summary>
   public static bool IsLockPath(string path) => _lockPath.IsMatch(path.Replace('\\', '/'));
 
+  /// <summary>The name of the folder a lock file is in.</summary>
+  public static string FolderOf(string lockPath) => lockPath.Replace('\\', '/').Split('/')[^2];
+
   /// <summary>
   /// The key with every character some file system refuses written as <c>%XX</c>. A last dot is one of them, and so is the
   /// first letter of a name Windows keeps for a device.

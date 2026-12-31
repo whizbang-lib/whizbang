@@ -1,7 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 
 namespace Whizbang.Generators.Contracts;
 
@@ -43,6 +46,43 @@ public sealed record MessageContractLockPlan(IReadOnlyList<LockWrite> Writes, IR
   /// <param name="mode">What was asked for.</param>
   /// <param name="requireReason">Whether a version after the first must say why it exists.</param>
   public static MessageContractLockPlan For(
-      IReadOnlyList<IdentifiedContract> contracts, MessageContractLockSet set, ContractLockMode mode, bool requireReason) =>
-    new([new((LockWriteKind)mode, "unread", contracts.Count, set.Folders.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), requireReason ? "" : "-")], []);
+      IReadOnlyList<IdentifiedContract> contracts, MessageContractLockSet set, ContractLockMode mode, bool requireReason) {
+    var refused = MessageContractCheck.Run(contracts, set.Locks, requireReason).Where(f => !_putsRight(mode, f.Kind)).ToList();
+    if (refused.Count > 0) {
+      return new([], refused);
+    }
+    var folders = set.Folders.ToDictionary(static f => f.Key, static f => f.Value, StringComparer.Ordinal);
+    var writes = new List<LockWrite>();
+    foreach (var contract in contracts.OrderBy(static c => c.Message, StringComparer.Ordinal).ThenBy(static c => c.Contract.Version)) {
+      var version = contract.Contract.Version;
+      var locked = set.Locks.FirstOrDefault(l => l.Message == contract.Message && l.Version == version);
+      var current = new MessageContractLock(
+        contract.Message, version, contract.Contract.Self.Type, contract.Contract.Self.PinnedId, contract.Contract.Reasons, contract.Contract.Shape);
+      if (_kindOf(mode, locked, current) is { } kind) {
+        var folder = MessageContractPaths.FolderFor(contract.Message, folders);
+        folders[contract.Message] = folder;
+        writes.Add(new(kind, contract.Message, version, $"{folder}/v{version.ToString(CultureInfo.InvariantCulture)}.json", current.ToJson()));
+      }
+    }
+    return new(writes, []);
+  }
+
+  /// <summary>
+  /// Whether <paramref name="mode"/> is the answer to <paramref name="kind"/>. An update passes over versions not locked yet:
+  /// they are what <c>new</c> is for, and the next build still asks for them.
+  /// </summary>
+  private static bool _putsRight(ContractLockMode mode, ContractFindingKind kind) =>
+    kind is ContractFindingKind.NeverLocked or ContractFindingKind.NotLocked
+    || (kind == ContractFindingKind.Changed && mode == ContractLockMode.Update);
+
+  /// <summary>What happens to the file of one version, or null when it stays as it is.</summary>
+  private static LockWriteKind? _kindOf(ContractLockMode mode, MessageContractLock? locked, MessageContractLock current) {
+    if (locked is null) {
+      return mode == ContractLockMode.New ? LockWriteKind.Add : null;
+    }
+    if (mode == ContractLockMode.New || locked.Equals(current)) {
+      return null;
+    }
+    return locked.Shape.Hash == current.Shape.Hash ? LockWriteKind.Refresh : LockWriteKind.Rewrite;
+  }
 }

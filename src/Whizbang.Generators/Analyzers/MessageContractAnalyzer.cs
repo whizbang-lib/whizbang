@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Whizbang.Generators.Contracts;
@@ -27,6 +28,7 @@ namespace Whizbang.Generators.Analyzers;
 public class MessageContractAnalyzer : DiagnosticAnalyzer {
   private const string LOCKS_PROPERTY = "build_property.WhizbangContractLocks";
   private const string REASON_PROPERTY = "build_property.WhizbangRequireContractReason";
+  private const string MODE_PROPERTY = "build_property.WhizbangLockContracts";
 
   /// <inheritdoc/>
   public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [
@@ -69,6 +71,12 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
   }
 
   private static void _check(CompilationAnalysisContext context, IEnumerable<INamedTypeSymbol> messages) {
+    var options = context.Options.AnalyzerConfigOptionsProvider.GlobalOptions;
+    var asked = options.TryGetValue(MODE_PROPERTY, out var value) ? value.Trim() : "";
+    if (asked.Length > 0 && _modeOf(asked) is null) {
+      context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.MessageContractLockModeUnknown, Location.None, asked));
+      return;
+    }
     var files = context.Options.AdditionalFiles
       .Select(file => new KeyValuePair<string, string>(file.Path, file.GetText(context.CancellationToken)?.ToString() ?? ""))
       .ToList();
@@ -91,13 +99,43 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     foreach (var error in errors) {
       context.ReportDiagnostic(_diagnosticOf(error, types));
     }
-    var requireReason = !ConfigurationUtilities.IsTurnedOff(context.Options.AnalyzerConfigOptionsProvider.GlobalOptions, REASON_PROPERTY);
+    var requireReason = !ConfigurationUtilities.IsTurnedOff(options, REASON_PROPERTY);
+    if (_modeOf(asked) is { } mode) {
+      _lock(context, errors.Count > 0 ? new([], []) : MessageContractLockPlan.For(identified, set, mode, requireReason), types);
+      return;
+    }
     foreach (var finding in MessageContractCheck.Run(identified, set.Locks, requireReason)
         // A type whose message isn't known may be the one that seems gone.
         .Where(f => errors.Count == 0 || f.Kind != ContractFindingKind.VersionGone)) {
       context.ReportDiagnostic(_diagnosticOf(finding, types));
     }
   }
+
+  private static ContractLockMode? _modeOf(string asked) => asked.ToUpperInvariant() switch {
+    "NEW" => ContractLockMode.New,
+    "UPDATE" => ContractLockMode.Update,
+    _ => null,
+  };
+
+  /// <summary>
+  /// Hands the files of a lock command to the build, which writes them once the project has compiled without an error. An
+  /// analyzer can't write a file, but it is the one place that sees every message, those other generators add included.
+  /// </summary>
+  private static void _lock(CompilationAnalysisContext context, MessageContractLockPlan plan, Dictionary<string, INamedTypeSymbol> types) {
+    foreach (var refused in plan.Refused) {
+      context.ReportDiagnostic(_diagnosticOf(refused, types));
+    }
+    foreach (var write in plan.Writes) {
+      context.ReportDiagnostic(Diagnostic.Create(
+        DiagnosticDescriptors.MessageContractLockContent, Location.None,
+        ImmutableDictionary<string, string?>.Empty.Add(LOCK_PROPERTY, $"{write.Kind}.{_encoded(write.File)}.{_encoded(write.Content)}"),
+        write.Message, _number(write.Version)));
+    }
+  }
+
+  // Base64url: nothing in it needs escaping on the way through the compiler's log.
+  private static string _encoded(string text) =>
+    Convert.ToBase64String(Encoding.UTF8.GetBytes(text)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
   private static Diagnostic _diagnosticOf(ContractIdentityError error, Dictionary<string, INamedTypeSymbol> types) {
     var type = types[error.Contract.Self.Type];
