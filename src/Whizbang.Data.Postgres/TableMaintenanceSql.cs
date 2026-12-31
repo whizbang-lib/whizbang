@@ -336,6 +336,7 @@ internal static class TableMaintenanceSql {
          ?? await UnwrittenDefaultIndexes.MakeSafeAsync(conn, qualified, lockTimeouts.Guard, cancellationToken).ConfigureAwait(false)) is { } unsafeReason) {
       return unsafeReason;
     }
+    var before = await _fileNodeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
     await using (var squeeze = conn.CreateWhizbangCommand()) {
       squeeze.CommandText = """
         SELECT squeeze.squeeze_table(n.nspname, c.relname, NULL, NULL, NULL)
@@ -347,7 +348,18 @@ internal static class TableMaintenanceSql {
       await squeeze.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     await AnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
-    return await UnwrittenDefaultIndexes.VerifySqueezedAsync(conn, prefix, tableName, lockTimeouts.Rebuild, cancellationToken).ConfigureAwait(false);
+    // squeeze_table returns as if it had run when another squeeze is running in the database, having only warned.
+    var rewritten = await _fileNodeAsync(conn, qualified, cancellationToken).ConfigureAwait(false) != before;
+    return await UnwrittenDefaultIndexes.VerifySqueezedAsync(
+      conn, prefix, tableName, rewritten, lockTimeouts.Rebuild, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The number of the table's current file, which every rewrite replaces.</summary>
+  private static async Task<long> _fileNodeAsync(DbConnection conn, string qualified, CancellationToken cancellationToken) {
+    await using var cmd = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
+    cmd.CommandText = "SELECT pg_relation_filenode(to_regclass(@q))::BIGINT";
+    cmd.Parameters.Add(new NpgsqlParameter("q", qualified));
+    return (long)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   /// <summary>The queue-index survey (<see cref="QueueIndexSql.SURVEY"/>): one catalog read, nothing scans an index.</summary>

@@ -5,7 +5,9 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Squeeze;
 
@@ -27,7 +29,6 @@ public class PgSqueezeUnwrittenDefaultTests {
   [Before(Class)]
   public static async Task ProvisionAsync(CancellationToken cancellationToken) {
     _server = await PgSqueezeServer.StartAsync(cancellationToken);
-    await _execAsync("CREATE EXTENSION pg_squeeze; CREATE EXTENSION amcheck", cancellationToken);
   }
 
   /// <summary>Removes the class's server.</summary>
@@ -39,15 +40,31 @@ public class PgSqueezeUnwrittenDefaultTests {
     }
   }
 
-  private static async Task _execAsync(string sql, CancellationToken ct) {
-    await using var db = new NpgsqlConnection(_server!.ConnectionString);
+  // A database for each test: pg_squeeze runs one squeeze at a time in a database, and one asked for meanwhile returns
+  // having done nothing but warn.
+  private string _database = "";
+
+  /// <summary>Creates the test's database with both extensions.</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the database is ready.</returns>
+  [Before(Test)]
+  public async Task CreateDatabaseAsync(CancellationToken cancellationToken) {
+    var name = $"squeeze_{Guid.NewGuid():N}";
+    _database = _server!.ConnectionString;
+    await _execAsync($"CREATE DATABASE {name}", cancellationToken);
+    _database = new NpgsqlConnectionStringBuilder(_server.ConnectionString) { Database = name }.ConnectionString;
+    await _execAsync("CREATE EXTENSION pg_squeeze; CREATE EXTENSION amcheck", cancellationToken);
+  }
+
+  private async Task _execAsync(string sql, CancellationToken ct) {
+    await using var db = new NpgsqlConnection(_database);
     await db.OpenAsync(ct);
     await using var command = new NpgsqlCommand(sql, db) { CommandTimeout = 0 };
     _ = await command.ExecuteNonQueryAsync(ct);
   }
 
-  private static async Task<T> _scalarAsync<T>(string sql, CancellationToken ct) {
-    await using var db = new NpgsqlConnection(_server!.ConnectionString);
+  private async Task<T> _scalarAsync<T>(string sql, CancellationToken ct) {
+    await using var db = new NpgsqlConnection(_database);
     await db.OpenAsync(ct);
     await using var command = new NpgsqlCommand(sql, db);
     return (T)(await command.ExecuteScalarAsync(ct))!;
@@ -55,7 +72,7 @@ public class PgSqueezeUnwrittenDefaultTests {
 
   // A thousand rows older than a column added by a constant default, which a key, an expression index and a partial
   // index's predicate then read.
-  private static Task _createAsync(string table, CancellationToken ct) => _execAsync($"""
+  private Task _createAsync(string table, CancellationToken ct) => _execAsync($"""
     CREATE TABLE {table} (id int PRIMARY KEY, v int);
     INSERT INTO {table} SELECT g, g FROM generate_series(1, 1000) g;
     ALTER TABLE {table} ADD COLUMN k int NOT NULL DEFAULT 7;
@@ -64,11 +81,15 @@ public class PgSqueezeUnwrittenDefaultTests {
     CREATE INDEX {table}_partial ON {table} (id) WHERE k = 7;
     """, ct);
 
-  private static Task _squeezeAsync(string table, CancellationToken ct) =>
-    _execAsync($"SELECT squeeze.squeeze_table('public', '{table}', NULL, NULL, NULL)", ct);
+  private async Task _squeezeAsync(string table, CancellationToken ct) {
+    var file = $"SELECT relfilenode FROM pg_class WHERE oid = '{table}'::regclass";
+    var before = await _scalarAsync<uint>(file, ct);
+    await _execAsync($"SELECT squeeze.squeeze_table('public', '{table}', NULL, NULL, NULL)", ct);
+    await Assert.That(await _scalarAsync<uint>(file, ct)).IsNotEqualTo(before).Because("the squeeze rewrote the table");
+  }
 
   // amcheck reads each index against the heap and raises on an entry the heap does not have.
-  private static Task _requireIntactAsync(string table, CancellationToken ct) => _execAsync(
+  private Task _requireIntactAsync(string table, CancellationToken ct) => _execAsync(
     $"SELECT bt_index_check(i, true) FROM unnest(ARRAY['{table}_key', '{table}_expression', '{table}_partial']::regclass[]) i", ct);
 
   [Test]
@@ -79,10 +100,7 @@ public class PgSqueezeUnwrittenDefaultTests {
     await _execAsync($"ALTER TABLE {TABLE} ADD COLUMN spare int; ALTER TABLE {TABLE} DROP COLUMN spare", cancellationToken);
 
     for (var squeeze = 1; squeeze <= 3; squeeze++) {
-      var before = await _scalarAsync<uint>($"SELECT relfilenode FROM pg_class WHERE oid = '{TABLE}'::regclass", cancellationToken);
       await _squeezeAsync(TABLE, cancellationToken);
-      await Assert.That(await _scalarAsync<uint>($"SELECT relfilenode FROM pg_class WHERE oid = '{TABLE}'::regclass", cancellationToken))
-        .IsNotEqualTo(before).Because("the squeeze rewrote the table");
       await _requireIntactAsync(TABLE, cancellationToken);
       await Assert.That(await _scalarAsync<bool>($"""
           SELECT bool_or(atthasmissing) AND bool_or(attisdropped) FROM pg_attribute WHERE attrelid = '{TABLE}'::regclass AND attnum > 0
@@ -110,5 +128,32 @@ public class PgSqueezeUnwrittenDefaultTests {
 
     await _requireIntactAsync(TABLE, cancellationToken);
     await _execAsync($"SELECT bt_index_check('{TABLE}_later', true)", cancellationToken);
+  }
+
+  /// <summary>
+  /// The path every squeeze takes, with the real prerequisites and the real pg_squeeze: the table is made safe, squeezed,
+  /// and its indexes are read and recorded as sound.
+  /// </summary>
+  /// <code-under-test>src/Whizbang.Data.Postgres/TableMaintenanceSql.cs</code-under-test>
+  [Test]
+  [Timeout(300_000)]
+  public async Task TheFrameworksSqueeze_LeavesATableWithAnUnwrittenDefaultSoundAsync(CancellationToken cancellationToken) {
+    const string TABLE = "wh_guarded";
+    await _execAsync("""
+      CREATE TABLE wh_settings (setting_key text PRIMARY KEY);
+      CREATE TABLE wh_index_checks (index_name text PRIMARY KEY, table_name text, filenode bigint, checked_at timestamptz);
+      CREATE TABLE wh_squeeze_stops (table_name text PRIMARY KEY, index_name text, blank_entries bigint, stopped_at timestamptz);
+      """, cancellationToken);
+    await _createAsync(TABLE, cancellationToken);
+    await using var db = new NpgsqlConnection(_database);
+    await db.OpenAsync(cancellationToken);
+
+    var unmet = await TableMaintenanceSql.SqueezeAndAnalyzeAsync(
+      db, "", TABLE, SqueezeLockTimeouts.Default, PgSqueezePrerequisites.Unmet, cancellationToken);
+
+    await Assert.That(unmet).IsNull();
+    await _requireIntactAsync(TABLE, cancellationToken);
+    await Assert.That(await _scalarAsync<string>("SELECT string_agg(index_name, ',' ORDER BY index_name) FROM wh_index_checks", cancellationToken))
+      .IsEqualTo("wh_guarded_expression,wh_guarded_key,wh_guarded_partial");
   }
 }

@@ -148,19 +148,23 @@ internal static partial class UnwrittenDefaultIndexes {
   /// <summary>
   /// Reads the table's indexes after a squeeze that ran with the table made safe. An index that reads blank stops every
   /// later squeeze of the table and is rebuilt at once when it holds no duplicate keys; one that cannot be judged by
-  /// reading is taken as sound, because the squeeze that wrote it wrote every column out.
+  /// reading is taken as sound when the squeeze rewrote the table, because it then wrote every column out.
   /// </summary>
   /// <param name="conn">An open connection as the table's owner, outside any transaction.</param>
   /// <param name="prefix">The framework schema's prefix.</param>
   /// <param name="table">The table, unqualified.</param>
+  /// <param name="rewritten">Whether the squeeze replaced the table's file.</param>
   /// <param name="lockTimeout">The longest a rebuild waits for any one lock.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Null when every index is sound; otherwise what was found and done.</returns>
   internal static async Task<string?> VerifySqueezedAsync(
-      DbConnection conn, string prefix, string table, TimeSpan lockTimeout, CancellationToken cancellationToken) {
+      DbConnection conn, string prefix, string table, bool rewritten, TimeSpan lockTimeout, CancellationToken cancellationToken) {
     var blank = new List<string>();
     foreach (var suspect in await _suspectsAsync(conn, prefix, table, null, cancellationToken).ConfigureAwait(false)) {
       var entries = await _blankEntriesAsync(conn, prefix, suspect, cancellationToken).ConfigureAwait(false);
+      if (entries is null && !rewritten) {
+        continue;
+      }
       if (entries is null or 0) {
         await _recordSoundAsync(conn, prefix, suspect, cancellationToken).ConfigureAwait(false);
         continue;
