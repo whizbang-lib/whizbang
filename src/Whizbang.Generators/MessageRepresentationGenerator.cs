@@ -24,7 +24,7 @@ namespace Whizbang.Generators;
 [Generator]
 public class MessageRepresentationGenerator : IIncrementalGenerator {
   /// <summary>One type's registration, as the generated code writes it.</summary>
-  private sealed record Registration(string Message, int Version, string Type, EquatableArray<string> RequiredMembers);
+  private sealed record Registration(string Message, int Version, string Type, EquatableArray<string> RequiredMembers, EquatableArray<string> UnprotectedMembers);
 
   /// <inheritdoc/>
   public void Initialize(IncrementalGeneratorInitializationContext context) {
@@ -42,10 +42,14 @@ public class MessageRepresentationGenerator : IIncrementalGenerator {
     if (Representation.ProblemOf(type, represented) is not null) {
       return [];
     }
-    EquatableArray<string> required = [.. MessageContractShapeReader.MembersOf(type).Where(JsonMemberRules.IsRequired)
-      .Select(static p => JsonMemberRules.PropertyName(p) ?? p.Name).OrderBy(static n => n, StringComparer.Ordinal)];
-    return [.. represented.Select(r => new Registration(r.Message, r.Version, TypeNameUtilities.FullyQualified(type), required))];
+    var required = _namesOf(type, JsonMemberRules.IsRequired);
+    var unprotected = _namesOf(type, p => ProtectedDataResolver.AttributeOf(type, p, ProtectedDataResolver.PROTECTED_ATTRIBUTE) is null);
+    return [.. represented.Select(r => new Registration(r.Message, r.Version, TypeNameUtilities.FullyQualified(type), required, unprotected))];
   }
+
+  private static EquatableArray<string> _namesOf(INamedTypeSymbol type, Func<IPropertySymbol, bool> isWanted) =>
+    [.. MessageContractShapeReader.MembersOf(type).Where(isWanted)
+      .Select(static p => JsonMemberRules.PropertyName(p) ?? p.Name).OrderBy(static n => n, StringComparer.Ordinal)];
 
   private static void _emit(SourceProductionContext context, ImmutableArray<EquatableArray<Registration>> found) {
     // A partial type is found once for each part that carries the attribute.
@@ -71,7 +75,7 @@ public class MessageRepresentationGenerator : IIncrementalGenerator {
     foreach (var registration in registrations) {
       source.Append("    global::Whizbang.Core.Messaging.MessageRepresentations.Registered.Register(new(")
         .Append(_literal(registration.Message)).Append(", ").Append(registration.Version.ToString(CultureInfo.InvariantCulture))
-        .Append(", typeof(").Append(registration.Type).Append("), [").Append(string.Join(", ", registration.RequiredMembers.Select(_literal))).Append("], []));\n");
+        .Append(", typeof(").Append(registration.Type).Append("), [").Append(string.Join(", ", registration.RequiredMembers.Select(_literal))).Append("], [").Append(string.Join(", ", registration.UnprotectedMembers.Select(_literal))).Append("]));\n");
     }
     context.AddSource("MessageRepresentations.g.cs", source.Append("  }\n}\n").ToString());
   }

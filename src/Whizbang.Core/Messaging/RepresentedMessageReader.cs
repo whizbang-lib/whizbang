@@ -14,7 +14,8 @@ namespace Whizbang.Core.Messaging;
 /// only after no type was found under the message's name, so a message with a type of its own costs nothing here.
 /// </summary>
 /// <remarks>
-/// A type can hold a message when every member it requires is there and every value is of the type its member has. A message
+/// A type can hold a message when every member it requires is there, every value is of the type its member has, and it
+/// protects every member its sender sealed. A message
 /// none can hold is refused, with the reasons, and counted; whoever asked for it logs the refusal with the message's id. Once
 /// messages carry the hash of their shape, the answer is kept per hash instead of being found for each message.
 /// </remarks>
@@ -51,6 +52,11 @@ internal static class RepresentedMessageReader {
       var missing = representation.RequiredMembers.Where(member => !_isGiven(payload, member)).ToList();
       if (missing.Count > 0) {
         reasons.Add($"{_named(representation)} requires {string.Join(", ", missing)}");
+        continue;
+      }
+      var unsealed = representation.UnprotectedMembers.Where(member => _isSealed(payload, member)).ToList();
+      if (unsealed.Count > 0) {
+        reasons.Add($"{_named(representation)} doesn't protect {string.Join(", ", unsealed)}, which the message does");
         continue;
       }
       try {
@@ -101,6 +107,9 @@ internal static class RepresentedMessageReader {
 
   private static bool _isGiven(JsonElement payload, string member) =>
     payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(member, out var value) && value.ValueKind != JsonValueKind.Null;
+
+  private static bool _isSealed(JsonElement payload, string member) =>
+    payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(member, out var value) && ProtectedEnvelopeJson.IsEnvelope(value);
 
   private static string _named(MessageRepresentation representation) {
     var version = representation.Version == 0 ? "any version" : "version " + representation.Version.ToString(CultureInfo.InvariantCulture);
