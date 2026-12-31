@@ -11,6 +11,7 @@
     { "name": "FanoutMode", "type": "{Whizbang.Core.Minting.FanoutMode}" },
     { "name": "Inner", "type": "list<any message>", "default": "[]" },
     { "name": "InnerCommitSequences", "type": "list<long?>", "nullable": true },
+    { "name": "InnerContracts", "type": "list<{Whizbang.Core.Observability.MessageContractStamp}?>", "nullable": true },
     { "name": "InnerDerivationFingerprints", "type": "list<int?>", "nullable": true },
     { "name": "InnerEventIds", "type": "list<guid>", "default": "[]" },
     { "name": "InnerPayloads", "type": "list<json>", "default": "[]" },
@@ -36,7 +37,16 @@
         "Auto=0",
         "Manual=1"
       ]
+    },
+    {
+      "name": "Whizbang.Core.Observability.MessageContractStamp",
+      "kind": "object",
+      "fields": [
+        { "name": "i", "type": "list<{Whizbang.Core.Observability.MessageContractStamp}?>", "nullable": true, "ignored": "WhenWritingNull" },
+        { "name": "k", "type": "string", "nullable": true, "ignored": "WhenWritingNull" },
+        { "name": "v", "type": "int" }
+      ]
     }
   ],
-  "hash": "709ce31e69d0287270078b2e50a63593ec4cad5783e74fe04077ad666bc69780"
+  "hash": "127720663f1a2b500683267e790f98d364711560b594e46320249a0e89bbbe80"
 }

@@ -34,7 +34,7 @@ public sealed class MessageRepresentations {
   private readonly List<MessageRepresentation> _all = [];
 
   // What a reader asks: rebuilt on the first question after a registration, which happens only while assemblies load.
-  private FrozenDictionary<string, MessageRepresentation[]>? _byMessage = FrozenDictionary<string, MessageRepresentation[]>.Empty;
+  private FrozenDictionary<string, MessageRepresentation[]>? _byMessage;
 
   /// <summary>Whether there are none, which most services never change.</summary>
   public bool IsEmpty { get; private set; } = true;

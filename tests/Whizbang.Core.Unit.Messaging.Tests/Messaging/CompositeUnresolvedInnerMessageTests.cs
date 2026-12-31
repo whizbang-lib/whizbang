@@ -240,6 +240,57 @@ public class CompositeUnresolvedInnerMessageTests {
   }
 
   /// <summary>
+  /// #3372: the composite's stamp says what each child it was written with is, so a receiver that keeps a child as sent keeps
+  /// its version too.
+  /// </summary>
+  [Test]
+  public async Task ACompositeWrittenHere_SaysEachChildsVersion_AndAReceiverGivesItToTheChildAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var serializer = new EnvelopeSerializer(options);
+    var streamId = Guid.CreateVersion7();
+    await using var sp = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(serializer).AddLogging().BuildServiceProvider();
+    MessageEnvelope<JsonElement> sent(params IMessage[] inner) => serializer.SerializeEnvelope(new MessageEnvelope<UnresolvedInnerProbeComposite> {
+      MessageId = MessageId.New(),
+      Payload = new UnresolvedInnerProbeComposite { StreamId = streamId, Inner = [.. inner] },
+      Hops = _sourceEnvelope(streamId).Hops,
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+    }).JsonEnvelope;
+    var mixed = sent(new HandledInnerEvent { StreamId = streamId }, new VersionedInnerEvent { StreamId = streamId });
+
+    await Assert.That(sent(new HandledInnerEvent { StreamId = streamId }).Contract).IsNull().Because("a composite of messages that never changed is what it was");
+    await Assert.That(mixed.Contract!.Inner!.ToArray()).IsEquivalentTo([null, new MessageContractStamp { Version = 2 }], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+
+    var typed = (UnresolvedInnerProbeComposite)serializer.DeserializeMessage(mixed, TypeNameFormatter.Format(typeof(UnresolvedInnerProbeComposite)));
+    var children = CompositeInboxFanout.TryExpand(typed, mixed, sp).Children;
+    await Assert.That(children.Select(static c => (c.Envelope.Contract, c.Metadata!.Contract)).ToArray())
+      .IsEquivalentTo([(null, null), (new MessageContractStamp { Version = 2 }, new MessageContractStamp { Version = 2 })], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  /// <summary>#3372: a raw child has the version its bundle carries for it, or none, and never its bundle's own.</summary>
+  [Test]
+  public async Task ARawChild_HasTheVersionItsBundleCarriesForItAsync() {
+    var streamId = Guid.CreateVersion7();
+    await using var sp = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(JsonContextRegistry.CreateCombinedOptions())).AddLogging().BuildServiceProvider();
+    var third = new MessageContractStamp { Key = "sales/order", Version = 3 };
+    CoalescedEventsComposite bundle(List<MessageContractStamp?>? contracts) => new() {
+      StreamId = streamId,
+      InnerPayloads = [JsonElement.Parse("{}"), JsonElement.Parse("{}")],
+      InnerTypeNames = ["Elsewhere.A, Elsewhere", "Elsewhere.B, Elsewhere"],
+      InnerEventIds = [Guid.CreateVersion7(), Guid.CreateVersion7()],
+      InnerStreamIds = [streamId, streamId],
+      InnerContracts = contracts,
+    };
+    CompositeInboxFanout.FanoutResult expand(List<MessageContractStamp?>? contracts) =>
+      CompositeInboxFanout.TryExpand(bundle(contracts), _sourceEnvelope(streamId, contract: new MessageContractStamp { Version = 7 }), sp);
+
+    await Assert.That(expand([third, null]).Children.Select(static c => (c.Envelope.Contract, c.Metadata!.Contract)).ToArray())
+      .IsEquivalentTo([(third, third), (null, null)], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(expand(null).Children.Count(static c => c.Envelope.Contract is null && c.Metadata!.Contract is null)).IsEqualTo(2);
+    await Assert.That(expand([third]).Outcome).IsEqualTo(CompositeInboxFanout.FanoutOutcome.Failed).Because("the lists are parallel, and a gap would give a child another's version");
+  }
+
+  /// <summary>
   /// A child under its type's current name that still reads as unresolved is one this build set aside, such as a type
   /// whose metadata cannot be built. Reading it here would fail, and under Atomic would fail the whole composite.
   /// </summary>

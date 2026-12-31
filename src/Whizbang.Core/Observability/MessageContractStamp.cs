@@ -27,6 +27,14 @@ public sealed record MessageContractStamp {
   [JsonPropertyName("v")]
   public int Version { get; init; }
 
+  /// <summary>
+  /// For a composite whose children are written with it: each child's own stamp, by ordinal, with a null entry for one there
+  /// is nothing to say of. Null when that is every child.
+  /// </summary>
+  [JsonPropertyName("i")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public List<MessageContractStamp?>? Inner { get; init; }
+
   /// <summary>The member's name in stored metadata, as on the wire.</summary>
   public const string NAME = "cv";
 

@@ -58,11 +58,21 @@ public sealed class AuditEventsComposite
   /// <summary>Each folded single's ORIGINAL stream id, parallel to the inner payloads (#596). Empty on composites minted by older builds — children then inherit the composite's stream.</summary>
   public List<Guid> InnerStreamIds { get; init; } = [];
 
+  /// <summary>
+  /// #3372: which version of which message each child's payload was written as, parallel to the payloads, with a null entry
+  /// for one nobody said it of. Null when that is every child, so a bundle of messages that never changed carries nothing new,
+  /// and from an older build, whose children are of unknown versions.
+  /// </summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  public List<Whizbang.Core.Observability.MessageContractStamp?>? InnerContracts { get; init; }
+
   IReadOnlyList<JsonElement> IRawInnerComposite.InnerPayloads => InnerPayloads;
 
   IReadOnlyList<string> IRawInnerComposite.InnerTypeNames => InnerTypeNames;
 
   IReadOnlyList<Guid> IIdentityPreservingComposite.InnerEventIds => InnerEventIds;
+
+  IReadOnlyList<Whizbang.Core.Observability.MessageContractStamp?>? IIdentityPreservingComposite.InnerContracts => InnerContracts;
 
   IReadOnlyList<Guid>? IRawInnerComposite.InnerStreamIds => InnerStreamIds.Count > 0 ? InnerStreamIds : null;
 }

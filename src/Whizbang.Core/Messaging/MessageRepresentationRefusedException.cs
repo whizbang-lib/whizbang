@@ -9,22 +9,16 @@ namespace Whizbang.Core.Messaging;
 /// </summary>
 /// <docs>fundamentals/events/reading-a-message-as-your-own-type</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RepresentedMessageReadTests.cs</tests>
+/// <param name="storedName">The message's name, as stored.</param>
+/// <param name="reasons">Why each type can't hold it.</param>
+/// <param name="innerException">What reading it as the last type threw, or null.</param>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
   Justification = "It says which message was refused and why, so it has no constructor without them.")]
-public sealed class MessageRepresentationRefusedException : InvalidOperationException {
-  /// <summary>Creates the exception for a message every representation refused.</summary>
-  /// <param name="storedName">The message's name, as stored.</param>
-  /// <param name="reasons">Why each type can't hold it.</param>
-  /// <param name="innerException">What reading it as the last type threw, or null.</param>
-  public MessageRepresentationRefusedException(string storedName, IReadOnlyList<string> reasons, Exception? innerException = null)
-    : base($"Message '{storedName}' can't be read here: {string.Join("; ", reasons)}.", innerException) {
-    StoredName = storedName;
-    Reasons = reasons;
-  }
-
+public sealed class MessageRepresentationRefusedException(string storedName, IReadOnlyList<string> reasons, Exception? innerException = null)
+  : InvalidOperationException($"Message '{storedName}' can't be read here: {string.Join("; ", reasons)}.", innerException) {
   /// <summary>The message's name, as stored.</summary>
-  public string StoredName { get; }
+  public string StoredName { get; } = storedName;
 
   /// <summary>Why each type that represents the message can't hold it.</summary>
-  public IReadOnlyList<string> Reasons { get; }
+  public IReadOnlyList<string> Reasons { get; } = reasons;
 }

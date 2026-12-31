@@ -26,14 +26,10 @@ public sealed class MessageContracts {
   private readonly Dictionary<Type, (string? Key, int Version)> _declared = [];
 
   // What is asked: rebuilt on the first question after a registration, which happens only while assemblies load.
-  private Tables? _tables = Tables.Empty;
+  private Tables? _tables;
 
   private sealed record Tables(
-      FrozenDictionary<Type, MessageContract> ByType, FrozenDictionary<string, Type[]> ByKey,
-      FrozenDictionary<Type, Observability.MessageContractStamp> Stamps) {
-    public static Tables Empty { get; } = new(
-      FrozenDictionary<Type, MessageContract>.Empty, FrozenDictionary<string, Type[]>.Empty, FrozenDictionary<Type, Observability.MessageContractStamp>.Empty);
-  }
+    FrozenDictionary<Type, MessageContract> ByType, FrozenDictionary<string, Type[]> ByKey, FrozenDictionary<Type, Observability.MessageContractStamp> Stamps);
 
   /// <summary>Registers a type's version, and its message's key when it isn't the type's own name.</summary>
   /// <param name="type">The message type.</param>
