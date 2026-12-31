@@ -266,7 +266,7 @@ public readonly record struct TableScanStatistics(
 /// </param>
 /// <param name="BloatRatio">
 /// Heap bytes per live row over the width those rows should need, or null where the table is too
-/// small for the ratio to mean anything. See <see cref="ITableStatisticsProvider.GetTableBloatRatiosAsync"/>.
+/// small for the ratio to mean anything, or has no column statistics to size its rows by. See <see cref="ITableStatisticsProvider.GetTableBloatRatiosAsync"/>.
 /// </param>
 /// <docs>operations/observability/metrics#table-statistics</docs>
 /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsMetricsStorageTests.cs:TotalBytes_IsTheSumOfTheThreeComponentsAsync</tests>

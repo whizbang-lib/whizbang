@@ -45,7 +45,7 @@ public static class PerspectiveRowVersionCommands {
   public static string ReadForApplySql(string qualifiedTable) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
     return "SELECT xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text, "
-      + "metadata->>'LifeId' FROM " + qualifiedTable + " WHERE id = @id";
+      + "metadata->>'LifeId', metadata->>'EventsSinceSnapshot' FROM " + qualifiedTable + " WHERE id = @id";
   }
 
   /// <summary>The read of a row's current version alone.</summary>
@@ -237,7 +237,7 @@ public static class PerspectiveRowVersionCommands {
   public static string ReadForApplyManySql(string qualifiedTable) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
     return "SELECT id, xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text, "
-      + "metadata->>'LifeId' FROM " + qualifiedTable + " WHERE id = ANY(@ids)";
+      + "metadata->>'LifeId', metadata->>'EventsSinceSnapshot' FROM " + qualifiedTable + " WHERE id = ANY(@ids)";
   }
 
   /// <summary>The apply reads of <see cref="ReadForApplyManySql"/>'s result, by row id; an absent row is left out.</summary>
@@ -257,7 +257,10 @@ public static class PerspectiveRowVersionCommands {
     return reads;
   }
 
-  /// <summary>Maps the apply-read columns of the current row, starting at <paramref name="first"/> (the <c>xmin</c>).</summary>
+  /// <summary>
+  /// Maps the apply-read columns of the current row, starting at <paramref name="first"/> (the <c>xmin</c>). The record's
+  /// life is at <paramref name="lifeOrdinal"/> and the events counted since its stream's newest snapshot right after it.
+  /// </summary>
   internal static async Task<PerspectiveApplyRead> ApplyReadAtAsync(
       DbDataReader reader, int first, int lifeOrdinal, CancellationToken cancellationToken) {
     var metadata = new PerspectiveMetadata {
@@ -268,6 +271,10 @@ public static class PerspectiveRowVersionCommands {
         : null,
       // #3028: the record's life, which the next write carries forward.
       LifeId = await _textAsync(reader, lifeOrdinal, cancellationToken).ConfigureAwait(false),
+      // #3360: the events counted toward the stream's next snapshot, which the next write carries forward.
+      EventsSinceSnapshot = await _textAsync(reader, lifeOrdinal + 1, cancellationToken).ConfigureAwait(false) is { } counted
+        ? int.Parse(counted, NumberStyles.Integer, CultureInfo.InvariantCulture)
+        : null,
     };
     var xmin = await reader.GetFieldValueAsync<uint>(first, cancellationToken).ConfigureAwait(false);
     // A perspective row's scope column is NOT NULL and always holds an object, in both drivers.

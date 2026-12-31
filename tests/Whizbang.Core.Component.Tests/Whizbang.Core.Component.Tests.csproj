@@ -62,6 +62,7 @@
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/ServiceBusConsumerWorkerTests.cs" Link="Shared/Workers/ServiceBusConsumerWorkerTests.cs" />
     <Compile Include="../Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Sync/WorkCoordinatorMocks.cs" Link="Shared/Perspectives/Sync/WorkCoordinatorMocks.cs" />
     <Compile Include="../Whizbang.Core.Unit.Perspectives.Tests/Perspectives/StoredFormTestHolder.cs" Link="Shared/Perspectives/StoredFormTestHolder.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseHarness.cs" Link="Shared/Perspectives/RunnerBase/RunnerBaseHarness.cs" />
     <Compile Include="../Whizbang.Core.Tests/Observability/ProbeMeterReader.cs" Link="Shared/Observability/ProbeMeterReader.cs" />
     <Compile Include="../Whizbang.Core.Unit.Messaging.Tests/Lifecycle/LifecycleTrackingTestExtensions.cs" Link="Shared/Lifecycle/LifecycleTrackingTestExtensions.cs" />
     <Compile Include="../Whizbang.Core.Unit.Messaging.Tests/Tags/CoalesceTestTags.cs" Link="Shared/Tags/CoalesceTestTags.cs" />

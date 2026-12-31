@@ -130,7 +130,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// True when the worker is currently between batches with no pending stream_ids to drain.
   /// Fixtures read it to know the outbox publish path has quiesced.
   /// </summary>
-  /// <docs>messaging/outbox-pattern#the-publish-pipeline</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public bool IsIdle => _isIdle;
 
   /// <summary>
@@ -143,7 +143,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// immediately pending in the drain channel). Use this in test fixtures to wait
   /// deterministically for the drain pipeline to quiesce.
   /// </summary>
-  /// <docs>messaging/outbox-pattern#the-publish-pipeline</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public event WorkProcessingIdleHandler? OnWorkProcessingIdle;
 
   /// <summary>
@@ -152,7 +152,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// production code can wire post-publish observability or test fixtures can wire deterministic
   /// completion signals.
   /// </summary>
-  /// <docs>messaging/outbox-pattern#the-publish-pipeline</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public event OutboxMessagePublishedHandler? OnOutboxMessagePublished;
 
   /// <summary>

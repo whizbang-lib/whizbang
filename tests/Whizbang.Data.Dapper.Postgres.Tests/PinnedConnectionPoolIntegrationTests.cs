@@ -7,6 +7,7 @@ using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
@@ -65,22 +66,15 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
 
   [Test]
   public async Task RealPool_Size1_SecondBorrowBlocksUntilFirstDisposesAsync(CancellationToken ct) {
-    // Observed through Npgsql's own count of requests waiting on this pool, not a timer: the second borrow is seen
-    // waiting for a connection while the first holds the only one, and is then served that same connection.
-    var marker = "pinned-" + Guid.NewGuid().ToString("N");
-    var opts = _options(size: 1);
-    opts.ConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = marker, Timeout = 0 }.ConnectionString;
-    await using var pool = new PinnedConnectionPool(opts, _registry(typeof(PinnedWorker)));
+    // The borrow takes its turn before it returns its task, so a task that is not completed is a borrow that is waiting.
+    await using var pool = new PinnedConnectionPool(_options(size: 1), _registry(typeof(PinnedWorker)));
 
     var first = await pool.TryPinForAsync(typeof(PinnedWorker), ct);
     var firstProcess = ((NpgsqlConnection)first.Connection!).ProcessID;
-    using var pending = new PendingRequests(marker);
     var second = pool.TryPinForAsync(typeof(PinnedWorker), ct).AsTask();
 
-    await pending.UntilWaitingAsync(second, ct);
     await Assert.That(second.IsCompleted).IsFalse()
       .Because("Size=1 means the second borrow MUST wait while the first is held, proving serialization.");
-    await Assert.That(pending.Waiting.IsCompleted).IsTrue();
 
     await first.DisposeAsync();
 
@@ -89,12 +83,72 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
       .Because("After the first borrow releases, the waiting borrow MUST be served the connection it returned.");
   }
 
+  /// <summary>
+  /// #3338: a borrow with no deadline waits for a connection until its token is canceled. Npgsql ends a wait in its own
+  /// pool at the connect timeout, so the borrow must not be waiting there: with the one connection held, nothing is
+  /// waiting in Npgsql's pool, and the borrow ends when its caller cancels it, uncounted.
+  /// </summary>
+  /// <remarks>A pool of Npgsql's own, exhausted the same way, proves the count is one that would have seen the wait.</remarks>
+  [Test]
+  public async Task RealPool_NoBorrowTimeout_ExhaustedPool_WaitsOutsideTheConnectTimeoutUntilCanceledAsync(CancellationToken ct) {
+    var marker = "pinned-" + Guid.NewGuid().ToString("N");
+    var opts = _options(size: 1);
+    // Npgsql's default connect timeout, as a host that sets no borrow deadline has it.
+    opts.ConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = marker }.ConnectionString;
+    var metrics = new PinnedPoolMetrics();
+    await using var pool = new PinnedConnectionPool(opts, _registry(typeof(PinnedWorker)), metrics);
+    using var pending = new PendingRequests(marker);
+    await using var held = await pool.TryPinForAsync(typeof(PinnedWorker), ct);
+    using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+    var waiting = pool.TryPinForAsync(typeof(PinnedWorker), caller.Token).AsTask();
+    var waitingInNpgsql = pending.Read();
+    var waitingAtAll = !waiting.IsCompleted;
+    await caller.CancelAsync();
+
+    await Assert.That(async () => await waiting).Throws<OperationCanceledException>();
+    await Assert.That(waitingAtAll).IsTrue();
+    await Assert.That(waitingInNpgsql).IsEqualTo(0L)
+      .Because("a wait in Npgsql's pool ends at its connect timeout, 15 seconds by default, whatever the borrow asked for");
+    await Assert.That(_timeouts(metrics)).IsEqualTo(0L)
+      .Because("a caller that stops waiting did not time out");
+    await Assert.That(await _requestsWaitingInAnExhaustedNpgsqlPoolAsync(ct)).IsEqualTo(1L)
+      .Because("a count that never sees a waiting request would make the zero above mean nothing");
+  }
+
+  private async Task<long> _requestsWaitingInAnExhaustedNpgsqlPoolAsync(CancellationToken ct) {
+    var marker = "control-" + Guid.NewGuid().ToString("N");
+    await using var source = NpgsqlDataSource.Create(
+      new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = marker, MaxPoolSize = 1 }.ConnectionString);
+    using var pending = new PendingRequests(marker);
+    await using var held = await source.OpenConnectionAsync(ct);
+    using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    var waiting = source.OpenConnectionAsync(caller.Token).AsTask();
+    var count = pending.Read();
+    await caller.CancelAsync();
+    await Assert.That(async () => await waiting).Throws<OperationCanceledException>();
+    return count;
+  }
+
+  private static long _timeouts(PinnedPoolMetrics metrics) {
+    long timeouts = 0;
+    using var listener = new MeterListener();
+    listener.InstrumentPublished = (instrument, l) => {
+      if (ReferenceEquals(instrument, metrics.BorrowTimeouts.Instrument)) {
+        l.EnableMeasurementEvents(instrument);
+      }
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, _, _) => timeouts += value);
+    listener.Start();
+    listener.RecordObservableInstruments();
+    return timeouts;
+  }
+
   /// <summary>Npgsql's own count of requests waiting for a connection of the pool whose name carries a marker.</summary>
   private sealed class PendingRequests : IDisposable {
     private const string INSTRUMENT = "db.client.connection.npgsql.pending_requests";
     private const string POOL_NAME = "db.client.connection.pool.name";
     private readonly MeterListener _listener = new();
-    private readonly TaskCompletionSource _waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly string _marker;
     private long _pending;
 
@@ -110,16 +164,10 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
       _listener.Start();
     }
 
-    /// <summary>Completes once a request is waiting on the pool.</summary>
-    public Task Waiting => _waiting.Task;
-
-    /// <summary>Completes once <paramref name="borrow"/> is waiting on the pool, or has ended without waiting.</summary>
-    public async Task UntilWaitingAsync(Task borrow, CancellationToken ct) {
-      while (!Waiting.IsCompleted && !borrow.IsCompleted) {
-        // A pool that reports its waiters only when asked is asked again; the loop ends on a state, never on time.
-        _listener.RecordObservableInstruments();
-        await Task.WhenAny(Waiting, borrow, Task.Delay(10, ct)); // review-checks:allow paces reads of an observable instrument (it answers only when asked); the loop ends on the pool's state, never on time
-      }
+    /// <summary>How many requests are waiting on the pool now.</summary>
+    public long Read() {
+      _listener.RecordObservableInstruments();
+      return Interlocked.Read(ref _pending);
     }
 
     public void Dispose() => _listener.Dispose();
@@ -128,9 +176,10 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
       foreach (var tag in tags) {
         if (tag.Key == POOL_NAME && tag.Value is string name && name.Contains(_marker, StringComparison.Ordinal)) {
           // An observable instrument reports the count itself, a counter its changes.
-          var pending = instrument.IsObservable ? value : Interlocked.Add(ref _pending, value);
-          if (pending > 0) {
-            _waiting.TrySetResult();
+          if (instrument.IsObservable) {
+            Interlocked.Exchange(ref _pending, value);
+          } else {
+            Interlocked.Add(ref _pending, value);
           }
         }
       }
@@ -139,24 +188,20 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
 
   /// <summary>
   /// #3197: a borrow waits out exactly its configured deadline and then times out. The clock is the test's, so the
-  /// deadline passes when the test says, however slow the server is: the borrow is seen waiting on the pool first, is
-  /// still waiting one millisecond short of the deadline, and ends at it. The deadline is an hour, so a borrow that ran on
+  /// deadline passes when the test says, however slow the server is: the borrow is still
+  /// waiting one millisecond short of the deadline, and ends at it. The deadline is an hour, so a borrow that ran on
   /// the real clock would hang here rather than pass.
   /// </summary>
   [Test]
   public async Task RealPool_Size1_BorrowTimeout_ThrowsOperationCanceledAsync(CancellationToken ct) {
-    var marker = "pinned-" + Guid.NewGuid().ToString("N");
     var opts = _options(size: 1);
-    opts.ConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = marker, Timeout = 0 }.ConnectionString;
     var clock = new FakeTimeProvider();
     await using var pool = new PinnedConnectionPool(opts, _registry(typeof(PinnedWorker))) { Clock = clock };
     await using var held = await pool.TryPinForAsync(typeof(PinnedWorker), ct);
 
     // The pool reads the deadline at each borrow.
     opts.BorrowTimeoutMilliseconds = 3_600_000;
-    using var pending = new PendingRequests(marker);
     var second = pool.TryPinForAsync(typeof(PinnedWorker), ct).AsTask();
-    await pending.UntilWaitingAsync(second, ct);
     clock.Advance(TimeSpan.FromMilliseconds(3_599_999));
     var endedBeforeTheDeadline = second.IsCompleted;
     clock.Advance(TimeSpan.FromMilliseconds(1));
@@ -220,7 +265,7 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
 
   private WhizbangPinnedPoolOptions _options(int size) => new() {
     Enabled = true,
-    // No bound of Npgsql's own either: its connect timeout (15 s by default) also ends a wait for a pooled connection.
+    // No connect timeout either, so a loaded server is slow rather than an error.
     ConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { Timeout = 0 }.ConnectionString,
     Size = size,
     IncludeFlushWorkers = false,

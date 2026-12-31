@@ -91,6 +91,24 @@ public class DapperSoftDeleteStoreTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task ADeletedRecord_IsReadBackWithTheEventsCountedSinceTheSnapshotAsync() {
+    IPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> store = new DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel>(ConnectionString, TABLE_NAME, _jsonOptions);
+    var stream = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(null, deleting, DateTimeOffset.UnixEpoch))) {
+      await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "deleted" }, new Whizbang.Core.Lenses.PerspectiveScope(), false,
+        new Whizbang.Core.Lenses.PerspectiveMetadata { EventId = deleting.ToString("D"), LifeId = "life", EventsSinceSnapshot = 42 });
+    }
+
+    var latest = await store.ReadLatestDeletedLifeAsync(stream);
+
+    await Assert.That(latest!.Read.Metadata!.EventsSinceSnapshot).IsEqualTo(42)
+      .Because("#3360: an undelete goes on counting from the deleted record");
+    await Assert.That(latest.Read.Metadata.LifeId).IsEqualTo("life");
+  }
+
+  [Test]
   public async Task ANewLife_IsInsertedBesideTheDeletedRecord_AndRemoveAndPurgeTakeTheLivesAsync() {
     IPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> store = new DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel>(ConnectionString, TABLE_NAME, _jsonOptions);
     var stream = Guid.CreateVersion7();

@@ -59,6 +59,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   private bool _isInitialized;
   private int _sessionSubscriptionCount;
   private readonly System.Collections.Concurrent.ConcurrentDictionary<(string TopicName, string SubscriptionName), byte> _activeSubscriptionKeys = new();
+  /// <summary>The latest subscription to each entity: the one a receive-liveness stall is recovered on (#3331).</summary>
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<(string TopicName, string SubscriptionName), AzureServiceBusSubscription> _watchedSubscriptions = new();
 
   /// <summary>
   /// Snapshot of the (topic, subscription) pairs this transport has subscribed — the fleet
@@ -278,7 +280,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         LivenessWatchdog = new ReceiveLivenessWatchdog(
           _options,
           (topic, sub, ct) => adminClientForProbe.GetSubscriptionActiveMessageCountAsync(topic, sub, ct),
-          _ => _invokeRecoveryHandlerAsync(),
+          PeekOldestWaitingAsync,
+          (topic, sub, _) => _recoverStalledSubscriptionAsync(topic, sub),
           _timeProvider,
           _logger);
       } else {
@@ -406,6 +409,51 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   }
 
   /// <summary>
+  /// The sequence number of the oldest message still waiting on a subscription, from <paramref name="fromSequenceNumber"/>
+  /// on when given, or null when there is none (#3331).
+  /// </summary>
+  /// <remarks>
+  /// A peek works on a session-enabled subscription without accepting a session, returns messages other receivers hold a
+  /// lock on, and enumerates in sequence order. It also returns deferred messages, which no receiver is given and the
+  /// active count leaves out, so those are passed over.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:OldestWaitingMessage_DeferredMessagesAhead_AreNotTheStuckMessageAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Integration.Tests/AzureServiceBusBacklogPeekIntegrationTests.cs:OldestWaitingMessage_HeldBySessionReceiver_IsStillReportedAsync</tests>
+  internal async Task<long?> PeekOldestWaitingAsync(
+      string topic, string subscription, long? fromSequenceNumber, CancellationToken cancellationToken) {
+    await using var receiver = Client.CreateReceiver(topic, subscription);
+    var head = await receiver.PeekMessageAsync(fromSequenceNumber, cancellationToken).ConfigureAwait(false);
+    while (head is { State: ServiceBusMessageState.Deferred }) {
+      head = await receiver.PeekMessageAsync(head.SequenceNumber + 1, cancellationToken).ConfigureAwait(false);
+    }
+    return head?.SequenceNumber;
+  }
+
+  /// <summary>
+  /// Recovers the one subscription the receive-liveness watchdog found stalled (#3331). Reporting it disconnected has its
+  /// caller replace it, as for a processor that stopped, and leaves every other subscription and the messages it is
+  /// handling alone. A caller that does not listen for disconnects can only be told through the recovery handler, which
+  /// re-establishes everything. A subscription the application has disposed is left as it is.
+  /// </summary>
+  /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:StalledSubscription_WithADisconnectListener_IsTheOnlyOneReportedAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:DisposedSubscription_SilentWithABacklog_IsNotRecoveredAsync</tests>
+  private Task _recoverStalledSubscriptionAsync(string topicName, string subscriptionName) {
+    if (_watchedSubscriptions.TryGetValue((topicName, subscriptionName), out var subscription)) {
+      if (!subscription.IsActive) {
+        return Task.CompletedTask;
+      }
+      if (subscription.HasDisconnectListener) {
+        subscription.RaiseDisconnected(
+          $"Service Bus processor for {topicName}/{subscriptionName} stopped receiving without an error while messages are waiting",
+          exception: null);
+        return Task.CompletedTask;
+      }
+    }
+    return _invokeRecoveryHandlerAsync();
+  }
+
+  /// <summary>
   /// Runs the raw receptor the decision names, if any, with the envelope's payload: once the handler has stored the
   /// message, so a raw receptor never replaces storing it (#1720).
   /// </summary>
@@ -523,6 +571,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:SessionSubscription_PausedPastTheSilenceThreshold_IsNotRecoveredAndTakesNoSessionsAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusPausedSubscriptionTests.cs:SessionBatch_ResumedAfterAPause_StartsItsProcessorAndHandlesDeliveriesAsync</tests>
   private void _watchWhileActive(AzureServiceBusSubscription subscription, string topicName, string subscriptionName) {
+    _watchedSubscriptions[(topicName, subscriptionName)] = subscription;
     subscription.Paused = () => LivenessWatchdog?.Pause(topicName, subscriptionName);
     subscription.Resumed = () => LivenessWatchdog?.Resume(topicName, subscriptionName);
   }
@@ -1610,7 +1659,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       }
 
       _logHandedToHandler(args.Message, destination);
-      await batchHandler([new TransportMessage(envelope, envelopeTypeName)], args.CancellationToken);
+      await batchHandler([new TransportMessage(envelope, envelopeTypeName) { ReceivedPayload = decision.ReceivedPayload }], args.CancellationToken);
       // #1720: a raw receptor runs once the handler has stored the message, never instead of storing it.
       await _invokeRawReceptorAsync(decision, args.CancellationToken);
       await args.CompleteMessageAsync(args.Message, cancellationToken: args.CancellationToken);
@@ -1789,7 +1838,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     foreach (var pending in batch) {
       var (envelope, envelopeTypeName, decision) = await _deserializeReceivedMessageAsync(pending.Args, destination);
       if (envelope is not null) {
-        transportMessages.Add(new TransportMessage(envelope, envelopeTypeName));
+        transportMessages.Add(new TransportMessage(envelope, envelopeTypeName) { ReceivedPayload = decision.ReceivedPayload });
         successfulArgs.Add((pending.Args, decision));
       }
     }

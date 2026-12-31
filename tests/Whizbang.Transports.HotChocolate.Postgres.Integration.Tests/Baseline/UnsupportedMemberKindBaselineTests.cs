@@ -72,7 +72,7 @@ public sealed class UnsupportedMemberKindBaselineTests {
   private static ServiceProvider _schema(Core.Querying.QueryEngine engine) {
     var services = new ServiceCollection();
     services.Configure<Core.Configuration.WhizbangCoreOptions>(options => options.QueryEngine = engine);
-    services.AddGraphQL()
+    services.AddGraphQL().WithoutRequestTimeLimit()
       .AddWhizbangLenses()
       .AddQueryType(d => d.Name(OperationTypeNames.Query)
         .Field("charItems")

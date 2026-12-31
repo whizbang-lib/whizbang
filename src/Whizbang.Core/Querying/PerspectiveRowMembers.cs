@@ -47,6 +47,7 @@ public static class PerspectiveRowMembers {
     _scalar(nameof(PerspectiveMetadata.CausationId), nameof(PerspectiveMetadata.CausationId), typeof(string)),
     _scalar(nameof(PerspectiveMetadata.CommitSequence), nameof(PerspectiveMetadata.CommitSequence), typeof(long?)),
     _scalar(nameof(PerspectiveMetadata.LifeId), nameof(PerspectiveMetadata.LifeId), typeof(string)),
+    _scalar(nameof(PerspectiveMetadata.EventsSinceSnapshot), nameof(PerspectiveMetadata.EventsSinceSnapshot), typeof(int?)),
   ];
 
   /// <summary>

@@ -74,7 +74,7 @@ BeforeAll {
   $script:ShapesBlocks = Join-Path $script:Generated 'ShapesRunner.blocks.xml'
   $script:ShapesRead = { param($p) if ($p -eq $script:ShapesPath) { $script:ShapesSource } else { $null } }
 
-  # AsyncShapes.cs, compiled with runtime async (.NET 11) as the library is. A and B take every loop both
+  # AsyncShapes.cs, compiled with runtime async (.NET 11), which the library had on until #3384. A and B take every loop both
   # ways, A completes GuardedAsync and B fails it; every `skip` is false, so each function holding one has
   # a block no test ran. The shapes, by line:
   #   15 await foreach: the loop both ways, the compiler's dispose and rethrow epilogue on the same line

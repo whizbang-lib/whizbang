@@ -28,6 +28,7 @@ public partial class RunStreamTypeGuardTests {
   private static readonly Dictionary<string, string> _exempt = new(StringComparer.Ordinal) {
     ["_wh_correct_run_stream_types"] = "the rule itself",
     ["_wh_pick_policy_streams"] = "the unchecked pick; every caller has to check what it returns, which this guard asks of each",
+    ["wh_stream_policy_backlog"] = "counts streams for a gauge: it is read only and answers with a number, never with a stream",
     ["wh_archive_stream"] = "archives the stream it is given and only writes the type of a stream that has no ledger row",
     ["wh_finalize_stream"] = "an application's explicit seal of the stream it names; it only writes the type of a stream that has no ledger row, "
       + "and the disposition of the sealed stream is decided by wh_due_stream_dispositions",

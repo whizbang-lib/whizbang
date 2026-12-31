@@ -18,7 +18,7 @@ namespace Whizbang.Core.Workers;
 
 /// <summary>
 /// Stream-integrity Phases A + L: the scheduled deep audit (default daily, ON by default).
-/// Each cycle runs two halves:
+/// Each cycle runs two halves, the cross-service one first (#3382), so the walk of a large store never holds a seal back:
 /// <list type="bullet">
 /// <item><b>Local (L)</b> — perspective coverage gaps (settled history a registered perspective
 /// never folded: no cursor, no pending work) → <see cref="PerspectiveCoverageGapDetected"/>
@@ -35,7 +35,9 @@ namespace Whizbang.Core.Workers;
 /// live traffic for the same store (#2001). A cycle it could not run is retried on the startup window.
 /// </summary>
 /// <docs>resilience/stream-integrity</docs>
+/// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs</tests>
 public sealed partial class IntegrityAuditWorker(
   IServiceScopeFactory scopeFactory,
   IOptions<StreamIntegrityOptions> options,
@@ -108,7 +110,7 @@ public sealed partial class IntegrityAuditWorker(
       ? TimeSpan.FromSeconds(30 + (Math.Max(0, options.StartupAuditMaxJitterSeconds) * jitter()))
       : TimeSpan.FromMinutes(options.AuditIntervalMinutes);
 
-  /// <summary>One audit cycle: the local coverage half, then the cross-service manifest requests.</summary>
+  /// <summary>One audit cycle: the cross-service manifest requests, then the local coverage half.</summary>
   public Task RunAuditOnceAsync(CancellationToken cancellationToken) =>
     _runAuditCoreAsync(forceFullCompare: false, forceRecheck: false, cancellationToken);
 
@@ -211,22 +213,29 @@ public sealed partial class IntegrityAuditWorker(
   /// <summary>
   /// One page of the coverage walk (#2913): it reads every stream of the store, in queries of
   /// <see cref="StreamIntegrityOptions.MaxCoverageWalkStreamsPerQuery"/> streams each (#3087), so it is heavy work under the
-  /// server-wide admission, and it takes its turn among the service's walks (#3349). Null when a busy server defers it to
-  /// the next audit before it read anything; a walk deferred later keeps its gaps, and the next audit goes on from where it
-  /// stopped.
+  /// server-wide admission, and it takes its turn among the service's walks (#3349). It walks for at most
+  /// <see cref="StreamIntegrityOptions.CoverageWalkBudgetPerAudit"/> (#3382), so a large store never keeps the slot this
+  /// audit holds from the rest of the maintenance work. Null when it ended before it read anything; a walk that ended early
+  /// later keeps its gaps, and the next audit goes on from where it stopped.
   /// </summary>
   private async Task<CoverageWalkResult?> _walkCoverageAsync(
       IServiceProvider services, IWorkCoordinator coordinator, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
-    await using var walk = new PerspectiveCoverageWalk(coordinator, CoverageWalkLimits.From(_options), COVERAGE_AUDIT,
+    // The budget is the audit's alone: a bulk catch-up keeps no position to go on from, so it walks to the end of the store.
+    var limits = CoverageWalkLimits.From(_options) with { Budget = _options.CoverageWalkBudgetPerAudit };
+    await using var walk = new PerspectiveCoverageWalk(coordinator, limits, COVERAGE_AUDIT,
       services.GetService<IHeavyWorkAdmission>(), services.GetService<TimeProvider>());
     var from = _gapLedger.ResumeFrom;
     var found = await walk.RunAsync(settle, maxGapReports, _gapLedger.ResumeAfter, from, cancellationToken).ConfigureAwait(false);
-    if (!found.Deferred) {
+    if (found.Queries > 0) {
       return found;
     }
-    LogCoverageAuditDeferred(_logger);
-    // A walk deferred before it read anything found nothing to report and has nowhere new to go on from.
-    return ReferenceEquals(found.StoppedAt, from) ? null : found;
+    // A walk that ended before it read anything found nothing to report and has nowhere new to go on from.
+    if (found.Deferred) {
+      LogCoverageAuditDeferred(_logger);
+    } else {
+      LogCoverageWalkGotNoTurn(_logger, _options.CoverageWalkBudgetPerAudit);
+    }
+    return null;
   }
 
   /// <summary>
@@ -252,9 +261,13 @@ public sealed partial class IntegrityAuditWorker(
     // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
     // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
     // next cycle resumes after this page, so the gaps past the cap are reached too.
+    var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
+    var startedAt = clock.GetUtcNow();
     if (await _walkCoverageAsync(services, coordinator, settle, maxGapReports, cancellationToken).ConfigureAwait(false) is not { } walked) {
       return;
     }
+    _gapLedger.Walked(startedAt, walked.Queries);
+    metrics?.CoverageWalkQueries.Add(walked.Queries);
     var gaps = walked.Gaps;
     if (gaps.Count >= maxGapReports) {
       LogCoverageGapsCapped(_logger, maxGapReports);
@@ -301,6 +314,7 @@ public sealed partial class IntegrityAuditWorker(
     }
     _reportWithheld(metrics, gaps, decisions);
     _logCoveragePage(plan.Lap, gaps, decisions);
+    _reportLap(metrics, plan.Lap, clock.GetUtcNow() - plan.Lap.StartedAt, walked);
     if (plan.Lap.Record) {
       await _recordCoverageGapStreamsAsync(services, coordinator, plan.Lap, cancellationToken).ConfigureAwait(false);
     }
@@ -327,8 +341,35 @@ public sealed partial class IntegrityAuditWorker(
   }
 
   /// <summary>
-  /// #3294: one line per perspective on the page, with a sample of its streams, never one per gap; and the lap's total
-  /// per perspective when the page ended the lap.
+  /// #3382: how far the walk's lap is, once an audit: a lap of a large store takes several, so one under way says how long
+  /// it has gone on and why this audit's walk stopped, and one that ended says how long it took and what it found.
+  /// </summary>
+  private void _reportLap(
+      Observability.StreamIntegrityMetrics? metrics, CoverageLap lap, TimeSpan elapsed, CoverageWalkResult walked) {
+    if (!lap.Completed) {
+      var reason = _whyTheWalkStopped(walked);
+      LogCoverageLapGoesOn(_logger, reason, lap.Audits, lap.Queries, elapsed, lap.Streams);
+      return;
+    }
+    metrics?.CoverageLapsCompleted.Add(1);
+    metrics?.CoverageLapDuration.Record(elapsed.TotalSeconds);
+    var byPerspective = lap.GapsByPerspective.Count == 0
+      ? "none"
+      : string.Join(", ", lap.GapsByPerspective.Select(p =>
+          string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{p.Key}={p.Value}")));
+    LogCoverageLapCompleted(_logger, lap.Audits, lap.Queries, elapsed, lap.Streams, byPerspective);
+  }
+
+  private string _whyTheWalkStopped(CoverageWalkResult walked) {
+    if (walked.BudgetSpent) {
+      return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"its budget of {_options.CoverageWalkBudgetPerAudit:c} was spent");
+    }
+    return walked.Deferred ? "the database server is too busy for heavy work" : "the audit's report cap was filled";
+  }
+
+  /// <summary>
+  /// #3294: one line per perspective on the page, with a sample of its streams, never one per gap.
   /// </summary>
   private void _logCoveragePage(
       CoverageLap lap, IReadOnlyList<PerspectiveCoverageGap> gaps, IReadOnlyList<CoverageGapDecision> decisions) {
@@ -344,13 +385,6 @@ public sealed partial class IntegrityAuditWorker(
     foreach (var (perspective, summary) in pages) {
       LogCoverageGapsOnPage(_logger, summary.Gaps, perspective, summary.Rebuilt, summary.CatchingUp, summary.Withheld,
         lapGaps[perspective], string.Join(", ", summary.Sample));
-    }
-    if (lap.Completed) {
-      var byPerspective = lap.GapsByPerspective.Count == 0
-        ? "none"
-        : string.Join(", ", lap.GapsByPerspective.Select(p =>
-            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{p.Key}={p.Value}")));
-      LogCoverageLapCompleted(_logger, lap.Streams, byPerspective);
     }
   }
 
@@ -579,15 +613,32 @@ public sealed partial class IntegrityAuditWorker(
       await _recheckSealsAsync(services, coordinator, settle, cancellationToken).ConfigureAwait(false);
     }
 
-    // ── L: local perspective coverage ────────────────────────────────────
-    // Both the query and the report loop are bounded by MaxCoverageGapReportsPerAudit — a
-    // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
-    // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
-    // remainder re-audits next cycle as repairs shrink it.
-    var maxGapReports = Math.Max(1, _options.MaxCoverageGapReportsPerAudit);
-    await _auditCoverageAsync(services, coordinator, dispatcher, metrics, settle, maxGapReports, cancellationToken)
-      .ConfigureAwait(false);
+    try {
+      return await _compareWithOriginsAsync(services, coordinator, metrics, cycleSpan, sweep, onRequest, cancellationToken)
+        .ConfigureAwait(false);
+    } finally {
+      // ── L: local perspective coverage ──────────────────────────────────
+      // Last (#3382): the comparison only sends its asks and needs nothing the walk finds, while the walk may take its whole
+      // budget, or fail on a slow store, and neither may hold the seals back. In a finally, so an origin that cannot be
+      // asked does not cost this service its own coverage audit either.
+      // Both the query and the report loop are bounded by MaxCoverageGapReportsPerAudit: a
+      // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
+      // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
+      // remainder re-audits next cycle as repairs shrink it.
+      var maxGapReports = Math.Max(1, _options.MaxCoverageGapReportsPerAudit);
+      await _auditCoverageAsync(services, coordinator, dispatcher, metrics, settle, maxGapReports, cancellationToken)
+        .ConfigureAwait(false);
+    }
+  }
 
+  /// <summary>
+  /// The cross-service half of a cycle: forgets the repair-ledger rows nobody can answer, and asks each origin this service
+  /// knows for its manifest. Returns what <see cref="_runAuditCoreAsync"/> does.
+  /// </summary>
+  [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "One pass over the origins, each asked, skipped or withheld for its own reason, and one answer for the cycle: whether anybody was asked.")]
+  private async Task<bool> _compareWithOriginsAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, Observability.StreamIntegrityMetrics? metrics,
+      System.Diagnostics.Activity? cycleSpan, bool sweep, AuditOnRequest? onRequest, CancellationToken cancellationToken) {
     // ── the integrity surface: what this service consumes (#2058) ────────
     // The events something here consumes, plus the namespaces it absorbs (stored though nothing consumes them): the
     // receive boundary's keep decision. A type outside it is never stored here, so every bucket of it reads as a deficit
@@ -633,7 +684,7 @@ public sealed partial class IntegrityAuditWorker(
     var topic = RepairTopicResolver.Resolve(_options.RepairTopic, services);
     if (tracker is null || transport is null || serializer is null
         || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)) {
-      return false;   // no cross-service infrastructure — the local half already ran.
+      return false;   // no cross-service infrastructure: the local half runs all the same.
     }
     // #3215: every ask is measured against the transport's limit before it is sent.
     var wire = IntegrityWire.From(services, transport, serializer, _options);
@@ -849,9 +900,22 @@ public sealed partial class IntegrityAuditWorker(
     int catchingUp, int withheld, long lapGaps, string sampleStreamIds);
 
   [LoggerMessage(EventId = 104, Level = LogLevel.Information,
-    Message = "Integrity audit completed a lap of the coverage walk: {Streams} stream(s) with coverage gaps; gaps per " +
-              "perspective: {GapsByPerspective} (#3294)")]
-  private static partial void LogCoverageLapCompleted(ILogger logger, long streams, string gapsByPerspective);
+    Message = "Integrity audit completed a lap of the coverage walk, over {Audits} audit(s), {Queries} query(ies), {Elapsed}: " +
+              "{Streams} stream(s) with coverage gaps; gaps per perspective: {GapsByPerspective} (#3294, #3382)")]
+  private static partial void LogCoverageLapCompleted(ILogger logger, int audits, long queries, TimeSpan elapsed, long streams,
+    string gapsByPerspective);
+
+  [LoggerMessage(EventId = 111, Level = LogLevel.Information,
+    Message = "Integrity audit's coverage walk has not reached the end of the store: {Reason}. The next audit goes on from " +
+              "there. This lap so far: {Audits} audit(s), {Queries} query(ies), {Elapsed}, {Streams} stream(s) with coverage " +
+              "gaps (#3382)")]
+  private static partial void LogCoverageLapGoesOn(ILogger logger, string reason, int audits, long queries, TimeSpan elapsed,
+    long streams);
+
+  [LoggerMessage(EventId = 112, Level = LogLevel.Information,
+    Message = "Integrity audit's coverage walk got no turn within its budget of {Budget}: other coverage walks of this service, " +
+              "such as a bulk catch-up, had them all. The next audit tries again from the same position (#3382)")]
+  private static partial void LogCoverageWalkGotNoTurn(ILogger logger, TimeSpan budget);
 
   [LoggerMessage(EventId = 105, Level = LogLevel.Warning,
     Message = "Integrity audit queued a bulk coverage catch-up of perspective '{PerspectiveName}': this lap found {LapGaps} " +

@@ -127,7 +127,7 @@ public class ConfigurationKeyManifestTests {
     // #2913: the heavy-work settings are bound by the registration both data drivers call; the admission is the
     // driver's and is never built here.
     services.AddWhizbangHeavyWorkAdmission(_ => throw new InvalidOperationException("the manifest harness builds no admission"));
-    services.AddGraphQLServer().AddWhizbangStartupStatus();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangStartupStatus();
     // #2852: the central service, as a host that holds the role registers it (its client is composed apart below: one
     // service never registers both).
     Whizbang.Central.CentralServiceCollectionExtensions.AddWhizbangCentral(services);

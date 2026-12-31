@@ -309,4 +309,24 @@ public class MaintenanceWorkerIntegrityBacklogTests {
     await Assert.That(ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, "whizbang.maintenance.eligible_not_yet_deleted_by_origin"))
       .IsEmpty();
   }
+
+  /// <summary>#3378: the count of the streams that wait for the end-of-life step is the holder's, and goes with its turn.</summary>
+  [Test]
+  public async Task AnInstanceThatLosesItsTurn_WithdrawsTheStreamsThatWaitForTheEndOfLifeStepAsync() {
+    const string WAITING = "whizbang.maintenance.stream_disposition.waiting";
+    var permit = new WhizbangRunPermit();
+    var maintenance = new MaintenanceMetrics(
+      new WhizbangMetrics(meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()));
+    var (worker, _) = _build(new BacklogCoordinator(), permit: permit, maintenance: maintenance);
+    var taken = new DateTimeOffset(2026, 11, 1, 12, 0, 0, TimeSpan.Zero);
+    maintenance.UpdateStreamDispositionBacklog(new StreamDispositionBacklog(new PendingRows(9, false), taken), taken);
+
+    await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+    var held = ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, WAITING);
+    await permit.ChangeAsync(RunState.Paused, CancellationToken.None);
+    await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(held.Single().Value).IsEqualTo(9L).Because("the holder keeps the last run's count until the next run");
+    await Assert.That(ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, WAITING)).IsEmpty();
+  }
 }

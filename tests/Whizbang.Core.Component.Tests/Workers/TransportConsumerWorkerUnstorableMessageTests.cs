@@ -448,8 +448,135 @@ public class TransportConsumerWorkerUnstorableMessageTests {
   }
 
   // ==========================================================================================
+  // #3389: what is kept is what the sender wrote, not this build's reading of it
+  // ==========================================================================================
+
+  [Test]
+  public async Task Message_WithAFieldThisBuildDoesNotHave_IsStoredAsSentAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var coordinator = new NoOpWorkCoordinator();
+    await using var sp = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(sp);
+    var sent = _probeEnvelope("sent");
+
+    await transport.DeliverBatchAsync([_readTyped(_withLaterField(sent, options), options)]);
+
+    var stored = coordinator.StoredMessages.Single();
+    await Assert.That(stored.Envelope.Payload.GetProperty("Later").GetProperty("Unit").GetString()).IsEqualTo("4B")
+      .Because("a service on an older build stores the fields it does not know, so nothing that reads the row later finds them gone");
+    await Assert.That(stored.Envelope.Payload.GetProperty("Marker").GetString()).IsEqualTo("sent");
+    await Assert.That(stored.MessageId).IsEqualTo(sent.MessageId.Value);
+    await Assert.That(stored.StreamId).IsEqualTo(sent.Payload.StreamId);
+    await Assert.That(stored.Envelope.Hops.Count).IsEqualTo(1).Because("only the payload comes from the wire as it was; the envelope is the one that was read");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task OffloadedMessage_WithAFieldThisBuildDoesNotHave_IsStoredAsSentAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var store = new BodyStore(PROVIDER_KEY);
+    var coordinator = new NoOpWorkCoordinator();
+    await using var sp = _provider(coordinator, options,
+      s => s.AddKeyedSingleton<IMessageBodyStore>(PROVIDER_KEY, (_, _) => store));
+    var (worker, transport) = await _startAsync(sp);
+    var claim = await store.UploadAsync(Encoding.UTF8.GetBytes(_withLaterField(_probeEnvelope("offloaded"), options)), "application/json");
+    var claimJson = JsonSerializer.Serialize(
+      _claimEnvelope(claim, _probeEnvelopeType), options.GetTypeInfo(typeof(MessageEnvelope<BodyClaimEnvelopePayload>)));
+
+    var claimEnvelope = ReceivedEnvelopeReader.TryReadTyped(
+      claimJson, options.GetTypeInfo(typeof(MessageEnvelope<BodyClaimEnvelopePayload>)), out var claimPayload)!;
+    await transport.DeliverBatchAsync([new TransportMessage(claimEnvelope, _probeEnvelopeType) { ReceivedPayload = claimPayload }]);
+
+    var stored = coordinator.StoredMessages.Single();
+    await Assert.That(stored.Envelope.Payload.TryGetProperty("Later", out _)).IsTrue()
+      .Because("an offloaded body is stored as its sender wrote it, as an inline one is");
+    await Assert.That(stored.Envelope.Payload.GetProperty("Marker").GetString()).IsEqualTo("offloaded")
+      .Because("the claim's own payload is never stored in place of the body it stands for");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task DeadLetteredMessage_WithAFieldThisBuildDoesNotHave_KeepsItInItsBodyAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var coordinator = new NoOpWorkCoordinator { RefusesRow = _ => true };
+    await using var refusing = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(refusing);
+
+    await transport.DeliverBatchAsync([_readTyped(_withLaterField(_probeEnvelope("refused"), options), options)]);
+
+    await Assert.That(coordinator.DeadLetterImports.Single().EnvelopeJson).Contains("\"Later\"")
+      .Because("a dead letter is replayed from its body, so a field missing from it is lost when the message is recovered");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task UnstorableMessage_WithAFieldThisBuildDoesNotHave_KeepsItInItsBodyAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var coordinator = new NoOpWorkCoordinator();
+    await using var sp = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(sp);
+    var message = _readTyped(_withLaterField(_probeEnvelope("no-type"), options), options);
+
+    // A message with no type name cannot become a row at all.
+    await transport.DeliverBatchAsync([message with { EnvelopeType = null }]);
+
+    await Assert.That(coordinator.DeadLetterImports.Single().EnvelopeJson).Contains("\"Later\"");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task Composite_ChildWithAFieldThisBuildDoesNotHave_KeepsItThroughFanoutAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var coordinator = new NoOpWorkCoordinator();
+    await using var sp = _provider(coordinator, options);
+    var (worker, transport) = await _startAsync(sp);
+    var streamId = Guid.CreateVersion7();
+    var wireJson = _compositeEnvelopeWireJson(options, streamId)
+      .Replace("\"handled-here\"", "\"handled-here\",\"Later\":{\"Unit\":\"4B\"}", StringComparison.Ordinal);
+    var envelope = ReceivedEnvelopeReader.TryReadTyped(
+      wireJson, options.GetTypeInfo(typeof(MessageEnvelope<ConsumerSideItemComposite>)), out var payload)!;
+
+    await transport.DeliverBatchAsync([new TransportMessage(envelope, _compositeEnvelopeType) { ReceivedPayload = payload }]);
+
+    var stored = coordinator.StoredMessages.Single();
+    await _assertStoredCompositeFansOutToHandledEventAsync(stored, options, sp, streamId);
+    var composite = (ICompositeEvent)new EnvelopeSerializer(options).DeserializeMessage(
+      (MessageEnvelope<JsonElement>)stored.Envelope, stored.MessageType);
+    var child = CompositeInboxFanout.TryExpand(composite, stored.Envelope, sp).Children.Single().Envelope.Payload;
+    await Assert.That(child.GetProperty("Later").GetProperty("Unit").GetString()).IsEqualTo("4B")
+      .Because("a child of a composite is stored as its sender wrote it, as a message sent on its own is");
+    await Assert.That(child.TryGetProperty("$type", out _)).IsFalse()
+      .Because("the discriminator names the child inside the composite; its own row names its type");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  // ==========================================================================================
   // Helpers
   // ==========================================================================================
+
+  private static readonly string _probeEnvelopeType =
+    EnvelopeTypeNameHelper.Format(TypeNameFormatter.Format(typeof(UnstorableProbeEvent)));
+
+  /// <summary>The wire JSON of a later build of the sender, whose event has one more field than this build's.</summary>
+  private static string _withLaterField(MessageEnvelope<UnstorableProbeEvent> envelope, JsonSerializerOptions options) {
+    var json = System.Text.Json.Nodes.JsonNode.Parse(
+      JsonSerializer.Serialize(envelope, options.GetTypeInfo(typeof(MessageEnvelope<UnstorableProbeEvent>))))!;
+    json["p"]!["Later"] = new System.Text.Json.Nodes.JsonObject { ["Unit"] = "4B" };
+    return json.ToJsonString();
+  }
+
+  /// <summary>The delivery as both broker transports hand it over: read into its typed envelope.</summary>
+  private static TransportMessage _readTyped(string wireJson, JsonSerializerOptions options) {
+    var envelope = ReceivedEnvelopeReader.TryReadTyped(
+      wireJson, options.GetTypeInfo(typeof(MessageEnvelope<UnstorableProbeEvent>)), out var payload)
+      ?? throw new InvalidOperationException($"Fixture assumption broken: not readable as its typed envelope: {wireJson}");
+    return new TransportMessage(envelope, _probeEnvelopeType) { ReceivedPayload = payload };
+  }
 
   private sealed record HiddenPayload(string Shape) : IEvent;
 

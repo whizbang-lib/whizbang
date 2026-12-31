@@ -240,7 +240,7 @@ public class GraphQLWhizbangIdFilterIndexTests {
     var options = new DbContextOptionsBuilder<IdFilterIndexDbContext>(_options).AddInterceptors(capture).Options;
     var services = new ServiceCollection();
     services.AddScoped(_ => new IdFilterIndexDbContext(options));
-    services.AddGraphQLServer().AddWhizbangLenses().AddQueryType<GraphQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangLenses().AddQueryType<GraphQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 

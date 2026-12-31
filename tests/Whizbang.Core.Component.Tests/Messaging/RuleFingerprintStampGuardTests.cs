@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -22,18 +22,13 @@ public partial class RuleFingerprintStampGuardTests {
 
   [Test]
   public async Task EveryIntegrityMessageTheFrameworkBuilds_CarriesItsRulesAsync() {
-    var root = _repositoryRoot();
     var offenders = new List<string>();
     var constructions = 0;
-    foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)) {
-      if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)) {
-        continue;
-      }
-      var text = await File.ReadAllTextAsync(file);
-      foreach (Match match in Construction().Matches(text)) {
+    foreach (var file in SourceTree.Repository.Read("src", "*.cs")) {
+      foreach (Match match in Construction().Matches(file.Text)) {
         constructions++;
-        if (!_initializer(text, match.Index + match.Length).Contains("RuleFingerprint =", StringComparison.Ordinal)) {
-          offenders.Add($"{Path.GetRelativePath(root, file)}: new {match.Groups[1].Value}");
+        if (!_initializer(file.Text, match.Index + match.Length).Contains("RuleFingerprint =", StringComparison.Ordinal)) {
+          offenders.Add($"{file.Path}: new {match.Groups[1].Value}");
         }
       }
     }
@@ -54,14 +49,5 @@ public partial class RuleFingerprintStampGuardTests {
       }
     }
     return text[start..];
-  }
-
-  private static string _repositoryRoot() {
-    var dir = new DirectoryInfo(AppContext.BaseDirectory);
-    while (dir is not null
-        && !(Directory.Exists(Path.Combine(dir.FullName, "src")) && Directory.Exists(Path.Combine(dir.FullName, "tests")))) {
-      dir = dir.Parent;
-    }
-    return dir?.FullName ?? throw new InvalidOperationException("the repository root was not found above the test binaries");
   }
 }

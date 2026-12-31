@@ -345,12 +345,15 @@ internal sealed class RbApplier : ICollectiveReplayApplier {
 
 /// <summary>A collective snapshot fence with a fixed reading, recording the tenant of each read.</summary>
 internal sealed class RbFence : ICollectiveSnapshotFence {
-  public bool InFlight { get; init; }
+  public bool InFlight { get; set; }
+
+  /// <summary>Whether a read after a row's write finds a collective that moved since the read before it.</summary>
+  public bool MovesAfterTheWrite { get; set; }
   public List<string?> Tenants { get; } = [];
 
   public Task<CollectiveSnapshotFenceReading> ReadAsync(string? tenantId, IReadOnlyList<string> collectiveEventTypes, long? afterSequence,
       CancellationToken cancellationToken = default) {
     Tenants.Add(tenantId);
-    return Task.FromResult(new CollectiveSnapshotFenceReading(null, InFlight));
+    return Task.FromResult(new CollectiveSnapshotFenceReading(null, InFlight || (MovesAfterTheWrite && afterSequence is not null)));
   }
 }

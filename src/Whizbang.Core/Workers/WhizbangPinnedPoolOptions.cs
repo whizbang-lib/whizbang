@@ -143,5 +143,13 @@ public sealed class WhizbangPinnedPoolOptions {
   /// here in steady state; a non-zero timeout exists to surface starvation
   /// (pool too small, deadlock, etc.) instead of silently hanging.
   /// </summary>
+  /// <remarks>
+  /// Zero or less means no deadline: a borrow waits for a connection until its caller's token is canceled, and is not
+  /// counted as a borrow timeout. The connection string's own <c>Timeout</c> (15 seconds by default) does not end that
+  /// wait; it bounds only opening a connection, so a server that cannot be reached still fails the borrow. A deadline
+  /// covers both, and the error says which of the two it ended.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_NoBorrowTimeout_ExhaustedPool_WaitsOutsideTheConnectTimeoutUntilCanceledAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolCoverageTests.cs:Borrow_DeadlineWhileTheServerDoesNotAnswer_NamesTheServerNotThePoolSizeAsync</tests>
   public int BorrowTimeoutMilliseconds { get; set; } = 5_000;
 }

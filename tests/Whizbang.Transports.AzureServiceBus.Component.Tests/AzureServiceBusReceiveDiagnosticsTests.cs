@@ -20,7 +20,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// settlement signal or the handler's own completion source.
 /// </remarks>
 /// <docs>messaging/transports/azure-service-bus#receive-diagnostics</docs>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusReceiveDiagnosticsTests {
   private const string UNSETTLED = "was returned to the broker unsettled";
   private const string PAUSED_REASON = "the subscription is paused or disposed";

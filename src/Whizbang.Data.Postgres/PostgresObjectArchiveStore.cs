@@ -272,8 +272,12 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   /// <tests>tests/Whizbang.Archive.AzureBlob.Integration.Tests/AzureBlobArchiveStoreTests.cs:Write_OfAStreamWhoseObjectsAreElsewhere_ThrowsTheMismatch_AndWritesNothing_UntilRepointedAsync</tests>
   /// <exception cref="ArchiveLocationMismatchException">The stream's earlier objects are recorded in a location other
   /// than <see cref="ConfiguredLocation"/>; nothing is written.</exception>
-  public async Task<ArchiveWriteResult> WriteAsync(ArchiveBatch batch, CancellationToken cancellationToken = default) {
+  public Task<ArchiveWriteResult> WriteAsync(ArchiveBatch batch, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(batch);
+    return _writeAsync(batch, ahead: null, cancellationToken);
+  }
+
+  private async Task<ArchiveWriteResult> _writeAsync(ArchiveBatch batch, AheadUpload? ahead, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     // #2137: a stream never spans two locations. One whose objects are recorded anywhere but the configured location is
@@ -283,6 +287,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     var recorded = await _manifestAsync(connection, transaction, batch.StreamId, fromVersion: 0, cancellationToken).ConfigureAwait(false);
     await _checkLocationAsync(connection, transaction, batch.StreamId, "write", recorded, cancellationToken).ConfigureAwait(false);
     await _ensureReadyAsync(_places[0], connection, transaction, cancellationToken).ConfigureAwait(false);
+    if (ahead is not null) {
+      await _takeAheadAsync(connection, transaction, ahead, cancellationToken).ConfigureAwait(false);
+    }
 
     var moved = await _moveIntoStagingAsync(connection, transaction, batch, cancellationToken).ConfigureAwait(false);
     if (!moved.Archived) {
@@ -295,6 +302,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     // #2870: the primary and every Required replica in sync must take each object, or the archive rolls back and the
     // stream stays live; a Required replica still backfilling takes it when it can; an optional one is left to repair.
     var targets = await _writeTargetsAsync(connection, transaction, location, cancellationToken).ConfigureAwait(false);
+    foreach (var target in targets) {
+      target.Ahead = ahead;
+    }
     var objects = await _uploadStagedAsync(connection, transaction, batch.StreamId, targets, cancellationToken).ConfigureAwait(false);
     await _recordManifestAsync(connection, transaction, batch.StreamId, objects, moved.OriginGeneration, targets, cancellationToken)
       .ConfigureAwait(false);
@@ -518,12 +528,15 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private async Task<ManifestRow> _uploadAsync(
       Guid streamId, List<ArchiveChunkLine> chunk, List<WriteTarget> targets, int index, CancellationToken cancellationToken) {
-    var bytes = ArchiveChunk.Encode(chunk, ArchiveCompression.Brotli, _quality);
-    var sha256 = ArchiveChunk.Sha256(bytes);
-    var name = ArchiveChunk.ObjectName(streamId, chunk[0].Version, chunk[^1].Version, sha256, ArchiveCompression.Brotli);
+    var (name, bytes, sha256) = _encode(streamId, chunk);
     var row = new ManifestRow(chunk[0].Version, chunk[^1].Version, chunk.Count, name, bytes.LongLength, sha256, LocationId: null, Recorded: null);
     foreach (var target in targets) {
       if (target.Failed) {
+        continue;
+      }
+      if (target.Ahead?.Holds(target.Place, name) == true) {
+        // #3379: this very object was created here before the transaction began.
+        target.Taken.Add(index);
         continue;
       }
       if (target.MustTake) {
@@ -542,6 +555,13 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       target.Taken.Add(index);
     }
     return row;
+  }
+
+  // One object: its bytes, their hash, and the name that carries it.
+  private (string Name, byte[] Bytes, string Sha256) _encode(Guid streamId, IReadOnlyList<ArchiveChunkLine> chunk) {
+    var bytes = ArchiveChunk.Encode(chunk, ArchiveCompression.Brotli, _quality);
+    var sha256 = ArchiveChunk.Sha256(bytes);
+    return (ArchiveChunk.ObjectName(streamId, chunk[0].Version, chunk[^1].Version, sha256, ArchiveCompression.Brotli), bytes, sha256);
   }
 
   // #2367: create only. An archived object is written once and never updated, so a database and its storage can be

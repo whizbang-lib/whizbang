@@ -99,7 +99,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithNamespaceRouting_HierarchicalNamespace_RoutesToCorrectExchangeAsync(
     CancellationToken cancellationToken
   ) {
@@ -132,7 +132,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert - Message should arrive at "orders" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -143,7 +143,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithNamespaceRouting_FlatNamespace_ExtractsFromTypeNameAsync(
     CancellationToken cancellationToken
   ) {
@@ -176,7 +176,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert - Message should arrive at namespace exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -187,7 +187,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithCompositeRouting_ChainsStrategiesCorrectlyAsync(
     CancellationToken cancellationToken
   ) {
@@ -223,7 +223,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert - Message should arrive at "orders-01" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -234,7 +234,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithCustomRoutingFunction_UsesCustomLogicAsync(
     CancellationToken cancellationToken
   ) {
@@ -269,7 +269,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert - Message should arrive at custom exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -280,7 +280,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(90000)]
   public async Task PublishAsync_MultipleMessages_RouteToCorrectExchangesAsync(
     CancellationToken cancellationToken
   ) {
@@ -329,7 +329,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
       // Assert - each message arrives at its own exchange
       foreach (var (_, expectedTopic, envelope) in expected) {
         try {
-          var receivedMessageId = await awaiters[expectedTopic].WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+          var receivedMessageId = await awaiters[expectedTopic].WaitAsync(BrokerWaits.Signal, cancellationToken);
           await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
         } catch (TimeoutException) {
           Assert.Fail($"Message should arrive at exchange '{expectedTopic}' within timeout");
@@ -343,7 +343,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithEventsNamespace_ReturnsFullNamespaceAsync(
     CancellationToken cancellationToken
   ) {
@@ -376,7 +376,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");

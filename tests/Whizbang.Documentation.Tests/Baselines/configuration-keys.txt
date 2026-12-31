@@ -553,6 +553,7 @@ Whizbang:StreamIntegrity:ControlMessageHeadroomBytes
 Whizbang:StreamIntegrity:ControlMessageTimeToLiveMinutes
 Whizbang:StreamIntegrity:CoverageCatchUpBatchStreams
 Whizbang:StreamIntegrity:CoverageCatchUpThreshold
+Whizbang:StreamIntegrity:CoverageWalkBudgetPerAudit
 Whizbang:StreamIntegrity:CoverageWalkQueriesPerTurn
 Whizbang:StreamIntegrity:CoverageWalkTurnWait
 Whizbang:StreamIntegrity:DivergenceReportCooldownMinutes
@@ -678,6 +679,7 @@ Whizbang:StreamLifecycle:Enabled
 Whizbang:StreamLifecycle:EndedRunGrace
 Whizbang:StreamLifecycle:FinalizeGrace
 Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends
+Whizbang:StreamLifecycle:MaxStreamsInFlight
 Whizbang:StreamLifecycle:SweepBatchSize
 Whizbang:StreamLifecycle:Types:*:Action
 Whizbang:StreamLifecycle:Types:*:AppendToArchived
@@ -782,6 +784,7 @@ Whizbang:Transports:AzureServiceBus:PrefetchCount
 Whizbang:Transports:AzureServiceBus:PublishMaxConcurrency
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessProbeInterval
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessSilenceThreshold
+Whizbang:Transports:AzureServiceBus:ReceiveLivenessStallConfirmation
 Whizbang:Transports:AzureServiceBus:RetryIndefinitely
 Whizbang:Transports:AzureServiceBus:SendTimeout
 Whizbang:Transports:AzureServiceBus:SessionIdleTimeout

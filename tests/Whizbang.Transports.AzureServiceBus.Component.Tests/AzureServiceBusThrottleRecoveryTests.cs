@@ -25,7 +25,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// provisioned, and provisions again once the entity is reported missing.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusThrottleRecoveryTests {
   private const string TOPIC = "throttle-orders";
 

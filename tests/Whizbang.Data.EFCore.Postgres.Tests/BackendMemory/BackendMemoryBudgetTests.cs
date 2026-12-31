@@ -16,9 +16,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.BackendMemory;
 [NotInParallel("backend-memory")] // reads a backend's memory and cached plans, which other cases' load on the server would skew
 public class BackendMemoryBudgetTests : EFCoreTestBase {
   private const int HOT_ITERATIONS = 5;
-  private const long HOT_PATH_BUDGET_BYTES = 24L * 1024 * 1024;
-  private const int HOT_PATH_FUNCTION_BUDGET = 55;
-  private const int HOT_PATH_STATEMENT_BUDGET = 600;
+  private const long HOT_PATH_BUDGET_BYTES = 26L * 1024 * 1024;
+  private const int HOT_PATH_FUNCTION_BUDGET = 58;
+  private const int HOT_PATH_STATEMENT_BUDGET = 640;
 
   // Functions only the maintenance pass and the integrity sweep run. A hot-path backend that compiled one of them is a
   // backend the hot path pulled heavy work onto.
@@ -41,11 +41,17 @@ public class BackendMemoryBudgetTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// The hot path's per-backend footprint, measured at about 19.6 MB of memory contexts in 47 compiled functions and
-  /// about 520 cached statements: every pooled backend that has run the hot path once holds it, so the server's memory
+  /// The hot path's per-backend footprint, measured at about 24.4 MB of memory contexts in 55 compiled functions and
+  /// about 606 cached statements: every pooled backend that has run the hot path once holds it, so the server's memory
   /// is this figure times its backends. The budget has headroom over the measurement; growth past it is a change that
   /// must say what it costs every backend.
   /// </summary>
+  /// <remarks>
+  /// The budget was 24 MB, 55 functions and 600 statements, set over a measurement of 19.6 MB. Changes since had brought
+  /// the hot path to 23.98 MB, 53 and 598; #3346 added 0.37 MB, 2 functions and 8 statements to every backend: the store
+  /// pass writes the inbox in one lock order through two functions, because the planner settings that keep the order hold
+  /// for a whole function.
+  /// </remarks>
   [Test]
   public async Task AHotPathOnlyBackend_StaysInsideItsMemoryBudgetAsync(CancellationToken cancellationToken) {
     await using var session = await BackendMemorySession.OpenAsync(ConnectionString, cancellationToken: cancellationToken);

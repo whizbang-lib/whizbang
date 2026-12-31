@@ -114,7 +114,7 @@ public sealed partial class AuditBodyConversionStep : IMaintenanceStep {
     var target = new AuditTarget(
       TypeNameFormatter.Format(typeof(EventAudited)), TypeNameFormatter.FormatClrTypeName(typeof(EventAudited)), kept,
       kept.Length == 0 ? null : string.Join(';', kept));
-    var walk = await new TypeHistoryWalker(OPERATION, _scanSize, _maxBatches)
+    var walk = await new TypeHistoryWalker(OPERATION, _scanSize, _maxBatches, _logger, services.GetService<TimeProvider>())
       .WalkAsync(database, [target], _applyAsync, cancellationToken)
       .ConfigureAwait(false);
     // One target, so at most one cycle: what it has left is the walk's.

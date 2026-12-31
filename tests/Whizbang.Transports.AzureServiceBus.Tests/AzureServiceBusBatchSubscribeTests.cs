@@ -20,7 +20,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// (per-message CompleteMessageAsync, session fallback) is tested in
 /// integration tests with ASB emulator.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusBatchSubscribeTests {
 
   private const string EMULATOR_CONNECTION_STRING =

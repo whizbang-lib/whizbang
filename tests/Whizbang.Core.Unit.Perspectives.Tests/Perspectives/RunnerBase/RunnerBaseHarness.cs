@@ -718,7 +718,13 @@ internal sealed class RbSnapshots : IPerspectiveSnapshotStore {
   public Task<PerspectiveSnapshotFloor?> GetLatestSnapshotFloorAsync(Guid streamId, string perspectiveName, CancellationToken ct = default) =>
     Task.FromResult(Floor);
 
-  public Task<bool> HasAnySnapshotAsync(Guid streamId, string perspectiveName, CancellationToken ct = default) => Task.FromResult(HasAny);
+  /// <summary>How many times a run asked whether the stream holds a snapshot.</summary>
+  public int SlotProbes { get; private set; }
+
+  public Task<bool> HasAnySnapshotAsync(Guid streamId, string perspectiveName, CancellationToken ct = default) {
+    SlotProbes++;
+    return Task.FromResult(HasAny);
+  }
 
   public Task PruneOldSnapshotsAsync(Guid streamId, string perspectiveName, int keepCount, CancellationToken ct = default) {
     Prunes.Add(keepCount);
@@ -728,17 +734,47 @@ internal sealed class RbSnapshots : IPerspectiveSnapshotStore {
   public Task DeleteAllSnapshotsAsync(Guid streamId, string perspectiveName, CancellationToken ct = default) => Task.CompletedTask;
 }
 
-/// <summary>Records every log line, by level.</summary>
+/// <summary>Records every log line, by level. A detached stage logs from its own thread, so the lines are kept under a lock.</summary>
 internal sealed class RbLog : ILogger {
-  public List<(LogLevel Level, string Message)> Lines { get; } = [];
+  private readonly List<(LogLevel Level, string Message)> _lines = [];
+  private readonly List<Exception> _exceptions = [];
+
+  public IReadOnlyList<(LogLevel Level, string Message)> Lines {
+    get {
+      lock (_lines) {
+        return [.. _lines];
+      }
+    }
+  }
+
+  /// <summary>The exception of each line that carries one.</summary>
+  public IReadOnlyList<Exception> Exceptions {
+    get {
+      lock (_lines) {
+        return [.. _exceptions];
+      }
+    }
+  }
+
+  /// <summary>Called with each line once it is recorded, on the thread that logged it.</summary>
+  public Action<(LogLevel Level, string Message)>? OnLine { get; set; }
+
   public LogLevel Minimum { get; set; } = LogLevel.Trace;
   public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
   public bool IsEnabled(LogLevel logLevel) => logLevel >= Minimum;
   public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
       Func<TState, Exception?, string> formatter) {
-    if (IsEnabled(logLevel)) {
-      Lines.Add((logLevel, formatter(state, exception)));
+    if (!IsEnabled(logLevel)) {
+      return;
     }
+    var line = (logLevel, formatter(state, exception));
+    lock (_lines) {
+      _lines.Add(line);
+      if (exception is not null) {
+        _exceptions.Add(exception);
+      }
+    }
+    OnLine?.Invoke(line);
   }
 
   public int Count(LogLevel level, string fragment) => Lines.Count(l => l.Level == level && l.Message.Contains(fragment));

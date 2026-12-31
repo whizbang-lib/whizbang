@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -78,7 +79,7 @@ public partial class IntegrityOwnershipRuleSourceGuardTests {
   /// <summary>Every comparison path calls the shared rule, and judges ownership no other way.</summary>
   [Test]
   public async Task ComparisonPaths_JudgeOwnershipOnlyThroughTheSharedRuleAsync() {
-    var callers = await _filesMatchingAsync(_sharedRule());
+    var callers = _filesMatching(_sharedRule());
 
     await Assert.That(callers).IsEquivalentTo(_comparisonPaths)
       .Because("a new caller of IsNotAuthoritative is a comparison path; list it here so the checks below cover it");
@@ -94,7 +95,7 @@ public partial class IntegrityOwnershipRuleSourceGuardTests {
   /// <summary>The older map-only check is gone, so no path can judge by it.</summary>
   [Test]
   public async Task TheMapOnlyCheck_IsUsedNowhereAsync() {
-    var sites = await _filesMatchingAsync(_mapOnlyCheck());
+    var sites = _filesMatching(_mapOnlyCheck());
 
     await Assert.That(sites).IsEmpty()
       .Because("IsOwnedByAnother judged by the map alone and missed the types this service owns; IsNotAuthoritative is the rule");
@@ -103,7 +104,7 @@ public partial class IntegrityOwnershipRuleSourceGuardTests {
   /// <summary>Every file that builds the ownership map is a comparison path or a listed attribution site.</summary>
   [Test]
   public async Task EverySiteThatBuildsTheMap_IsClassifiedAsync() {
-    var sites = await _filesMatchingAsync(_mapBuilt());
+    var sites = _filesMatching(_mapBuilt());
 
     await Assert.That(sites).Contains(_comparisonPaths[0]).Because("the scan must find the checkpoint receptor's map");
     await Assert.That(sites).IsEquivalentTo(_comparisonPaths.Concat(_attributionSites.Keys))
@@ -114,7 +115,7 @@ public partial class IntegrityOwnershipRuleSourceGuardTests {
   /// <summary>Only attribution sites read a type's owner from the map directly.</summary>
   [Test]
   public async Task OnlyAttributionSites_ReadTheOwnerDirectlyAsync() {
-    var sites = (await _filesMatchingAsync(_ownerRead())).Where(s => s != RULE).ToList();
+    var sites = _filesMatching(_ownerRead()).Where(s => s != RULE).ToList();
 
     await Assert.That(sites).Contains(_ownerReaders[0]).Because("the scan must find MisattributedOrigin's owner read");
     await Assert.That(sites).IsEquivalentTo(_ownerReaders)
@@ -125,22 +126,11 @@ public partial class IntegrityOwnershipRuleSourceGuardTests {
     [.. (await File.ReadAllLinesAsync(Path.Combine(_repoRoot, relative)))
       .Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal))];
 
-  private static async Task<List<string>> _filesMatchingAsync(Regex pattern) {
-    var hits = new List<string>();
-    foreach (var path in Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)) {
-      var relative = Path.GetRelativePath(_repoRoot, path).Replace('\\', '/');
-      if (relative.Contains("/obj/", StringComparison.Ordinal) || relative.Contains("/bin/", StringComparison.Ordinal)
-          || relative.Contains("/.whizbang/", StringComparison.Ordinal) || relative.Contains("/Templates/", StringComparison.Ordinal)) {
-        continue;
-      }
-      var lines = await File.ReadAllLinesAsync(path);
-      if (lines.Any(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal) && pattern.IsMatch(l))) {
-        hits.Add(relative);
-      }
-    }
-    hits.Sort(StringComparer.Ordinal);
-    return hits;
-  }
+  private static List<string> _filesMatching(Regex pattern) =>
+    [.. SourceTree.Repository.Read("src", "*.cs",
+        path => !path.Contains("/.whizbang/", StringComparison.Ordinal) && !path.Contains("/Templates/", StringComparison.Ordinal))
+      .Where(f => f.Lines().Any(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal) && pattern.IsMatch(l)))
+      .Select(f => f.Path)];
 
   private static string _findRepoRoot() {
     var dir = AppContext.BaseDirectory;

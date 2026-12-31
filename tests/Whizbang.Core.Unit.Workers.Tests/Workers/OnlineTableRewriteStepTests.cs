@@ -26,7 +26,7 @@ namespace Whizbang.Core.Tests.Workers;
 /// The online table rewrite the maintenance cycle drives through pg_squeeze (#1743) or pg_repack in process (#1808):
 /// requested tables from the <c>pending_table_rewrites</c> queue, largest bloat ratio first, within
 /// <c>OnlineRewriteMaxBytesPerCycle</c>, only when the strategy's prerequisites are Ready (pg_squeeze; or the pg_repack
-/// extension and its client program), and a request cleared only when the re-measure shows the rewrite improved the table.
+/// extension and its client program), and a request ended once the rewrite ran, whether or not it improved the table (#3368).
 /// </summary>
 /// <docs>operations/infrastructure/storage-maintenance#online-rewrite</docs>
 /// <code-under-test>src/Whizbang.Core/Workers/OnlineTableRewriteStep.cs</code-under-test>
@@ -315,7 +315,7 @@ public class OnlineTableRewriteStepTests {
     await Assert.That(coordinator.Squeezed).IsEmpty();
   }
 
-  // ---- a request is cleared only when the rewrite improved the table ----
+  // ---- a request ends once the rewrite ran, and stays queued when it did not ----
 
   [Test]
   public async Task Improved_ClearsTheRequestAsync() {
@@ -366,19 +366,37 @@ public class OnlineTableRewriteStepTests {
     await Assert.That(coordinator.Cleared).IsEmpty();
   }
 
+  /// <summary>
+  /// #3368: a rewrite that ran and measured no better used to keep its request, so the same table was copied on every
+  /// maintenance cycle for nothing. It now ends the request and records the ratio it reached, which sets the table's
+  /// post-rewrite floor, so detection does not queue it again until it has regrown.
+  /// </summary>
   [Test]
   [Arguments(4.0)]
   [Arguments(4.5)]
-  public async Task NotImproved_LeavesTheRequestQueuedAsync(double after) {
+  public async Task NotImproved_EndsTheRequest_AndRecordsTheRatioItReachedAsync(double after) {
     var (coordinator, logger) = await _runAsync(new SqueezeCoordinator {
       Candidates = { _requested("wh_outbox", 4.0) },
       RatioAfter = { ["wh_outbox"] = after },
     });
 
     await Assert.That(coordinator.Squeezed).IsEquivalentTo(["wh_outbox"]);
-    await Assert.That(coordinator.Cleared).IsEmpty()
-      .Because("a rewrite that did not bring the ratio down did not do its job, and the next cycle retries it");
+    await Assert.That(coordinator.Completed).IsEquivalentTo([
+      new TableRewriteOutcome("wh_outbox", TableRewriteStrategies.PG_SQUEEZE, TableRewriteReason.Bloat, 4.0, after),
+    ]).Because("the recorded ratio is the floor that keeps the table from being queued again before it regrows");
     await Assert.That(_messages(logger).Any(m => m.Contains("did not reduce bloat", StringComparison.Ordinal))).IsTrue();
+  }
+
+  /// <summary>#3368: a table rewritten without gain left the queue, so the cycle's summary does not count it as left there.</summary>
+  [Test]
+  public async Task Summary_DoesNotCountATableRewrittenWithoutGain_AsLeftQueuedAsync() {
+    var (_, logger) = await _runAsync(new SqueezeCoordinator {
+      Candidates = { _requested("wh_outbox", 9.0), _requested("wh_inbox", 4.0), _requested("wh_settings", 3.5) },
+      RatioAfter = { ["wh_inbox"] = 4.0, ["wh_settings"] = null },
+    });
+
+    await Assert.That(_messages(logger)).Contains(
+      "Online rewrite: 1 of 3 queued table(s) rewritten this cycle; 1 left queued; 0 held back by their post-rewrite floor");
   }
 
   [Test]
@@ -715,18 +733,18 @@ public class OnlineTableRewriteStepTests {
   }
 
   [Test]
-  public async Task PgRepack_ClearsOnlyWhatImprovedAsync() {
+  public async Task PgRepack_EndsTheRequestOfEachTableItRewroteAsync() {
     var (coordinator, logger, _) = await _repackRunAsync(new SqueezeCoordinator {
       Candidates = { _requested("wh_outbox", 9.0), _requested("wh_inbox", 4.0) },
       RatioAfter = { ["wh_outbox"] = 1.5, ["wh_inbox"] = 4.0 },
     });
 
     await Assert.That(string.Join(",", coordinator.Repacked)).IsEqualTo("wh_outbox,wh_inbox");
-    await Assert.That(coordinator.Cleared).IsEquivalentTo(["wh_outbox"])
-      .Because("a rewrite that did not bring the ratio down stays queued for the next cycle");
+    await Assert.That(coordinator.Cleared).IsEquivalentTo(["wh_outbox", "wh_inbox"])
+      .Because("a rewrite that ran and brought no gain would bring none on the next cycle either (#3368)");
     await Assert.That(_messages(logger)).Contains("Online rewrite: wh_outbox rewritten through pg_repack, bloat 9x (estimate) -> 1.5x (estimate)");
     await Assert.That(_messages(logger)).Contains(
-      "Online rewrite: wh_inbox did not reduce bloat (4x (estimate) -> 4x (estimate)); the request stays queued");
+      "Online rewrite: wh_inbox did not reduce bloat (4x (estimate) -> 4x (estimate)); the request ends, and the table is offered again once it regrows past its post-rewrite floor");
   }
 
   [Test]
@@ -888,7 +906,7 @@ public class OnlineTableRewriteStepTests {
     _requested(table, ratio) with { Method = Whizbang.Core.Observability.BloatMeasurementMethod.Approx };
 
   [Test]
-  public async Task WhenPgstattupleIsReady_TheReMeasureIsApprox_AndItDecidesTheClearAsync() {
+  public async Task WhenPgstattupleIsReady_TheReMeasureIsApprox_AndItDecidesTheOutcomeAsync() {
     var (coordinator, logger) = await _runAsync(new SqueezeCoordinator {
       Candidates = { _measured("wh_outbox", 4.0), _measured("wh_inbox", 4.0) },
       // The catalog estimate after the squeeze says both improved; the measurement says only one did.
@@ -900,11 +918,11 @@ public class OnlineTableRewriteStepTests {
       ("wh_outbox", Whizbang.Core.Observability.BloatMeasurementMethod.Approx),
       ("wh_inbox", Whizbang.Core.Observability.BloatMeasurementMethod.Approx),
     ]).Because("did it shrink is answered by the same measurement that queued it, never the exact full scan");
-    await Assert.That(coordinator.Cleared).IsEquivalentTo(["wh_outbox"]);
+    await Assert.That(coordinator.Completed.Select(c => (c.TableName, c.BloatAfter))).IsEquivalentTo([("wh_outbox", 1.1), ("wh_inbox", 4.3)]);
     await Assert.That(_messages(logger)).Contains(
       "Online rewrite: wh_outbox rewritten through pg_squeeze, bloat 4x (approx) -> 1.1x (approx)");
     await Assert.That(_messages(logger)).Contains(
-      "Online rewrite: wh_inbox did not reduce bloat (4x (approx) -> 4.3x (approx)); the request stays queued");
+      "Online rewrite: wh_inbox did not reduce bloat (4x (approx) -> 4.3x (approx)); the request ends, and the table is offered again once it regrows past its post-rewrite floor");
   }
 
   [Test]

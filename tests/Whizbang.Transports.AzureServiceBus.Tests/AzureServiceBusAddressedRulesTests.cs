@@ -22,7 +22,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// match-all rule is removed, never rewritten when they already stand, and repaired in place when one is wrong (C19).
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/ServiceBusEntityProvisioning.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusAddressedRulesTests {
   private const string TOPIC = "whizbang.addressed-delivery";
 

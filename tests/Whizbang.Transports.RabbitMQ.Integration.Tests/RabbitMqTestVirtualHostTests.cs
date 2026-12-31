@@ -147,6 +147,23 @@ public class RabbitMqTestVirtualHostTests {
     await Assert.That(api.Disposed).IsTrue();
   }
 
+  [Test]
+  public async Task Dispose_TheBrokerDoesNotAnswerInTime_LogsTheVirtualHost_WithoutThrowingAsync() {
+    var log = new StringWriter();
+    var api = new ScriptedManagementApi()
+      .On(HttpMethod.Put, VHOST, HttpStatusCode.Created)
+      .On(HttpMethod.Put, PERMISSIONS, HttpStatusCode.Created);
+    var host = await _createAsync(api, log);
+    // What HttpClient throws when its own timeout ends a request.
+    api.Failure = new TaskCanceledException("timed out", new TimeoutException());
+
+    await host.DisposeAsync();
+
+    await Assert.That(log.ToString()).Contains(NAME);
+    await Assert.That(log.ToString()).Contains("left on the broker");
+    await Assert.That(api.Disposed).IsTrue();
+  }
+
   private static Task<RabbitMqTestVirtualHost> _createAsync(ScriptedManagementApi api, TextWriter? log = null) =>
     RabbitMqTestVirtualHost.CreateAsync(
       new HttpClient(api) { BaseAddress = new Uri("http://localhost:15672") }, _broker, NAME, CancellationToken.None, log);
@@ -166,6 +183,8 @@ public class RabbitMqTestVirtualHostTests {
 
     public string Body { get; set; } = "";
 
+    public Exception? Failure { get; set; }
+
     public bool Disposed { get; private set; }
 
     public ScriptedManagementApi On(HttpMethod method, string path, params HttpStatusCode[] statuses) {
@@ -176,6 +195,9 @@ public class RabbitMqTestVirtualHostTests {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
       var key = $"{request.Method.Method} {request.RequestUri!.AbsolutePath}";
       Requests.Add(key);
+      if (Failure is not null) {
+        throw Failure;
+      }
       if (!_script.TryGetValue(key, out var statuses)) {
         throw new InvalidOperationException($"Unscripted request {key}");
       }

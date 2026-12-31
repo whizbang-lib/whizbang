@@ -16,7 +16,7 @@ namespace Whizbang.Testing.MultiService;
 /// storage seam. Every other coordinator operation is the interface default (no-op), so a harness
 /// service exercises the receive path without a database.
 /// </summary>
-/// <docs>testing/multi-service-harness</docs>
+/// <docs>operations/testing/multi-service-harness</docs>
 public sealed class CapturingWorkCoordinator : IWorkCoordinator {
   private readonly Lock _lock = new();
   private readonly List<InboxMessage> _stored = [];

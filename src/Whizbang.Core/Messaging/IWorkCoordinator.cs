@@ -449,7 +449,7 @@ public interface IWorkCoordinator {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Total number of distinct streams woken across outbox + inbox. Zero when no
   /// scheduled retries are due.</returns>
-  /// <docs>fundamentals/work-coordinator/scheduled-retries</docs>
+  /// <docs>fundamentals/work-coordinator/failure-and-recovery#scheduled-retries</docs>
   Task<int> NotifyScheduledRetryDueAsync(CancellationToken cancellationToken = default)
     => throw new NotImplementedException(
       $"{TypeNameFormatter.ForLog(GetType())} does not implement NotifyScheduledRetryDueAsync. Override in your IWorkCoordinator implementation.");
@@ -1144,7 +1144,7 @@ public interface IWorkCoordinator {
   /// </summary>
   /// <param name="eventId">The event ID that completed PostLifecycle.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task RecordLifecycleCompletionAsync(
     Guid eventId,
     CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -1161,7 +1161,7 @@ public interface IWorkCoordinator {
   /// past its liveness budget on a large store.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Orphaned events with their envelopes for PostLifecycle replay.</returns>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
     Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
     TimeSpan lookbackWindow,
@@ -1175,7 +1175,7 @@ public interface IWorkCoordinator {
   /// <param name="retentionPeriod">How long to keep completion markers.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Number of entries deleted.</returns>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task<int> CleanupLifecycleCompletionsAsync(
     TimeSpan retentionPeriod,
     CancellationToken cancellationToken = default) => Task.FromResult(0);
@@ -1752,7 +1752,7 @@ public interface IWorkCoordinator {
   /// <param name="storageKey">The provider-minted storage key from the upload's claim ticket.</param>
   /// <param name="providerName">The keyed <c>IMessageBodyStore</c> registration that holds the blob.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>fundamentals/messaging/body-offload</docs>
+  /// <docs>fundamentals/offloads/message-body-store</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OffloadClaimLedgerSqlTests.cs</tests>
   Task RecordOffloadClaimAsync(
     string storageKey,
@@ -2252,6 +2252,20 @@ public interface IWorkCoordinator {
     Task.FromResult<double?>(null);
 
   /// <summary>
+  /// Rewrites a table as <see cref="RewriteTableAsync"/> does, and says as well how many dead rows the rewrite could not
+  /// remove yet because an older transaction was still open (#3368).
+  /// </summary>
+  /// <remarks>Default: <see cref="RewriteTableAsync"/>, reporting no such rows.</remarks>
+  /// <param name="tableName">A framework table offered by <see cref="GetTablesNeedingRewriteAsync"/>.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The re-measured ratio, null when nothing was rewritten, and the dead rows left in the table.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#rewrite-held-by-an-older-transaction</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTableMaintenanceTests.cs:RewriteTable_ReportsTheDeadRowsAnOlderTransactionHoldsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:RewriteTableWithResultAsync_WithoutProviderSupport_WrapsTheRatioAsync</tests>
+  async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) =>
+    new(await RewriteTableAsync(tableName, cancellationToken).ConfigureAwait(false), 0);
+
+  /// <summary>
   /// Rewrites a table with a program outside the process (the pg_repack client), returning the ratio afterwards so the
   /// caller can confirm it worked. The coordinator checks the table name, chooses the connection (the
   /// schema-initialization one, which owns the table, when configured; otherwise the application's, and only for a
@@ -2337,7 +2351,9 @@ public interface IWorkCoordinator {
   /// <summary>
   /// Clears a table's recorded rewrite request, as <see cref="ClearTableRewriteRequestAsync"/> does, and records in the
   /// rewrite history which strategy carried it out, why the table was owed it, and its ratio before and after (#2301).
-  /// Call only after verifying success.
+  /// Call only once the rewrite ran and the table was measured again: a rewrite that brought no gain ends its request too,
+  /// and the ratio recorded here is the floor that holds the table back until it regrows (#3368). Not for a rewrite that an
+  /// older open transaction kept from removing dead rows (<see cref="TableRewriteResult.UnremovableDeadRows"/>).
   /// </summary>
   /// <param name="outcome">The rewrite that carried out the request.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -2351,7 +2367,7 @@ public interface IWorkCoordinator {
     return ClearTableRewriteRequestAsync(outcome.TableName, cancellationToken);
   }
 
-  /// <summary>Clears a table's recorded rewrite request. Call only after verifying success.</summary>
+  /// <summary>Clears a table's recorded rewrite request. Call only once the rewrite ran.</summary>
   Task ClearTableRewriteRequestAsync(string tableName, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 
@@ -5591,7 +5607,7 @@ public interface IWorkCoordinator {
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Results for each maintenance task with row counts and durations.</returns>
-  /// <docs>operations/maintenance</docs>
+  /// <docs>operations/infrastructure/maintenance</docs>
   Task<IReadOnlyList<MaintenanceResult>> PerformMaintenanceAsync(
     CancellationToken cancellationToken = default)
     => Task.FromResult<IReadOnlyList<MaintenanceResult>>([]);
@@ -5865,7 +5881,7 @@ public sealed record PurgedOrphanInboxRow(Guid MessageId, string MessageType, st
 /// <param name="RowsAffected">Number of rows affected by the task.</param>
 /// <param name="DurationMs">Duration of the task in milliseconds.</param>
 /// <param name="Status">Status of the task (e.g., "ok").</param>
-/// <docs>operations/maintenance</docs>
+/// <docs>operations/infrastructure/maintenance</docs>
 public sealed record MaintenanceResult(string TaskName, long RowsAffected, double DurationMs, string Status);
 
 /// <summary>
@@ -5897,7 +5913,7 @@ public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 /// <param name="EventId">The event's unique identifier.</param>
 /// <param name="StreamId">The stream the event belongs to.</param>
 /// <param name="Envelope">The deserialized message envelope for receptor invocation.</param>
-/// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+/// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
 public sealed record OrphanedLifecycleEvent(Guid EventId, Guid StreamId, IMessageEnvelope Envelope);
 
 /// <summary>
@@ -5944,7 +5960,7 @@ public sealed record PerspectiveRetentionDeclaration(
 /// store that holds it. The passive sweep resolves the provider per claim, deletes the blob, and
 /// removes the row only on success.
 /// </summary>
-/// <docs>fundamentals/messaging/body-offload</docs>
+/// <docs>fundamentals/offloads/message-body-store</docs>
 public sealed record OffloadClaimRecord(string StorageKey, string ProviderName);
 
 /// <summary>Outcome of one perspective-row retention sweep invocation.</summary>

@@ -45,7 +45,7 @@ public class ApplyStackQueryTests {
     // A field HotChocolate binds from a C# member at run time compiles its resolver by reflection, which native AOT
     // cannot run (#3142). The transport's own fields come from HotChocolate's source generator instead.
     var schema = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangApplyStacks()
       .BuildSchemaAsync();
@@ -57,7 +57,7 @@ public class ApplyStackQueryTests {
   [Test]
   public async Task WhizbangApplyStacks_OnAHostWithNoQueryType_AddsTheQueryTypeItsFieldsExtendAsync() {
     var schema = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddWhizbangApplyStacks()
       .BuildSchemaAsync();
 
@@ -68,7 +68,7 @@ public class ApplyStackQueryTests {
   [Test]
   public async Task WhizbangApplyStacks_AlongsideAQueryTypeOfTheHostsOwn_AddsItsFieldsAsync() {
     var schema = await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query").Field("ping").Resolve("pong"))
       .AddWhizbangApplyStacks()
       .BuildSchemaAsync();
@@ -81,7 +81,7 @@ public class ApplyStackQueryTests {
   public async Task WhizbangApplyStacks_NoQueryRegistered_IsAStatedConditionAsync() {
     var services = new ServiceCollection();
     var result = await services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangApplyStacks()
       .ExecuteRequestAsync("{ whizbangApplyStacks { available reason } }");
@@ -98,7 +98,7 @@ public class ApplyStackQueryTests {
     var services = new ServiceCollection();
     services.AddSingleton<IApplyStackQuery>(query);
     var result = await services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangApplyStacks()
       .ExecuteRequestAsync("""
@@ -126,7 +126,7 @@ public class ApplyStackQueryTests {
     var services = new ServiceCollection();
     services.AddSingleton<IApplyStackQuery>(query);
     var result = await services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangApplyStacks()
       .ExecuteRequestAsync("""

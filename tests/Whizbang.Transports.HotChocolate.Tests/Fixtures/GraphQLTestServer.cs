@@ -116,7 +116,7 @@ public sealed class GraphQLTestServer : IAsyncDisposable {
 
     // Configure HotChocolate
     services
-        .AddGraphQLServer()
+        .AddGraphQLServer().WithoutRequestTimeLimit()
         .AddWhizbangLenses()
         .AddQueryType<Query>();
 

@@ -12,7 +12,6 @@ namespace Whizbang.Core.Integration.Tests.Versioning;
 /// <param name="Result">The whole result the reading process writes for it.</param>
 /// <param name="Gap">What is wrong with that result, starting with the issues that will change it; null when nothing is.</param>
 public sealed record IndependentDeployExchange(string Sender, string Reader, string Message, JsonObject Result, string? Gap = null) {
-  private const string STORED_PAYLOAD = "#3371";
   private const string VERSIONS = "#3372";
   private const string UNKNOWN_MESSAGE = "#3375";
   private const string NO_LOCAL_CONSUMER = "no_local_consumer";
@@ -61,17 +60,16 @@ public sealed record IndependentDeployExchange(string Sender, string Reader, str
     _whole(E, L, "RequiredFieldAdded") with {
       Gap = $"{VERSIONS}: the required Region was never sent, and the receptor gets it as null without a word",
     },
-    _reduced(E, L, "RequiredFieldRemoved", """{"LegacyCode":"L1"}""", "{}",
-      $"{STORED_PAYLOAD}: the stored payload loses LegacyCode, which the reader does not have"),
-    _reduced(E, L, "FieldRenamed", """{"CustomerName":"Ada"}""", "{}",
-      $"{STORED_PAYLOAD}, {VERSIONS}: the stored payload loses CustomerName, and the receptor gets BuyerName as null"),
+    _partlyRead(E, L, "RequiredFieldRemoved", """{"LegacyCode":"L1"}""", "{}"),
+    _partlyRead(E, L, "FieldRenamed", """{"CustomerName":"Ada"}""", "{}",
+      $"{VERSIONS}: the receptor gets BuyerName as null, though CustomerName was sent"),
     _refused(E, L, "FieldTypeChanged", """{"Quantity":12}""",
       "The JSON value could not be converted to System.String. Path: $.Quantity | LineNumber: 0 | BytePositionInLine: 14.",
       $"{VERSIONS}: a number that became text is refused"),
     _whole(E, L, "FieldWidened", """{"Amount":2}"""),
     _whole(E, L, "EnumMemberAdded", """{"Status":0}"""),
-    _reduced(E, L, "NestedFieldRenamed", SUITE, STREET_ONLY,
-      $"{STORED_PAYLOAD}, {VERSIONS}: the stored payload loses ShipTo.Suite, and the receptor gets ShipTo.Unit as null"),
+    _partlyRead(E, L, "NestedFieldRenamed", SUITE, STREET_ONLY,
+      $"{VERSIONS}: the receptor gets ShipTo.Unit as null, though ShipTo.Suite was sent"),
     _whole(E, L, "DerivedTypeAdded", CARD),
     _whole(E, L, "CommandOptionalFieldAdded"),
     _discarded(E, L, "MessageBeforeRename",
@@ -79,15 +77,13 @@ public sealed record IndependentDeployExchange(string Sender, string Reader, str
 
     // A service that was deployed sends to one that was not.
     _whole(L, E, "Unchanged", """{"Customer":"Ada"}"""),
-    _reduced(L, E, "OptionalFieldAdded", """{"Note":"later"}""", "{}",
-      $"{STORED_PAYLOAD}: the stored payload loses Note, which the reader does not have"),
-    _reduced(L, E, "RequiredFieldAdded", """{"Region":"north"}""", "{}",
-      $"{STORED_PAYLOAD}: the stored payload loses Region, which the reader does not have"),
+    _partlyRead(L, E, "OptionalFieldAdded", """{"Note":"later"}""", "{}"),
+    _partlyRead(L, E, "RequiredFieldAdded", """{"Region":"north"}""", "{}"),
     _whole(L, E, "RequiredFieldRemoved") with {
       Gap = $"{VERSIONS}: the required LegacyCode was never sent, and the receptor gets it as null without a word",
     },
-    _reduced(L, E, "FieldRenamed", """{"BuyerName":"Ada"}""", "{}",
-      $"{STORED_PAYLOAD}, {VERSIONS}: the stored payload loses BuyerName, and the receptor gets CustomerName as null"),
+    _partlyRead(L, E, "FieldRenamed", """{"BuyerName":"Ada"}""", "{}",
+      $"{VERSIONS}: the receptor gets CustomerName as null, though BuyerName was sent"),
     _refused(L, E, "FieldTypeChanged", """{"Quantity":"12"}""",
       "The JSON value could not be converted to System.Int32. Path: $.Quantity | LineNumber: 0 | BytePositionInLine: 16.",
       $"{VERSIONS}: text that was a number is refused"),
@@ -97,13 +93,12 @@ public sealed record IndependentDeployExchange(string Sender, string Reader, str
     _whole(L, E, "EnumMemberAdded", """{"Status":1}""") with {
       Gap = $"{VERSIONS}: the receptor gets a status its build has no member for, without a word",
     },
-    _reduced(L, E, "NestedFieldRenamed", UNIT, STREET_ONLY,
-      $"{STORED_PAYLOAD}, {VERSIONS}: the stored payload loses ShipTo.Unit, and the receptor gets ShipTo.Suite as null"),
+    _partlyRead(L, E, "NestedFieldRenamed", UNIT, STREET_ONLY,
+      $"{VERSIONS}: the receptor gets ShipTo.Suite as null, though ShipTo.Unit was sent"),
     _refused(L, E, "DerivedTypeAdded", TRANSFER,
       "Read unrecognized type discriminator id 'TransferPayment'. Path: $.Payment | LineNumber: 0 | BytePositionInLine: 50.",
       $"{VERSIONS}: a derived type the reader does not have is refused"),
-    _reduced(L, E, "CommandOptionalFieldAdded", """{"Note":"later"}""", "{}",
-      $"{STORED_PAYLOAD}: the stored payload loses Note, which the reader does not have"),
+    _partlyRead(L, E, "CommandOptionalFieldAdded", """{"Note":"later"}""", "{}"),
     _discarded(L, E, "MessageAdded", $"{UNKNOWN_MESSAGE}: a message type the reader does not have is discarded"),
     _discarded(L, E, "MessageAfterRename", $"{VERSIONS}: discarded under its new name, though both builds pin one id to it"),
   ];
@@ -119,11 +114,11 @@ public sealed record IndependentDeployExchange(string Sender, string Reader, str
 
   // Stored and handed to the receptor exactly as sent.
   private static IndependentDeployExchange _whole(string sender, string reader, string message, string fields = "{}") =>
-    _reduced(sender, reader, message, fields, fields, gap: null);
+    _partlyRead(sender, reader, message, fields, fields);
 
-  // Stored and handed to the receptor with fields missing.
-  private static IndependentDeployExchange _reduced(string sender, string reader, string message, string sent, string received, string? gap) =>
-    _received(sender, reader, message, sent, received, discarded: null, "handled", _payload(received), gap);
+  // Stored exactly as sent; the receptor gets the fields its build has (#3389).
+  private static IndependentDeployExchange _partlyRead(string sender, string reader, string message, string sent, string read, string? gap = null) =>
+    _received(sender, reader, message, sent, sent, discarded: null, "handled", _payload(read), gap);
 
   // Stored as sent, then refused when it is read to be handled, which dead-letters it.
   private static IndependentDeployExchange _refused(string sender, string reader, string message, string sent, string reason, string gap) =>

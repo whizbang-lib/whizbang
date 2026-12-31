@@ -12,11 +12,17 @@ public enum TableRewriteMetricOutcome {
   /// <summary>The rewrite ran, measured better (or applied a lowered fillfactor), and its request was cleared (<c>rewritten</c>).</summary>
   Rewritten = 0,
 
-  /// <summary>The rewrite ran but the table measures no better; the request stays queued (<c>no_gain</c>).</summary>
+  /// <summary>The rewrite ran but the table measures no better; its request ended, and it is held back until it regrows (#3368) (<c>no_gain</c>).</summary>
   NoGain = 1,
 
-  /// <summary>The rewrite threw, or the coordinator rewrote nothing (a prerequisite unmet, a role that does not own the table) (<c>failed</c>).</summary>
+  /// <summary>The rewrite threw, or the coordinator rewrote nothing (a prerequisite unmet, a role that does not own the table); the request stays queued (<c>failed</c>).</summary>
   Failed = 2,
+
+  /// <summary>
+  /// A blocking rewrite ran, but dead rows an older transaction might still see stayed in the table, which still measures
+  /// at or over the line; the request stays queued and no post-rewrite floor is set (#3368) (<c>dead_rows_kept</c>).
+  /// </summary>
+  DeadRowsKept = 3,
 }
 
 /// <summary>One attempted table rewrite, as the rewrite meters record it (#2319).</summary>

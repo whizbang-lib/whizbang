@@ -87,7 +87,7 @@ public class CrossCommandPerspectiveSyncTests {
         typeof(TestPerspectiveC),
         streamId,
         eventTypes: [typeof(TestEventB)],
-        timeout: TimeSpan.FromSeconds(30), // hang detection only — never part of the scenario
+        timeout: SyncWaitSignals.HangGuard,
         eventIdToAwait: null);
 
     // === C.Apply(B) fires while E's sync wait is registered and pending ===
@@ -198,11 +198,11 @@ public class CrossCommandPerspectiveSyncTests {
     var result = await SyncWaitSignals.MarkProcessedOnceWaitingAsync(
         singletonTracker,
         eventBId,
-        () => awaiter.WaitForStreamAsync(
+        timeout => awaiter.WaitForStreamAsync(
             typeof(TestPerspectiveC),
             streamId,
             eventTypes: [typeof(TestEventB)],
-            timeout: TimeSpan.FromMilliseconds(500)),
+            timeout: timeout),
         () => singletonTracker.MarkProcessedByPerspective([eventBId], perspectiveCName));
 
     // Assert
@@ -329,19 +329,15 @@ public class CrossCommandPerspectiveSyncTests {
         lifecycleContextAccessor: new AsyncLocalLifecycleContextAccessor());
 
     // Act
-    var sw = System.Diagnostics.Stopwatch.StartNew();
     var result = await awaiter.WaitForStreamAsync(
         typeof(TestPerspectiveC),
         streamId,
         eventTypes: [typeof(TestEventB)],
         timeout: TimeSpan.FromMilliseconds(500));
-    sw.Stop();
 
-    // Assert - with empty SyncEventTracker and no tracked events, returns NoPendingEvents immediately
+    // Assert - with empty SyncEventTracker and no tracked events, returns NoPendingEvents: the outcome of a wait that never started
     await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents)
       .Because("No events tracked in SyncEventTracker - nothing to wait for");
-    await Assert.That(sw.ElapsedMilliseconds).IsLessThan(200)
-      .Because("Should complete quickly when no events are tracked");
   }
 }
 

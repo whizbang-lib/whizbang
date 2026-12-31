@@ -190,11 +190,7 @@ public sealed class InMemoryIntegrationFixture : IAsyncDisposable {
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
 
     // Create unique database for THIS fixture
-    _fixtureDatabaseName = $"fixture_{Guid.NewGuid():N}";
-
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync(cancellationToken);
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_fixtureDatabaseName}");
+    _fixtureDatabaseName = (await PerTestDatabaseFactory.CreateAsync("fixture_inmem", cancellationToken: cancellationToken)).Name;
 
     // Build connection string for the fixture database
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -1194,46 +1190,30 @@ public sealed class InMemoryIntegrationFixture : IAsyncDisposable {
     return envelope.MessageId.Value;
   }
 
+  /// <summary>Stops what was started and drops the database, also for a fixture whose start failed half way.</summary>
   public async ValueTask DisposeAsync() {
-    if (_isInitialized) {
-      // Dispose all lens scopes first
-      foreach (var scope in _lensScopes) {
-        scope.Dispose();
-      }
-      _lensScopes.Clear();
+    // Dispose all lens scopes first
+    foreach (var scope in _lensScopes) {
+      scope.Dispose();
+    }
+    _lensScopes.Clear();
 
-      // Stop hosts
-      if (_inventoryHost != null) {
-        await _inventoryHost.StopAsync();
-        _inventoryHost.Dispose();
-      }
+    // Stop hosts
+    if (_inventoryHost != null) {
+      await _inventoryHost.StopAsync();
+      _inventoryHost.Dispose();
+    }
 
-      if (_bffHost != null) {
-        await _bffHost.StopAsync();
-        _bffHost.Dispose();
-      }
+    if (_bffHost != null) {
+      await _bffHost.StopAsync();
+      _bffHost.Dispose();
+    }
 
-      // Drop the fixture-specific database to clean up
-      if (_fixtureDatabaseName != null) {
-        try {
-          await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-          await adminConnection.OpenAsync();
-
-          // Terminate connections to the fixture database
-          await adminConnection.ExecuteAsync($@"
-            SELECT pg_terminate_backend(pg_stat_activity.pid)
-            FROM pg_stat_activity
-            WHERE pg_stat_activity.datname = '{_fixtureDatabaseName}'
-            AND pid <> pg_backend_pid()");
-
-          await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_fixtureDatabaseName}");
-        } catch {
-          // Ignore cleanup errors
-        }
-
-        _fixtureDatabaseName = null;
-        _connectionString = null;
-      }
+    // Drop the fixture-specific database to clean up
+    if (_fixtureDatabaseName != null) {
+      await PerTestDatabaseFactory.DropAsync(_fixtureDatabaseName);
+      _fixtureDatabaseName = null;
+      _connectionString = null;
     }
   }
 }

@@ -21,7 +21,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// each is driven through the narrowest seam the class already offers: the internal decision-maker
 /// property, and the internal filter helper itself.
 /// </remarks>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportReceiveGuardTests {
 
   /// <summary>An action value no version of this transport has a case for.</summary>

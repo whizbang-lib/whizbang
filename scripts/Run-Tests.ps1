@@ -490,8 +490,8 @@ if ($useAiOutput) {
 # fail-fast collateral, every one cancelled at 0 ms. Measuring coverage with fail-fast on is
 # self-defeating: the flakier the suite, the less of it the number describes.
 #
-# Coverage is measured on one framework (#2135). Each framework compiles the library's async methods differently
-# (state machines on net10.0, runtime async on net11.0), so a merge of both builds' reports describes neither and the
+# Coverage is measured on one framework (#2135). Each framework is a compilation of its own, and with runtime async on
+# (it is off since #3384) their async methods differ too, so a merge of both builds' reports describes neither and the
 # whole-library gate misreads lines; a leg on another framework runs its tests without collecting.
 if ($ModuleCoverage -and $CoverageFramework -and $Framework -and $Framework -ne $CoverageFramework) {
     Write-Host "Coverage is measured on $CoverageFramework only; this $Framework leg runs its tests without collecting it."

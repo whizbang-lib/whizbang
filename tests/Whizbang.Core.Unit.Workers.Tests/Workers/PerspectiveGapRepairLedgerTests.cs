@@ -209,6 +209,39 @@ public class PerspectiveGapRepairLedgerTests {
   }
 
   [Test]
+  public async Task ALapSpreadOverAudits_CountsThemAndTheirQueries_FromItsFirstWalkAsync() {
+    var ledger = new PerspectiveGapRepairLedger();
+    var nine = new DateTimeOffset(2026, 1, 1, 9, 0, 0, TimeSpan.Zero);
+    var position = new CoverageWalkPosition(TrackedGuid.New().Value, null, string.Empty, []);
+
+    ledger.Walked(nine, 40);
+    var first = ledger.Plan([_gap()], cap: 10, budget: 0, _ => false, stoppedAt: position).Lap;
+    ledger.Walked(nine.AddHours(1), 30);
+    var second = ledger.Plan([], cap: 10, budget: 0, _ => false).Lap;
+    ledger.Walked(nine.AddHours(2), 5);
+    var nextLap = ledger.Plan([], cap: 10, budget: 0, _ => false).Lap;
+
+    await Assert.That((first.Completed, first.Audits, first.Queries, first.StartedAt)).IsEqualTo((false, 1, 40L, nine));
+    await Assert.That((second.Completed, second.Audits, second.Queries, second.StartedAt)).IsEqualTo((true, 2, 70L, nine))
+      .Because("a lap is every walk since the one that started at the beginning of the store (#3382)");
+    await Assert.That((nextLap.Audits, nextLap.Queries, nextLap.StartedAt)).IsEqualTo((1, 5L, nine.AddHours(2)));
+  }
+
+  [Test]
+  public async Task AFirstLapStillUnderWay_WithNoGapFound_RecordsNothingAsync() {
+    // #3382: a floor of zero says nothing, and its "lap in progress" flag beside a zero count would read as a fact above
+    // zero, so a service with no gap at all would report itself unhealthy until its first lap ended.
+    var ledger = new PerspectiveGapRepairLedger();
+    var position = new CoverageWalkPosition(TrackedGuid.New().Value, null, string.Empty, []);
+
+    var empty = ledger.Plan([], cap: 10, budget: 0, _ => false, stoppedAt: position).Lap;
+    var found = ledger.Plan([_gap()], cap: 10, budget: 0, _ => false, stoppedAt: position).Lap;
+
+    await Assert.That((empty.Streams, empty.Completed, empty.Record)).IsEqualTo((0L, false, false));
+    await Assert.That((found.Streams, found.Completed, found.Record)).IsEqualTo((1L, false, true));
+  }
+
+  [Test]
   public async Task WithoutAThreshold_NoCatchUpIsEverDueAsync() {
     var ledger = new PerspectiveGapRepairLedger();
 

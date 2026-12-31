@@ -6,7 +6,7 @@ namespace Whizbang.Core.Workers;
 /// <summary>
 /// Configuration for <see cref="LeaseHandle"/> deadline behavior. Phase H step 9 slice 1.
 /// </summary>
-/// <docs>fundamentals/work-coordinator/lease-cancellation</docs>
+/// <docs>fundamentals/work-coordinator/inbox-dispatch#lease-keeper</docs>
 public sealed class LeaseHandleOptions {
   /// <summary>
   /// How many seconds before the SQL lease's <c>lease_expiry</c> the in-process token cancels.

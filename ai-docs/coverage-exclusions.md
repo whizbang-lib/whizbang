@@ -120,24 +120,44 @@ Two consequences worth knowing:
   line, are not part of the statement. Reading stops at a multi-line string or block comment, whose text
   a per-line reader would take for code.
 
-### Runtime async
+### Decisions on a line that awaits
 
-Library code compiled for `net11.0` uses runtime async (`runtime-async=on` in `Directory.Build.targets`):
-an `await` is compiled into the method itself instead of an async state machine. The collector reported
-no condition at all on a line holding an `await` inside a state machine, so every decision on such a line
-(`await x is true`, `await r.IsDBNullAsync(i) ? null : ...`, `while (await timer.WaitForNextTickAsync())`)
-went unmeasured. Under runtime async the IL is the code as written, and those decisions are measured like
-any other: an outcome no test takes is a gap.
+Library code is compiled to async state machines for both target frameworks. Runtime async (`runtime-async=on`,
+opt in with `UseRuntimeAsync=true`) was on for `net11.0` from #2241 and is off since #3384, because .NET 11.0.0 and
+11.0.1 can lose a local across an await in such code; `RuntimeAsyncGuardTests` fails if a library assembly is
+compiled with it.
 
-Two pieces of the IL are still the compiler's, and the gate does not count them:
+**In a state machine the collector reports no condition for a decision taken on the result of an `await` on the same
+line.** The gate counts what the collector reports, so it cannot see an outcome of such a decision that no test takes:
+the line reads as run, and nothing says a branch is missing. Measured with the collector CI uses, one outcome taken of
+each:
+
+| Code | Conditions reported | The gate |
+|---|---|---|
+| `if (await F()) {`, `while (await F()) {`, `await foreach (...)` | none | sees only a body that never ran, as uncovered lines |
+| `n += await F() ? 1 : 2;` | none | **silent** |
+| `n += (await G())?.Length ?? 0;` | none | **silent** |
+| `if (x is null \|\| await F()) {` | those before the `await` only | **silent about the awaited half** |
+| `await F(a && b);`, `a ? await F() : await G()` (decided before the `await`) | all | counts them |
+| `if (ready) {`, `return a ? b : c;` in an async method, no `await` on the line | all | counts them |
+
+So the line gate holds everywhere, and the branch gate holds for every decision except one taken on an awaited value on
+the awaiting line. For those:
+
+- **Write the decision on a line of its own**: `var ready = await F();`, then `if (ready) {`. It is then measured like
+  any other. Prefer this in new code whenever the decision matters.
+- Where the one-line form stays, the author owes the missing test: look for each outcome yourself (the condition that is
+  false with no `else`, the null side of a `?.` or `??`, both arms of a `?:`). A green gate says nothing about them.
+
+Under runtime async the IL is the code as written, and those decisions are measured. The gate keeps the two rules it
+needs for that IL, for the day it is turned back on; neither changes anything for a state machine:
 
 - After an `await foreach`, or after a loop that ends an `await using`'s scope, the compiler writes the
   dispose and rethrow code a `finally` would hold (test the resource for null, dispose it, test for a
   pending exception, test that it is an `Exception`). It has hidden sequence points and the collector
   reports its jumps on the loop's line. On a `while (await ...)` or `await foreach (...)` whose condition
   or collection holds no decision of its own, the gate counts only the loop's first jump, its own
-  continue-or-exit. The loop's exit is still a hand-written outcome: a loop no test leaves through its
-  condition is a gap.
+  continue-or-exit.
 - A try that ends in a `return` (or `throw`, `break`, `continue`) and whose catch awaits leaves an
   unreachable jump on the `}` that closes it. The catch clause's own sequence point, which shared that
   line, is gone, so `} catch (Exception ex) {` reads as never run. The gate removes a never-run line
@@ -221,8 +241,11 @@ gate locally. `/pr-health` prints the same line and reports a gap as a failure.
 Run over your working tree, the gate counts only the last run `Run-Tests.ps1` collected coverage in (`-ModuleCoverage`
 or `-Coverage`). Each test project keeps every run's reports, and an earlier one names lines that have since moved. The
 gate says how many reports it left out, and refuses when it cannot tell which run a report is from. To count several
-runs together, or tests run without the script, pass `-RunStartedUtc` with the first run's start. Reports gathered into
-a directory (CI's artifacts, several machines' reports) are all counted (`scripts/lib/RunCoverageReports.psm1`).
+runs together, or tests run without the script, pass `-RunStartedUtc` with the first run's start. A report left under
+`tests/` or `samples/` is judged this way even when a clean or a removed project took its module away. Reports gathered into
+a directory of their own (CI's artifacts, several machines' reports) are all counted (`scripts/lib/RunCoverageReports.psm1`).
+`Run-PR.ps1` goes by the same rule: its coverage report merges the reports of the suites it just ran, and fails when they
+left none.
 
 ---
 

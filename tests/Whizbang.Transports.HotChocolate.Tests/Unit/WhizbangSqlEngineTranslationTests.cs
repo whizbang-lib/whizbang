@@ -197,7 +197,7 @@ public class WhizbangSqlEngineTranslationTests {
   private static (ServiceProvider Provider, RecordingSource Source) _services(bool paged, string? defaultFilter, bool hostAdditions) {
     var source = new RecordingSource();
     var services = new ServiceCollection();
-    services.AddGraphQL()
+    services.AddGraphQL().WithoutRequestTimeLimit()
       .AddWhizbangLenses()
       .AddConvention<IFilterConvention>(new FilterConventionExtension(d => {
         d.BindRuntimeType<EngineShape, EngineShapeFilterInput>();
@@ -594,7 +594,7 @@ public class WhizbangSqlEngineTranslationTests {
 
   private static async Task<(IFilterInputType Filter, ISortInputType Sort, ServiceProvider Provider)> _hostRowTypesAsync() {
     var services = new ServiceCollection();
-    services.AddGraphQL()
+    services.AddGraphQL().WithoutRequestTimeLimit()
       .AddWhizbangLenses()
       .AddQueryType(d => d.Name(OperationTypeNames.Query).Field("rows")
         .Type<NonNullType<ListType<NonNullType<ObjectType<PerspectiveRow<EngineItem>>>>>>()

@@ -51,7 +51,7 @@ public class GraphQLLensScopeResolverTests {
   public async Task ResolveFromContext_WithOptionsPublished_UsesThemAsync() {
     var probe = new ScopeProbeType();
     _ = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d.Name("Query").Field("ping").Resolve("pong"))
         .AddType(probe)
         .AddWhizbangLenses(options => {
@@ -70,7 +70,7 @@ public class GraphQLLensScopeResolverTests {
     // apply, never more.
     var probe = new ScopeProbeType();
     _ = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d.Name("Query").Field("ping").Resolve("pong"))
         .AddType(probe)
         .BuildSchemaAsync();

@@ -38,7 +38,7 @@ namespace Whizbang.Core.Tests.Workers;
 /// <c>DistributeStages_MultipleCommands_AllStagesFireForEachAsync</c> and friends.
 /// </para>
 /// </summary>
-/// <docs>messaging/outbox-pattern#the-publish-pipeline</docs>
+/// <docs>messaging/outbox-pattern#publish-pipeline</docs>
 [NotInParallel("WhizbangBackgroundServiceTests")]
 public class DrainWorkerIdleSignalTests {
 

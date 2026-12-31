@@ -214,13 +214,11 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
 
     // Create a unique database for this fixture instance
-    _fixtureDatabaseName = $"fixture_{Guid.NewGuid():N}";
-    Console.WriteLine($"[ServiceBusFixture] Creating unique database: {_fixtureDatabaseName}");
-
-    await using (var conn = new NpgsqlConnection(SharedPostgresContainer.ConnectionString)) {
-      await conn.OpenAsync(cancellationToken);
-      await conn.ExecuteAsync($"CREATE DATABASE \"{_fixtureDatabaseName}\"");
-    }
+    // The factory waits as long as the shared server's load needs: a CREATE DATABASE of its own ran out of Npgsql's
+    // default 30 seconds there.
+    Console.WriteLine("[ServiceBusFixture] Creating a unique database...");
+    _fixtureDatabaseName = (await PerTestDatabaseFactory.CreateAsync("fixture_sbus", cancellationToken: cancellationToken)).Name;
+    Console.WriteLine($"[ServiceBusFixture] Created unique database: {_fixtureDatabaseName}");
 
     // Build connection string with the new database name
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -1809,19 +1807,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     // Drop the fixture's unique database from SharedPostgresContainer
     // The container itself is NOT disposed - it's shared across all tests
     if (_fixtureDatabaseName != null) {
-      try {
-        await using var conn = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await conn.OpenAsync();
-        // Terminate any remaining connections to the database before dropping
-        await conn.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pid)
-          FROM pg_stat_activity
-          WHERE datname = '{_fixtureDatabaseName}' AND pid <> pg_backend_pid()");
-        await conn.ExecuteAsync($"DROP DATABASE IF EXISTS \"{_fixtureDatabaseName}\"");
-        Console.WriteLine($"[ServiceBusFixture] Dropped database: {_fixtureDatabaseName}");
-      } catch (Exception ex) {
-        Console.WriteLine($"[ServiceBusFixture] Warning: Failed to drop database {_fixtureDatabaseName}: {ex.Message}");
-      }
+      await PerTestDatabaseFactory.DropAsync(_fixtureDatabaseName);
     }
 
     // DO NOT dispose shared ServiceBusClient here - it's owned by SharedFixtureSource

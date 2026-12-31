@@ -1141,9 +1141,10 @@ Coverage is measured on `net11.0` alone, on every branch: `Build · Compile` nam
 output, `WhizbangDevelopmentTargetFramework` in `Directory.Build.props`), and only the leg on it collects and uploads
 coverage (`Run-Tests.ps1 -CoverageFramework`). A release build's `net10.0` legs run every test and upload their TRX, and
 gate on their tests passing; their coverage is not collected, so Quality, Sonar, Codecov and the whole-library gate read
-the one compilation develop reads. Merging both was wrong: `net10.0` compiles the library's async methods to state
-machines and `net11.0` to runtime async, and the merged reports made the whole-library gate report a `net11.0` line as
-never run on a release pull request (#2135). Quality expects one coverage artifact per suite (per shard), whatever its legs
+the one compilation develop reads. Merging both was wrong: `net10.0` compiled the library's async methods to state
+machines and `net11.0` to runtime async (off since #3384), and the merged reports made the whole-library gate report a
+`net11.0` line as never run on a release pull request (#2135). The two are still separate compilations, against
+different framework packages. Quality expects one coverage artifact per suite (per shard), whatever its legs
 (`.github/scripts/expected-coverage.jq`).
 The samples target `net11.0` alone on every branch (`samples/ECommerce/Directory.Build.props`): a `-Framework` leg skips
 a test project that does not target its framework, and a leg that selects only sample tests (InMemory, the Service
