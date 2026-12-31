@@ -152,6 +152,12 @@ public sealed class InboxDispatchWorkerHeldLeaseTests {
   }
 
   [Test]
+  [Arguments(InboxHoldState.CommitPending)]
+  [Arguments((InboxHoldState)99)]
+  public async Task ALapse_OfARowInNoOtherKnownState_IsDescribedAsACommitThatHasNotLandedAsync(InboxHoldState state) =>
+    await Assert.That(InboxDispatchWorker.DescribeLapse(state)).Contains("commit has not landed");
+
+  [Test]
   public async Task Keeper_ManyLapsesInOneSweep_LogTheFirstIndividually_ThenASummaryAsync() {
     var (h, writer, coordinator) = _harness(maxRenewals: 0);
     for (var i = 0; i < 8; i++) {

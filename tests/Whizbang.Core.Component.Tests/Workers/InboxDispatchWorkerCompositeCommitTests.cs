@@ -229,7 +229,7 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
   private static Harness _harness(ICompositeEvent composite, IMessageDiscardPolicy? discardPolicy = null, Exception? commitFailure = null, bool withCoordinator = true,
       StreamIntegrityOptions? integrityOptions = null, Microsoft.Extensions.Logging.ILogger<InboxDispatchWorker>? logger = null,
       RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null, IReceptorInvoker? receptorInvoker = null,
-      bool compositeMetrics = true) {
+      bool compositeMetrics = true, InboxDeserializeCache? deserializeCache = null) {
     var coordinator = new RecordingCoordinator { FailWith = commitFailure };
     var factory = new TestMeterFactory();
     var services = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new FakeEnvelopeSerializer());
@@ -270,6 +270,7 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
       generationProvider: new DefaultGenerationProvider(),
       claimOptions: Options.Create(new ClaimWorkerOptions()),
       timeProvider: timeProvider,
+      deserializeCache: deserializeCache,
       compositeMetrics: compositeMetrics ? metrics : null);
     return new Harness(worker, inbox, commitChannel, failures, coordinator, metrics, factory);
   }
@@ -438,8 +439,9 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
   [Test]
   public async Task Composite_WhoseCommitFails_IsFailedForBackoffAndTheAttemptBound_AndLoggedAtWarningAsync() {
     var logger = new Microsoft.Extensions.Logging.Testing.FakeLogger<InboxDispatchWorker>();
+    var cache = new InboxDeserializeCache(new SystemTimeProvider());
     using var h = _harness(new Composite(new RowAdded("a")), commitFailure: new InvalidOperationException("store unavailable"),
-      logger: logger);
+      logger: logger, deserializeCache: cache);
     using var cts = new CancellationTokenSource();
     await h.Worker.StartAsync(cts.Token);
 
@@ -450,6 +452,7 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
 
     var (category, failure) = h.Failures.All.Single();
     await Assert.That(category).IsEqualTo(WorkCategory.Inbox);
+    await Assert.That(cache.Count).IsEqualTo(0).Because("the retry reads the composite from its row, not a copy of the attempt that failed");
     await Assert.That(failure.MessageId).IsEqualTo(failing.MessageId)
       .Because("the failure is recorded against the composite row, which backs it off and lets the claim count the attempt");
     await Assert.That(failure.Error).Contains("store unavailable", StringComparison.Ordinal);
