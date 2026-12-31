@@ -329,6 +329,42 @@ namespace Whizbang.Core.Tests.Workers {
       await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
     }
 
+    /// <summary>
+    /// #3374: this service has no type of its own for the event, only a local one that represents it. The known-event check
+    /// stored it settled as unknown, so what handles the local type never ran.
+    /// </summary>
+    [Test]
+    public async Task AnEventALocalTypeRepresents_IsStoredLiveAsAnEventAsync() {
+      MessageRepresentations.Registered.Register(new("Elsewhere.Receive.OrderShipped", 0, typeof(OwnedShipmentEvent), [], []));
+      var harness = new Harness(hasAnyConsumer: true, catalog: [typeof(OwnedShipmentEvent)]);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE);
+
+      await harness.DeliverAsync(envelope, EnvelopeTypeNameHelper.Format("Elsewhere.Receive.OrderShipped, Elsewhere.Contracts"));
+
+      var stored = harness.Coordinator.StoredMessages.Single(m => m.MessageId == envelope.MessageId.Value);
+      await Assert.That(stored.DiscardedOnReceive).IsNull().Because("the type that represents it is one this service knows");
+      await Assert.That(stored.IsEvent).IsTrue().Because("only an event row is copied into the event store");
+      await Assert.That(stored.MessageType).IsEqualTo("Elsewhere.Receive.OrderShipped, Elsewhere.Contracts")
+        .Because("what is stored is what the sender sent");
+    }
+
+    /// <summary>
+    /// #3374: a service that has no type for an event didn't write it, even in a namespace it owns (one it took over from a
+    /// service still sending). Read as its own echo, it would never be handled.
+    /// </summary>
+    [Test]
+    public async Task ARepresentedEventInAnOwnedNamespace_IsNeverTakenForThisServicesOwnAsync() {
+      var name = typeof(OwnedShipmentEvent).Namespace + ".SentByItsFormerOwner";
+      MessageRepresentations.Registered.Register(new(name, 0, typeof(OwnedShipmentEvent), [], []));
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+
+      await harness.DeliverAsync(envelope, EnvelopeTypeNameHelper.Format(name + ", Elsewhere.Contracts"));
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsNull();
+    }
+
     [Test]
     public async Task ALoopbackFromAProducerThatNamesNoSource_IsAnOwnedEchoTooAsync() {
       var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
