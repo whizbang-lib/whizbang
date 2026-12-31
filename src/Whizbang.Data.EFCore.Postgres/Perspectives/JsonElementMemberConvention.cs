@@ -33,9 +33,10 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/JsonElementMemberStorageTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/JsonElementMemberConventionTests.cs</tests>
 public sealed class JsonElementMemberConvention : IModelFinalizingConvention {
-  // upstream-workaround: npgsql/efcore.pg#4213. As for the event body: the Npgsql provider renders a required JsonElement's default sentinel as
-  // JsonDocument.Parse(""), which throws while a compiled model loads (#3327); an empty object renders as JSON. A sentinel
-  // marks a value as unset for value generation and store defaults only, and a document member has neither.
+  // upstream-workaround: npgsql/efcore.pg#4213. As for the event body: the Npgsql provider renders a required
+  // JsonElement's default sentinel as JsonDocument.Parse(""), which throws while a compiled model loads (#3327); an empty
+  // object renders as JSON. A sentinel marks a value as unset for value generation and store defaults only, and a
+  // document member has neither.
   private static readonly JsonElement _requiredSentinel = JsonElement.Parse("{}");
 
   /// <inheritdoc/>
