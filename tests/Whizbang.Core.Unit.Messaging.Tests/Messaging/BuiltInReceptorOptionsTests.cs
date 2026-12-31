@@ -24,6 +24,7 @@ public class BuiltInReceptorOptionsTests {
     await Assert.That(options.OffloadedBodyKeyRewrapMaxDuration).IsEqualTo(TimeSpan.FromHours(24));
     await Assert.That(options.ScheduledIntegritySweepMaxDuration).IsEqualTo(TimeSpan.FromHours(4));
     await Assert.That(options.ScheduledPrefixTruncateMaxDuration).IsEqualTo(TimeSpan.FromHours(1));
+    await Assert.That(options.PerspectiveRebuildMaxDuration).IsEqualTo(TimeSpan.FromHours(24));
   }
 
   [Test]

@@ -25,6 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/OffloadedBodyKeyRewrapReceptor.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/ScheduledPrefixTruncateReceptorRegistrar.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/IntegritySweepScheduler.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/RebuildCommandReceptorRegistrar.cs</code-under-test>
 /// <docs>fundamentals/receptors/long-running-receptors#the-frameworks-own-receptors</docs>
 [Category("Shard1")]
 public class BuiltInLongRunningReceptorTests {
@@ -49,6 +50,9 @@ public class BuiltInLongRunningReceptorTests {
     var registry = new Registry();
     var services = new ServiceCollection();
     services.AddSingleton<IReceptorRegistry>(registry);
+    // The rebuild command's registrar builds its receptor over the host's rebuild handling.
+    services.AddSingleton(sp => new PerspectiveRebuildRequestHandler(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RebuildPerspectiveCommandReceptor>.Instance));
     if (configure is not null) {
       services.Configure(configure);
     }
@@ -58,6 +62,7 @@ public class BuiltInLongRunningReceptorTests {
       "rewrap" => new OffloadedBodyKeyRewrapReceptorRegistrar(sp, scopes, NullLogger<OffloadedBodyKeyRewrapReceptor>.Instance),
       "truncate" => new ScheduledPrefixTruncateReceptorRegistrar(sp, scopes, NullLogger<ScheduledPrefixTruncateReceptor>.Instance),
       "sweep" => new ScheduledIntegritySweepReceptorRegistrar(sp, scopes, NullLogger<ScheduledIntegritySweepReceptor>.Instance),
+      "rebuild" => new RebuildCommandReceptorRegistrar(sp),
       "backfill" => new ArchiveReplicaBackfillReceptorRegistrar(sp, NullLogger<ArchiveReplicaBackfillReceptor>.Instance),
       "erasure" => new ScheduledSubjectErasureReceptorRegistrar(sp, scopes, NullLogger<ScheduledSubjectErasureReceptor>.Instance),
       _ => new RedeliveryRequestReceptorRegistrar(sp, scopes, NullLogger<RedeliveryRequestReceptor>.Instance,
@@ -92,25 +97,37 @@ public class BuiltInLongRunningReceptorTests {
   }
 
   [Test]
+  public async Task ThePerspectiveRebuildCommand_IsDeclaredInline_ForADayByDefaultAsync() {
+    // With no background queue or multi-stream store the rebuild runs in the handler, over the whole store.
+    var registry = await _registerAsync("rebuild");
+
+    await Assert.That(registry.Registered).IsEquivalentTo(_declaredAtEveryStage(typeof(RebuildPerspectiveCommand), TimeSpan.FromHours(24)));
+  }
+
+  [Test]
   public async Task AHostsConfiguredMaximum_IsTheOneEachBuiltInDeclaresAsync() {
     var rewrap = await _registerAsync("rewrap", o => o.OffloadedBodyKeyRewrapMaxDuration = TimeSpan.FromHours(72));
     var truncate = await _registerAsync("truncate", o => o.ScheduledPrefixTruncateMaxDuration = TimeSpan.FromMinutes(20));
     var sweep = await _registerAsync("sweep", o => o.ScheduledIntegritySweepMaxDuration = TimeSpan.FromHours(10));
+    var rebuild = await _registerAsync("rebuild", o => o.PerspectiveRebuildMaxDuration = TimeSpan.FromHours(36));
 
     await Assert.That(rewrap.Registered).IsEquivalentTo(_declaredAtEveryStage(typeof(RewrapOffloadedBodyKeysCommand), TimeSpan.FromHours(72)));
     await Assert.That(truncate.Registered).IsEquivalentTo(_declaredAtEveryStage(typeof(ScheduledPrefixTruncate), TimeSpan.FromMinutes(20)));
     await Assert.That(sweep.Registered).IsEquivalentTo(_declaredAtEveryStage(typeof(ScheduledIntegritySweep), TimeSpan.FromHours(10)));
+    await Assert.That(rebuild.Registered).IsEquivalentTo(_declaredAtEveryStage(typeof(RebuildPerspectiveCommand), TimeSpan.FromHours(36)));
   }
 
   [Test]
   [Arguments("rewrap", "OffloadedBodyKeyRewrapMaxDuration")]
   [Arguments("truncate", "ScheduledPrefixTruncateMaxDuration")]
   [Arguments("sweep", "ScheduledIntegritySweepMaxDuration")]
+  [Arguments("rebuild", "PerspectiveRebuildMaxDuration")]
   public async Task AConfiguredMaximumOfZero_StopsTheHostAtStartup_NamingItsKeyAsync(string builtIn, string key) {
     var refusal = await Assert.That(async () => await _registerAsync(builtIn, o => {
       o.OffloadedBodyKeyRewrapMaxDuration = TimeSpan.Zero;
       o.ScheduledPrefixTruncateMaxDuration = TimeSpan.Zero;
       o.ScheduledIntegritySweepMaxDuration = TimeSpan.Zero;
+      o.PerspectiveRebuildMaxDuration = TimeSpan.Zero;
     })).Throws<InvalidOperationException>();
 
     await Assert.That(refusal!.Message).Contains("Whizbang:BuiltInReceptors:" + key);

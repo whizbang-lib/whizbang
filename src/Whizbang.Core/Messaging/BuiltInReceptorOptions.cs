@@ -45,6 +45,15 @@ public sealed class BuiltInReceptorOptions {
   /// </summary>
   public TimeSpan ScheduledPrefixTruncateMaxDuration { get; set; } = TimeSpan.FromHours(1);
 
+  /// <summary>
+  /// The longest one perspective rebuild command may run in its handler
+  /// (<c>Whizbang__BuiltInReceptors__PerspectiveRebuildMaxDuration</c>). Default 24 hours: on a host with no background
+  /// rebuild queue and no multi-stream store the rebuild runs where the command is handled and replays the whole store,
+  /// and a run that is stopped starts again from the beginning. A rebuild that is queued or routed to the streams'
+  /// owners returns at once and never comes near the maximum.
+  /// </summary>
+  public TimeSpan PerspectiveRebuildMaxDuration { get; set; } = TimeSpan.FromHours(24);
+
   /// <summary>The options a host bound, or the defaults for a host that registers none.</summary>
   /// <param name="services">The host's services.</param>
   /// <returns>The options in force.</returns>

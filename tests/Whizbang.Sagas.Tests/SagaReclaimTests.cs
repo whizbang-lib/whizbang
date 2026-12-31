@@ -268,6 +268,7 @@ public class SagaReclaimTests {
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
       ["Whizbang:Sagas:ClosedRunReclaimGrace"] = "2.00:00:00",
       ["Whizbang:Sagas:ReclaimBatchSize"] = "250",
+      ["Whizbang:Sagas:ClosedRunReclaimMaxDuration"] = "08:00:00",
       ["Whizbang:Sagas:Types:GeneratorTestArchived:ProgressDisposition"] = "Delete",
       ["Whizbang:Sagas:Types:GeneratorTestArchived:ReclaimGrace"] = "14.00:00:00",
     }).Build());
@@ -285,10 +286,43 @@ public class SagaReclaimTests {
     await Assert.That(options.ReclaimGraceFor("GeneratorTestArchived")).IsEqualTo(TimeSpan.FromDays(14));
     await Assert.That(options.ReclaimGraceFor("NeverDeclared")).IsEqualTo(TimeSpan.FromDays(2));
     await Assert.That(options.ReclaimBatchSize).IsEqualTo(250);
+    await Assert.That(options.ClosedRunReclaimMaxDuration).IsEqualTo(TimeSpan.FromHours(8));
     await Assert.That(options.ReclaimRetryBackoff).IsEqualTo(TimeSpan.FromSeconds(42))
       .Because("a deferred reclaim retries on the maintenance worker's destruction backoff");
     await Assert.That(() => options.ConfigureReclaimGrace("X", TimeSpan.FromSeconds(-1)))
       .Throws<ArgumentOutOfRangeException>().WithMessageContaining("Whizbang:Sagas:Types:X:ReclaimGrace");
+  }
+
+  /// <summary>
+  /// #3427: the longest one reclaim may run is four hours unless a host says otherwise, and it cannot be zero, negative
+  /// or off. The refusal names the configuration key.
+  /// </summary>
+  [Test]
+  [Arguments(0L)]
+  [Arguments(-1L)]
+  public async Task Options_ClosedRunReclaimMaxDuration_DefaultsToFourHours_AndMustBePositiveAsync(long ticks) {
+    var options = new SagaOptions();
+
+    await Assert.That(options.ClosedRunReclaimMaxDuration).IsEqualTo(TimeSpan.FromHours(4));
+    await Assert.That(() => options.ClosedRunReclaimMaxDuration = TimeSpan.FromTicks(ticks))
+      .Throws<ArgumentOutOfRangeException>().WithMessageContaining("Whizbang:Sagas:ClosedRunReclaimMaxDuration");
+    await Assert.That(options.ClosedRunReclaimMaxDuration).IsEqualTo(TimeSpan.FromHours(4)).Because("a refused value changes nothing");
+  }
+
+  /// <summary>#3427: a configured maximum that is not positive stops the host when its saga options are first read, naming the key.</summary>
+  [Test]
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
+  public async Task Configuration_ClosedRunReclaimMaxDurationOfZero_IsRefusedNamingItsKeyAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:Sagas:ClosedRunReclaimMaxDuration"] = "00:00:00",
+    }).Build());
+    services.AddWhizbangSagas();
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(() => provider.GetRequiredService<SagaOptions>())
+      .Throws<ArgumentOutOfRangeException>().WithMessageContaining("Whizbang:Sagas:ClosedRunReclaimMaxDuration");
   }
 
   /// <summary>The reclaim settings refuse values that make no sense, and blank saga names are refused.</summary>

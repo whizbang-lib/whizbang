@@ -73,6 +73,7 @@ Whizbang:BodyOffload:ProviderName
 Whizbang:BodyOffload:RequireSealedBodies
 Whizbang:BodyOffload:SizeThresholdBytes
 Whizbang:BuiltInReceptors:OffloadedBodyKeyRewrapMaxDuration
+Whizbang:BuiltInReceptors:PerspectiveRebuildMaxDuration
 Whizbang:BuiltInReceptors:ScheduledIntegritySweepMaxDuration
 Whizbang:BuiltInReceptors:ScheduledPrefixTruncateMaxDuration
 Whizbang:Capabilities:*:*:AutoProvision
@@ -439,6 +440,7 @@ Whizbang:RunRequests:MaxTargets
 Whizbang:Sagas:CanceledRunQuietPeriod
 Whizbang:Sagas:ClaimRetention
 Whizbang:Sagas:ClosedRunReclaimGrace
+Whizbang:Sagas:ClosedRunReclaimMaxDuration
 Whizbang:Sagas:ClosingSummaryFailureLimit
 Whizbang:Sagas:MaxConsecutiveStalls
 Whizbang:Sagas:MaxWatchdogDelay
