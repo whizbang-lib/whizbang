@@ -169,8 +169,6 @@ public class CompositeUnresolvedInnerMessageTests {
     [StreamId]
     public Guid StreamId { get; init; }
     public required string Note { get; init; }
-    [global::Whizbang.Core.Attributes.Protected("personal")] public string? Secret { get; init; }
-    [global::Whizbang.Core.Attributes.DataSubjectId] public Guid Subject { get; init; }
   }
 
   /// <summary>
@@ -179,12 +177,12 @@ public class CompositeUnresolvedInnerMessageTests {
   /// </summary>
   [Test]
   [Arguments(FanoutAtomicity.Atomic, "Note", CompositeInboxFanout.FanoutOutcome.Expanded)]
-  [Arguments(FanoutAtomicity.Atomic, "Remark", CompositeInboxFanout.FanoutOutcome.Failed)]
-  [Arguments(FanoutAtomicity.Independent, "Remark", CompositeInboxFanout.FanoutOutcome.Failed)]
+  [Arguments(FanoutAtomicity.Atomic, "Remark", CompositeInboxFanout.FanoutOutcome.Refused)]
+  [Arguments(FanoutAtomicity.Independent, "Remark", CompositeInboxFanout.FanoutOutcome.Refused)]
   internal async Task TryExpand_AnInnerEventALocalTypeRepresents_IsExpandedAsSent_AndARefusedOneIsNeverDroppedAsync(
       FanoutAtomicity atomicity, string sentMember, CompositeInboxFanout.FanoutOutcome expected) {
     const string sent = "Elsewhere.Composites.Orders+InnerForAnyone, Elsewhere.Contracts";
-    MessageRepresentations.Registered.Register(new(sent, 0, typeof(InnerForThisService), ["Note"], ["Note", "StreamId", "Subject"]));
+    MessageRepresentations.Registered.Register(new(sent, 0, typeof(InnerForThisService), ["Note"], ["Note", "StreamId"]));
     var options = JsonContextRegistry.CreateCombinedOptions();
     var json = _compositeJsonWithOneUnresolvableInner(options, out var streamId)
       .Replace(UNKNOWN_DISCRIMINATOR, "Elsewhere.Composites.Orders.InnerForAnyone", StringComparison.Ordinal)
@@ -197,9 +195,9 @@ public class CompositeUnresolvedInnerMessageTests {
 
     var result = CompositeInboxFanout.TryExpand(composite, source, sp);
 
-    await Assert.That(result.Outcome).IsEqualTo(expected).Because("a refused child is this build's gap: the composite is kept for a later one");
-    if (expected == CompositeInboxFanout.FanoutOutcome.Failed) {
-      await Assert.That(result.Detail).Contains("is missing Note");
+    await Assert.That(result.Outcome).IsEqualTo(expected).Because(result.Detail ?? "a refused child is this build's gap: the composite is kept for a later one");
+    if (expected == CompositeInboxFanout.FanoutOutcome.Refused) {
+      await Assert.That(result.Detail).Contains("requires Note");
       return;
     }
     await Assert.That(result.UnsubscribedChildren).IsEqualTo(0);
@@ -208,7 +206,7 @@ public class CompositeUnresolvedInnerMessageTests {
     await Assert.That(child.EnvelopeType).IsEqualTo(EnvelopeTypeNameHelper.Format(sent));
     await Assert.That(child.IsEvent).IsTrue();
     await Assert.That(child.Envelope.Payload.GetProperty("OnlyTheSenderKnows").GetBoolean()).IsTrue()
-      .Because("what is stored is what was sent, also when the local type protects a member");
+      .Because("what is stored is what was sent, not what the local type holds of it");
     await Assert.That(child.Envelope.Payload.TryGetProperty("$type", out _)).IsFalse();
   }
 

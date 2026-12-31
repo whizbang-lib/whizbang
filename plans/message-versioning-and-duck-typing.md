@@ -206,8 +206,8 @@ Same way of working. ADO 22664 and the card are in progress since 2026-12-31.
 - [x] A represented event in a namespace the service owns is refused when it starts, unless the namespace is absorbed: it would never be subscribed, and nothing would say so.
 - [x] The drain (`PerspectiveWorker._failUnreadableDrainRowsAsync`): the database queues a message for every perspective that applies a type standing for it, and one type reads it. A row another local type reads is completed without applying; a refused one fails as this build's gap (`SerializerRegistrationMissing`), so a later build gets it back. The stores throw a refusal instead of leaving the row out, so the drain can tell the two apart; it then reads row by row, as it did for any read that throws.
 - [x] The history check before a stream's first event (`ArchivedStreamHistorySql.AnyHandledOrArchived`) and the wait for a collective's predecessor count represented events. `PendingStreamEvents` needs nothing: it holds only what this service is about to store, which always has a type here.
-- [ ] Tag hooks (`HookedTagTypes`).
-- [ ] A represented event inside a composite (`CompositeInboxFanout`).
+- [x] Tag hooks (`HookedTagTypes`): a hook on a tag of a local type keeps the message it represents.
+- [x] A represented event inside a composite (`CompositeInboxFanout`) is stored as it was sent, under the id every consumer gives it. A refused one refuses the whole composite, which is dead-lettered with the reason a later build gets it back for. A child names no assembly, so a message represented under two assemblies takes the first declared.
 - [ ] Rebuild and rewind: which event types feed each read model, as an association used for rebuild decisions only (#2837).
 
 ## Scenario matrix for contract locks (2026-12-29)

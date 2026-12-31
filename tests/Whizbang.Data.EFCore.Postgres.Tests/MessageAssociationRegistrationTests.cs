@@ -200,14 +200,14 @@ public class MessageAssociationRegistrationTests : EFCoreTestBase {
       "SELECT message_type FROM wh_message_associations WHERE target_name LIKE '%ActionTestPerspective%' ORDER BY message_type");
     var list = associations.ToList();
 
-    await Assert.That(list.Count).IsEqualTo(5)
-      .Because("ActionTestPerspective has 5 event types (2 IPerspectiveFor + 3 IPerspectiveWithActionsFor)");
-
-    await Assert.That(list.Any(m => m.Contains("ActionTestCreatedEvent"))).IsTrue();
-    await Assert.That(list.Any(m => m.Contains("ActionTestUpdatedEvent"))).IsTrue();
-    await Assert.That(list.Any(m => m.Contains("ActionTestSoftDeletedEvent"))).IsTrue();
-    await Assert.That(list.Any(m => m.Contains("ActionTestPurgedEvent"))).IsTrue();
-    await Assert.That(list.Any(m => m.Contains("ActionTestIgnoredEvent"))).IsTrue();
+    string[] applied = [
+      TypeNameFormatter.Format(typeof(ActionTestCreatedEvent)), TypeNameFormatter.Format(typeof(ActionTestUpdatedEvent)),
+      TypeNameFormatter.Format(typeof(ActionTestSoftDeletedEvent)), TypeNameFormatter.Format(typeof(ActionTestPurgedEvent)),
+      TypeNameFormatter.Format(typeof(ActionTestIgnoredEvent)),
+    ];
+    // The created event also stands for another service's (#3374), so the perspective is associated with that name too.
+    await Assert.That(list).IsEquivalentTo([.. applied, "Elsewhere.Associations.ActionCreated, Elsewhere.Contracts"])
+      .Because("each type both interfaces apply is associated once, and so is what one of them represents");
   }
 
   // ════════════════════════════════════════════════════════════════════════

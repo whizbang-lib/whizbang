@@ -1340,10 +1340,13 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       return;
     }
 
-    // CapExceeded / Failed: the composite is an inbox row that failed → dead-letter it (Phase 3 free).
-    var reason = result.Outcome == CompositeInboxFanout.FanoutOutcome.CapExceeded
-      ? Whizbang.Core.Messaging.MessageFailureReason.CompositeInnerEventLimitExceeded
-      : Whizbang.Core.Messaging.MessageFailureReason.CompositeExpansionFailure;
+    // CapExceeded / Refused / Failed: the composite is an inbox row that failed → dead-letter it (Phase 3 free).
+    var reason = result.Outcome switch {
+      CompositeInboxFanout.FanoutOutcome.CapExceeded => Whizbang.Core.Messaging.MessageFailureReason.CompositeInnerEventLimitExceeded,
+      // #3374: the one a build that can read the child gets it back for.
+      CompositeInboxFanout.FanoutOutcome.Refused => Whizbang.Core.Messaging.MessageFailureReason.SerializerRegistrationMissing,
+      _ => Whizbang.Core.Messaging.MessageFailureReason.CompositeExpansionFailure,
+    };
     LogCompositeFanoutFailed(_logger, work.MessageId, reason.ToString(), result.Detail);
     await _deadLetterCompositeAsync(work, reason, result.Detail, ct).ConfigureAwait(false);
   }

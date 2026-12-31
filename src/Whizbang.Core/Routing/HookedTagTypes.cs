@@ -35,6 +35,7 @@ internal static class HookedTagTypes {
     var hookedTypes = Tags.MessageTagRegistry.GetAllTags()
       .Where(tag => hookedTagAttributes.Contains(tag.AttributeType))
       .Select(tag => tag.MessageType);
-    return EventTypeMatchingHelper.IsEventType(payload, hookedTypes);
+    return EventTypeMatchingHelper.IsEventType(payload, hookedTypes)
+      || StoredTypeResolver.StandInsOf(payload).Any(standIn => hookedTypes.Contains(standIn.Type));
   }
 }
