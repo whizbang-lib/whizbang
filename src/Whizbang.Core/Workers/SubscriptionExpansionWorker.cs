@@ -6,8 +6,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Messaging;
-using Whizbang.Core.Perspectives;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Core.Workers;
 
