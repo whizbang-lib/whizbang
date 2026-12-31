@@ -279,9 +279,15 @@ public class WorkCoordinatorDefaultInterfaceTests {
   public async Task GetOrphanedLifecycleEventsAsync_DefaultImplementation_ReturnsEmptyListAsync() {
     var registry = new Dictionary<string, IReadOnlyList<string>>();
 
-    var orphans = await _coordinator.GetOrphanedLifecycleEventsAsync(registry, TimeSpan.FromMinutes(5));
+    var before = DateTimeOffset.UtcNow;
+    var now = await _coordinator.GetDatabaseTimeAsync();
+    var page = await _coordinator.GetOrphanedLifecycleEventsAsync(registry, new OrphanedLifecycleWindow(now.AddMinutes(-5), now));
 
-    await Assert.That(orphans.Count).IsEqualTo(0);
+    await Assert.That(now).IsGreaterThanOrEqualTo(before).Because("a coordinator with no database stamps events with the host's clock");
+    await Assert.That(page.Events).IsEmpty();
+    await Assert.That(page.Next).IsNull();
+    await Assert.That(await _coordinator.CountOrphanedLifecycleEventsAsync(registry, null, now)).IsEqualTo(0L);
+    await Assert.That(await _coordinator.IsLifecycleCompletedAsync(TrackedGuid.New())).IsFalse();
   }
 
   [Test]

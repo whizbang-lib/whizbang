@@ -1051,6 +1051,8 @@ Whizbang:Workers:Perspective:DrainLoopRefetchMinBatch
 Whizbang:Workers:Perspective:IdleThresholdPolls
 Whizbang:Workers:Perspective:LeasedWithoutFailureWarningAttempts
 Whizbang:Workers:Perspective:LeaseSeconds
+Whizbang:Workers:Perspective:LifecycleReplay:DutyRetryInterval
+Whizbang:Workers:Perspective:LifecycleReplay:Lookback
 Whizbang:Workers:Perspective:MaxConcurrentDrainConsumers
 Whizbang:Workers:Perspective:MaxConcurrentPerspectives
 Whizbang:Workers:Perspective:MaxPerspectiveEventAttempts

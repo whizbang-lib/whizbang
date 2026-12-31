@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Runtime.CompilerServices;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Transports;
 using Whizbang.Data.Postgres;
@@ -213,39 +214,49 @@ public partial class DapperWorkCoordinator {
     }, cancellationToken);
 
   /// <inheritdoc />
-  /// <remarks>
-  /// One set-based pass over every registered type, globally capped, oldest first; the caller loops bounded passes. A
-  /// failed query is logged and answers what it found (nothing), and an event whose body cannot be read is logged and
-  /// skipped, so the reconciliation never stops the host.
-  /// </remarks>
-  public async Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
-      Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType, TimeSpan lookbackWindow, int maxOrphans = 100,
-      CancellationToken cancellationToken = default) {
+  public Task<bool> IsLifecycleCompletedAsync(Guid eventId, CancellationToken cancellationToken = default) =>
+    _withGatedCommandAsync((cmd, prefix) => OrphanedLifecycleEventsSql.IsCompletedAsync(cmd, prefix, eventId, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
+  public Task<DateTimeOffset> GetDatabaseTimeAsync(CancellationToken cancellationToken = default) =>
+    _withGatedCommandAsync((cmd, _) => OrphanedLifecycleEventsSql.DatabaseTimeAsync(cmd, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>An event whose body cannot be read is logged and left out of its page.</remarks>
+  public async Task<OrphanedLifecyclePage> GetOrphanedLifecycleEventsAsync(
+      Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType, OrphanedLifecycleWindow window,
+      OrphanedLifecyclePosition? after = null, int maxOrphans = 100, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(perspectivesPerEventType);
     var (types, names) = OrphanedLifecycleEventsSql.Pairs(perspectivesPerEventType);
     if (types.Length == 0) {
-      return [];
+      return OrphanedLifecyclePage.Empty;
     }
-    var start = DateTimeOffset.UtcNow - lookbackWindow;
-    IReadOnlyList<OrphanedLifecycleEventsSql.Row> rows;
-    try {
-      rows = await _withGatedCommandAsync((cmd, prefix) =>
-        OrphanedLifecycleEventsSql.ReadAsync(cmd, prefix, types, names, start, maxOrphans, cancellationToken), cancellationToken).ConfigureAwait(false);
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
-      LogOrphanedLifecycleQueryFailed(_log, ex, perspectivesPerEventType.Count);
-      return [];
-    }
-    var orphaned = new List<OrphanedLifecycleEvent>(rows.Count);
-    foreach (var row in rows) {
-      try {
-        var envelope = OrphanedLifecycleEventsSql.ToEnvelope(row.EventId, row.EventData, row.Scope, _jsonOptions, _reportScopeUnreadable);
-        orphaned.Add(new OrphanedLifecycleEvent(row.EventId, row.StreamId, envelope));
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
-        LogOrphanedLifecycleEventUnreadable(_log, ex, row.EventId, row.EventType);
-      }
-    }
-    return orphaned;
+    var page = await OrphanedLifecycleEventsSql.ReadPageAsync(
+      _eachUnderTheGate(cancellationToken), types, names, window, after, maxOrphans, cancellationToken).ConfigureAwait(false);
+    return new OrphanedLifecyclePage(
+      OrphanedLifecycleEventsSql.ToEvents(
+        page.Rows, _jsonOptions, (ex, row) => LogOrphanedLifecycleEventUnreadable(_log, ex, row.EventId, row.EventType), _reportScopeUnreadable),
+      page.Next);
   }
+
+  /// <inheritdoc />
+  public async Task<long> CountOrphanedLifecycleEventsAsync(
+      Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType, DateTimeOffset? from, DateTimeOffset before,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(perspectivesPerEventType);
+    var (types, names) = OrphanedLifecycleEventsSql.Pairs(perspectivesPerEventType);
+    return types.Length == 0
+      ? 0
+      : await OrphanedLifecycleEventsSql.CountAsync(
+          _eachUnderTheGate(cancellationToken), types, names, from, before, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>Runs each statement of a windowed read under a gate slot and a connection of its own.</summary>
+  private OrphanedLifecycleEventsSql.RunStatement _eachUnderTheGate(CancellationToken cancellationToken, [CallerMemberName] string caller = "") =>
+    statement => _withGatedCommandAsync(async (cmd, prefix) => {
+      await statement(cmd, prefix).ConfigureAwait(false);
+      return true;
+    }, cancellationToken, caller);
 
   private void _reportScopeUnreadable(Exception ex) => LogReconcileScopeUnreadable(_log, ex);
 }

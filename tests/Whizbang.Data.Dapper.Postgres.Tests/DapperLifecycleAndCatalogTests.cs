@@ -227,13 +227,20 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
     await _cursorAsync(stream, eventId, status: 0);
     var expected = new Dictionary<string, IReadOnlyList<string>> { [EVENT_TYPE] = [PERSPECTIVE] };
 
-    var nothingExpected = await coordinator.GetOrphanedLifecycleEventsAsync([], TimeSpan.FromHours(1));
-    var orphaned = await coordinator.GetOrphanedLifecycleEventsAsync(expected, TimeSpan.FromHours(1));
+    var now = await coordinator.GetDatabaseTimeAsync();
+    var nothingExpected = await coordinator.OrphansOfTheLastAsync([], TimeSpan.FromHours(1));
+    var noneExpectedCount = await coordinator.CountOrphanedLifecycleEventsAsync([], null, now);
+    var orphaned = await coordinator.OrphansOfTheLastAsync(expected, TimeSpan.FromHours(1));
+    var counted = await coordinator.CountOrphanedLifecycleEventsAsync(expected, now.AddHours(-1), now);
+    var completedBefore = await coordinator.IsLifecycleCompletedAsync(eventId);
     await coordinator.RecordLifecycleCompletionAsync(eventId);
     await coordinator.RecordLifecycleCompletionAsync(eventId);
-    var afterCompletion = await coordinator.GetOrphanedLifecycleEventsAsync(expected, TimeSpan.FromHours(1));
+    var afterCompletion = await coordinator.OrphansOfTheLastAsync(expected, TimeSpan.FromHours(1));
 
     await Assert.That(nothingExpected).IsEmpty();
+    await Assert.That((noneExpectedCount, counted)).IsEqualTo((0L, 1L));
+    await Assert.That((completedBefore, await coordinator.IsLifecycleCompletedAsync(eventId))).IsEqualTo((false, true));
+    await Assert.That(await coordinator.CountOrphanedLifecycleEventsAsync(expected, now.AddHours(-1), now)).IsEqualTo(0L);
     await Assert.That(orphaned.Count).IsEqualTo(1)
       .Because("every expected perspective has a cursor past the event and no completion was recorded");
     await Assert.That(orphaned[0].EventId).IsEqualTo(eventId);
@@ -246,14 +253,14 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
   }
 
   [Test]
-  public async Task OrphanedLifecycles_AFailedQuery_AnswersNothingRatherThanStoppingTheHostAsync() {
+  public async Task OrphanedLifecycles_AFailedQuery_ThrowsRatherThanAnswerThereAreNoneAsync() {
     var coordinator = _coordinator();
     await _executeAsync("ALTER TABLE wh_lifecycle_completions RENAME TO wh_lifecycle_completions_gone");
 
-    var orphaned = await coordinator.GetOrphanedLifecycleEventsAsync(
-      new Dictionary<string, IReadOnlyList<string>> { [EVENT_TYPE] = [PERSPECTIVE] }, TimeSpan.FromHours(1));
-
-    await Assert.That(orphaned).IsEmpty();
+    await Assert.That(async () => await coordinator.OrphansOfTheLastAsync(
+        new Dictionary<string, IReadOnlyList<string>> { [EVENT_TYPE] = [PERSPECTIVE] }, TimeSpan.FromHours(1)))
+      .Throws<PostgresException>()
+      .Because("an empty page would tell the replay it had read everything; the worker logs the failure and the next start replays");
   }
 
   [Test]
@@ -271,7 +278,7 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
     await _executeAsync("DELETE FROM wh_event_body WHERE event_id = @bodiless", new { bodiless });
     await _executeAsync("UPDATE wh_event_store SET scope = '[1, 2]' WHERE event_id = @badScope", new { badScope });
 
-    var orphaned = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphaned = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> { [EVENT_TYPE] = [PERSPECTIVE] }, TimeSpan.FromHours(1));
 
     await Assert.That(orphaned.Select(o => o.EventId)).IsEquivalentTo([badScope])
@@ -288,7 +295,7 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
     await _cursorAsync(stream, eventId, status: 0);
     await _executeAsync("UPDATE wh_event_store SET scope = NULL WHERE event_id = @eventId", new { eventId });
 
-    var orphaned = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphaned = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> { [EVENT_TYPE] = [PERSPECTIVE] }, TimeSpan.FromHours(1));
 
     await Assert.That(orphaned.Select(o => o.EventId)).IsEquivalentTo([eventId])

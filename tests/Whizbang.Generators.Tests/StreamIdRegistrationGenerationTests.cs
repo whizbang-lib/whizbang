@@ -115,4 +115,17 @@ public class StreamIdRegistrationGenerationTests {
 
     await Assert.That(code).DoesNotContain(REGISTER);
   }
+
+  /// <summary>A stream id the model gets from a base class is registered as its own would be (#2746).</summary>
+  [Test]
+  public async Task InheritedStreamId_IsRegisteredAsync() {
+    var source = _source("").Replace(
+      "public record OrderDto {",
+      "public record OrderBase { [StreamId] public Guid OrderId { get; init; } }\n\npublic record OrderDto : OrderBase {",
+      StringComparison.Ordinal);
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    await Assert.That(string.Concat(result.GeneratedSources.Select(s => s.SourceText.ToString()))).Contains(ORDER_REGISTERED);
+  }
 }

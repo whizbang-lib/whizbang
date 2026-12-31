@@ -1124,23 +1124,73 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
-  /// Finds events where all perspective cursors are past the event but no lifecycle
-  /// completion marker exists. These are events that need PostLifecycle replay after
-  /// a process crash or stale-tracking cleanup race condition.
+  /// Whether the event has the completion marker <see cref="RecordLifecycleCompletionAsync"/> writes. The replay asks right
+  /// before it runs an event's stages, because the event may have finished since its page was read. A coordinator that
+  /// keeps no markers answers false.
+  /// </summary>
+  /// <param name="eventId">The event.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when the event's lifecycle is recorded as completed.</returns>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrphanedLifecycleReplaySqlTests.cs:IsLifecycleCompleted_IsTrueOnceTheMarkerIsRecordedAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:OrphanedLifecycles_AreFoundUntilTheirCompletionIsRecordedAsync</tests>
+  Task<bool> IsLifecycleCompletedAsync(Guid eventId, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+  /// <summary>
+  /// The time on the clock that stamps stored events: the database's, for a coordinator with a database. A window over
+  /// stored times starts from it, not from the host's clock.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The current time.</returns>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrphanedLifecycleReplaySqlTests.cs:DatabaseTime_IsTheDatabasesClockAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:OrphanedLifecycles_AreFoundUntilTheirCompletionIsRecordedAsync</tests>
+  Task<DateTimeOffset> GetDatabaseTimeAsync(CancellationToken cancellationToken = default) => Task.FromResult(DateTimeOffset.UtcNow);
+
+  /// <summary>
+  /// One page of the events in <paramref name="window"/> that every expected perspective has applied and that have no
+  /// lifecycle completion marker, oldest first: what a crash left without its terminal stages.
+  /// </summary>
+  /// <remarks>
+  /// Read page by page from <see cref="OrphanedLifecyclePage.Next"/> until it is null, and every event of the window has been
+  /// returned once, whether or not it gained a marker on the way. An event whose stored form cannot be read is logged and
+  /// left out of its page, so a page can hold fewer events than asked for, or none, with more pages to come.
+  /// </remarks>
+  /// <param name="perspectivesPerEventType">Registry map: event type key → expected perspective names.</param>
+  /// <param name="window">When the events were stored.</param>
+  /// <param name="after">Where the page before this one ended; null for the first page.</param>
+  /// <param name="maxOrphans">The most events one page holds, over all types.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The page, and where the next one starts.</returns>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrphanedLifecycleReplaySqlTests.cs:Pages_ReturnEveryEventOfTheWindowOnce_OldestFirstAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:OrphanedLifecycles_AreFoundUntilTheirCompletionIsRecordedAsync</tests>
+  Task<OrphanedLifecyclePage> GetOrphanedLifecycleEventsAsync(
+    Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
+    OrphanedLifecycleWindow window,
+    OrphanedLifecyclePosition? after = null,
+    int maxOrphans = 100,
+    CancellationToken cancellationToken = default) => Task.FromResult(OrphanedLifecyclePage.Empty);
+
+  /// <summary>
+  /// How many events stored before a moment every expected perspective has applied and have no lifecycle completion marker.
+  /// With no <paramref name="from"/> it counts from the oldest marker held, and nothing when there is no marker: before
+  /// that, a finished event cannot be told from an unfinished one.
   /// </summary>
   /// <param name="perspectivesPerEventType">Registry map: event type key → expected perspective names.</param>
-  /// <param name="lookbackWindow">How far back to scan for orphaned events.</param>
-  /// <param name="maxOrphans">GLOBAL cap on the returned batch (oldest first) — the reconcile is a
-  /// bounded unit of work the caller loops, never an unbounded startup scan that can stall a host
-  /// past its liveness budget on a large store.</param>
+  /// <param name="from">The first moment to count from, or null for the oldest marker held.</param>
+  /// <param name="before">The first moment not to count.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>Orphaned events with their envelopes for PostLifecycle replay.</returns>
+  /// <returns>The number of events.</returns>
   /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
-  Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrphanedLifecycleReplaySqlTests.cs:Count_IsOfTheUnfinishedEventsInTheSpanAloneAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrphanedLifecycleReplaySqlTests.cs:Count_WithNoStart_BeginsAtTheOldestMarkerAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:OrphanedLifecycles_AreFoundUntilTheirCompletionIsRecordedAsync</tests>
+  Task<long> CountOrphanedLifecycleEventsAsync(
     Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
-    TimeSpan lookbackWindow,
-    int maxOrphans = 100,
-    CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<OrphanedLifecycleEvent>>([]);
+    DateTimeOffset? from,
+    DateTimeOffset before,
+    CancellationToken cancellationToken = default) => Task.FromResult(0L);
 
   /// <summary>
   /// Deletes lifecycle completion markers older than the specified retention period.
@@ -5839,6 +5889,30 @@ public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 /// <param name="Envelope">The deserialized message envelope for receptor invocation.</param>
 /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
 public sealed record OrphanedLifecycleEvent(Guid EventId, Guid StreamId, IMessageEnvelope Envelope);
+
+/// <summary>A span of time over when events were stored, on the clock that stamps them.</summary>
+/// <param name="From">The first moment of the span.</param>
+/// <param name="To">The first moment after the span.</param>
+/// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrphanedLifecycleReplaySqlTests.cs:AnEventIsInTheWindow_FromItsStartUpToItsEndAsync</tests>
+public readonly record struct OrphanedLifecycleWindow(DateTimeOffset From, DateTimeOffset To);
+
+/// <summary>The last event a page of <see cref="IWorkCoordinator.GetOrphanedLifecycleEventsAsync"/> read: the next page starts after it.</summary>
+/// <param name="CreatedAt">When it was stored.</param>
+/// <param name="EventId">Its id, which orders the events stored at one moment.</param>
+/// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrphanedLifecycleReplaySqlTests.cs:Pages_ReturnEveryEventOfTheWindowOnce_OldestFirstAsync</tests>
+public readonly record struct OrphanedLifecyclePosition(DateTimeOffset CreatedAt, Guid EventId);
+
+/// <summary>One page of events whose terminal lifecycle stages never finished.</summary>
+/// <param name="Events">The events, oldest first.</param>
+/// <param name="Next">What to pass for the next page, or null when the window is read to its end.</param>
+/// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrphanedLifecycleReplaySqlTests.cs:Pages_ReturnEveryEventOfTheWindowOnce_OldestFirstAsync</tests>
+public sealed record OrphanedLifecyclePage(IReadOnlyList<OrphanedLifecycleEvent> Events, OrphanedLifecyclePosition? Next) {
+  /// <summary>No events, and no more pages.</summary>
+  public static OrphanedLifecyclePage Empty { get; } = new([], null);
+}
 
 /// <summary>
 /// Outcome of <see cref="IWorkCoordinator.ReclassifyEventsEphemeralAsync"/>: how many historical events of
