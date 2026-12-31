@@ -398,11 +398,13 @@ public class ScheduleOccurrenceIdSqlTests : EFCoreTestBase {
       INSERT INTO wh_schedules
         (schedule_id, stream_id, partition_number, recurrence_kind, interval_ms, timezone,
          next_fire_at, occurrence_count, status, event_type, event_data, misfire_policy, catch_up_lookback_ms)
-      VALUES (@id, @stream, 0, 1, @interval, 'UTC', @next, @occ, 0, 'Whizbang.Tests.ScheduleOccurrence', '{}'::jsonb,
+      VALUES (@id, @stream, 0, 1, @interval, 'UTC', @next, @occ, 0, @type, '{}'::jsonb,
               @misfire, @lookback)
       """;
     cmd.Parameters.AddWithValue("id", scheduleId);
     cmd.Parameters.AddWithValue("stream", streamId);
+    // A type this build reads: an occurrence it cannot read is dead-lettered or fails, never published (#3285).
+    cmd.Parameters.AddWithValue("type", TypeNameFormatter.Format(typeof(ScheduledIntegritySweep)));
     cmd.Parameters.AddWithValue("interval", INTERVAL_MS);
     cmd.Parameters.Add(new NpgsqlParameter("next", NpgsqlDbType.TimestampTz) { Value = nextFireAt });
     cmd.Parameters.AddWithValue("occ", occurrenceCount);

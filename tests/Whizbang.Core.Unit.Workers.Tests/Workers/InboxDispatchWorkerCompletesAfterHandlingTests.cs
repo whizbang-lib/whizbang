@@ -146,7 +146,7 @@ public class InboxDispatchWorkerCompletesAfterHandlingTests {
     public LifecycleStageTracker? Claims { get; init; }
 
     public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
-      if (Claims is not null && !Claims.TryClaim(envelope.MessageId.Value, stage)) {
+      if (Claims?.TryClaim(envelope.MessageId.Value, stage) is false) {
         return ValueTask.CompletedTask;
       }
       Ran.Enqueue((stage, CommitsSoFar()));

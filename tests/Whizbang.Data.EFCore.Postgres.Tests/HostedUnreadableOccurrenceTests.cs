@@ -147,7 +147,7 @@ public class HostedUnreadableOccurrenceTests {
   /// <summary>The service's catalog, with no former name for the type the occurrences are of.</summary>
   private sealed class CatalogWithNoRename : IMessageTypeCatalog {
     private static readonly IReadOnlyList<MessageTypeCatalogEntry> _entries = [
-      .. new Generated.GeneratedMessageTypeCatalog().GetAll(),
+      .. new Whizbang.Data.EFCore.Postgres.Tests.Generated.GeneratedMessageTypeCatalog().GetAll(),
       .. new Whizbang.Core.Generated.GeneratedMessageTypeCatalog().GetAll()
         .Select(static e => e.Type == typeof(ScheduledPrefixTruncate) ? e with { FormerNames = [] } : e)];
 

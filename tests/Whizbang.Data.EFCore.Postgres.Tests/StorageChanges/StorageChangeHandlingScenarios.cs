@@ -87,7 +87,11 @@ internal static class StorageChangeHandlingScenarios {
     await _untilAsync(connectionString, "SELECT EXISTS (SELECT 1 FROM wh_dead_letters WHERE source_table = 'wh_inbox' AND envelope::text LIKE @id)", failing, ct);
 
     await Assert.That(pass.Dispatched).IsEqualTo(3).Because("a handler that fails never holds back the save");
-    await Assert.That(StorageHandlingProbe.Of(failing).Runs).IsEqualTo(MAX_ATTEMPTS);
+    // At least: a failed row leaves the worker's memory before its failure is stored, and a drain in between fetches it
+    // again under the same attempt. The attempts are what the bound counts.
+    await Assert.That(StorageHandlingProbe.Of(failing).Runs).IsGreaterThanOrEqualTo(MAX_ATTEMPTS);
+    await Assert.That(await _scalarAsync(connectionString,
+      "SELECT max(attempts_when_dlq)::bigint FROM wh_dead_letters WHERE source_table = 'wh_inbox' AND envelope::text LIKE @id", failing, ct)).IsEqualTo(MAX_ATTEMPTS + 1);
     await Assert.That(StorageHandlingProbe.Of(before).Runs).IsEqualTo(1);
     await Assert.That(StorageHandlingProbe.Of(after).Runs).IsEqualTo(1);
     await host.StopAsync(CancellationToken.None);
