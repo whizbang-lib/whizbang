@@ -3451,8 +3451,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         ? null
         : await _applyCoordinator.AcquireAsync(streamId, perspectiveName, cancellationToken).ConfigureAwait(false);
 
-    return await _rewindAndRunCoreAsync(
+    var result = await _rewindAndRunCoreAsync(
         streamId, perspectiveName, triggeringEventId, triggeringCommitSequence, cancellationToken);
+    // #3464: a rewind that read the stream and found nothing to apply says so, and names no position: a replay from a
+    // snapshot starts at the snapshot's event, which is not one it reached. A refused rewind names what it dropped instead.
+    return result.EventsProcessed == 0 && result.DroppedStragglers.Length == 0
+        ? result with { NothingToReplay = true, LastEventId = Guid.Empty }
+        : result;
   }
 
   /// <summary>

@@ -225,6 +225,26 @@ internal static class CoordinatorCatalogSql {
     return new FlaggedRewindCarry(reader.GetInt32(0), reader.GetInt32(1));
   }
 
+  /// <summary>
+  /// Finishes a flagged rewind whose replay found nothing to apply (<c>wh_settle_empty_rewind</c>, migration 1881, #3464):
+  /// its flag cleared and its rows completed together. False when the store holds something for the perspective after all,
+  /// or a newer flag, and then nothing is written.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorLifecycleAndJanitorTests.cs:SettleEmptyRewindAsync_ClearsTheFlagAndCompletesTheRow_UnlessTheGenerationMovedOnAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AnEmptyRewind_IsSettledWithItsRow_AndNotTwiceUnderAnOldGenerationAsync</tests>
+  internal static async Task<bool> SettleEmptyRewindAsync(
+      DbCommand cmd, string prefix, EmptyRewind rewind, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT {prefix}wh_settle_empty_rewind(@stream_id, @perspective_name, @trigger_event_id, @event_work_ids, @generation)";
+    cmd.Parameters.Add(new NpgsqlParameter("stream_id", NpgsqlDbType.Uuid) { Value = rewind.StreamId });
+    cmd.Parameters.Add(new NpgsqlParameter("perspective_name", NpgsqlDbType.Text) { Value = rewind.PerspectiveName });
+    cmd.Parameters.Add(new NpgsqlParameter("trigger_event_id", NpgsqlDbType.Uuid) { Value = rewind.TriggerEventId });
+    cmd.Parameters.Add(new NpgsqlParameter("event_work_ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rewind.EventWorkIds.ToArray() });
+    cmd.Parameters.Add(new NpgsqlParameter("generation", NpgsqlDbType.Bigint) { Value = (object?)rewind.Generation ?? DBNull.Value });
+    // The function returns exactly one boolean.
+    return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
   /// <summary>The service id in <c>wh_service_config</c>, or <see cref="Guid.Empty"/> when there is none.</summary>
   internal static async Task<Guid> LocalServiceIdAsync(DbCommand cmd, string prefix, CancellationToken cancellationToken) {
     cmd.CommandText = $"SELECT service_id FROM {prefix}wh_service_config LIMIT 1";
