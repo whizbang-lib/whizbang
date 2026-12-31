@@ -164,6 +164,54 @@ public class CompositeUnresolvedInnerMessageTests {
       .Because("a child is stored as it would be had it been sent on its own");
   }
 
+  /// <summary>Stands for an event only another service has, nested in a type of its sender's.</summary>
+  public sealed record InnerForThisService : IEvent {
+    [StreamId]
+    public Guid StreamId { get; init; }
+    public required string Note { get; init; }
+    [global::Whizbang.Core.Attributes.Protected("personal")] public string? Secret { get; init; }
+    [global::Whizbang.Core.Attributes.DataSubjectId] public Guid Subject { get; init; }
+  }
+
+  /// <summary>
+  /// #3374: a child only a local type represents is this consumer's event too, stored as its sender sent it. Skipped as a
+  /// type nobody here can name, it was lost, though the same event sent on its own was handled.
+  /// </summary>
+  [Test]
+  [Arguments(FanoutAtomicity.Atomic, "Note", CompositeInboxFanout.FanoutOutcome.Expanded)]
+  [Arguments(FanoutAtomicity.Atomic, "Remark", CompositeInboxFanout.FanoutOutcome.Failed)]
+  [Arguments(FanoutAtomicity.Independent, "Remark", CompositeInboxFanout.FanoutOutcome.Failed)]
+  internal async Task TryExpand_AnInnerEventALocalTypeRepresents_IsExpandedAsSent_AndARefusedOneIsNeverDroppedAsync(
+      FanoutAtomicity atomicity, string sentMember, CompositeInboxFanout.FanoutOutcome expected) {
+    const string sent = "Elsewhere.Composites.Orders+InnerForAnyone, Elsewhere.Contracts";
+    MessageRepresentations.Registered.Register(new(sent, 0, typeof(InnerForThisService), ["Note"], ["Note", "StreamId", "Subject"]));
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var json = _compositeJsonWithOneUnresolvableInner(options, out var streamId)
+      .Replace(UNKNOWN_DISCRIMINATOR, "Elsewhere.Composites.Orders.InnerForAnyone", StringComparison.Ordinal)
+      .Replace("\"Note\":\"unknown here\"", $"\"{sentMember}\":\"as sent\",\"OnlyTheSenderKnows\":true", StringComparison.Ordinal);
+    var read = (UnresolvedInnerProbeComposite)JsonSerializer.Deserialize(json, options.GetTypeInfo(typeof(UnresolvedInnerProbeComposite)))!;
+    var composite = new UnresolvedInnerProbeComposite { StreamId = streamId, Atomicity = atomicity, Inner = read.Inner };
+    await using var sp = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(options)).AddLogging().BuildServiceProvider();
+    var source = _sourceEnvelope(streamId, JsonElement.Parse(json));
+
+    var result = CompositeInboxFanout.TryExpand(composite, source, sp);
+
+    await Assert.That(result.Outcome).IsEqualTo(expected).Because("a refused child is this build's gap: the composite is kept for a later one");
+    if (expected == CompositeInboxFanout.FanoutOutcome.Failed) {
+      await Assert.That(result.Detail).Contains("is missing Note");
+      return;
+    }
+    await Assert.That(result.UnsubscribedChildren).IsEqualTo(0);
+    var child = result.Children.Single(c => c.MessageType == sent);
+    await Assert.That(child.MessageId).IsEqualTo(CompositeChildIdentity.ForChild(source.MessageId.Value, 1, sent)).Because("every consumer gives the child one id");
+    await Assert.That(child.EnvelopeType).IsEqualTo(EnvelopeTypeNameHelper.Format(sent));
+    await Assert.That(child.IsEvent).IsTrue();
+    await Assert.That(child.Envelope.Payload.GetProperty("OnlyTheSenderKnows").GetBoolean()).IsTrue()
+      .Because("what is stored is what was sent, also when the local type protects a member");
+    await Assert.That(child.Envelope.Payload.TryGetProperty("$type", out _)).IsFalse();
+  }
+
   /// <summary>
   /// A child under its type's current name that still reads as unresolved is one this build set aside, such as a type
   /// whose metadata cannot be built. Reading it here would fail, and under Atomic would fail the whole composite.
