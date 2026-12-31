@@ -866,8 +866,11 @@ public sealed partial class PerspectiveRebuilder(
     // one of this perspective's streams, so each name is read under every name it is stored by, as the mixed-stream
     // allowance reads them. Without a catalog, or a former name, each name stands alone.
     var catalog = sp.GetService<IMessageTypeCatalog>();
+    // #3374: and an event one of these types represents is stored under its sender's name.
+    var represented = RenamedTypeAssociations.From(catalog).ToDictionary(type => type.CurrentName, type => type.FormerNames, StringComparer.Ordinal);
     return [.. relevantEventTypes.Concat(extraNames)
-      .SelectMany(name => MixedStreamAllowance.StoredNames(name, catalog))
+      .SelectMany(name => MixedStreamAllowance.StoredNames(name, catalog)
+        .Concat(represented.GetValueOrDefault(EventTypeMatchingHelper.NormalizeTypeName(name), [])))
       .Distinct(StringComparer.Ordinal)];
   }
 

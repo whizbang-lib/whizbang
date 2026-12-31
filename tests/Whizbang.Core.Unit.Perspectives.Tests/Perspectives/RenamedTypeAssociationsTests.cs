@@ -34,9 +34,12 @@ public class RenamedTypeAssociationsTests {
       e.GetProperty("MessageType").GetString()!, e.GetProperty("AssociationType").GetString()!, e.GetProperty("TargetName").GetString()!))];
   }
 
+  // With no representations, whatever other tests of this process registered.
+  private static IReadOnlyList<RenamedMessageType> _from(IMessageTypeCatalog? catalog) => RenamedTypeAssociations.From(catalog, new MessageRepresentations());
+
   [Test]
   public async Task From_ListsEachRenamedMessage_WithItsFormerStoredNamesAsync() {
-    var renamed = RenamedTypeAssociations.From(new Catalog(
+    var renamed = _from(new Catalog(
       _entry(typeof(First), "event", "Old.B", "Old.A", " ", "Old.A", "Old.C, Old.Assembly"),
       _entry(typeof(Second), "event")));
 
@@ -47,7 +50,7 @@ public class RenamedTypeAssociationsTests {
 
   [Test]
   public async Task From_LeavesOutAFormerNameThatIsALivingTypesNameAsync() {
-    var renamed = RenamedTypeAssociations.From(new Catalog(
+    var renamed = _from(new Catalog(
       _entry(typeof(First), "event", _second), _entry(typeof(Second), "event", _first)));
 
     await Assert.That(renamed).IsEmpty()
@@ -82,9 +85,9 @@ public class RenamedTypeAssociationsTests {
 
   [Test]
   public async Task From_NoCatalog_AnUnavailableOne_OrOnlyARenamedPerspective_IsEmptyAsync() {
-    await Assert.That(RenamedTypeAssociations.From(null)).IsEmpty();
-    await Assert.That(RenamedTypeAssociations.From(new Catalog(_entry(typeof(First), "event", "Old.A")) { IsAvailable = false })).IsEmpty();
-    await Assert.That(RenamedTypeAssociations.From(new Catalog(_entry(typeof(First), "perspective", "Old.A")))).IsEmpty();
+    await Assert.That(_from(null)).IsEmpty();
+    await Assert.That(_from(new Catalog(_entry(typeof(First), "event", "Old.A")) { IsAvailable = false })).IsEmpty();
+    await Assert.That(_from(new Catalog(_entry(typeof(First), "perspective", "Old.A")))).IsEmpty();
   }
 
   [Test]

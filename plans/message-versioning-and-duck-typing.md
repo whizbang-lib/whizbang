@@ -208,7 +208,8 @@ Same way of working. ADO 22664 and the card are in progress since 2026-12-31.
 - [x] The history check before a stream's first event (`ArchivedStreamHistorySql.AnyHandledOrArchived`) and the wait for a collective's predecessor count represented events. `PendingStreamEvents` needs nothing: it holds only what this service is about to store, which always has a type here.
 - [x] Tag hooks (`HookedTagTypes`): a hook on a tag of a local type keeps the message it represents.
 - [x] A represented event inside a composite (`CompositeInboxFanout`) is stored as it was sent, under the id every consumer gives it. A refused one refuses the whole composite, which is dead-lettered with the reason a later build gets it back for. A child names no assembly, so a message represented under two assemblies takes the first declared.
-- [ ] Rebuild and rewind: which event types feed each read model, as an association used for rebuild decisions only (#2837).
+- [x] A rebuild replays a stream that only holds represented events (`PerspectiveRebuilder._effectiveEventTypes`). A rewind already starts from one, because its rule (migration 660) asks the associations, which name the sender's event.
+- [ ] Rewind through a converter: which event types feed each read model, as an association used for rebuild decisions only (#2837).
 
 ## Scenario matrix for contract locks (2026-12-29)
 
