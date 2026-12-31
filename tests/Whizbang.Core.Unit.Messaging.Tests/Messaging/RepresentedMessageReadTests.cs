@@ -124,6 +124,43 @@ public class RepresentedMessageReadTests {
     await Assert.That(StoredTypeResolver.CurrentThenStored(STORED_NAME).ToArray()).IsEquivalentTo([STORED_NAME]);
   }
 
+  [Test]
+  public async Task AStoredEvent_IsReadByWhoeverHandlesTheTypeThatHoldsItAsync() {
+    var second = $$"""{ "Id": "{{_id}}", "Customer": "Ann", "Coupon": "TEN" }""";
+    var first = $$"""{ "Id": "{{_id}}", "Customer": "Ann" }""";
+
+    await Assert.That(_readType(second, typeof(CartForShipping), typeof(AnyCartForShipping))).IsEqualTo(typeof(CartForShipping));
+    await Assert.That(_readType(first, typeof(CartForShipping), typeof(AnyCartForShipping))).IsEqualTo(typeof(AnyCartForShipping));
+    // One answer for the service: a reader that handles only the other type has no part in this event.
+    await Assert.That(_readType(second, typeof(AnyCartForShipping))).IsNull();
+    await Assert.That(_readType(first, typeof(CartForShipping))).IsNull();
+  }
+
+  [Test]
+  public async Task AStoredEventNoTypeCanHold_IsRefusedToItsReaders_AndNobodyElseAsync() {
+    const string empty = "{}";
+
+    await Assert.That(() => _readType(empty, typeof(CartForShipping))).Throws<MessageRepresentationRefusedException>();
+    await Assert.That(_readType(empty, typeof(RepresentedMessageReadTests))).IsNull().Because("a reader of other events never asked for this one");
+  }
+
+  [Test]
+  public async Task WhatAnEventIs_IsNotWhatItIsReadAsAsync() {
+    // Audit, tags, retention and integrity ask this one: a stand-in must not make the event one of this service's types.
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup([typeof(CartForShipping), typeof(AnyCartForShipping)]);
+
+    await Assert.That(EventTypeMatchingHelper.TryResolveType(lookup, STORED_NAME, out _)).IsFalse();
+  }
+
+  // The answer for a payload that is JSON already and for one that is text, which have to be the same.
+  private static Type? _readType(string payload, params Type[] candidates) {
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup(candidates);
+    var keys = Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
+    _ = EventTypeMatchingHelper.TryResolveReadType(lookup, STORED_NAME, _json(payload), _options, keys, out var fromJson);
+    _ = EventTypeMatchingHelper.TryResolveReadType(lookup, STORED_NAME, payload, _options, keys, out var fromText);
+    return fromJson == fromText ? fromJson : throw new InvalidOperationException($"{fromJson} and {fromText}");
+  }
+
   private static readonly MessageDispatchContext _context = new() {
     Mode = Whizbang.Core.Dispatch.DispatchModes.Local,
     Source = MessageSource.Local,

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using System.Linq;
 
 namespace Whizbang.Core.Messaging;
@@ -321,6 +322,50 @@ public static class EventTypeMatchingHelper {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventStoreFormerNameReadTests.cs</tests>
   public static bool IsReadAs<TMessage>(string storedTypeName) =>
     TypedRead<TMessage>.Lookup is not { } lookup || TryResolveType(lookup, storedTypeName, out _);
+
+  /// <summary>
+  /// The candidate a stored event is read as: <see cref="TryResolveType"/>, and for a message this service has no type for,
+  /// the local type that represents it (<c>[RepresentsMessage]</c>). For reads only: whoever asks what an event is, rather
+  /// than how to read it, asks <see cref="TryResolveType"/>.
+  /// </summary>
+  /// <remarks>
+  /// Which type reads a represented message depends on its payload and is one answer for the whole service. When that type
+  /// isn't a candidate the event is not for this reader, and is skipped like any other.
+  /// </remarks>
+  /// <param name="lookup">A lookup produced by <see cref="BuildTypeLookup"/>.</param>
+  /// <param name="storedTypeName">The stored <c>EventType</c> string from the event row.</param>
+  /// <param name="payload">The stored payload.</param>
+  /// <param name="options">The options the payload is read with.</param>
+  /// <param name="protectedPayloads">The keys of protected members.</param>
+  /// <param name="resolved">The type, when this returns true.</param>
+  /// <returns>True when the event is read as a candidate.</returns>
+  /// <exception cref="MessageRepresentationRefusedException">A candidate represents the message, and no local type can hold it.</exception>
+  /// <docs>fundamentals/events/reading-a-message-as-your-own-type</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RepresentedMessageReadTests.cs:AStoredEvent_IsReadByWhoeverHandlesTheTypeThatHoldsItAsync</tests>
+  public static bool TryResolveReadType(
+      Dictionary<string, Type> lookup, string storedTypeName, JsonElement payload, JsonSerializerOptions options,
+      DataProtection.ProtectedPayloadLeases protectedPayloads, [NotNullWhen(true)] out Type? resolved) {
+    ArgumentNullException.ThrowIfNull(options);
+    ArgumentNullException.ThrowIfNull(protectedPayloads);
+    return TryResolveType(lookup, storedTypeName, out resolved) && payload.ValueKind != JsonValueKind.Undefined;
+  }
+
+  /// <summary><see cref="TryResolveReadType(Dictionary{string, Type}, string, JsonElement, JsonSerializerOptions, DataProtection.ProtectedPayloadLeases, out Type?)"/>
+  /// for a payload read as text, which is parsed only when a local type represents the message.</summary>
+  /// <param name="lookup">A lookup produced by <see cref="BuildTypeLookup"/>.</param>
+  /// <param name="storedTypeName">The stored <c>EventType</c> string from the event row.</param>
+  /// <param name="payload">The stored payload.</param>
+  /// <param name="options">The options the payload is read with.</param>
+  /// <param name="protectedPayloads">The keys of protected members.</param>
+  /// <param name="resolved">The type, when this returns true.</param>
+  /// <returns>True when the event is read as a candidate.</returns>
+  public static bool TryResolveReadType(
+      Dictionary<string, Type> lookup, string storedTypeName, string payload, JsonSerializerOptions options,
+      DataProtection.ProtectedPayloadLeases protectedPayloads, [NotNullWhen(true)] out Type? resolved) {
+    ArgumentNullException.ThrowIfNull(options);
+    ArgumentNullException.ThrowIfNull(protectedPayloads);
+    return TryResolveType(lookup, storedTypeName, out resolved) && payload is not null;
+  }
 
   // One lookup per type for the life of the process, so a typed read builds nothing.
   private static class TypedRead<TMessage> {
