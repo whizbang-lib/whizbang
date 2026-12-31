@@ -58,6 +58,9 @@ internal static partial class ContractsCommand {
     if (options.Command == "status") {
       return await _statusAsync(project, output, environment, cancellationToken);
     }
+    if (options.Command == "verify") {
+      return await _verifyAsync(project, options, output, error, environment, cancellationToken);
+    }
     if (options.Mode is null && environment.AskAsync is null) {
       await _lineAsync(error, "whizbang contracts: say what to lock. --new locks each changed message as a new version; --update rewrites versions that were never released.");
       return EXIT_USAGE;
@@ -128,6 +131,29 @@ internal static partial class ContractsCommand {
     return EXIT_DONE;
   }
 
+  /// <summary>
+  /// The CI check. Both halves always run, so one run says everything there is to fix: the build finds a message that differs
+  /// from its lock, and the shared branch shows a released lock that was changed along with its message.
+  /// </summary>
+  private static async Task<int> _verifyAsync(
+      string project, Options options, TextWriter output, TextWriter error, ContractsEnvironment environment, CancellationToken cancellationToken) {
+    var path = Path.GetFullPath(project, environment.Folder);
+    var folder = File.Exists(path) ? Path.GetDirectoryName(path)! : path;
+    var build = await environment.BuildAsync([project], cancellationToken);
+    var released = await environment.CheckReleasedAsync(folder, options.SharedBranch, options.Since, cancellationToken);
+    if (!build.Succeeded) {
+      await _errorsAsync(error, build);
+    }
+    foreach (var finding in released) {
+      await _lineAsync(error, finding);
+    }
+    if (!build.Succeeded || released.Count > 0) {
+      return EXIT_REFUSED;
+    }
+    await _lineAsync(output, "All messages match their locks, and every released lock is as it was.");
+    return EXIT_DONE;
+  }
+
   private static async Task _errorsAsync(TextWriter to, BuildResult build) {
     var errors = _errorsOf(build);
     foreach (var line in errors.Count > 0 ? errors : build.Lines) {
@@ -146,16 +172,16 @@ internal static partial class ContractsCommand {
 
   private static Task _lineAsync(TextWriter to, string line) => to.WriteLineAsync(line.AsMemory(), CancellationToken.None);
 
-  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, bool Help);
+  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool Help);
 
   private static Options? _parse(string[] args, out string? usageError) {
     usageError = null;
-    var options = new Options(args.FirstOrDefault() ?? "", null, null, null, Help: args.Any(static a => a is "--help" or "-h"));
+    var options = new Options(args.FirstOrDefault() ?? "", null, null, null, null, Help: args.Any(static a => a is "--help" or "-h"));
     if (options.Help) {
       return options;
     }
-    if (options.Command is not ("lock" or "status")) {
-      usageError = options.Command.Length == 0 ? "say what to do: lock or status." : $"'{options.Command}' is not a command. Use lock or status.";
+    if (options.Command is not ("lock" or "status" or "verify")) {
+      usageError = options.Command.Length == 0 ? "say what to do: lock, status or verify." : $"'{options.Command}' is not a command. Use lock, status or verify.";
       return null;
     }
     var remaining = new Queue<string>(args.Skip(1));
@@ -172,7 +198,10 @@ internal static partial class ContractsCommand {
       usageError = options.Mode is null || options.Mode == mode ? null : "--new and --update can't be combined.";
       return options with { Mode = mode };
     }
-    if (arg is not ("--project" or "-p") && !(options.Command == "lock" && arg == "--shared-branch")) {
+    var isKnown = arg is "--project" or "-p"
+      || (arg == "--shared-branch" && options.Command is "lock" or "verify")
+      || (arg == "--since" && options.Command == "verify");
+    if (!isKnown) {
       usageError = $"unknown option '{arg}'.";
       return options;
     }
@@ -180,7 +209,11 @@ internal static partial class ContractsCommand {
       usageError = $"{arg} needs a value.";
       return options;
     }
-    return arg == "--shared-branch" ? options with { SharedBranch = value } : options with { Project = value };
+    return arg switch {
+      "--shared-branch" => options with { SharedBranch = value },
+      "--since" => options with { Since = value },
+      _ => options with { Project = value },
+    };
   }
 
   private const string HELP = """
@@ -188,6 +221,7 @@ internal static partial class ContractsCommand {
 
     Usage: whizbang contracts lock [--new | --update] [options]
            whizbang contracts status [options]
+           whizbang contracts verify [options]
 
     lock builds the project and records its messages in .whizbang/contracts, one committed file for each version of each
     message. It writes the same files as dotnet build -p:WhizbangLockContracts=new|update. Nothing is written when the
@@ -195,23 +229,30 @@ internal static partial class ContractsCommand {
 
     status lists the latest locked version of every message, and what the build check finds.
 
+    verify is for CI. It fails when a message differs from its lock, and when a lock that reached the shared branch was
+    changed or removed, even together with its message. It needs the whole history (with actions/checkout, fetch-depth: 0),
+    and fails when it can't see enough to tell.
+
     Options:
       --new                    Lock each new or changed message as a new version
       --update                 Rewrite the locks of changed messages whose versions were never released
                                Without either, the command asks when a locked message changed
       --project, -p <path>     A project, a solution, or a folder with one (default: the current folder)
       --shared-branch <name>   The branch a version is released by reaching (default: the remote's default branch)
+      --since <commit>         verify only: also compare with this commit. On a push to the shared branch, give the commit
+                               it was at before (github.event.before), which shows what a forced push removed
       --help, -h               Show this help
 
     Exit codes:
-      0  Locked, or there was nothing to lock
-      1  Refused; the output says what to change
+      0  Locked, nothing to lock, or everything verified
+      1  Refused or not verified; the output says what to change
       2  Bad arguments, or neither --new nor --update without a terminal to ask at
 
     Examples:
       whizbang contracts lock --new
       whizbang contracts lock --update --project src/Orders.Contracts
       whizbang contracts status
+      whizbang contracts verify --shared-branch develop
 
     """;
 }
