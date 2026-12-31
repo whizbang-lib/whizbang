@@ -341,7 +341,8 @@ public class OutboxDrainWorkerGapTests {
       Guid messageId, Guid streamId, int attempts = 0,
       Guid? originServiceId = null, long? originCommitSequence = null, long? commitSequence = null,
       int priority = 0, int storedEnvelopePriority = 0, string? target = null, bool stateOnly = false,
-      long? predecessorCommitSequence = null, string? predecessorEventType = null, long? originStreamVersion = null) {
+      long? predecessorCommitSequence = null, string? predecessorEventType = null, long? originStreamVersion = null,
+      MessageContractStamp? contract = null) {
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From(messageId),
       Payload = JsonElement.Parse("{}"),
@@ -350,6 +351,7 @@ public class OutboxDrainWorkerGapTests {
       Priority = storedEnvelopePriority,
       Target = target,
       StateOnly = stateOnly,
+      Contract = contract,
     };
     var typeInfo = _jsonOpts.GetTypeInfo(typeof(MessageEnvelope<JsonElement>))
       ?? throw new InvalidOperationException("Test setup: no JsonTypeInfo for MessageEnvelope<JsonElement>");
@@ -681,6 +683,18 @@ public class OutboxDrainWorkerGapTests {
       .Because("the version is the position a receiver places an unstamped event by");
     await Assert.That(stamped.SourceStreamVersion).IsEqualTo(18L);
     await Assert.That(command.SourceStreamVersion).IsNull().Because("a row with no stored event has no version to send");
+  }
+
+  /// <summary>
+  /// #3372: the drain builds the envelope again just before it is published, and the version its payload was written as has to
+  /// be on that one, or it never leaves this process.
+  /// </summary>
+  [Test]
+  public async Task OutboxDrainWorker_AMessageAboveVersionOne_GoesOutWithItsVersionAsync() {
+    var stamp = new MessageContractStamp { Key = "sales/order", Version = 3 };
+
+    await Assert.That((await _publishOneAsync(_row((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), contract: stamp))).Contract).IsEqualTo(stamp);
+    await Assert.That((await _publishOneAsync(_row((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()))).Contract).IsNull();
   }
 
   /// <summary>

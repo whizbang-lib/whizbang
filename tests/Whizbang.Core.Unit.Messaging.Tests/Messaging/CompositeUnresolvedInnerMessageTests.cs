@@ -210,6 +210,35 @@ public class CompositeUnresolvedInnerMessageTests {
     await Assert.That(child.Envelope.Payload.TryGetProperty("$type", out _)).IsFalse();
   }
 
+  /// <summary>A child at a version of its own.</summary>
+  [global::Whizbang.Core.Attributes.SchemaVersion(2, Reason = "For the fan-out")]
+  public sealed record VersionedInnerEvent : IEvent {
+    [StreamId]
+    public Guid StreamId { get; init; }
+  }
+
+  /// <summary>
+  /// #3372: a child kept as its sender wrote it has the sender's version, which its composite doesn't say; this service's own
+  /// would be a guess, and the composite's belongs to the composite. A child written here has this service's.
+  /// </summary>
+  [Test]
+  public async Task TryExpand_AChildsVersion_IsThatOfWhoeverWroteItsPayloadAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var streamId = Guid.CreateVersion7();
+    var composite = new UnresolvedInnerProbeComposite { StreamId = streamId, Inner = [new VersionedInnerEvent { StreamId = streamId }] };
+    await using var sp = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(options)).AddLogging().BuildServiceProvider();
+    var sent = JsonSerializer.SerializeToElement(composite, options.GetTypeInfo(typeof(UnresolvedInnerProbeComposite)));
+    var composites = new MessageContractStamp { Version = 7 };
+
+    var kept = CompositeInboxFanout.TryExpand(composite, _sourceEnvelope(streamId, sent, composites), sp).Children.Single();
+    var written = CompositeInboxFanout.TryExpand(composite, _sourceEnvelope(streamId, contract: composites), sp).Children.Single();
+
+    await Assert.That((kept.Envelope.Contract, kept.Metadata!.Contract)).IsEqualTo((null, null));
+    var own = new MessageContractStamp { Version = 2 };
+    await Assert.That((written.Envelope.Contract, written.Metadata!.Contract)).IsEqualTo((own, own));
+  }
+
   /// <summary>
   /// A child under its type's current name that still reads as unresolved is one this build set aside, such as a type
   /// whose metadata cannot be built. Reading it here would fail, and under Atomic would fail the whole composite.
@@ -251,7 +280,8 @@ public class CompositeUnresolvedInnerMessageTests {
     return json.Replace(otherDiscriminator, UNKNOWN_DISCRIMINATOR, StringComparison.Ordinal);
   }
 
-  private static MessageEnvelope<JsonElement> _sourceEnvelope(Guid streamId, JsonElement? payload = null) => new() {
+  private static MessageEnvelope<JsonElement> _sourceEnvelope(Guid streamId, JsonElement? payload = null, MessageContractStamp? contract = null) => new() {
+    Contract = contract,
     DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
     MessageId = MessageId.New(),
     Payload = payload ?? JsonSerializer.SerializeToElement(new { }),

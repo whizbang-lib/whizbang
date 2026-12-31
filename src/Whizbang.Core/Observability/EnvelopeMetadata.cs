@@ -86,6 +86,15 @@ public sealed class EnvelopeMetadata {
   public List<Guid>? SubjectIds { get; init; }
 
   /// <summary>
+  /// Which version of which message the stored payload was written as (#3372), as its envelope carried it, or null when that
+  /// is not known, which is not the same as version 1.
+  /// </summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  [System.Text.Json.Serialization.JsonPropertyName("cv")]
+  [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+  public MessageContractStamp? Contract { get; init; }
+
+  /// <summary>
   /// The message id of a stored event: the one its metadata holds, or, when the row left it out because it equals the
   /// row's event id (#2323), the event id.
   /// </summary>
