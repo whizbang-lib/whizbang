@@ -304,5 +304,30 @@ public static class EventTypeMatchingHelper {
     var normalized = NormalizeTypeName(storedTypeName);
     return lookup.TryGetValue(normalized, out resolved);
   }
+
+  /// <summary>
+  /// Whether a read typed as <typeparamref name="TMessage"/> returns an event stored under
+  /// <paramref name="storedTypeName"/>: it is that type's current name or a former one. A stream holds events of many
+  /// types, and another type's body read as this one is an event nobody stored, often with no error to show for it.
+  /// </summary>
+  /// <typeparam name="TMessage">The type the caller reads. An interface or an abstract type is no event's stored type, so
+  /// a read typed as one is not narrowed.</typeparam>
+  /// <param name="storedTypeName">The stored <c>EventType</c> string from the event row.</param>
+  /// <returns><c>true</c> when the event belongs in the read.</returns>
+  /// <docs>fundamentals/identity/type-matching</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Minting/MintedTypeRenameCompatibilityTests.cs:IsReadAs_TakesTheTypesOwnNames_AndNoOtherTypesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Minting/MintedTypeRenameCompatibilityTests.cs:IsReadAs_AnInterface_IsNotNarrowedAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventStoreFormerNameReadTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventStoreFormerNameReadTests.cs</tests>
+  public static bool IsReadAs<TMessage>(string storedTypeName) =>
+    TypedRead<TMessage>.Lookup is not { } lookup || TryResolveType(lookup, storedTypeName, out _);
+
+  // One lookup per type for the life of the process, so a typed read builds nothing.
+  private static class TypedRead<TMessage> {
+#pragma warning disable S2743 // A lookup per type is the point: each typed read keeps its own.
+    internal static readonly Dictionary<string, Type>? Lookup =
+      typeof(TMessage).IsAbstract ? null : BuildTypeLookup([typeof(TMessage)]);
+#pragma warning restore S2743
+  }
 }
 #pragma warning restore RS0030

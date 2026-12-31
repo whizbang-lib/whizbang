@@ -104,7 +104,8 @@ public partial class DapperPostgresEventStore(
       rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
-    foreach (var row in rows) {
+    // Another type's event in the same stream is not this read's.
+    foreach (var row in rows.Where(static r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType))) {
       yield return _deserializeRow<TMessage>(row);
     }
   }
@@ -129,7 +130,8 @@ public partial class DapperPostgresEventStore(
       rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
-    foreach (var row in rows) {
+    // Another type's event in the same stream is not this read's.
+    foreach (var row in rows.Where(static r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType))) {
       yield return _deserializeRow<TMessage>(row);
     }
   }

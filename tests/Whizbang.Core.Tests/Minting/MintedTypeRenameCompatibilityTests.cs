@@ -83,6 +83,22 @@ public class MintedTypeRenameCompatibilityTests {
   }
 
   [Test]
+  [Arguments(OLD_REDELIVERY, true)]
+  [Arguments(OLD_REDELIVERY + ", Version=1.0.0.0, Culture=neutral, PublicKeyToken=null", true)]
+  [Arguments("Whizbang.Core.Minting.RedeliveryComposite, Whizbang.Core", true)]
+  [Arguments(OLD_COALESCED, false)]
+  [Arguments("Whizbang.Core.Minting.CoalescedEventsComposite, Whizbang.Core", false)]
+  [Arguments("Nowhere.Unheard, Nowhere", false)]
+  [Arguments("", false)]
+  public async Task IsReadAs_TakesTheTypesOwnNames_AndNoOtherTypesAsync(string storedName, bool read) =>
+    await Assert.That(EventTypeMatchingHelper.IsReadAs<RedeliveryComposite>(storedName)).IsEqualTo(read);
+
+  [Test]
+  public async Task IsReadAs_AnInterface_IsNotNarrowedAsync() =>
+    await Assert.That(EventTypeMatchingHelper.IsReadAs<IMessage>(OLD_COALESCED)).IsTrue()
+      .Because("no event is stored under an interface's name, so narrowing by it would read nothing");
+
+  [Test]
   public async Task TryResolveType_OldNameOfATypeTheReaderDidNotAskFor_DoesNotResolveAsync() {
     var lookup = EventTypeMatchingHelper.BuildTypeLookup([typeof(CoalescedEventsComposite)]);
 

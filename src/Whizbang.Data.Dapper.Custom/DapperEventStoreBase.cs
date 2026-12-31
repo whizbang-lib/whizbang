@@ -199,7 +199,8 @@ public abstract class DapperEventStoreBase : IEventStore {
 
     var eventTypeInfo = JsonOptions.GetTypeInfo(typeof(TMessage));
 
-    foreach (var row in rows) {
+    // Another type's event in the same stream is not this read's.
+    foreach (var row in rows.Where(static r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType))) {
       object? read;
       // #2850: a protected payload is read under its keys.
       using (ProtectedPayloads.EnterForRead(typeof(TMessage), row.EventData)) {

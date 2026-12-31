@@ -250,6 +250,9 @@ public sealed class EFCoreEventStore<TDbContext>(
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType)) {
+        continue;   // another type's event in the same stream
+      }
       // Deserialize the event payload using JsonTypeInfo for AOT compatibility
       var eventData = (TMessage)_deserializePayload(record, record.EventData.Value, typeof(TMessage));
 
@@ -295,6 +298,9 @@ public sealed class EFCoreEventStore<TDbContext>(
     await foreach (var record in query.WithCancellation(cancellationToken)) {
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
+      }
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType)) {
+        continue;   // another type's event in the same stream
       }
       // Deserialize the event payload using JsonTypeInfo for AOT compatibility
       var eventData = (TMessage)_deserializePayload(record, record.EventData.Value, typeof(TMessage));
@@ -731,6 +737,9 @@ public sealed class EFCoreEventStore<TDbContext>(
     foreach (var record in records) {
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
+      }
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType)) {
+        continue;   // another type's event in the same stream
       }
       var eventData = (TMessage)_deserializePayload(record, record.EventData.Value, typeof(TMessage));
 
