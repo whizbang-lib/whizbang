@@ -110,7 +110,7 @@ public static class MessageContractDifferences {
     private static string _an(string kind) => kind[0] is 'e' or 'o' ? $"an {kind}" : $"a {kind}";
 
     // The type with each described type's name left out: what is built around them.
-    private static string _frame(string type) => string.Join("{}", type.Split('{', '}').Where(static (_, i) => i % 2 == 0));
+    private static string _frame(string type) => string.Join("{}", type.Split(MessageContractShapeText.Braces).Where(static (_, i) => i % 2 == 0));
 
     private static string _plain(string type) => type.Replace("{", "").Replace("}", "");
   }

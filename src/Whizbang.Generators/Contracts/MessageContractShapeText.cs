@@ -14,6 +14,9 @@ namespace Whizbang.Generators.Contracts;
 /// </summary>
 /// <tests>tests/Whizbang.Generators.Tests/Contracts/MessageContractShapeReaderTests.cs</tests>
 internal sealed class MessageContractShapeText {
+  /// <summary>What a described type's name is written between.</summary>
+  internal static readonly char[] Braces = ['{', '}'];
+
   private readonly Dictionary<string, ContractType> _types;
   private readonly Dictionary<string, int> _numbers = new(System.StringComparer.Ordinal);
   private readonly Queue<ContractType> _waiting = new();
@@ -42,7 +45,7 @@ internal sealed class MessageContractShapeText {
   }
 
   /// <summary>The names of the described types a field's type holds, which it has in braces.</summary>
-  public static IEnumerable<string> DescribedIn(string type) => type.Split('{', '}').Where(static (_, i) => i % 2 == 1);
+  public static IEnumerable<string> DescribedIn(string type) => type.Split(Braces).Where(static (_, i) => i % 2 == 1);
 
   private void _write(string kind, IEnumerable<ContractField> fields) {
     _append(kind);
@@ -54,7 +57,7 @@ internal sealed class MessageContractShapeText {
 
   /// <summary>A field's type with each described type's name, which it holds in braces, replaced by its number.</summary>
   private string _numbered(string type) {
-    var parts = type.Split('{', '}');
+    var parts = type.Split(Braces);
     for (var i = 1; i < parts.Length; i += 2) {
       parts[i] = $"{{{_numberOf(parts[i]).ToString(CultureInfo.InvariantCulture)}}}";
     }
