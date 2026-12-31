@@ -204,6 +204,81 @@ public class ContractLockBuildTests {
   }
 
   [Test]
+  public async Task ALedgerWithFormerNames_IsCarriedOver_AndALaterRenameKeepsTheKeyAsync() {
+    // G2, then D1 on top of it.
+    const string pin = "aaaaaaaa-0000-0000-0000-000000000001";
+    const string pinned = $"[PinnedId(\"{pin}\")] " + CART;
+    using var project = await ContractLockProject.CreateAsync(pinned);
+    var ledger = Path.Combine(project.Folder, ".whizbang", "pinned-type-ledger.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(ledger)!);
+    await File.WriteAllTextAsync(ledger, _ledger(pin, "Shop.Cart", "Shop.Trolley"));
+
+    var locking = await project.BuildAsync("new");
+    await Assert.That(locking.Built).IsTrue().Because(locking.Output);
+    await Assert.That(project.ReadLocks().Keys.ToArray()).IsEquivalentTo(["Shop.Cart/v1.json"]);
+    await Assert.That(await File.ReadAllTextAsync(ledger)).Contains("Shop.Trolley").Because("its history stays where it is");
+
+    await project.WriteAsync(pinned.Replace("record Cart", "record Basket", StringComparison.Ordinal));
+    await File.WriteAllTextAsync(ledger, _ledger(pin, "Shop.Basket", "Shop.Trolley\", \"Shop.Cart"));
+    var renamed = await project.BuildAsync();
+    await Assert.That(renamed.Built).IsTrue().Because(renamed.Output);
+  }
+
+  private static string _ledger(string pin, string name, string formerNames) =>
+    $$"""{ "version": 1, "types": [ { "pinnedId": "{{pin}}", "clrTypeName": "{{name}}", "kind": "event", "formerNames": ["{{formerNames}}"] } ] }""";
+
+  [Test]
+  public async Task ALockANewerVersionWrote_StopsTheBuildAndTheLock_AndIsLeftAloneAsync() {
+    // G3.
+    using var project = await ContractLockProject.CreateAsync(CART);
+    await project.BuildAsync("new");
+    var file = Path.Combine(project.Locks, "Shop.Cart", "v1.json");
+    var newer = (await File.ReadAllTextAsync(file)).Replace("\"format\": 1", "\"format\": 2", StringComparison.Ordinal);
+    await File.WriteAllTextAsync(file, newer);
+
+    foreach (var mode in new[] { null, "new", "update" }) {
+      var build = await project.BuildAsync(mode);
+      await Assert.That(build.Built).IsFalse();
+      await Assert.That(build.Output).Contains("WHIZ215").And.Contains("a newer version of Whizbang wrote it");
+    }
+    await Assert.That(await File.ReadAllTextAsync(file)).IsEqualTo(newer);
+  }
+
+  [Test]
+  public async Task ACleanCheckout_GivesTheSameVerdict_AndASecondBuildCompilesNothingAsync() {
+    // G6.
+    using var project = await ContractLockProject.CreateAsync(CART);
+    await project.BuildAsync("new");
+    await Assert.That((await project.BuildAsync()).Built).IsTrue();
+    var assembly = Path.Combine(project.Folder, "obj", "Debug", $"net{Environment.Version.Major}.0", "App.dll");
+    var compiled = File.GetLastWriteTimeUtc(assembly);
+
+    var second = await project.BuildAsync();
+    await Assert.That(second.Built).IsTrue().Because(second.Output);
+    await Assert.That(File.GetLastWriteTimeUtc(assembly)).IsEqualTo(compiled).Because("nothing changed");
+
+    foreach (var output in new[] { Path.Combine("obj", "Debug"), "bin" }) {
+      Directory.Delete(Path.Combine(project.Folder, output), recursive: true);
+    }
+    var clean = await project.BuildAsync();
+    await Assert.That(clean.Built).IsTrue().Because(clean.Output);
+    await project.WriteAsync(CART_CHANGED);
+    Directory.Delete(Path.Combine(project.Folder, "obj", "Debug"), recursive: true);
+    await Assert.That((await project.BuildAsync()).Output).Contains("WHIZ210");
+    await Assert.That((await project.BuildAsync()).Output).Contains("WHIZ210").Because("a build that failed is not up to date");
+  }
+
+  [Test]
+  public async Task TheFoldersReadme_SaysWhatTheLocksAreAsync() {
+    using var project = await ContractLockProject.CreateAsync(CART);
+    await project.BuildAsync("new");
+
+    var readme = await File.ReadAllTextAsync(Path.Combine(project.Folder, ".whizbang", "README.md"));
+
+    await Assert.That(readme).Contains("contracts/").And.Contains("Commit").And.Contains("whizbang contracts lock");
+  }
+
+  [Test]
   public async Task ALockWithoutAMode_AsksForOne_AndWritesNothingAsync() {
     // B5.
     using var project = await ContractLockProject.CreateAsync(CART);
