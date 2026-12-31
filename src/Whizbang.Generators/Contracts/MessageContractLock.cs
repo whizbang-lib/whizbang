@@ -19,6 +19,10 @@ public enum ContractLockProblem {
   NewerFormat = 4,
   /// <summary>The shape in the file isn't the one it was locked with: it was edited by hand.</summary>
   Edited = 5,
+  /// <summary>The file's name gives another version than its content.</summary>
+  Misplaced = 6,
+  /// <summary>Another file holds the same version of the same message.</summary>
+  Duplicate = 7,
 }
 
 /// <summary>

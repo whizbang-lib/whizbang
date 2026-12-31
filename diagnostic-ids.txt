@@ -190,6 +190,18 @@ WHIZ203 | active | Whizbang.Generators | Keyed perspective routes a superseding 
 WHIZ204 | active | Whizbang.Generators | Many-row change reads every row of its stream
 WHIZ205 | active | Whizbang.Generators | Keyed perspective needs the EF Core PostgreSQL driver
 WHIZ206 | active | Whizbang.Generators | A collection in a perspective model has no setter a native AOT build can use
+WHIZ210 | active | Whizbang.Generators | Message Changed Without a New Message Contract Version
+WHIZ211 | active | Whizbang.Generators | Message Contract Version Not Locked
+WHIZ212 | active | Whizbang.Generators | Messages Have No Message Contract Locks
+WHIZ213 | active | Whizbang.Generators | Message Contract Version Out of Order
+WHIZ214 | active | Whizbang.Generators | Message Contract Version Needs a Reason
+WHIZ215 | active | Whizbang.Generators | Message Contract Lock Can't Be Used
+WHIZ216 | active | Whizbang.Generators | Message Contract Versions Point at Each Other
+WHIZ217 | active | Whizbang.Generators | Two Types Are the Same Message Contract Version
+WHIZ218 | active | Whizbang.Generators | Two Messages Share a Pinned Id
+WHIZ219 | active | Whizbang.Generators | Locked Message Was Given Another Name
+WHIZ220 | active | Whizbang.Generators | Type Has a Locked Message's Name but Not Its Pinned Id
+WHIZ221 | active | Whizbang.Generators | Locked Event Has No Type
 WHIZ300 | active | Whizbang.Generators | Perspective interfaces must use the same model type
 WHIZ301 | active | Whizbang.Generators | A perspective that never shows a stale order has a collective event applied to its model
 WHIZ302 | active | Whizbang.Generators | Filtered perspective field has no index
