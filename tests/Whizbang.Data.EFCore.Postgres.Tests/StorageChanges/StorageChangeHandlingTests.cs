@@ -73,6 +73,13 @@ public class StorageChangeHandlingTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task ARowQueuedWithAFailingOne_IsHandledBeforeItsRetryAsync(CancellationToken cancellationToken) {
+    await using var noWorkers = StorageChangeSaveTests.Services(CreateDbContext, ConnectionString);
+    using var host = _host();
+    await StorageChangeHandlingScenarios.ARowQueuedWithAFailingOne_IsHandledBeforeItsRetryAsync(noWorkers, host, ConnectionString, cancellationToken);
+  }
+
+  [Test]
   public async Task AServiceThatStoppedAfterTheSave_HandlesTheChangeWhenItStartsAsync(CancellationToken cancellationToken) {
     await using var noWorkers = StorageChangeSaveTests.Services(CreateDbContext, ConnectionString);
     using var host = _host();

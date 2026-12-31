@@ -409,7 +409,8 @@ public sealed partial class InboxDrainWorker(
             }
             var standing = fetch.Examine(row.MessageId);
             if (standing == InboxFetchedRow.Failed) {
-              // #3421: the rest of the stream waits for its retry; the rows stay leased, and a later claim offers them.
+              // #3421: the rest of the stream is passed over, as the fetch does once the failure is stored (#3346); the rows
+              // stay leased, and a later claim offers them.
               full = true;
               break;
             }

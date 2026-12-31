@@ -95,6 +95,36 @@ internal static class StorageChangeHandlingScenarios {
     await host.StopAsync(CancellationToken.None);
   }
 
+  /// <summary>
+  /// Two changes of one object, so of one stream, that one drain takes together, and the first one's handler fails: the
+  /// second is handled at once, ahead of the first one's retry. Once both are queued, nothing holds the second back.
+  /// </summary>
+  /// <remarks>
+  /// How the dispatch has always worked, recorded so a change to it is seen. A row the drain has not queued when the first
+  /// fails does wait for the retry (<c>InboxRowsBehindAFailedOneTests</c>).
+  /// </remarks>
+  public static async Task ARowQueuedWithAFailingOne_IsHandledBeforeItsRetryAsync(
+      IServiceProvider noWorkers, IHost host, string connectionString, CancellationToken ct) {
+    var run = Guid.CreateVersion7().ToString("N");
+    var (failing, behind) = ("first-" + run, "second-" + run);
+    StorageHandlingProbe.Of(failing).Fails = true;
+    await StorageChangeSaveScenarios.SaveAsync(noWorkers, [failing], ct, path: run);
+    await StorageChangeSaveScenarios.SaveAsync(noWorkers, [behind], ct, path: run);
+
+    await _startAsync(host, ct);
+    await StorageHandlingProbe.Of(behind).Ran.WaitAsync(ct);
+    await _untilAsync(connectionString, """
+      SELECT EXISTS (SELECT 1 FROM wh_inbox i JOIN wh_inbox_state s ON s.message_id = i.message_id
+                     WHERE i.event_data::text LIKE @id AND s.error IS NOT NULL AND s.scheduled_for > now() AND s.attempts = 1)
+      """, failing, ct);
+
+    await Assert.That(StorageHandlingProbe.Of(failing).Runs).IsEqualTo(1).Because("its retry is still to come, and the second has run");
+    await Assert.That(StorageHandlingProbe.Of(behind).Runs).IsEqualTo(1);
+    await Assert.That(await _scalarAsync(connectionString, "SELECT count(DISTINCT stream_id) FROM wh_event_store WHERE event_type LIKE '%StorageObjectCreated%'", run, ct))
+      .IsEqualTo(1).Because("precondition: both are of one stream");
+    await host.StopAsync(CancellationToken.None);
+  }
+
   /// <summary>The service stopped right after the save: the handler runs when an instance next starts.</summary>
   public static async Task AServiceThatStoppedAfterTheSave_HandlesTheChangeWhenItStartsAsync(
       IServiceProvider noWorkers, IHost host, string connectionString, CancellationToken ct) {

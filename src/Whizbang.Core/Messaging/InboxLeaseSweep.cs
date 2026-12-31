@@ -31,7 +31,8 @@ public enum InboxFetchedRow {
 
   /// <summary>
   /// Its attempt failed, and the failure waits to be stored or was stored after the fetch began. The copy is passed over,
-  /// and so are the rows behind it on its stream, which must not run ahead of its retry.
+  /// and so are the rows the fetch returned behind it on its stream. Once the failure is stored, the store itself holds
+  /// back the rows of its kind until its retry (#3346).
   /// </summary>
   Failed = 2,
 }

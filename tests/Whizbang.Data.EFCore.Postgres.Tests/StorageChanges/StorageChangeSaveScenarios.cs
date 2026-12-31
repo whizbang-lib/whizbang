@@ -132,9 +132,12 @@ internal static class StorageChangeSaveScenarios {
     await _assertEachOnceAsync(connectionString, expected, ct);
   }
 
-  /// <summary>Saves one pushed batch of created objects, one per provider id, through <paramref name="services"/>.</summary>
-  public static async Task<StorageChangePass> SaveAsync(IServiceProvider services, IReadOnlyList<string> providerEventIds, CancellationToken ct) {
-    var source = new QueuedSource().Then(new StorageChangeBatch([.. providerEventIds.Select(_created)], null));
+  /// <summary>
+  /// Saves one pushed batch of created objects, one per provider id, through <paramref name="services"/>: each its own
+  /// object, or all the same one, <paramref name="path"/>.
+  /// </summary>
+  public static async Task<StorageChangePass> SaveAsync(IServiceProvider services, IReadOnlyList<string> providerEventIds, CancellationToken ct, string? path = null) {
+    var source = new QueuedSource().Then(new StorageChangeBatch([.. providerEventIds.Select(id => _created(id, path))], null));
     var pass = await _reader(services, source).ReadNextAsync(ct);
     await Assert.That(source.Acknowledged).IsEqualTo(1);
     return pass;
@@ -158,9 +161,9 @@ internal static class StorageChangeSaveScenarios {
     return new StorageChangeReader(source, options, publisher is null ? saving : saving with { Publisher = publisher });
   }
 
-  private static StorageChange _created(string providerEventId) => new() {
+  private static StorageChange _created(string providerEventId, string? path = null) => new() {
     Kind = StorageChangeKind.ObjectCreated,
-    Location = new StorageObjectLocation("test", "account", "uploads", providerEventId + ".txt"),
+    Location = new StorageObjectLocation("test", "account", "uploads", path ?? (providerEventId + ".txt")),
     OccurredAt = DateTimeOffset.UnixEpoch,
     ProviderEventId = providerEventId,
   };
