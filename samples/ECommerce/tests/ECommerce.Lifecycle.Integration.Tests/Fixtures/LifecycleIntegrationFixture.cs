@@ -39,12 +39,19 @@ namespace ECommerce.Lifecycle.Integration.Tests.Fixtures;
 /// Creates a single host that handles commands AND runs perspectives.
 /// Isolated from ECommerce.BFF.API and ECommerce.InventoryWorker module initializers.
 /// </summary>
-public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
-  private readonly Uri _broker;
+public sealed class LifecycleIntegrationFixture(
+  string rabbitMqConnection,
+  string postgresConnection,
+  Uri managementApiUri,
+  string testId) : IAsyncDisposable {
+  // A virtual host of this fixture's own on the shared broker, which outlives every test process: its default virtual
+  // host carries what other suites left there, and an operating-mode fleet request another suite broadcast lands in the
+  // durable queue an earlier run of this fixture bound, so the next run's host starts with its messaging held.
   private RabbitMqTestVirtualHost? _virtualHost;
-  private readonly string _postgresConnection;
-  private readonly Uri _managementApiUri;
-  private readonly string _testId;
+  private readonly Uri _broker = new(rabbitMqConnection);
+  private readonly string _postgresConnection = postgresConnection;
+  private readonly Uri _managementApiUri = managementApiUri;
+  private readonly string _testId = testId;
 
   private IHost? _host;
   private IServiceScope? _scope;
@@ -54,20 +61,6 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
 
   public IHost Host => _host
     ?? throw new InvalidOperationException("Fixture not initialized");
-
-  public LifecycleIntegrationFixture(
-    string rabbitMqConnection,
-    string postgresConnection,
-    Uri managementApiUri,
-    string testId) {
-    // A virtual host of this fixture's own on the shared broker, which outlives every test process: its default virtual
-    // host carries what other suites left there, and an operating-mode fleet request another suite broadcast lands in the
-    // durable queue an earlier run of this fixture bound, so the next run's host starts with its messaging held.
-    _broker = new Uri(rabbitMqConnection);
-    _postgresConnection = postgresConnection;
-    _managementApiUri = managementApiUri;
-    _testId = testId;
-  }
 
   public async Task InitializeAsync(CancellationToken ct = default) {
     Console.WriteLine($"[LifecycleFixture] InitializeAsync START (testId={_testId})");
