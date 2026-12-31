@@ -83,6 +83,31 @@ public class IntegrityCheckpointWorkerCoverageTests {
     await Assert.That(checkpoint.Buckets).IsEmpty();
   }
 
+  /// <summary>
+  /// A service whose stored events all carry a former name of their type still sends its checkpoint to the topic the type
+  /// has now. The name only chooses the topic; with none chosen, no consumer of the event hears from this origin.
+  /// </summary>
+  [Test]
+  public async Task RunCheckpointOnce_EventsStoredUnderAFormerName_RideTheTypesTopicAsync() {
+    var ordersType = typeof(CheckpointTopicProbes.Orders.OrdersProbeEvent);
+    const string former = "Legacy.Sales.OrdersProbeEvent, Legacy.Sales";
+    JsonContextRegistry.RegisterTypeName(former, ordersType, JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+    var window = new IntegrityCheckpointWindow {
+      FromCommitSequence = 5,
+      ToCommitSequence = 9,
+      Buckets = [new CheckpointBucket { TenantScope = null, EventType = former, Count = 1 }],
+    };
+    var dispatcher = new CaptureDispatcher();
+    var transport = new CaptureTransport();
+    var worker = _buildWorker(new CheckpointCoordinator { Window = window }, dispatcher, "origin-svc",
+      transport: transport, catalog: new Catalog(ordersType));
+
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+
+    await Assert.That(transport.Published.Count).IsEqualTo(1);
+    await Assert.That(dispatcher.Published).IsEmpty();
+  }
+
   // Target: line 187 — `continue;` when a candidate type name does not resolve against the
   // catalog. A bad or stale event-type string must not abort the whole fan-out — every OTHER
   // resolvable topic still needs its heartbeat, or one unknown type silences every consumer.
