@@ -36,6 +36,9 @@ public sealed class MessageRepresentations {
   /// <summary>Whether there are none, which most services never change.</summary>
   public bool IsEmpty { get; private set; } = true;
 
+  /// <summary>Every representation, one for each name a message is sent under.</summary>
+  public IReadOnlyList<MessageRepresentation> All => IsEmpty ? [] : [_all[0]];
+
   /// <summary>Two types for one message and version, each described; the host doesn't start while there are any.</summary>
   public IReadOnlyList<string> Conflicts {
     get {

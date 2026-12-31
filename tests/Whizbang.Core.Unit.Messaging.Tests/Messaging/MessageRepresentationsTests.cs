@@ -59,6 +59,19 @@ public class MessageRepresentationsTests {
   }
 
   [Test]
+  public async Task AMessageSentFromTwoAssemblies_IsOneMessage_ReadOnceByEachTypeAsync() {
+    var table = _table(_of("Sales.Cart, Sales", 1, typeof(First)), _of("Sales.Cart, Sales.Contracts", 1, typeof(First)));
+
+    await Assert.That(table.Conflicts.Count).IsEqualTo(0);
+    await Assert.That(table.Of("Sales.Cart, Anywhere").Count).IsEqualTo(1).Because("a type that refused a message must not be asked, or named in the refusal, twice");
+    await Assert.That(table.All.Select(static r => r.Message).ToArray()).IsEquivalentTo(["Sales.Cart, Sales", "Sales.Cart, Sales.Contracts"])
+      .Because("what delivers it has to know both");
+
+    table.Register(_of("Sales.Cart, Sales.Later", 1, typeof(Second)));
+    await Assert.That(table.Conflicts.Single()).Contains("version 1 of message 'Sales.Cart'").And.Contains(nameof(First)).And.Contains(nameof(Second));
+  }
+
+  [Test]
   public async Task RegistrationsWhileReading_LoseNothingAsync() {
     var table = new MessageRepresentations();
     await Parallel.ForAsync(1, 200, async (version, _) => {

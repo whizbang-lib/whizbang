@@ -24,24 +24,26 @@ public class RepresentsMessageAnalyzerTests {
   [RequiresAssemblyFiles]
   public async Task ATypeForAMessageItsProjectDoesNotHave_IsFineAsync() {
     await Assert.That(_ids(await _runAsync($$"""
-        [RepresentsMessage("Sales.CartCreated", Version = 2)] {{CART}}
-        [RepresentsMessage("Sales.CartCreated", Version = 1)] public record OldCart : IEvent;
-        [RepresentsMessage("Sales.CartCreated")] public record AnyCart : IEvent;
-        [RepresentsMessage("Sales.Ship", Version = 1), RepresentsMessage("Sales.Ship", Version = 2)] public record Ship : ICommand;
+        [RepresentsMessage("Sales.CartCreated, Sales", Version = 2)] {{CART}}
+        [RepresentsMessage("Sales.CartCreated, Sales", Version = 1)] public record OldCart : IEvent;
+        [RepresentsMessage("Sales.CartCreated, Sales")] public record AnyCart : IEvent;
+        [RepresentsMessage("Sales.Ship, Sales", Version = 1), RepresentsMessage("Sales.Ship, Sales", Version = 2)] public record Ship : ICommand;
         """))).IsEqualTo("");
   }
 
   [Test]
   [RequiresAssemblyFiles]
   [Arguments("""[RepresentsMessage(" ")] public record Cart : IEvent;""", "the name is blank")]
-  [Arguments("""[RepresentsMessage("Sales.Cart", Version = -1)] public record Cart : IEvent;""", "from 1 up")]
-  [Arguments("""[RepresentsMessage("Sales.Cart")] public record Cart;""", "not an event, a command or a message")]
-  [Arguments("""[RepresentsMessage("Sales.Cart")] public abstract record Cart : IEvent;""", "abstract")]
-  [Arguments("""[RepresentsMessage("Sales.Cart")] public record Cart<T> : IEvent;""", "generic")]
-  [Arguments("""[RepresentsMessage("Sales.Cart")] internal record Cart : IEvent;""", "not public")]
-  [Arguments("""internal static class Mine { [RepresentsMessage("Sales.Cart")] public record Cart : IEvent; }""", "not public")]
-  [Arguments("""[RepresentsMessage("Sales.Cart"), SchemaVersion(1)] public record Cart : IEvent;""", "[SchemaVersion]")]
-  [Arguments("""[RepresentsMessage("Sales.Cart"), PinnedId("aaaaaaaa-0000-0000-0000-000000000001")] public record Cart : IEvent;""", "[PinnedId]")]
+  [Arguments("""[RepresentsMessage("Sales.Cart")] public record Cart : IEvent;""", "'Sales.Cart' has no assembly")]
+  [Arguments("""[RepresentsMessage("Sales.Cart, ")] public record Cart : IEvent;""", "has no assembly")]
+  [Arguments("""[RepresentsMessage("Sales.Cart, Sales", Version = -1)] public record Cart : IEvent;""", "from 1 up")]
+  [Arguments("""[RepresentsMessage("Sales.Cart, Sales")] public record Cart;""", "not an event, a command or a message")]
+  [Arguments("""[RepresentsMessage("Sales.Cart, Sales")] public abstract record Cart : IEvent;""", "abstract")]
+  [Arguments("""[RepresentsMessage("Sales.Cart, Sales")] public record Cart<T> : IEvent;""", "generic")]
+  [Arguments("""[RepresentsMessage("Sales.Cart, Sales")] internal record Cart : IEvent;""", "not public")]
+  [Arguments("""internal static class Mine { [RepresentsMessage("Sales.Cart, Sales")] public record Cart : IEvent; }""", "not public")]
+  [Arguments("""[RepresentsMessage("Sales.Cart, Sales"), SchemaVersion(1)] public record Cart : IEvent;""", "[SchemaVersion]")]
+  [Arguments("""[RepresentsMessage("Sales.Cart, Sales"), PinnedId("aaaaaaaa-0000-0000-0000-000000000001")] public record Cart : IEvent;""", "[PinnedId]")]
   public async Task WhereItCannotWork_IsAnErrorThatSaysWhyAsync(string type, string because) {
     var found = await _runAsync(type);
 
@@ -56,9 +58,9 @@ public class RepresentsMessageAnalyzerTests {
   [Arguments("", "any version")]
   public async Task TwoTypesForOneMessageAndVersion_IsAnErrorOnBothAsync(string version, string named) {
     var found = await _runAsync($$"""
-        [RepresentsMessage("Sales.Cart"{{version}})] public record A : IEvent;
-        [RepresentsMessage("Sales.Cart"{{version}})] public record B : IEvent;
-        [RepresentsMessage("Sales.Cart", Version = 9)] public record C : IEvent;
+        [RepresentsMessage("Sales.Cart, Sales"{{version}})] public record A : IEvent;
+        [RepresentsMessage("Sales.Cart, Sales"{{version}})] public record B : IEvent;
+        [RepresentsMessage("Sales.Cart, Sales", Version = 9)] public record C : IEvent;
         """);
 
     await Assert.That(_ids(found)).IsEqualTo("WHIZ231 WHIZ231");
@@ -68,8 +70,35 @@ public class RepresentsMessageAnalyzerTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task AMessageSentFromTwoAssemblies_CanBeNamedUnderBoth_AndIsStillOneMessageAsync() {
+    // Its sender moved it to another assembly, and both names are out there.
+    await Assert.That(_ids(await _runAsync("""
+        [RepresentsMessage("Sales.Cart, Sales"), RepresentsMessage("Sales.Cart, Sales.Contracts")] public record A : IEvent;
+        """))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync("""
+        [RepresentsMessage("Sales.Cart, Sales")] public record A : IEvent;
+        [RepresentsMessage("Sales.Cart, Sales.Contracts")] public record B : IEvent;
+        """))).IsEqualTo("WHIZ231 WHIZ231").Because("a message is read by its full name, whichever assembly sent it");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AMessageWithANameOfItsOwn_IsFoundInItsLocksByTheTypeItIsSentAsAsync() {
+    // The type was renamed for version 2; its locks are kept under the message's own name.
+    static (string, string?) locked(int version, string type, string id) => ($"/repo/.whizbang/represented/cart/v{version}.json",
+      new MessageContractLock("cart", version, type, null, [], new("event", [new(id, "guid", Required: true)], [])).ToJson());
+    var named = locked(1, "Sales.OldCart", "Id");
+    var renamed = locked(2, "Sales.Cart", "CartId");
+    const string reader = "public record Mine : IEvent { public required Guid CartId { get; init; } }";
+
+    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Cart, Sales\", Version = 2)] {reader}", named, renamed))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Cart, Sales\", Version = 1)] {reader}", named, renamed))).IsEqualTo("WHIZ233");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task OneTypeThatNamesAVersionTwice_IsAnErrorAsync() {
-    await Assert.That(_ids(await _runAsync("""[RepresentsMessage("Sales.Cart", Version = 1), RepresentsMessage("Sales.Cart", Version = 1)] public record A : IEvent;""")))
+    await Assert.That(_ids(await _runAsync("""[RepresentsMessage("Sales.Cart, Sales", Version = 1), RepresentsMessage("Sales.Cart, Sales", Version = 1)] public record A : IEvent;""")))
       .IsEqualTo("WHIZ230");
   }
 
@@ -79,7 +108,7 @@ public class RepresentsMessageAnalyzerTests {
     // The real type always wins, so the local one would never be read.
     var here = await _runAsync("""
         public record Cart : IEvent;
-        [RepresentsMessage("TestApp.Cart")] public record Mine : IEvent;
+        [RepresentsMessage("TestApp.Cart, TestApp")] public record Mine : IEvent;
         """);
     await Assert.That(_ids(here)).IsEqualTo("WHIZ232");
     await Assert.That(here[0].Severity).IsEqualTo(DiagnosticSeverity.Warning);
@@ -91,7 +120,7 @@ public class RepresentsMessageAnalyzerTests {
         [Whizbang.Core.Attributes.SchemaVersion("order", 1)] public record Order : IEvent;
         """);
     var shipping = AnalyzerTestHelper.CreateCompilationWithFrameworkReferences(_source("""
-        [RepresentsMessage("Sales.Cart")] public record Mine : IEvent;
+        [RepresentsMessage("Sales.Cart, Sales")] public record Mine : IEvent;
         """)).AddReferences(sales.ToMetadataReference()).WithAssemblyName("Shipping");
     await Assert.That(_ids(await AnalyzerTestHelper.GetDiagnosticsAsync<RepresentsMessageAnalyzer>(shipping))).IsEqualTo("WHIZ232");
   }
@@ -100,7 +129,7 @@ public class RepresentsMessageAnalyzerTests {
   [RequiresAssemblyFiles]
   public async Task ARepresentation_IsNoContractOfThisProjectAsync() {
     // It is another service's message, so it has no version to give and nothing to lock.
-    await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<MessageContractAnalyzer>(_source($$"""[RepresentsMessage("Sales.CartCreated", Version = 2)] {{CART}}""")))
+    await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<MessageContractAnalyzer>(_source($$"""[RepresentsMessage("Sales.CartCreated, Sales", Version = 2)] {{CART}}""")))
       .Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal)).Select(static d => d.Id).ToArray()).IsEmpty();
   }
 
@@ -111,16 +140,16 @@ public class RepresentsMessageAnalyzerTests {
     var first = _senders(1, [new("Id", "guid", Required: true)]);
     var second = _senders(2, [new("CartId", "guid", Required: true), new("Total", "decimal")]);
 
-    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Cart\", Version = 2)] {reader}", first, second))).IsEqualTo("");
-    var found = await _runAsync($"[RepresentsMessage(\"Sales.Cart\", Version = 1)] {reader}", first, second);
+    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Cart, Sales\", Version = 2)] {reader}", first, second))).IsEqualTo("");
+    var found = await _runAsync($"[RepresentsMessage(\"Sales.Cart, Sales\", Version = 1)] {reader}", first, second);
     await Assert.That(_ids(found)).IsEqualTo("WHIZ233");
     await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture))
       .IsEqualTo("'CartForShipping' can't read message 'Sales.Cart': version 1: it requires 'CartId', which the message doesn't have");
 
     // With no version named, the latest is the one that matters.
-    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Cart\")] {reader}", first, second))).IsEqualTo("");
-    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Other\")] {reader}", first))).IsEqualTo("").Because("nothing is known about that message");
-    await Assert.That((await _runAsync($"[RepresentsMessage(\"Sales.Cart\", Version = 3)] {reader}", first, second))[0].GetMessage(CultureInfo.InvariantCulture))
+    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Cart, Sales\")] {reader}", first, second))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Other, Sales\")] {reader}", first))).IsEqualTo("").Because("nothing is known about that message");
+    await Assert.That((await _runAsync($"[RepresentsMessage(\"Sales.Cart, Sales\", Version = 3)] {reader}", first, second))[0].GetMessage(CultureInfo.InvariantCulture))
       .Contains("version 3 is not among the locks at hand, which go up to 2");
   }
 
@@ -129,7 +158,7 @@ public class RepresentsMessageAnalyzerTests {
   public async Task ALockFromAnotherProjectsFolder_IsTheSenders_AndNotThisProjectsAsync() {
     // The sender lives in the same repository, so the project names its folder instead of keeping a copy.
     var file = ("/repo/Sales/.whizbang/contracts/Sales.Cart/v1.json", _senders(1, [new("Id", "guid", Required: true)]).Item2);
-    var source = _source("[RepresentsMessage(\"Sales.Cart\")] public record Mine : IEvent { public required Guid CartId { get; init; } }\npublic record Own : IEvent;");
+    var source = _source("[RepresentsMessage(\"Sales.Cart, Sales\")] public record Mine : IEvent { public required Guid CartId { get; init; } }\npublic record Own : IEvent;");
     Dictionary<string, string> options = new() { ["build_property.ProjectDir"] = "/repo/Shipping/" };
 
     await Assert.That(_ids(await AnalyzerTestHelper.GetDiagnosticsAsync<RepresentsMessageAnalyzer>(source, [file], options))).IsEqualTo("WHIZ233");
@@ -140,14 +169,14 @@ public class RepresentsMessageAnalyzerTests {
   [Test]
   [RequiresAssemblyFiles]
   public async Task ASendersLockThatCannotBeRead_IsAnErrorAsync() {
-    await Assert.That(_ids(await _runAsync("[RepresentsMessage(\"Sales.Cart\")] public record Mine : IEvent;", ("/repo/.whizbang/represented/Sales.Cart/v1.json", "{"))))
+    await Assert.That(_ids(await _runAsync("[RepresentsMessage(\"Sales.Cart, Sales\")] public record Mine : IEvent;", ("/repo/.whizbang/represented/Sales.Cart/v1.json", "{"))))
       .IsEqualTo("WHIZ215");
   }
 
   [Test]
   [RequiresAssemblyFiles]
   public async Task ARepresentation_NeedsNoPinnedIdAsync() {
-    await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<PinnedIdAnalyzer>(_source($$"""[RepresentsMessage("Sales.CartCreated")] {{CART}}""")))
+    await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<PinnedIdAnalyzer>(_source($$"""[RepresentsMessage("Sales.CartCreated, Sales")] {{CART}}""")))
       .Where(static d => d.Id == "WHIZ110").ToArray()).IsEmpty();
     await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<PinnedIdAnalyzer>(_source(CART))).Count(static d => d.Id == "WHIZ110")).IsEqualTo(1);
   }

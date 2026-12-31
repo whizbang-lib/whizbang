@@ -18,7 +18,7 @@ public class MessageRepresentationGeneratorTests {
   [RequiresAssemblyFiles]
   public async Task EachRepresentation_IsRegisteredWithItsRequiredMembersAsync() {
     var (generated, errors) = _run("""
-        [RepresentsMessage("Sales.Cart", Version = 2), RepresentsMessage("Sales.Cart", Version = 1)]
+        [RepresentsMessage("Sales.Cart, Sales", Version = 2), RepresentsMessage("Sales.Cart, Sales", Version = 1)]
         public record CartForShipping : IEvent {
           public required Guid CartId { get; init; }
           [JsonPropertyName("who")] public required string Customer { get; init; }
@@ -26,13 +26,13 @@ public class MessageRepresentationGeneratorTests {
           public decimal Total { get; init; }
           [Protected("personal")] public string? Email { get; init; }
         }
-        [RepresentsMessage("Sales.\"Ship\"")] public record Ship : ICommand;
+        [RepresentsMessage("Sales.\"Ship\", Sales, Version=1.0.0.0")] public record Ship : ICommand;
         """);
 
     await Assert.That(errors).IsEqualTo("");
-    await Assert.That(generated).Contains("""new("Sales.Cart", 1, typeof(global::TestApp.CartForShipping), ["CartId", "who"], ["CartId", "Note", "Total", "who"])""");
-    await Assert.That(generated).Contains("""new("Sales.Cart", 2, typeof(global::TestApp.CartForShipping), ["CartId", "who"], ["CartId", "Note", "Total", "who"])""");
-    await Assert.That(generated).Contains("""new("Sales.\"Ship\"", 0, typeof(global::TestApp.Ship), [], [])""");
+    await Assert.That(generated).Contains("""new("Sales.Cart, Sales", 1, typeof(global::TestApp.CartForShipping), ["CartId", "who"], ["CartId", "Note", "Total", "who"])""");
+    await Assert.That(generated).Contains("""new("Sales.Cart, Sales", 2, typeof(global::TestApp.CartForShipping), ["CartId", "who"], ["CartId", "Note", "Total", "who"])""");
+    await Assert.That(generated).Contains("""new("Sales.\"Ship\", Sales", 0, typeof(global::TestApp.Ship), [], [])""");
     await Assert.That(generated).Contains("ModuleInitializer");
   }
 
@@ -46,11 +46,11 @@ public class MessageRepresentationGeneratorTests {
   [RequiresAssemblyFiles]
   public async Task OneThatCannotBeRead_IsLeftOutAsync() {
     await Assert.That(_run("""
-        [RepresentsMessage("Sales.Cart")] public abstract record A : IEvent;
-        [RepresentsMessage("Sales.Cart")] public record B<T> : IEvent;
-        [RepresentsMessage("Sales.Cart")] public record C;
+        [RepresentsMessage("Sales.Cart, Sales")] public abstract record A : IEvent;
+        [RepresentsMessage("Sales.Cart, Sales")] public record B<T> : IEvent;
+        [RepresentsMessage("Sales.Cart, Sales")] public record C;
         [RepresentsMessage(" ")] public record D : IEvent;
-        [RepresentsMessage("Sales.Cart")] internal record E : IEvent;
+        [RepresentsMessage("Sales.Cart, Sales")] internal record E : IEvent;
         """).Generated).IsEqualTo("");
   }
 

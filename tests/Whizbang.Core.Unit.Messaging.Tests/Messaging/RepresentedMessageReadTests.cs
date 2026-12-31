@@ -15,14 +15,14 @@ using Whizbang.Core.ValueObjects;
 namespace Whizbang.Core.Tests.Messaging;
 
 /// <summary>What this service needs of version 2 of a cart it has no code for. Registered by the generators, as an application's is.</summary>
-[RepresentsMessage("Elsewhere.Sales.CartCreated", Version = 2)]
+[RepresentsMessage("Elsewhere.Sales.CartCreated, Elsewhere.Contracts", Version = 2)]
 public sealed record CartForShipping([property: StreamId] Guid Id) : IEvent {
   /// <summary>Only version 2 has it.</summary>
   public required string Coupon { get; init; }
 }
 
 /// <summary>What it needs of any other version.</summary>
-[RepresentsMessage("Elsewhere.Sales.CartCreated")]
+[RepresentsMessage("Elsewhere.Sales.CartCreated, Elsewhere.Contracts")]
 public sealed record AnyCartForShipping([property: StreamId] Guid Id) : IEvent {
   /// <summary>Every version has it.</summary>
   public required string Customer { get; init; }
@@ -32,14 +32,14 @@ public sealed record AnyCartForShipping([property: StreamId] Guid Id) : IEvent {
 }
 
 /// <summary>Stands for a message only one test refuses, so what it counts is its own.</summary>
-[RepresentsMessage("Elsewhere.Sales.Counted")]
+[RepresentsMessage("Elsewhere.Sales.Counted, Elsewhere.Contracts")]
 public sealed record CountedForShipping([property: StreamId] Guid Id) : IEvent {
   /// <summary>What the message is refused for.</summary>
   public required string Customer { get; init; }
 }
 
 /// <summary>Stands for a message whose sender protects the customer, which this type forgot to.</summary>
-[RepresentsMessage("Elsewhere.Sales.Sealed")]
+[RepresentsMessage("Elsewhere.Sales.Sealed, Elsewhere.Contracts")]
 public sealed record CarelesslyDeclared([property: StreamId] Guid Id) : IEvent {
   /// <summary>Takes any JSON, so a sealed value would pass for one.</summary>
   public JsonElement? Customer { get; init; }

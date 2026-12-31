@@ -17,7 +17,7 @@ using Whizbang.Core.ValueObjects;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>What this service needs of version 2 of an event whose type it doesn't have.</summary>
-[RepresentsMessage("Elsewhere.StoreProbe", Version = 2)]
+[RepresentsMessage("Elsewhere.StoreProbe, Elsewhere.Contracts", Version = 2)]
 public record RepresentedProbeV2 : IEvent {
   [StreamId]
   public required Guid StreamId { get; init; }
@@ -26,7 +26,7 @@ public record RepresentedProbeV2 : IEvent {
 }
 
 /// <summary>What it needs of any other version.</summary>
-[RepresentsMessage("Elsewhere.StoreProbe")]
+[RepresentsMessage("Elsewhere.StoreProbe, Elsewhere.Contracts")]
 public record RepresentedProbe : IEvent {
   [StreamId]
   public required Guid StreamId { get; init; }

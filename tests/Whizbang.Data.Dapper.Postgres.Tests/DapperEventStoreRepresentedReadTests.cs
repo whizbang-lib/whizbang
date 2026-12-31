@@ -21,7 +21,7 @@ using Whizbang.Core.Data;
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
 /// <summary>What this service needs of version 2 of an event whose type it doesn't have.</summary>
-[RepresentsMessage("Elsewhere.DapperStoreProbe", Version = 2)]
+[RepresentsMessage("Elsewhere.DapperStoreProbe, Elsewhere.Contracts", Version = 2)]
 public record DapperRepresentedProbeV2 : IEvent {
   [StreamId]
   public required Guid StreamId { get; init; }
@@ -30,7 +30,7 @@ public record DapperRepresentedProbeV2 : IEvent {
 }
 
 /// <summary>What it needs of any other version.</summary>
-[RepresentsMessage("Elsewhere.DapperStoreProbe")]
+[RepresentsMessage("Elsewhere.DapperStoreProbe, Elsewhere.Contracts")]
 public record DapperRepresentedProbe : IEvent {
   [StreamId]
   public required Guid StreamId { get; init; }
