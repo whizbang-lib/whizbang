@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
+using System.Text;
 using Whizbang.Generators.Shared.Utilities;
 
 namespace Whizbang.Generators.Contracts;
@@ -56,6 +57,15 @@ public sealed record MessageContractShape(
   EquatableArray<ContractField> Fields,
   EquatableArray<ContractType> Types) {
 
-  /// <summary>The SHA-256 of the shape's canonical text, in hexadecimal.</summary>
-  public string Hash => Fields.Length.ToString(CultureInfo.InvariantCulture);
+  /// <summary>The SHA-256 of the shape's canonical text (<see cref="MessageContractShapeText"/>), in hexadecimal.</summary>
+  public string Hash {
+    get {
+      using var sha = System.Security.Cryptography.SHA256.Create();
+      var hash = new StringBuilder(64);
+      foreach (var b in sha.ComputeHash(Encoding.UTF8.GetBytes(MessageContractShapeText.Of(this)))) {
+        hash.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+      }
+      return hash.ToString();
+    }
+  }
 }

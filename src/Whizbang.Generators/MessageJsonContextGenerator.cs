@@ -57,33 +57,11 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   private const string I_EVENT = "Whizbang.Core.IEvent";
   private const string I_COMPOSITE_EVENT = "Whizbang.Core.Minting.ICompositeEvent";
   private const string WHIZBANG_CORE_ASSEMBLY = "Whizbang.Core";
-  private const string JSON_IGNORE_ATTRIBUTE = "System.Text.Json.Serialization.JsonIgnoreAttribute";
-  private const string JSON_PROPERTY_NAME_ATTRIBUTE = "System.Text.Json.Serialization.JsonPropertyNameAttribute";
 
   // The two halves of the emitted RegisterTypeName call; the alias arguments between them
   // differ per call site, the surrounding call does not.
   private const string REGISTER_TYPE_NAME_OPEN = "  global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterTypeName(\n";
   private const string REGISTER_TYPE_NAME_CLOSE = "    MessageJsonContext.Default);";
-
-  private const string IGNORE_ALWAYS = "Always";
-
-  /// <summary>
-  /// The condition of the property's <c>[JsonIgnore]</c> as a <c>JsonIgnoreCondition</c> member name:
-  /// <c>Always</c> for the attribute without a condition, <see langword="null"/> when the property has
-  /// no <c>[JsonIgnore]</c>. An <c>Always</c> property is excluded from the generated JsonTypeInfo; a
-  /// conditional one stays in it and is skipped only when writing, as System.Text.Json does.
-  /// </summary>
-  private static string? _jsonIgnoreCondition(IPropertySymbol property) {
-    var attribute = property.GetAttributes().FirstOrDefault(static a => $"{a.AttributeClass}" == JSON_IGNORE_ATTRIBUTE);
-    if (attribute is null) {
-      return null;
-    }
-    var condition = attribute.NamedArguments.FirstOrDefault(static n => n.Key == "Condition").Value;
-    // The enum's underlying value, named through the enum's own members rather than a copy of them.
-    return condition.Type?.GetMembers().OfType<IFieldSymbol>()
-        .FirstOrDefault(f => Equals(f.ConstantValue, condition.Value))?.Name
-      ?? IGNORE_ALWAYS;
-  }
 
   /// <summary>
   /// The statement that applies a conditional <c>[JsonIgnore]</c> to the property at
@@ -98,20 +76,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     "WhenWriting" => $"  properties[{index}].ShouldSerialize = ShouldSerializeNever;",
     _ => null,
   };
-
-  /// <summary>
-  /// The name from the property's own <c>[JsonPropertyName]</c>, or <see langword="null"/> when it has
-  /// none. Read from the property symbol itself, as System.Text.Json reads it: an override without
-  /// the attribute does not inherit its base property's name.
-  /// </summary>
-  /// <remarks>
-  /// The attribute class is compared through its display string, which renders an unbound (null)
-  /// class as empty rather than needing a null check of its own.
-  /// </remarks>
-  private static string? _jsonPropertyName(IPropertySymbol property) =>
-      property.GetAttributes()
-          .FirstOrDefault(static a => $"{a.AttributeClass}" == JSON_PROPERTY_NAME_ATTRIBUTE)
-          ?.ConstructorArguments.FirstOrDefault().Value as string;
 
   /// <summary>
   /// <paramref name="value"/> escaped for use between the quotes of a generated C# string literal.
@@ -136,9 +100,9 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       IsValueType: _isValueType(p.Type),
       IsInitOnly: p.SetMethod?.IsInitOnly ?? false,
       CanWrite: p.SetMethod != null,
-      JsonName: _jsonPropertyName(p),
-      IgnoreCondition: _jsonIgnoreCondition(p),
-      IsRequired: _isRequiredMember(p),
+      JsonName: JsonMemberRules.PropertyName(p),
+      IgnoreCondition: JsonMemberRules.IgnoreCondition(p),
+      IsRequired: JsonMemberRules.IsRequired(p),
       IsRequiredKeyword: p.IsRequired,
       InitAccessorOwner: p.SetMethod is { IsInitOnly: true } && _initAccessorIsReachable(p.ContainingType)
         ? TypeNameUtilities.FullyQualified(p.ContainingType)
@@ -159,27 +123,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     return true;
   }
 
-  private const string JSON_REQUIRED_ATTRIBUTE = "System.Text.Json.Serialization.JsonRequiredAttribute";
-
-  /// <summary>
-  /// Whether a document missing the property is refused rather than read as the property's default: a
-  /// <see langword="required"/> member or one carrying <c>[JsonRequired]</c>, as System.Text.Json's own generator
-  /// marks them, unless the property's type admits null (#1874).
-  /// </summary>
-  /// <remarks>
-  /// The framework's options omit a null when writing (<c>JsonIgnoreCondition.WhenWritingNull</c>), so a member
-  /// that may hold null may legitimately be absent from a document the framework wrote; refusing its absence would
-  /// refuse a value read back from its own write. A value type that is not <see cref="Nullable{T}"/> and a reference
-  /// annotated as non-nullable are always written.
-  /// </remarks>
-  private static bool _isRequiredMember(IPropertySymbol property) =>
-    (property.IsRequired || property.GetAttributes().Any(static a => $"{a.AttributeClass}" == JSON_REQUIRED_ATTRIBUTE))
-    && !_admitsNull(property.Type);
-
-  private static bool _admitsNull(ITypeSymbol type) =>
-    type.IsValueType
-      ? type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-      : type.NullableAnnotation != NullableAnnotation.NotAnnotated;
   private const string GRAPHQL_NAME_ATTRIBUTE = "HotChocolate.GraphQLNameAttribute";
   private const string WHIZBANG_ID_ATTRIBUTE = "Whizbang.Core.WhizbangIdAttribute";
   private const string WHIZBANG_SERIALIZABLE = "Whizbang.WhizbangSerializableAttribute";
@@ -4042,7 +3985,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // (e.g. CompositeEventBase.InnerEvents is a [JsonIgnore] computed view over Inner; serializing it
     // would both duplicate data and create an IEnumerable<IMessage> polymorphism cycle).
     var allProperties = typeSymbol.GetAllProperties().Reverse()
-        .Where(static p => _jsonIgnoreCondition(p) != IGNORE_ALWAYS)
+        .Where(static p => JsonMemberRules.IgnoreCondition(p) != JsonMemberRules.IGNORE_ALWAYS)
         .ToList();
 
     // For types with a primary constructor, order properties to match constructor parameters

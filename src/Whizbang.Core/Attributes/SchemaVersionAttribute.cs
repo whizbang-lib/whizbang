@@ -25,23 +25,24 @@ public sealed class SchemaVersionAttribute : Attribute {
   /// <summary>Declares a version of the message named after this type.</summary>
   /// <param name="version">The version, 1 or higher.</param>
   public SchemaVersionAttribute(int version) {
+    ArgumentOutOfRangeException.ThrowIfLessThan(version, 1);
     Version = version;
   }
 
   /// <summary>Declares a version of the message with the given key.</summary>
   /// <param name="message">The message's key: the name in its message contract lock, or a name of your own.</param>
   /// <param name="version">The version, 1 or higher.</param>
-  public SchemaVersionAttribute(string message, int version) {
+  public SchemaVersionAttribute(string message, int version) : this(version) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(message);
     Message = message;
-    Version = version;
   }
 
   /// <summary>Declares a version of the message another type is a version of.</summary>
   /// <param name="messageType">A type that is already a version of the message.</param>
   /// <param name="version">The version, 1 or higher.</param>
-  public SchemaVersionAttribute(Type messageType, int version) {
+  public SchemaVersionAttribute(Type messageType, int version) : this(version) {
+    ArgumentNullException.ThrowIfNull(messageType);
     MessageType = messageType;
-    Version = version;
   }
 
   /// <summary>The message's key, or null when it was given as a type or left to default to this type's name.</summary>
