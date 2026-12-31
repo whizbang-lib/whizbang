@@ -64,6 +64,24 @@ public sealed class MessageContracts {
   [EditorBrowsable(EditorBrowsableState.Never)]
   public Observability.MessageContractStamp? StampOf(Type type) => (Volatile.Read(ref _tables) ?? _freeze()).Stamps.GetValueOrDefault(type);
 
+  /// <summary>
+  /// <see cref="StampOf(Type)"/> for a payload about to be serialized, with each child's of a composite whose children are
+  /// serialized in it.
+  /// </summary>
+  /// <param name="payload">The payload. Nothing is said of none.</param>
+  internal Observability.MessageContractStamp? StampOf(object? payload) {
+    if (payload is null) {
+      return null;
+    }
+    var own = StampOf(payload.GetType());
+    // A raw composite's children were written before it was, and it carries what each one said.
+    if (payload is not Minting.CompositeEventBase { Inner.Count: > 0 } composite
+        || Observability.MessageContractStamp.ListOf(composite.Inner.Select(child => child is null ? null : StampOf(child.GetType()))) is not { } inner) {
+      return own;
+    }
+    return new() { Key = own?.Key, Version = own?.Version ?? 1, Inner = inner };
+  }
+
   /// <summary>The types that are versions of the message <paramref name="key"/> names, the newest first.</summary>
   /// <param name="key">The message's key.</param>
   public IReadOnlyList<Type> TypesOf(string key) {

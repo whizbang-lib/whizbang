@@ -85,7 +85,7 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
     }
 
     return new SerializedEnvelope(
-      JsonEnvelope: ToStorageForm(envelope, payloadJson, MessageContracts.Registered.StampOf(payloadType)),
+      JsonEnvelope: ToStorageForm(envelope, payloadJson, MessageContracts.Registered.StampOf(payload)),
       EnvelopeType: envelopeTypeName,
       MessageType: messageTypeName
     );

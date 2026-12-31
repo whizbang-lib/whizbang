@@ -345,6 +345,8 @@ public static partial class CompositeInboxFanout {
     var identityVersions = identityComposite?.InnerStreamVersions;
     // #2832: and the fingerprint each child's id was derived with, so a carried id is compared like a direct delivery.
     var identityFingerprints = identityComposite?.InnerDerivationFingerprints;
+    // #3372: and the version each child's payload was written as.
+    var identityContracts = identityComposite?.InnerContracts;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
     // #3216: an ordinary composite's envelope carries each child's origin position by ordinal.
     var (carriedSequences, carriedVersions) = _carriedPositions(identityComposite, source);
@@ -380,6 +382,12 @@ public static partial class CompositeInboxFanout {
       return new FanoutResult(
         FanoutOutcome.Failed, [],
         $"Identity-preserving composite '{compositeTypeName}' carries {identityFingerprints.Count} InnerDerivationFingerprints for {payloads.Count} inner events.",
+        compositeTypeName);
+    }
+    if (identityContracts is not null && identityContracts.Count != payloads.Count) {
+      return new FanoutResult(
+        FanoutOutcome.Failed, [],
+        $"Identity-preserving composite '{compositeTypeName}' carries {identityContracts.Count} InnerContracts for {payloads.Count} inner events.",
         compositeTypeName);
     }
     if (payloads.Count > composite.MaxInnerEventsAllowed) {
@@ -445,7 +453,7 @@ public static partial class CompositeInboxFanout {
         MessageId = new MessageId(childId),
         DerivationFingerprint = childFingerprint,
         Payload = payloads[i],
-        Contract = null,   // #3372: unknown, and never the composite's own
+        Contract = identityContracts?[i],   // #3372: its own or unknown, and never the composite's
         Hops = childHops,
         SourceServiceId = sourceServiceId,
         SourceCommitSequence = sourceCommitSequence,
@@ -605,8 +613,10 @@ public static partial class CompositeInboxFanout {
         source.MessageId.Value, ordinal, sentTypeName ?? CompositeChildIdentity.HashedTypeName(innerType), out var derivedFingerprint);
       childFingerprint = derivedFingerprint;
     }
+    // #3372: what the composite's sender said this child is, for a payload kept as sent.
+    var sentContract = source.Contract?.Inner is { } contracts && ordinal < contracts.Count ? contracts[ordinal] : null;
     MessageEnvelope<TPayload> envelopeOf<TPayload>(TPayload payload) => new() {
-      Contract = null,   // #3372: said when the child is serialized here, unknown when it is kept as sent
+      Contract = null,   // said when the child is serialized here
       Version = source.Version,
       DispatchContext = source.DispatchContext,
       // Identity-preserving composites (re-delivery) keep the child's ORIGINAL id — consumer
@@ -637,13 +647,13 @@ public static partial class CompositeInboxFanout {
     SerializedEnvelope serialized;
     if (sentInner is { } represented && sentTypeName is not null && StoredTypeResolver.StandInsOf(sentTypeName).Count > 0) {
       // #3374: a stand-in holds only what this service needs of the message, so it is never what is stored.
-      serialized = new(envelopeOf(_withoutDiscriminator(represented)), EnvelopeTypeNameHelper.Format(sentTypeName), sentTypeName);
+      serialized = new(EnvelopeSerializer.ToStorageForm(envelopeOf(inner), _withoutDiscriminator(represented), sentContract), EnvelopeTypeNameHelper.Format(sentTypeName), sentTypeName);
     } else {
       serialized = serializer.SerializeEnvelope(envelopeOf(inner));
       if (sentInner is { } sent && !DataProtection.ProtectedTypes.IsProtected(innerType)) {
         // #3389: the child its sender wrote, with the fields this build does not know. A protected type keeps the payload
         // just serialized, which is what seals a member an older sender sent unsealed.
-        serialized = serialized with { JsonEnvelope = EnvelopeSerializer.ToStorageForm(serialized.JsonEnvelope, _withoutDiscriminator(sent), contract: null) };
+        serialized = serialized with { JsonEnvelope = EnvelopeSerializer.ToStorageForm(serialized.JsonEnvelope, _withoutDiscriminator(sent), sentContract) };
       }
     }
     serialized.JsonEnvelope.Priority = source.Priority;   // the storage form carries it whatever the serializer copied

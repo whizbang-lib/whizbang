@@ -606,6 +606,8 @@ public sealed class RedeliveryPump(
       InnerStreamVersions = [.. chunk.Select(c => (long?)c.Version)],
       // #2832: and each event's derivation fingerprint as stored, so the receiver tells a repair from a collision.
       InnerDerivationFingerprints = [.. chunk.Select(c => c.DerivationFingerprint)],
+      // #3372: and the version its payload was written as, so the receiver reads a repair as it reads a live delivery.
+      InnerContracts = MessageContractStamp.ListOf(chunk.Select(c => MessageContractStamp.InText(c.Metadata))),
       OperatorRequested = OperatorRequested,
       // #2867: the bundle says its answerer wrote every child, so the receiver keeps this service as their origin.
       AnsweredByWriter = AnsweredByWriter,

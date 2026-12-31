@@ -35,6 +35,30 @@ public sealed record MessageContractStamp {
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public List<MessageContractStamp?>? Inner { get; init; }
 
+  /// <summary>The list a composite carries: null when nothing is said of any child.</summary>
+  /// <param name="contracts">Each child's stamp, by ordinal.</param>
+  internal static List<MessageContractStamp?>? ListOf(IEnumerable<MessageContractStamp?> contracts) {
+    List<MessageContractStamp?> list = [.. contracts];
+    return list.TrueForAll(static c => c is null) ? null : list;
+  }
+
+  /// <summary>
+  /// The stamp in the text of stored metadata, or null as <see cref="In(JsonElement)"/>. Text that is no JSON has none: whoever
+  /// reads the metadata for itself says so.
+  /// </summary>
+  /// <param name="metadataJson">The metadata's text, or null.</param>
+  internal static MessageContractStamp? InText(string? metadataJson) {
+    // Looked for before it is parsed: hardly any event has one.
+    if (metadataJson?.Contains("\"" + NAME + "\"", StringComparison.Ordinal) != true) {
+      return null;
+    }
+    try {
+      return In(JsonElement.Parse(metadataJson));
+    } catch (JsonException) {
+      return null;
+    }
+  }
+
   /// <summary>The member's name in stored metadata, as on the wire.</summary>
   public const string NAME = "cv";
 
