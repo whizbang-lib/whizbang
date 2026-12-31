@@ -21,6 +21,28 @@ internal static class JsonMemberRules {
   public const string IGNORE_ALWAYS = "Always";
 
   /// <summary>
+  /// Whether generated code can call an init accessor <paramref name="owner"/> declares through
+  /// <c>[UnsafeAccessor]</c>: the accessor is looked up on the exact type the declaration names, which a generic type
+  /// or a type nested in one cannot be named as without its type parameters, and a struct would need a by-ref target.
+  /// </summary>
+  public static bool InitAccessorIsReachable(INamedTypeSymbol owner) {
+    for (var type = owner; type is not null; type = type.ContainingType) {
+      if (type.IsGenericType || type.TypeKind != TypeKind.Class) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// <summary>
+  /// Whether generated code can set <paramref name="property"/> on an object that exists already, which reading it under a
+  /// former name takes (#3375): the constructor parameter or initializer it is set through is bound to its own name.
+  /// </summary>
+  public static bool CanBeSetAfterConstruction(IPropertySymbol property) =>
+    property.SetMethod is { } setter && property.ContainingType.TypeKind == TypeKind.Class
+    && (!setter.IsInitOnly || InitAccessorIsReachable(property.ContainingType));
+
+  /// <summary>
   /// The condition of the property's <c>[JsonIgnore]</c> as a <c>JsonIgnoreCondition</c> member name:
   /// <c>Always</c> for the attribute without a condition, <see langword="null"/> when the property has
   /// no <c>[JsonIgnore]</c>. An <c>Always</c> property is excluded from the generated JsonTypeInfo; a

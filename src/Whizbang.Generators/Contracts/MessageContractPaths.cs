@@ -7,7 +7,6 @@ using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Whizbang.Generators.Contracts;
 
@@ -26,12 +25,6 @@ public static class MessageContractPaths {
     "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
     "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
   };
-
-  private static readonly Regex _lockPath = new(
-    @"(^|/)\.whizbang/contracts/[^/]+/v[1-9][0-9]*\.json$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-
-  private static readonly Regex _representedPath = new(
-    @"(^|/)\.whizbang/represented/[^/]+/v[1-9][0-9]*\.json$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
   /// <summary>The folder for <paramref name="message"/>.</summary>
   /// <param name="message">The message's key.</param>
@@ -59,10 +52,23 @@ public static class MessageContractPaths {
   /// <c>.whizbang/represented</c>, or the sender's own file in another project.
   /// </summary>
   public static bool IsSendersLockPath(string path, string? projectFolder) =>
-    _representedPath.IsMatch(path.Replace('\\', '/')) || (IsLockPath(path) && !IsOwnLockPath(path, projectFolder));
+    _isVersionFileIn("represented", path) || (IsLockPath(path) && !IsOwnLockPath(path, projectFolder));
 
   /// <summary>Whether <paramref name="path"/> is a message contract lock file.</summary>
-  public static bool IsLockPath(string path) => _lockPath.IsMatch(path.Replace('\\', '/'));
+  public static bool IsLockPath(string path) => _isVersionFileIn("contracts", path);
+
+  // .whizbang/<kind>/<message>/v<n>.json, wherever the project is.
+  private static bool _isVersionFileIn(string kind, string path) =>
+    path.Replace('\\', '/').Split('/') is [.., ".whizbang", var folder, { Length: > 0 }, var file] && folder == kind && _isVersionFile(file);
+
+  private static bool _isVersionFile(string file) {
+    const string extension = ".json";
+    if (file.Length <= extension.Length + 1 || file[0] != 'v' || !file.EndsWith(extension, StringComparison.Ordinal)) {
+      return false;
+    }
+    var number = file[1..^extension.Length];
+    return number[0] != '0' && number.All(static c => c is >= '0' and <= '9');
+  }
 
   /// <summary>The name of the folder a lock file is in.</summary>
   public static string FolderOf(string lockPath) => lockPath.Replace('\\', '/').Split('/')[^2];

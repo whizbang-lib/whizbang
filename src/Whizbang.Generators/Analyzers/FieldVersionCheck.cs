@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Whizbang.Generators.Contracts;
 using Whizbang.Generators.Shared.Utilities;
+using Whizbang.Generators.Utilities;
 
 namespace Whizbang.Generators.Analyzers;
 
@@ -29,6 +30,7 @@ internal static class FieldVersionCheck {
         .Where(m => versions.Exists(v => m.NameIn(v) is null) && !MessageContractShapeReader.CanBeMissing(message, m.Property))
         .Select(m => _on(DiagnosticDescriptors.MessageMemberNotInEveryVersionNeedsDefault, message, m)));
       problems.AddRange(_namesUsedTwice(message, members, versions));
+      problems.AddRange(UnreadableFormerNames(message, members));
     }
     foreach (var problem in problems) {
       context.ReportDiagnostic(problem);
@@ -54,6 +56,11 @@ internal static class FieldVersionCheck {
       yield return level.OriginalDefinition;
     }
   }
+
+  /// <summary>Each member that had another name and can't be read under it, so an older message would lose its value.</summary>
+  public static IEnumerable<Diagnostic> UnreadableFormerNames(INamedTypeSymbol type, IEnumerable<MemberVersions> members) => members
+    .Where(static m => m.FormerNames.Any() && !JsonMemberRules.CanBeSetAfterConstruction(m.Property))
+    .Select(m => _on(DiagnosticDescriptors.FormerNameUnreadable, type, m, string.Join("', '", m.FormerNames)));
 
   /// <summary>Each pair of members with one name in some version, reported for the first such version.</summary>
   private static IEnumerable<Diagnostic> _namesUsedTwice(INamedTypeSymbol message, List<MemberVersions> members, List<int> versions) =>

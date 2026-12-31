@@ -141,6 +141,10 @@ public class RepresentsMessageAnalyzerTests {
         [RepresentsMessage("Sales.Cart, Sales")]
         public record Mine : IEvent { [InVersions(Through = 1, Name = "Customer", Reason = "Theirs")] public required string Buyer { get; init; } }
         """))).Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal)).Select(static d => d.Id).ToArray()).IsEmpty();
+    await Assert.That(_ids(await _runAsync("""
+        [RepresentsMessage("Sales.Cart, Sales")]
+        public class Mine(string buyer) : IEvent { [InVersions(Through = 1, Name = "Customer", Reason = "Theirs")] public string Buyer { get; } = buyer; }
+        """))).IsEqualTo("WHIZ234").Because("its value under the former name would be lost");
   }
 
   [Test]

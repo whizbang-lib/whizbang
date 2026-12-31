@@ -31,6 +31,7 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
     DiagnosticDescriptors.RepresentedMessageIsHere,
     DiagnosticDescriptors.RepresentationIncompatible,
     DiagnosticDescriptors.MessageContractLockUnusable,
+    DiagnosticDescriptors.FormerNameUnreadable,
   ];
 
   /// <inheritdoc/>
@@ -57,6 +58,9 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
         context.ReportDiagnostic(_on(DiagnosticDescriptors.RepresentsMessageInvalid, type, problem));
       } else {
         claims.AddRange(represented.Select(claim => (type, claim)));
+        foreach (var unreadable in FieldVersionCheck.UnreadableFormerNames(type, MessageContractShapeReader.MembersOf(type).Select(p => MemberVersions.Read(type, p)))) {
+          context.ReportDiagnostic(unreadable);
+        }
       }
     }
     // By full name: a message is read by it, whichever assembly sent it.

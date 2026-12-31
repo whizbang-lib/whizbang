@@ -1271,6 +1271,22 @@ public static class DiagnosticDescriptors {
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 
+  /// <summary>
+  /// WHIZ234: Error: a member's former name can't be read (#3375).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz234</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor FormerNameUnreadable = new(
+      id: "WHIZ234",
+      title: "A Member's Former Name Can't Be Read",
+      messageFormat: "'{0}.{1}' can't be read from messages that call it '{2}': generated code can't set it once '{0}' is constructed. Give it a set accessor, or an init accessor in a class that isn't generic.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A message written before a member was renamed is read into it after construction. A member without a setter, or in a struct, would lose the value.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
   // ==========================================================================
   // WHIZ230-233: Reading another service's message as a local type
   // ==========================================================================

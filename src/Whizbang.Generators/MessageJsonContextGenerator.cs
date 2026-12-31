@@ -105,33 +105,12 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       IgnoreCondition: JsonMemberRules.IgnoreCondition(p),
       IsRequired: JsonMemberRules.IsRequired(p),
       IsRequiredKeyword: p.IsRequired,
-      InitAccessorOwner: p.SetMethod is { IsInitOnly: true } && _initAccessorIsReachable(p.ContainingType)
+      InitAccessorOwner: p.SetMethod is { IsInitOnly: true } && JsonMemberRules.InitAccessorIsReachable(p.ContainingType)
         ? TypeNameUtilities.FullyQualified(p.ContainingType)
         : null,
       VectorForm: _storedVectorForm(p)) {
-    FormerNames = _canBeSetAfterConstruction(p) ? [.. MemberVersions.Read(p.ContainingType, p).FormerNames] : [],
+    FormerNames = JsonMemberRules.CanBeSetAfterConstruction(p) ? [.. MemberVersions.Read(p.ContainingType, p).FormerNames] : [],
   };
-
-  /// <summary>
-  /// Whether generated code can set <paramref name="p"/> on an object that exists already, which reading it under a former
-  /// name takes (#3375): the constructor parameter or initializer it is set through is bound to its own name.
-  /// </summary>
-  private static bool _canBeSetAfterConstruction(IPropertySymbol p) =>
-    p.SetMethod is { } setter && p.ContainingType.TypeKind == TypeKind.Class && (!setter.IsInitOnly || _initAccessorIsReachable(p.ContainingType));
-
-  /// <summary>
-  /// Whether generated code can call an init accessor <paramref name="owner"/> declares through
-  /// <c>[UnsafeAccessor]</c>: the accessor is looked up on the exact type the declaration names, which a generic type
-  /// or a type nested in one cannot be named as without its type parameters, and a struct would need a by-ref target.
-  /// </summary>
-  private static bool _initAccessorIsReachable(INamedTypeSymbol owner) {
-    for (var type = owner; type is not null; type = type.ContainingType) {
-      if (type.IsGenericType || type.TypeKind != TypeKind.Class) {
-        return false;
-      }
-    }
-    return true;
-  }
 
   private const string GRAPHQL_NAME_ATTRIBUTE = "HotChocolate.GraphQLNameAttribute";
   private const string WHIZBANG_ID_ATTRIBUTE = "Whizbang.Core.WhizbangIdAttribute";

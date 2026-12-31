@@ -279,12 +279,12 @@ public class MessageContractFieldVersionTests {
   /// </summary>
   [Test]
   [RequiresAssemblyFiles]
-  [Arguments("public record Cart(Guid Id) : IEvent { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; } = \"\"; }", true)]
-  [Arguments("public record Cart<T> : IEvent { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; init; } = \"\"; }", true)]
+  [Arguments("public class Cart(string buyer) : IEvent { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; } = buyer; }", true)]
+  [Arguments("public record Cart : Base<int>, IEvent; public abstract record Base<T> { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; init; } = \"\"; }", true)]
   [Arguments("public record struct Cart : IEvent { public Cart() { } [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; set; } = \"\"; }", true)]
-  [Arguments("public record Cart<T> : IEvent { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; set; } = \"\"; }", false)]
+  [Arguments("public record Cart : Base<int>, IEvent; public abstract record Base<T> { [InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] public string Buyer { get; set; } = \"\"; }", false)]
   [Arguments("public record Cart([property: InVersions(Through = 1, Name = \"Customer\", Reason = \"r\")] string Buyer) : IEvent;", false)]
-  [Arguments("public record Cart(Guid Id) : IEvent { [InVersions(Through = 1, Reason = \"r\")] public string? Buyer { get; } }", false)]
+  [Arguments("public class Cart(string? buyer) : IEvent { [InVersions(Through = 1, Reason = \"r\")] public string? Buyer { get; } = buyer; }", false)]
   public async Task AFormerNameNothingCanReadInto_IsAnErrorAsync(string type, bool isRefused) {
     var found = (await _runAsync(type)).Where(static d => d.Id == "WHIZ234").ToArray();
 
