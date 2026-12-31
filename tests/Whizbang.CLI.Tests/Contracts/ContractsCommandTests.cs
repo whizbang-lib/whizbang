@@ -168,6 +168,17 @@ public class ContractsCommandTests {
   }
 
   [Test]
+  public async Task Verify_AfterABuildOfItsOwn_OnlyComparesWithTheSharedBranchAsync() {
+    // A pipeline that has just built the solution has run the build check already.
+    var run = await _runAsync(["verify", "--no-build"], [], released: ["Shop.Cart/v1.json: gone"]);
+
+    await Assert.That(run.Builds.Count).IsEqualTo(0);
+    await Assert.That(run.Exit).IsEqualTo(ContractsCommand.EXIT_REFUSED);
+    await Assert.That((await _runAsync(["verify", "--no-build"], [])).Output).Contains("every released lock is as it was");
+    await Assert.That((await _runAsync(["status", "--no-build"], [])).Error).Contains("--no-build");
+  }
+
+  [Test]
   public async Task Since_IsOnlyForVerifyAsync() {
     await Assert.That((await _runAsync(["lock", "--new", "--since", "abc"], [])).Error).Contains("--since");
     await Assert.That((await _runAsync(["verify", "--new"], [])).Error).Contains("--new");
