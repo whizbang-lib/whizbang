@@ -108,18 +108,17 @@ public partial class ServiceBusConsumerWorker(
   // worker even when the transport delivers them across many parallel consumer threads.
   // Different streams continue to run in parallel via independent per-stream workers.
   private readonly PerStreamSerializer<AsbReceivedItem> _streamSerializer = new(
-    streamIdSelector: static item => _extractStreamId(item.Envelope),
+    streamIdSelector: static item => _extractStreamId(item.Message.Envelope),
     processor: static (item, ct) => item.HandleAsync(ct),
     logger: logger);
 
   private sealed record AsbReceivedItem(
-    IMessageEnvelope Envelope,
-    string? EnvelopeType,
-    Func<IMessageEnvelope, string?, CancellationToken, Task> Handler,
+    TransportMessage Message,
+    Func<TransportMessage, CancellationToken, Task> Handler,
     TaskCompletionSource Done) {
     public async Task HandleAsync(CancellationToken ct) {
       try {
-        await Handler(Envelope, EnvelopeType, ct).ConfigureAwait(false);
+        await Handler(Message, ct).ConfigureAwait(false);
         Done.TrySetResult();
       } catch (Exception ex) {
         Done.TrySetException(ex);
@@ -261,7 +260,7 @@ public partial class ServiceBusConsumerWorker(
             foreach (var msg in batch) {
               var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
               await _streamSerializer.EnqueueAsync(
-                new AsbReceivedItem(msg.Envelope, msg.EnvelopeType, _handleMessageAsync, done), ct);
+                new AsbReceivedItem(msg, _handleMessageAsync, done), ct);
               pending.Add(done.Task);
             }
             if (pending.Count > 0) {
@@ -300,7 +299,8 @@ public partial class ServiceBusConsumerWorker(
     }
   }
 
-  private async Task _handleMessageAsync(IMessageEnvelope envelope, string? envelopeType, CancellationToken ct) {
+  private async Task _handleMessageAsync(TransportMessage message, CancellationToken ct) {
+    var (envelope, envelopeType) = message;
     var inboxActivity = _startInboxActivity(envelope, envelopeType);
 
     // Global concurrency gate — limits total concurrent handlers across all subscriptions
@@ -322,7 +322,7 @@ public partial class ServiceBusConsumerWorker(
         ?? await _directedOrEchoAsync(envelope, envelopeType, scopedProvider, ct);
 
       // Serialize and deduplicate via per-message flush
-      var myWork = await _serializeAndDeduplicateAsync(envelope, envelopeType, discardedOnReceive, strategy, scopedProvider, ct);
+      var myWork = await _serializeAndDeduplicateAsync(message, discardedOnReceive, strategy, scopedProvider, ct);
 
       if (myWork.Count == 0) {
         LogMessageAlreadyProcessed(_logger, envelope.MessageId);
@@ -471,9 +471,10 @@ public partial class ServiceBusConsumerWorker(
   /// Serializes envelope to InboxMessage and flushes through work coordinator for deduplication.
   /// </summary>
   private async Task<List<InboxWork>> _serializeAndDeduplicateAsync(
-    IMessageEnvelope envelope, string? envelopeType, string? discardedOnReceive,
+    TransportMessage message, string? discardedOnReceive,
     IWorkCoordinatorStrategy strategy, IServiceProvider scopedProvider, CancellationToken ct) {
-    var newInboxMessage = _serializeToNewInboxMessage(envelope, envelopeType, scopedProvider);
+    var envelope = message.Envelope;
+    var newInboxMessage = _serializeToNewInboxMessage(message, scopedProvider);
     if (discardedOnReceive is not null) {
       // #1720: stored settled, never claimed or dispatched, and counted under the reason.
       newInboxMessage = newInboxMessage with { DiscardedOnReceive = discardedOnReceive };
@@ -842,7 +843,8 @@ public partial class ServiceBusConsumerWorker(
   /// Handles envelopes from transport which may be strongly-typed or JsonElement-typed.
   /// The actual type information is preserved in envelopeTypeFromTransport for later deserialization.
   /// </summary>
-  private InboxMessage _serializeToNewInboxMessage(IMessageEnvelope envelope, string? envelopeTypeFromTransport, IServiceProvider scopeServiceProvider) {
+  private InboxMessage _serializeToNewInboxMessage(TransportMessage message, IServiceProvider scopeServiceProvider) {
+    var (envelope, envelopeTypeFromTransport) = message;
     // Envelopes from transport can be:
     // 1. Strongly-typed: MessageEnvelope<ProductCreatedEvent> - needs serialization to JsonElement form
     // 2. JsonElement-typed: MessageEnvelope<JsonElement> - already in storage form
@@ -879,8 +881,11 @@ public partial class ServiceBusConsumerWorker(
         "This indicates double-serialization or incorrect envelope creation. " +
         "Envelopes from transport must be strongly-typed (e.g., MessageEnvelope<ProductCreatedEvent>), " +
         "not MessageEnvelope<object> or MessageEnvelope<JsonElement>.");
+    } else if (ReceivedInboxMessageBuilder.AsSent(envelope, message.ReceivedPayload) is { } asSent) {
+      // #3389: the payload its sender wrote, not this build's reading of it.
+      jsonEnvelope = asSent;
     } else {
-      // Strongly-typed envelope - need to serialize it to JsonElement form for storage
+      // Strongly-typed envelope with no sent payload to keep - need to serialize it to JsonElement form for storage
       var serializer = _envelopeSerializer;
 
       // The payload's type is known only at run time: the untyped member writes it under that type, with no

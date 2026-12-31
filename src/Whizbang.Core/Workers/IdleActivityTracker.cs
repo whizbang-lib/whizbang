@@ -12,7 +12,7 @@ namespace Whizbang.Core.Workers;
 /// trivially short (two field assignments on write, one subtraction on read),
 /// so contention from concurrent hook callers is negligible.
 /// </remarks>
-/// <docs>fundamentals/work-coordinator/idle-activity-tracking</docs>
+/// <docs>fundamentals/work-coordinator/backup-tick-coordinator#idle-activity-tracking</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IdleActivityTrackerTests.cs</tests>
 public sealed class IdleActivityTracker : IIdleActivityTracker {
   private readonly TimeProvider _timeProvider;

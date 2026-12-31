@@ -27,7 +27,7 @@ namespace Whizbang.Core.Workers;
 /// (idiomatic .NET) hit the clean path with no abandonment.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/work-coordinator/lease-cancellation</docs>
+/// <docs>fundamentals/work-coordinator/inbox-dispatch#lease-keeper</docs>
 public static class LeaseDispatchExecutor {
   /// <summary>
   /// Runs <paramref name="dispatch"/> with the lease's CT. Returns when the dispatch completes

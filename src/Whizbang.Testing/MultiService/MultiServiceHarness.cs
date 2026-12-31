@@ -36,7 +36,7 @@ namespace Whizbang.Testing.MultiService;
 /// harness snapshots and restores the process-global callback state around every build, so
 /// services stay isolated from each other and from the surrounding test process.
 /// </summary>
-/// <docs>testing/multi-service-harness</docs>
+/// <docs>operations/testing/multi-service-harness</docs>
 public sealed class MultiServiceHarness : IAsyncDisposable {
   private readonly List<ServiceRuntime> _services;
   private readonly WireFaultInjector _faults;

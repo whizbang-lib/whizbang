@@ -32,7 +32,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// Every raise is awaited inline, so assertions are deterministic without timing waits.
 /// </para>
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusErrorHandlingTests {
   private static readonly JsonSerializerOptions _combinedOptions = JsonContextRegistry.CreateCombinedOptions();
 

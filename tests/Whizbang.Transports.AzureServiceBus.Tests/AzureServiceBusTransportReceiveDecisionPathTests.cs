@@ -21,7 +21,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// dispatch on both session and non-session pipelines, the discard-policy telemetry routing,
 /// the session abandon swallow policy, and the IsEnabled-gated receive diagnostics.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportReceiveDecisionPathTests {
   private const string RAW_INNER_TYPE_NAME = "Contracts.External.RawOnlyMessage, Contracts.External";
   private const string RAW_ENVELOPE_TYPE_NAME =

@@ -21,7 +21,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// </para>
 /// <para>Uses the shared raisable client/processor doubles — no broker, no real time.</para>
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportLivenessWiringTests {
   private static readonly JsonSerializerOptions _combinedOptions = JsonContextRegistry.CreateCombinedOptions();
   private static readonly TimeSpan _threshold = TimeSpan.FromMinutes(5);

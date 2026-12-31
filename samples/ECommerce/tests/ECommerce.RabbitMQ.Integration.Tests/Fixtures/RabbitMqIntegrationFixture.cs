@@ -31,6 +31,7 @@ using Whizbang.Core.Transports;
 using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres;
 using Whizbang.Hosting.RabbitMQ;
+using Whizbang.Testing.Containers;
 using Whizbang.Testing.Lifecycle;
 using Whizbang.Testing.Workers;
 using Whizbang.Transports.RabbitMQ;
@@ -919,19 +920,6 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     granted.EnsureSuccessStatusCode();
   }
 
-  /// <summary>Deletes the fixture's virtual host. A failure is logged with the host's name, so a leftover is traceable;
-  /// it is not thrown, so disposing never masks the result of the test that just ran.</summary>
-  private async Task _deleteVirtualHostAsync() {
-    try {
-      using var deleted = await _managementClient.DeleteAsync($"/api/vhosts/{_virtualHostPath}");
-      if (!deleted.IsSuccessStatusCode && deleted.StatusCode != System.Net.HttpStatusCode.NotFound) {
-        Console.WriteLine($"[RabbitMqFixture] Deleting virtual host {_virtualHost} answered {(int)deleted.StatusCode}; it is left on the broker");
-      }
-    } catch (HttpRequestException ex) {
-      Console.WriteLine($"[RabbitMqFixture] Deleting virtual host {_virtualHost} failed ({ex.Message}); it is left on the broker");
-    }
-  }
-
   private async Task _deleteQueueAsync(string queueName, CancellationToken ct = default) {
     try {
       var response = await _managementClient.DeleteAsync($"/api/queues/{_virtualHostPath}/{queueName}", ct);
@@ -960,7 +948,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
     // Connect to postgres database (the template) to create our test database
     builder.Database = "postgres";
-    var adminConnectionString = builder.ConnectionString;
+    var adminConnectionString = PerTestDatabaseFactory.ForSetup(builder.ConnectionString);
 
     await using var connection = new Npgsql.NpgsqlConnection(adminConnectionString);
     await connection.OpenAsync(ct);
@@ -1289,7 +1277,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     // Clean up RabbitMQ resources for this test to prevent stale messages bleeding into subsequent tests: the fixture's
     // virtual host goes, with every queue and exchange its hosts declared in it.
     Console.WriteLine($"[RabbitMqFixture] Deleting virtual host {_virtualHost}...");
-    await _deleteVirtualHostAsync();
+    await VirtualHostCleanup.DeleteAsync(_managementClient, _virtualHost, "RabbitMqFixture");
     Console.WriteLine("[RabbitMqFixture] RabbitMQ resources cleaned up.");
 
     // Clear connection pools to ensure all DB connections are closed
@@ -1337,7 +1325,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
       // Connect to postgres database (the template) to drop our test database
       builder.Database = "postgres";
-      var adminConnectionString = builder.ConnectionString;
+      var adminConnectionString = PerTestDatabaseFactory.ForSetup(builder.ConnectionString);
 
       await using var connection = new Npgsql.NpgsqlConnection(adminConnectionString);
       await connection.OpenAsync();

@@ -87,7 +87,7 @@ public class AsbReceiveDecisionMakerTests {
 
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From((Guid)TrackedGuid.New()),
-      Payload = JsonElement.Parse("{}"),
+      Payload = JsonElement.Parse("""{"Later":"kept"}"""),
       Hops = [new MessageHop {
         Type = HopType.Current,
         ServiceInstance = new ServiceInstanceInfo {
@@ -107,6 +107,8 @@ public class AsbReceiveDecisionMakerTests {
     await Assert.That(decision.Action).IsEqualTo(AsbReceiveAction.Process);
     await Assert.That(decision.Reason).IsEqualTo("Ok");
     await Assert.That(decision.Envelope).IsNotNull();
+    await Assert.That(decision.ReceivedPayload!.Value.GetProperty("Later").GetString()).IsEqualTo("kept")
+      .Because("the payload goes on as its sender wrote it, beside the typed envelope (#3389)");
   }
 
   private static JsonTypeInfo? _resolveAlwaysNull(string typeName, JsonSerializerOptions options) => null;

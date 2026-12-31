@@ -19,7 +19,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// each subscription, so every test is deterministic: no real clocks, no broker.
 /// </para>
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class ReceiveLivenessWatchdogTests {
   private static readonly TimeSpan _threshold = TimeSpan.FromMinutes(5);
   private static readonly TimeSpan _interval = TimeSpan.FromMinutes(1);

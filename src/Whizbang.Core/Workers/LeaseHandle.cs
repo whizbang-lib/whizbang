@@ -33,7 +33,7 @@ namespace Whizbang.Core.Workers;
 /// token (so any stragglers awaiting it see cancellation) and is idempotent.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/work-coordinator/lease-cancellation</docs>
+/// <docs>fundamentals/work-coordinator/inbox-dispatch#lease-keeper</docs>
 public sealed class LeaseHandle : IDisposable {
   private readonly TimeProvider _timeProvider;
   private readonly int _maxRenewals;

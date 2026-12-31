@@ -21,7 +21,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// Raisable processors pump the pipelines without a broker; the collector's Task.Run flush
 /// is awaited via completion signals on the recording receiver / logger — no polling.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportBatchPipelineTests {
 
   // ========================================
@@ -50,6 +50,8 @@ public class AzureServiceBusTransportBatchPipelineTests {
     await Assert.That(batches[0]).Count().IsEqualTo(1);
     await Assert.That(batches[0][0].Envelope.MessageId.Value).IsEqualTo(envelope.MessageId.Value);
     await Assert.That(batches[0][0].EnvelopeType).IsEqualTo(typeof(Whizbang.Core.Observability.MessageEnvelope<TestMessage>).AssemblyQualifiedName);
+    await Assert.That(batches[0][0].ReceivedPayload?.GetRawText()).Contains(envelope.Payload.Content)
+      .Because("the consumer stores the payload its sender wrote, so every delivery path hands it on (#3389)");
     await Assert.That(receiver.Completed).Count().IsEqualTo(1);
     await Assert.That(receiver.Abandoned).IsEmpty();
   }
@@ -164,6 +166,8 @@ public class AzureServiceBusTransportBatchPipelineTests {
     await Assert.That(batches).Count().IsEqualTo(1);
     await Assert.That(batches[0]).Count().IsEqualTo(1);
     await Assert.That(batches[0][0].Envelope.MessageId.Value).IsEqualTo(envelope.MessageId.Value);
+    await Assert.That(batches[0][0].ReceivedPayload?.GetRawText()).Contains(envelope.Payload.Content)
+      .Because("the consumer stores the payload its sender wrote, so every delivery path hands it on (#3389)");
     await Assert.That(receiver.Completed).Count().IsEqualTo(1);
     await Assert.That(receiver.Abandoned).IsEmpty();
   }

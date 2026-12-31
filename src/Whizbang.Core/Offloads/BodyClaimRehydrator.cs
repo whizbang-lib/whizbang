@@ -181,7 +181,9 @@ public static class BodyClaimRehydrator {
     var options = serviceProvider.GetService<IOptionsMonitor<MessageBodyOffloadOptions>>()?.CurrentValue;
     var cleanupClaim = options?.ActiveCleanup == true ? claim : null;
 
-    return RehydrateResult.Rehydrated(rehydrated, claimPayload.OriginalTypeName, cleanupClaim);
+    return RehydrateResult.Rehydrated(rehydrated, claimPayload.OriginalTypeName, cleanupClaim) with {
+      ReceivedPayload = Whizbang.Core.Transports.ReceivedEnvelopeReader.PayloadOf(downloaded.Span, typeInfo.Options),
+    };
   }
 
   // Everything but the key id and the wrapped key, which a re-wrap changes, must match the claim's copy.
@@ -222,6 +224,13 @@ public sealed record RehydrateResult {
   /// <docs>fundamentals/offloads/message-body-store</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:OffloadedBodyUnreadable_DeadLetteredWithDownloadedBodyAsync</tests>
   public string? RawBody { get; init; }
+
+  /// <summary>
+  /// On a rehydrated result, the original body's payload exactly as its sender wrote it, which is what the consumer
+  /// stores (#3389); null otherwise.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:OffloadedMessage_WithAFieldThisBuildDoesNotHave_IsStoredAsSentAsync</tests>
+  public JsonElement? ReceivedPayload { get; init; }
 
   /// <summary>True when the input envelope carried a body claim and was successfully rehydrated.</summary>
   public bool WasRehydrated { get; init; }
