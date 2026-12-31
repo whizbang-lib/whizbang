@@ -24,6 +24,8 @@ public class MSBuildGlobalOptionsTests {
       "ProjectDir",
       "WhizbangEmitMessageRegistry",
       "WhizbangIncludePinnedTypeLedger",
+      "WhizbangContractLocks",
+      "WhizbangRequireContractReason",
       "EnableAotAnalyzer",
     ]);
   }

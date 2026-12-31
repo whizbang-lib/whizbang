@@ -164,7 +164,10 @@ Built in slices, each committed red, then green.
 - [x] Derived types and their `$type` values in the shape. The generated JSON and the shape share one rule (`PolymorphicDiscriminators`, `PolymorphicBases`), and `ASecondVariantOfTheSameSimpleName_ChangesTheValueOfTheFirst_AndTheHashAsync` proves the trap is seen. A lock that describes a type nothing refers to is refused.
 - [x] Keys: which message and version a type is (`MessageContractIdentity`: D1, D3 to D5, D7, D8, D10), and file names (`MessageContractPaths`: C13). A type is found again by its pinned id, then by its name or a former name while the lock has no pinned id.
 - [ ] Still to cover for keys: `typeof` a type in another assembly that was renamed there. This assembly can't see that assembly's locks, so the frozen key must travel in its metadata. Until then the key would come out as the new name. Also D2 and D6.
-- [ ] The build check and its errors (A2, A3, A8 to A11, C4), with a diagnostic id each.
+- [x] The build check (`MessageContractAnalyzer` over `MessageContractCheck`, `DeclaredContractReader`, `MessageContractLockSet`): WHIZ210 to WHIZ221, one id per problem (A1 to A3, A7 to A11, C4, C5, D1, D3 to D5, D8 to D10, G1). Settings: `WhizbangContractLocks=false` leaves a project out, `WhizbangRequireContractReason=false` drops only the reason rule. When a lock file can't be used, that is the only error, because nothing else can be trusted then.
+- [ ] Before the PR: lock the messages of the shipped packages (`Whizbang.Core` has 79) and turn the check on for them. `Directory.Build.props` turns it off for this repository until then.
+- [ ] Open: a way to delete an event on purpose. WHIZ221 refuses it today, whatever its history; D9 allows it when a converter or the locked shape can still read what is stored. A deleted command is not reported.
+- [ ] Locking must see generated messages too, a saga's events among them. A generator can't see what another generated, but an analyzer can, so the lock build should take its files from what the check itself reads.
 - [ ] `[InVersions]` on fields.
 - [ ] Locking: the build option, then the CLI over it (B1 to B9, G1 to G7).
 - [ ] The CI check against the shared branch (C7 to C11).

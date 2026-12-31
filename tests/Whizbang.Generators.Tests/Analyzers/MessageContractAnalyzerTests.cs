@@ -19,6 +19,7 @@ namespace Whizbang.Generators.Tests.Analyzers;
 /// </summary>
 /// <docs>fundamentals/events/message-contract-locking</docs>
 /// <code-under-test>src/Whizbang.Generators/Analyzers/MessageContractAnalyzer.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Generators/Contracts/DeclaredContractReader.cs</code-under-test>
 [Category("Analyzers")]
 [Category("MessageContracts")]
 public class MessageContractAnalyzerTests {

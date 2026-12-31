@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
 
 namespace Whizbang.Generators.Contracts;
 
@@ -15,5 +18,30 @@ public sealed record UnusableLock(string Path, ContractLockProblem Problem);
 public sealed record MessageContractLockSet(IReadOnlyList<MessageContractLock> Locks, IReadOnlyList<UnusableLock> Unusable) {
   /// <summary>Reads the lock files among <paramref name="files"/>.</summary>
   /// <param name="files">Paths and texts. A file that isn't a lock file is passed over.</param>
-  public static MessageContractLockSet Read(IEnumerable<KeyValuePair<string, string>> files) => new([], files is null ? [] : [new("unread", ContractLockProblem.None)]);
+  public static MessageContractLockSet Read(IEnumerable<KeyValuePair<string, string>> files) {
+    var locks = new List<MessageContractLock>();
+    var unusable = new List<UnusableLock>();
+    var seen = new HashSet<(string, int)>();
+    // By path, so which of two duplicates is reported doesn't depend on the order the build lists them in.
+    foreach (var file in files.Where(static f => MessageContractPaths.IsLockPath(f.Key)).OrderBy(static f => f.Key, System.StringComparer.Ordinal)) {
+      var read = MessageContractLock.Parse(file.Value, out var problem);
+      if (read is not null) {
+        problem = _problemOfPlace(file.Key, read, seen);
+      }
+      if (problem == ContractLockProblem.None) {
+        locks.Add(read!);
+      } else {
+        unusable.Add(new(file.Key, problem));
+      }
+    }
+    return new(locks, unusable);
+  }
+
+  private static ContractLockProblem _problemOfPlace(string path, MessageContractLock read, HashSet<(string, int)> seen) {
+    var name = path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
+    if (Path.GetFileNameWithoutExtension(name) != "v" + read.Version.ToString(CultureInfo.InvariantCulture)) {
+      return ContractLockProblem.Misplaced;
+    }
+    return seen.Add((read.Message, read.Version)) ? ContractLockProblem.None : ContractLockProblem.Duplicate;
+  }
 }

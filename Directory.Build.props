@@ -19,6 +19,12 @@
     <WhizbangRoslynBaselineTargetFramework>net10.0</WhizbangRoslynBaselineTargetFramework>
   </PropertyGroup>
 
+  <!-- Message contract locking (#3372) is on by default for consumers. This repository's own projects are left out until the
+       shipped packages' messages are locked; its tests and samples declare messages nobody stores. -->
+  <PropertyGroup>
+    <WhizbangContractLocks Condition="'$(WhizbangContractLocks)' == ''">false</WhizbangContractLocks>
+  </PropertyGroup>
+
   <!-- The baseline Roslyn build of an analyzer or generator (#2989): <name>.RoslynBaseline.csproj, beside <name>.csproj,
        imports that project and builds the same source against the baseline Roslyn (Directory.Packages.props). It is the
        same assembly, so its outputs, intermediates and lock file are kept apart from the project's own; the lock file

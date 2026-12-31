@@ -16,6 +16,18 @@
     <CompilerVisibleProperty Include="WhizbangIncludePinnedTypeLedger" />
   </ItemGroup>
 
+  <!-- Message contract locking (#3372): the committed locks, one file for each version of each message, are given to the
+       check that compares the project's messages with them (WHIZ210 to WHIZ221). On by default: a project that has never
+       locked its messages gets one error that says how to. WhizbangContractLocks=false leaves a project out, and
+       WhizbangRequireContractReason=false lets a new version go without saying why it exists. -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="WhizbangContractLocks" />
+    <CompilerVisibleProperty Include="WhizbangRequireContractReason" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(WhizbangContractLocks)' != 'false'">
+    <AdditionalFiles Include="$(MSBuildProjectDirectory)/.whizbang/contracts/*/v*.json" />
+  </ItemGroup>
+
   <!-- Whizbang Message Registry and pinned-type ledger: read the JSON a generator embedded in the BUILT assembly.
 
        MessageRegistryGenerator and PinnedTypeLedgerGenerator each emit one `internal const string Json`, and the

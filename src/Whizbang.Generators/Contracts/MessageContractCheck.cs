@@ -1,7 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 
 namespace Whizbang.Generators.Contracts;
 
@@ -41,6 +44,68 @@ public static class MessageContractCheck {
   /// <param name="locks">Its locks.</param>
   /// <param name="requireReason">Whether a version after the first must say why it exists.</param>
   public static IReadOnlyList<ContractFinding> Run(
-      IReadOnlyList<IdentifiedContract> contracts, IReadOnlyList<MessageContractLock> locks, bool requireReason) =>
-    contracts.Count > 9 && locks.Count > 9 && requireReason ? [] : [new(ContractFindingKind.Changed, null, "unread", 0, "")];
+      IReadOnlyList<IdentifiedContract> contracts, IReadOnlyList<MessageContractLock> locks, bool requireReason) {
+    if (locks.Count == 0) {
+      return contracts.Count == 0
+        ? []
+        : [new(ContractFindingKind.NeverLocked, null, "", 0, contracts.Count.ToString(CultureInfo.InvariantCulture))];
+    }
+    var locksOf = locks.ToLookup(static l => l.Message, StringComparer.Ordinal);
+    var typesOf = contracts.ToLookup(static c => c.Message, StringComparer.Ordinal);
+    return [
+      .. contracts.SelectMany(c => _findingsOn(c, [.. locksOf[c.Message]], [.. typesOf[c.Message]], requireReason)),
+      .. locksOf.Select(l => _versionGone(l.OrderBy(static v => v.Version).Last(), typesOf[l.Key])).OfType<ContractFinding>(),
+    ];
+  }
+
+  private static IEnumerable<ContractFinding> _findingsOn(
+      IdentifiedContract contract, List<MessageContractLock> locks, List<IdentifiedContract> types, bool requireReason) {
+    var version = contract.Contract.Version;
+    if (locks.Find(l => l.Version == version) is { } locked) {
+      if (locked.Shape.Hash != contract.Contract.Shape.Hash) {
+        yield return _on(contract, ContractFindingKind.Changed, _inWords(MessageContractDifferences.Between(locked.Shape, contract.Contract.Shape)));
+      }
+    } else if (_next(contract, locks, types) is { } next && next != version) {
+      yield return _on(contract, ContractFindingKind.VersionSkipped, next.ToString(CultureInfo.InvariantCulture));
+      yield break;
+    } else {
+      yield return _on(contract, ContractFindingKind.NotLocked, "");
+    }
+    if (requireReason && version > 1 && !contract.Contract.Reasons.Any(ContractReasons.SaysSomething)) {
+      yield return _on(contract, ContractFindingKind.ReasonMissing, "");
+    }
+  }
+
+  /// <summary>
+  /// The version a type without a lock should have: the one after the latest locked, counting other new versions on the way,
+  /// or its own when the message's name says its earlier versions are elsewhere.
+  /// </summary>
+  private static int _next(IdentifiedContract contract, List<MessageContractLock> locks, List<IdentifiedContract> types) {
+    var version = contract.Contract.Version;
+    var declared = new HashSet<int>(types.Select(static t => t.Contract.Version));
+    var isNamed = contract.Contract.Key is not null || contract.Contract.Anchor != contract.Contract.Self;
+    if (locks.Count == 0 && isNamed && version == declared.Min() && version > 0) {
+      return version;
+    }
+    var next = locks.Count == 0 ? 1 : locks.Max(static l => l.Version) + 1;
+    while (next < version && declared.Contains(next)) {
+      next++;
+    }
+    return next;
+  }
+
+  /// <summary>The finding for an event whose latest locked version no type reads, or null.</summary>
+  private static ContractFinding? _versionGone(MessageContractLock latest, IEnumerable<IdentifiedContract> types) =>
+    latest.Shape.Kind == "event" && types.All(t => t.Contract.Version > 0 && t.Contract.Version < latest.Version)
+      ? new(ContractFindingKind.VersionGone, null, latest.Message, latest.Version, latest.Type)
+      : null;
+
+  private static ContractFinding _on(IdentifiedContract contract, ContractFindingKind kind, string detail) =>
+    new(kind, contract.Contract, contract.Message, contract.Contract.Version, detail);
+
+  private const int MOST_CHANGES_NAMED = 5;
+
+  private static string _inWords(IReadOnlyList<string> changes) =>
+    string.Join("; ", changes.Take(MOST_CHANGES_NAMED))
+    + (changes.Count > MOST_CHANGES_NAMED ? $"; and {(changes.Count - MOST_CHANGES_NAMED).ToString(CultureInfo.InvariantCulture)} more" : "");
 }
