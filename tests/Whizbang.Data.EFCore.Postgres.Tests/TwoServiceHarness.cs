@@ -652,8 +652,9 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
     await expansion.RunOnceAsync(CancellationToken.None);
     using var backfill = new SubscriptionBackfillWorker(scopes, options, _loggers.CreateLogger<SubscriptionBackfillWorker>(),
       _consumerProvider!.GetService<TimeProvider>());
-    for (var guard = 0; await backfill.RunOnceAsync(CancellationToken.None); guard++) {
-      if (guard == 50) {
+    var windows = 0;
+    while (await backfill.RunOnceAsync(CancellationToken.None)) {
+      if (++windows > 50) {
         throw new InvalidOperationException("a paced backfill is still running after 50 windows");
       }
       await _pumpUntilQuietAsync();
