@@ -140,8 +140,8 @@ public sealed class DispatcherLocalInvokeAndSyncTimingTests {
       // Act
       var result = await dispatcher.LocalInvokeAndSyncAsync(command, timeout: timeout);
 
-      // Assert - the caller's timeout is the one the wait is held to, so it ends at 50ms rather than the awaiter's 500ms.
-      // Decided by what the awaiter was handed, not by a stopwatch, which a loaded machine pushes past any bound.
+      // Assert - the caller's timeout is the one the wait is held to, so it ends at 50ms, not the awaiter's 500ms.
+      // Decided by what the awaiter was handed, not by a measured duration, which load pushes past any bound.
       await Assert.That(delayingAwaiter.LastTimeout).IsEqualTo(timeout);
       await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.TimedOut);
     } finally {
@@ -192,7 +192,7 @@ public sealed class DispatcherLocalInvokeAndSyncTimingTests {
       var result = await dispatcher.LocalInvokeAndSyncAsync(command);
 
       // Assert - returns without waiting: the awaiter, which would hold it five seconds, is never asked. That is the
-      // signal; a stopwatch bound would only measure how loaded the machine is.
+      // signal; an upper bound on the elapsed time would only measure how loaded the machine is.
       await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents);
       await Assert.That(delayingAwaiter.WaitWasCalled).IsFalse();
     } finally {
