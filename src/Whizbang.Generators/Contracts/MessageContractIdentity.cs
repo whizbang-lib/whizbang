@@ -1,7 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System;
 using System.Collections.Generic;
+using System.Linq;
+using Whizbang.Generators.Ledger;
 
 namespace Whizbang.Generators.Contracts;
 
@@ -44,6 +47,74 @@ public static class MessageContractIdentity {
   /// <param name="contracts">The types compiled now.</param>
   /// <param name="locks">Every committed message contract lock.</param>
   public static (IReadOnlyList<IdentifiedContract> Identified, IReadOnlyList<ContractIdentityError> Errors) Resolve(
-      IReadOnlyList<DeclaredContract> contracts, IReadOnlyList<MessageContractLock> locks) =>
-    contracts.Count == locks.Count ? ([], []) : ([], new ContractIdentityError[contracts.Count]);
+      IReadOnlyList<DeclaredContract> contracts, IReadOnlyList<MessageContractLock> locks) {
+    var identified = new List<IdentifiedContract>();
+    var errors = new List<ContractIdentityError>();
+    foreach (var contract in contracts) {
+      var twin = contracts.FirstOrDefault(other => !ReferenceEquals(other, contract) && _isPinnedAs(contract.Self.PinnedId, other.Self.PinnedId));
+      if (twin is not null) {
+        errors.Add(new(ContractIdentityProblem.PinnedIdShared, contract, twin.Self.Type));
+      } else if (_messageOf(contract, locks, out var error) is { } message) {
+        identified.Add(new(message, contract));
+      } else {
+        errors.Add(error!);
+      }
+    }
+    _refuseVersionsClaimedTwice(identified, errors);
+    // In the order the types were given, so two builds of one source report alike.
+    var order = contracts.Select(static (contract, i) => (contract, i)).ToDictionary(static c => c.contract.Self.Type, static c => c.i, StringComparer.Ordinal);
+    return (identified, [.. errors.OrderBy(e => order[e.Contract.Self.Type])]);
+  }
+
+  private static string? _messageOf(DeclaredContract contract, IReadOnlyList<MessageContractLock> locks, out ContractIdentityError? error) {
+    var message = contract.Key;
+    if (message is null) {
+      if (contract.Anchor is not { } anchor) {
+        error = new(ContractIdentityProblem.Loop, contract, null);
+        return null;
+      }
+      message = _lockedAs(anchor, locks);
+      if (message is null && _nameIsAnothers(anchor.Type, locks) is { } another) {
+        error = new(ContractIdentityProblem.PinnedIdDiffers, contract, another);
+        return null;
+      }
+      message ??= anchor.Type;
+    }
+    if (_lockedAs(contract.Self, locks) is { } lockedAs && lockedAs != message) {
+      error = new(ContractIdentityProblem.KeyChanged, contract, lockedAs);
+      return null;
+    }
+    error = null;
+    return message;
+  }
+
+  /// <summary>
+  /// The message <paramref name="anchor"/> is locked as: by its pinned id, or by its name or a former one when the lock
+  /// was written before it had an id.
+  /// </summary>
+  private static string? _lockedAs(ContractAnchor anchor, IReadOnlyList<MessageContractLock> locks) =>
+    (locks.FirstOrDefault(l => _isPinnedAs(l.PinnedId, anchor.PinnedId))
+      ?? locks.FirstOrDefault(l => l.PinnedId is null
+        && anchor.FormerNames.Select(_withoutAssembly).Prepend(anchor.Type).Contains(l.Type, StringComparer.Ordinal)))?.Message;
+
+  /// <summary>The locked message a type of this name would be taken for without being it, or null.</summary>
+  private static string? _nameIsAnothers(string type, IReadOnlyList<MessageContractLock> locks) =>
+    locks.FirstOrDefault(l => l.Type == type || l.Message == type)?.Message;
+
+  private static bool _isPinnedAs(string? pinnedId, string? other) =>
+    pinnedId is not null && string.Equals(pinnedId, other, StringComparison.OrdinalIgnoreCase);
+
+  private static string _withoutAssembly(string formerName) =>
+    PinnedTypeLedger.AssemblyOf(formerName) is { } assembly
+      ? formerName[..formerName.LastIndexOf(assembly, StringComparison.Ordinal)].TrimEnd(' ', ',')
+      : formerName;
+
+  private static void _refuseVersionsClaimedTwice(List<IdentifiedContract> identified, List<ContractIdentityError> errors) {
+    foreach (var claimed in identified.GroupBy(static i => (i.Message, i.Contract.Version)).Where(static g => g.Count() > 1).ToList()) {
+      foreach (var one in claimed) {
+        errors.Add(new(ContractIdentityProblem.VersionClaimedTwice, one.Contract, claimed.First(other => !ReferenceEquals(other, one)).Contract.Self.Type));
+        identified.Remove(one);
+      }
+    }
+  }
 }

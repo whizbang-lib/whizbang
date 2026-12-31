@@ -151,13 +151,19 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
 - **Startup or build error:** a perspective that applies only an event type an upcaster replaces, because it would silently receive nothing.
 - **Between services:** a service built before a new version existed can't have its type or an upcaster for it. It reads the message as the newest version of that key it has, when compatible; otherwise phase 5's rules apply.
 
+### In-memory baseline (2026-12-31)
+`DispatcherBenchmarks` and `VoidReceptorBenchmarks`, develop `6f49c957f` against `1e4625002` (phase 1), three alternating rounds in process on build-server-01.
+- **Allocations are the same in all 17 benchmarks**, to within the 0.02 KB they vary by from round to round on develop too. Per call: local invoke 4.31 KB, send 3.10 KB, void receptor 1.01 KB, regular receptor 2.49 KB. For 100 commands: local invoke 436.1 KB, invoke many 429.7 KB, send 308.0 KB, send many 336.8 KB.
+- **Timings are not a baseline.** The server's load was 37 to 65 and single rounds differ by more than two to one, in both directions. Repeat them on a quiet machine before the PR.
+
 ### Phase 2 progress
 Built in slices, each committed red, then green.
 - [x] `[SchemaVersion]` by version, name or type (`SchemaVersionAttributeTests`).
 - [x] The full nested shape and its hash (`MessageContractShapeReader`, `MessageContractShapeReaderTests`: A1, A4 to A7, A12). Nested types are numbered in the hash, not named, so renaming one is no change. Framework types are named and not opened. An initializer in another assembly isn't recorded, because an editor sees it and a command-line build doesn't.
 - [x] The lock file (`MessageContractLock`, `MessageContractLockTests`: B7, C5, C6, C12, G3). It also records the type's name and pinned id at lock time, which finds the message again after a rename, and a hash that shows an edit by hand.
 - [x] Derived types and their `$type` values in the shape. The generated JSON and the shape share one rule (`PolymorphicDiscriminators`, `PolymorphicBases`), and `ASecondVariantOfTheSameSimpleName_ChangesTheValueOfTheFirst_AndTheHashAsync` proves the trap is seen. A lock that describes a type nothing refers to is refused.
-- [ ] Keys: which message and version a type is (D1 to D8, D10), and file names (C13).
+- [x] Keys: which message and version a type is (`MessageContractIdentity`: D1, D3 to D5, D7, D8, D10), and file names (`MessageContractPaths`: C13). A type is found again by its pinned id, then by its name or a former name while the lock has no pinned id.
+- [ ] Still to cover for keys: `typeof` a type in another assembly that was renamed there. This assembly can't see that assembly's locks, so the frozen key must travel in its metadata. Until then the key would come out as the new name. Also D2 and D6.
 - [ ] The build check and its errors (A2, A3, A8 to A11, C4), with a diagnostic id each.
 - [ ] `[InVersions]` on fields.
 - [ ] Locking: the build option, then the CLI over it (B1 to B9, G1 to G7).

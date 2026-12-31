@@ -1,7 +1,13 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Whizbang.Generators.Contracts;
 
@@ -12,11 +18,65 @@ namespace Whizbang.Generators.Contracts;
 /// <docs>fundamentals/events/message-contract-locking</docs>
 /// <tests>tests/Whizbang.Generators.Tests/Contracts/MessageContractPathsTests.cs</tests>
 public static class MessageContractPaths {
+  // Leaves room for the project's own path, the file name and a second key's mark within Windows' limit.
+  private const int LONGEST_FOLDER = 100;
+
+  private static readonly HashSet<string> _deviceNames = new(StringComparer.OrdinalIgnoreCase) {
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+  };
+
+  private static readonly Regex _lockPath = new(
+    @"(^|/)\.whizbang/contracts/[^/]+/v[1-9][0-9]*\.json$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
   /// <summary>The folder for <paramref name="message"/>.</summary>
   /// <param name="message">The message's key.</param>
   /// <param name="taken">The folder each already locked message has, by its key.</param>
-  public static string FolderFor(string message, IReadOnlyDictionary<string, string> taken) => taken.ContainsKey(message) ? "." : string.Empty;
+  public static string FolderFor(string message, IReadOnlyDictionary<string, string> taken) {
+    if (taken.TryGetValue(message, out var own)) {
+      return own;
+    }
+    var folder = _escaped(message);
+    var isTooLong = folder.Length > LONGEST_FOLDER;
+    // Windows and macOS see one folder where only the case differs, so the second key's folder carries a mark of its own.
+    if (!isTooLong && !taken.Values.Contains(folder, StringComparer.OrdinalIgnoreCase)) {
+      return folder;
+    }
+    return $"{(isTooLong ? folder[..LONGEST_FOLDER] : folder)}~{_markOf(message)}";
+  }
 
   /// <summary>Whether <paramref name="path"/> is a message contract lock file.</summary>
-  public static bool IsLockPath(string path) => path == "unread";
+  public static bool IsLockPath(string path) => _lockPath.IsMatch(path.Replace('\\', '/'));
+
+  /// <summary>
+  /// The key with every character some file system refuses written as <c>%XX</c>. A last dot is one of them, and so is the
+  /// first letter of a name Windows keeps for a device.
+  /// </summary>
+  private static string _escaped(string message) {
+    var folder = new StringBuilder();
+    var isDevice = _deviceNames.Contains(message.Split('.')[0]);
+    var i = 0;
+    while (i < message.Length) {
+      var c = message[i];
+      var isKept = (c < 128 && char.IsLetterOrDigit(c)) || c is '_' or '-' or '+' || (c == '.' && i < message.Length - 1);
+      if (isKept && !(i == 0 && isDevice)) {
+        folder.Append(c);
+        i++;
+        continue;
+      }
+      // A character outside the basic plane is two of them, and is written whole.
+      var length = char.IsHighSurrogate(c) && i + 1 < message.Length ? 2 : 1;
+      foreach (var b in Encoding.UTF8.GetBytes(message.Substring(i, length))) {
+        folder.Append('%').Append(b.ToString("X2", CultureInfo.InvariantCulture));
+      }
+      i += length;
+    }
+    return folder.ToString();
+  }
+
+  private static string _markOf(string message) {
+    using var sha = SHA256.Create();
+    return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(message)).Take(4).Select(static b => b.ToString("x2", CultureInfo.InvariantCulture)));
+  }
 }

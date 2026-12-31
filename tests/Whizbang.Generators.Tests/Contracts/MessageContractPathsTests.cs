@@ -25,6 +25,7 @@ public class MessageContractPathsTests {
   [Arguments("100%", "100%25")]
   [Arguments("two words", "two%20words")]
   [Arguments("naïve", "na%C3%AFve")]
+  [Arguments("cart🛒", "cart%F0%9F%9B%92")]
   [Arguments("..", ".%2E")]
   [Arguments("ends.", "ends%2E")]
   [Arguments("con", "%63on")]
