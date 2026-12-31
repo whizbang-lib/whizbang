@@ -85,6 +85,21 @@ public static class StoredTypeResolver {
   }
 
   /// <summary>
+  /// The local types that stand for the message <paramref name="storedName"/> names (<c>[RepresentsMessage]</c>). Empty for
+  /// a message this service has a type for, former names included: that type reads it, and no stand-in is asked.
+  /// </summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <returns>The representing types, the newest version first.</returns>
+  internal static IReadOnlyList<MessageRepresentation> StandInsOf(string storedName) =>
+    MessageRepresentations.Registered.IsEmpty || TryResolve(storedName, out _) ? [] : MessageRepresentations.Registered.Of(storedName);
+
+  /// <summary>Whether a local type that stands for the message <paramref name="storedName"/> names is an event.</summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <returns>True for a represented event.</returns>
+  internal static bool IsRepresentedAsEvent(string storedName) =>
+    StandInsOf(storedName).Any(static standIn => typeof(IEvent).IsAssignableFrom(standIn.Type));
+
+  /// <summary>
   /// The names a question about an event's namespace is asked of, in order: the name its type has now, then the stored one.
   /// A rename can move a type to a namespace another service owns, or leave a namespace nobody owns.
   /// </summary>

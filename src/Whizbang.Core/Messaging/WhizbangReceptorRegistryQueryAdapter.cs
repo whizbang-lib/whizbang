@@ -32,16 +32,22 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryFormerNameTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryRepresentedTests.cs</tests>
   public bool HasReceptors(LifecycleStage stage, string messageType)
-    => _hasReceptors(stage, messageType) || (StoredTypeResolver.TryGetCurrentName(messageType, out var current) && _hasReceptors(stage, current));
+    => _hasReceptors(stage, messageType)
+       || (StoredTypeResolver.TryGetCurrentName(messageType, out var current) && _hasReceptors(stage, current))
+       || _anyStandIn(messageType, stage, static (query, at, name) => query._hasReceptors(at, name));
 
   private bool _hasReceptors(LifecycleStage stage, string messageType)
     => _scoped?.HasReceptors(stage, messageType) ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.HasReceptors(stage, messageType);
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryFormerNameTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryRepresentedTests.cs</tests>
   public bool HasInboxHandler(string messageType)
-    => _hasInboxHandler(messageType) || (StoredTypeResolver.TryGetCurrentName(messageType, out var current) && _hasInboxHandler(current));
+    => _hasInboxHandler(messageType)
+       || (StoredTypeResolver.TryGetCurrentName(messageType, out var current) && _hasInboxHandler(current))
+       || _anyStandIn(messageType, default, static (query, _, name) => query._hasInboxHandler(name));
 
   private bool _hasInboxHandler(string messageType)
     => _scoped?.HasInboxHandler(messageType) ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.HasInboxHandler(messageType);
@@ -57,7 +63,9 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WhizbangReceptorRegistryQueryAdapterTests.cs:HasAnyConsumer_EnvelopeWrappedName_OfARuntimeConsumedPayload_CountsAsConsumerAsync</tests>
   public bool HasAnyConsumer(string messageType) {
     var payloadType = EventTypeMatchingHelper.ExtractInnerPayloadTypeName(messageType);
-    return _hasAnyConsumer(payloadType) || (StoredTypeResolver.TryGetCurrentName(payloadType, out var current) && _hasAnyConsumer(current));
+    return _hasAnyConsumer(payloadType)
+      || (StoredTypeResolver.TryGetCurrentName(payloadType, out var current) && _hasAnyConsumer(current))
+      || _anyStandIn(payloadType, default, static (query, _, name) => query._hasAnyConsumer(name));
   }
 
   private bool _hasAnyConsumer(string payloadType)
@@ -80,7 +88,28 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryConsumedMessagesTests.cs:Adapter_FindConsumedMessage_ReadsTheGeneratedRegistryAsync</tests>
   public ConsumedMessageInfo? FindConsumedMessage(string messageType)
-    => _findConsumedMessage(messageType) ?? (StoredTypeResolver.TryGetCurrentName(messageType, out var current) ? _findConsumedMessage(current) : null);
+    => _findConsumedMessage(messageType)
+       ?? (StoredTypeResolver.TryGetCurrentName(messageType, out var current) ? _findConsumedMessage(current) : null)
+       ?? _findConsumedStandIn(messageType);
+
+  // Which of them reads the message is known only once its payload is, so one being consumed is enough to keep it.
+  private ConsumedMessageInfo? _findConsumedStandIn(string messageType) {
+    foreach (var standIn in StoredTypeResolver.StandInsOf(messageType)) {
+      if (_findConsumedMessage(TypeNameFormatter.Format(standIn.Type)) is { } consumed) {
+        return consumed;
+      }
+    }
+    return null;
+  }
+
+  private bool _anyStandIn(string messageType, LifecycleStage stage, Func<WhizbangReceptorRegistryQueryAdapter, LifecycleStage, string, bool> isWanted) {
+    var standIns = StoredTypeResolver.StandInsOf(messageType);
+    return standIns.Count > 0 && _isAnyWanted(standIns, stage, isWanted);
+  }
+
+  // On its own, so a message nothing represents, which is nearly every one, allocates nothing for the question.
+  private bool _isAnyWanted(IReadOnlyList<MessageRepresentation> standIns, LifecycleStage stage, Func<WhizbangReceptorRegistryQueryAdapter, LifecycleStage, string, bool> isWanted) =>
+    standIns.Any(standIn => isWanted(this, stage, TypeNameFormatter.Format(standIn.Type)));
 
   private ConsumedMessageInfo? _findConsumedMessage(string messageType)
     => _scoped is null ? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.FindConsumedMessage(messageType) : _scoped.FindConsumedMessage(messageType);

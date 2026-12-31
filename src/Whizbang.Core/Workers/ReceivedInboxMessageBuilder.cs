@@ -83,6 +83,7 @@ internal static class ReceivedInboxMessageBuilder {
     var eventTypeProvider = scope.GetService<IEventTypeProvider>();
     return (eventTypeProvider is { IsAvailable: true }
         && EventTypeMatchingHelper.IsEventType(messageTypeName, eventTypeProvider.GetEventTypes()))
+      || StoredTypeResolver.IsRepresentedAsEvent(messageTypeName)
       || payload is IEvent;
   }
 
