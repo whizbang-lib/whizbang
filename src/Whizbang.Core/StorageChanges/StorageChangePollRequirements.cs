@@ -31,19 +31,19 @@ internal static class StorageChangePollRequirements {
     return null;
   }
 
-  private static string? _withoutTheTemporalEngine(IServiceProvider services) => _isRegistered(services, typeof(IScheduleManager))
+  private static string? _withoutTheTemporalEngine(IServiceProvider services) => _isRegistered<IScheduleManager>(services)
     ? null
     : "and no temporal engine is registered to run one. Register a Postgres driver that has it "
       + "(.WithEFCore<TDbContext>().WithDriver.Postgres), or use a source that pushes its changes.";
 
   // A host with no transport does not drain its outbox, so no occurrence is delivered on it. Once occurrences are delivered
   // without a transport (#3408), this method and its use in Refusal are all there is to remove.
-  private static string? _withoutATransport(IServiceProvider services) => _isRegistered(services, typeof(ITransport))
+  private static string? _withoutATransport(IServiceProvider services) => _isRegistered<ITransport>(services)
     ? null
     : "and no transport is registered: a schedule's ticks are delivered through the outbox, which only a service with a transport "
       + "drains. Register one (Whizbang.Transports.AzureServiceBus or Whizbang.Transports.RabbitMQ).";
 
   // A container that cannot say what is registered refuses nothing.
-  private static bool _isRegistered(IServiceProvider services, Type service) =>
-    services.GetService<IServiceProviderIsService>()?.IsService(service) ?? true;
+  private static bool _isRegistered<TService>(IServiceProvider services) =>
+    services.GetService<IServiceProviderIsService>()?.IsService(typeof(TService)) ?? true;
 }
