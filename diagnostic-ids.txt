@@ -210,6 +210,9 @@ WHIZ226 | active | Whizbang.Generators | Member Missing From Some Versions Has N
 WHIZ227 | active | Whizbang.Generators | Member Versions Can't Be Right
 WHIZ228 | active | Whizbang.Generators | Two Members Have One Name in a Version
 WHIZ229 | active | Whizbang.Generators | InVersions Outside a Message
+WHIZ230 | active | Whizbang.Generators | Type Can't Represent a Message
+WHIZ231 | active | Whizbang.Generators | Two Types Represent One Message
+WHIZ232 | active | Whizbang.Generators | Represented Message Is Here Already
 WHIZ300 | active | Whizbang.Generators | Perspective interfaces must use the same model type
 WHIZ301 | active | Whizbang.Generators | A perspective that never shows a stale order has a collective event applied to its model
 WHIZ302 | active | Whizbang.Generators | Filtered perspective field has no index

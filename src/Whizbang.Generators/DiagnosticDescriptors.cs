@@ -1271,6 +1271,58 @@ public static class DiagnosticDescriptors {
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 
+  // ==========================================================================
+  // WHIZ230-232: Reading another service's message as a local type
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ230: Error: type can't represent a message (#3373).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz230</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor RepresentsMessageInvalid = new(
+      id: "WHIZ230",
+      title: "Type Can't Represent a Message",
+      messageFormat: "'{0}' can't represent a message: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A type that stands for another service's message is read in its place, so it has to be a message that can be created, and only that.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ231: Error: two types represent one message (#3373).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz231</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor RepresentsMessageTwice = new(
+      id: "WHIZ231",
+      title: "Two Types Represent One Message",
+      messageFormat: "'{0}' and '{1}' both represent {2} of message '{3}'. Keep one of them, or give them different versions.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "One message is read as one type. With two that claim it, which one would be chance.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ232: Warning: represented message is here already (#3373).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz232</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor RepresentedMessageIsHere = new(
+      id: "WHIZ232",
+      title: "Represented Message Is Here Already",
+      messageFormat: "'{0}' represents message '{1}', and this project can use the real type '{2}'. The real type is always the one used, so '{0}' is never read.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A type that stands for a message is for a service without the sender's code. Handle the real type, or drop the reference to it.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
   /// <summary>
   /// WHIZ118: Error: <c>DeriveFrom</c> is called on a strong id that has no pinned id (#2604).
   /// </summary>

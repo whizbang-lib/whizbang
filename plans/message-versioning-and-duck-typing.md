@@ -185,6 +185,17 @@ Built in slices, each committed red, then green.
 - [ ] Windows writing the same bytes as Linux and macOS (B7) is held by the fixed layout and `\n`; no Windows run has shown it yet.
 - [ ] On the wire, waiting for the message key decision: key, version and hash on the envelope, definition id on event rows.
 
+### Phase 3 progress
+Built like phase 2: each slice red, then green. Until a message carries its version and hash (phase 2's open part), a message is matched by its name, and its own fields decide which local type can read it.
+- [ ] `[RepresentsMessage("Ns.Message", Version = n)]`, and its build errors: used where it can't work, two types for one message and version, and a type that is never read because the real one is here. A type that represents a message is not a message of this project: it gets no contract and no lock.
+- [ ] The compatibility rules, checked at build time against the sender's lock when the project names it (`WhizbangRepresentedContracts`).
+- [ ] Generated registration of each representation, and a startup error when two assemblies represent one message and version.
+- [ ] Reading: `StoredTypeResolver` answers with the local type when no real one is registered, only where a message is read, and never changes the stored name.
+- [ ] The same compatibility rules at run time, with a metric and a log entry for each refusal.
+- [ ] Waiting for the version and hash on the wire: checking once per hash, choosing by version, and a sender that opts out.
+
+Decided while planning: `Version` left out means any version no other type claims. Meaning version 1 would stop a reader the day its sender made version 2, although it can still read it.
+
 ## Scenario matrix for contract locks (2026-12-29)
 
 Every row is at least one test, red first, and names its test here once written. "Released" means on the shared branch. Git rows run against real temporary repositories, build rows against real projects, storage rows against real Postgres with rows written by an older build.
