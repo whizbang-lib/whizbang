@@ -189,6 +189,42 @@ public sealed class InboxDispatchWorkerLongHandlerLeaseTests {
     handler.Release.SetResult();
   }
 
+  /// <summary>
+  /// A design choice, locked here (#3427): a stated maximum is the handler's limit in both directions. One shorter
+  /// than the default cap is honored, so the handler is canceled at what it stated and not at the cap. A declaration
+  /// is the receptor's own statement of how long it may run; it is never read as "at least the default".
+  /// </summary>
+  [Test]
+  [Timeout(60_000)]
+  public async Task AStatedMaximumShorterThanTheDefaultCap_IsHonored_TheHandlerIsCanceledAtItAsync(CancellationToken testToken) {
+    // The default cap is six renewals of a 300 second lease, about twenty minutes; the handler states ten.
+    var (h, writer, coordinator, handler) = _harness(maxRenewals: 6, declared: [TimeSpan.FromMinutes(10)]);
+    var work = InboxDispatchUnitHarness.Work();
+    await writer.WriteAsync(work, testToken);
+    var dispatch = h.Worker.DispatchQueuedAsync(work, CancellationToken.None);
+    await handler.Entered.Task.WaitAsync(testToken);
+
+    // 599 of the 600 seconds: three half-leases, then 149 seconds.
+    for (var cycle = 1; cycle <= 3; cycle++) {
+      h.Time.Advance(_halfLease);
+      await h.Worker.RenewHeldLeasesOnceAsync(CancellationToken.None);
+    }
+    h.Time.Advance(TimeSpan.FromSeconds(149));
+    await Assert.That(handler.Token.IsCancellationRequested).IsFalse().Because("the stated maximum has not been reached");
+
+    h.Time.Advance(TimeSpan.FromSeconds(1));
+    await dispatch.WaitAsync(testToken);
+
+    await Assert.That(handler.Token.IsCancellationRequested).IsTrue()
+      .Because("ten minutes were stated, so the handler is canceled at ten minutes, well inside the default cap's twenty");
+    await Assert.That(coordinator.Renewals.Count).IsLessThan(6).Because("the default cap's renewals are not what bounds a declared handler");
+    await Assert.That(h.Failures.All.Single().MessageId).IsEqualTo(work.MessageId)
+      .Because("the attempt is reported failed, so the row is retried after its backoff");
+    await Assert.That(h.Commits.All).IsEmpty();
+    await Assert.That(writer.IsInFlight(work.MessageId)).IsFalse();
+    handler.Release.SetResult();
+  }
+
   [Test]
   [Timeout(60_000)]
   public async Task WithSeveralDeclarationsInOneDispatch_TheLargestMaximumGovernsAsync(CancellationToken testToken) {
