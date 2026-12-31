@@ -1349,7 +1349,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService, IInlineRunB
     _compositeMetrics?.Received.Add(1);
     var hasConsumer = _hasConsumerFilter();
     // Pre-fanout hook (plans/composite-events-turnkey.md, Phase B): fire the composite's INLINE
-    // receptors (IReceptor<TComposite>), and the ones with no [FireAt] (#3427), before any child exists — so a receptor can validate the
+    // receptors (IReceptor<TComposite>), and the ones with no [FireAt] (#3427), before any child exists, so a receptor can validate the
     // batch, stamp metadata, or emit a durable BatchReceivedEvent. Their emissions are captured by
     // an ambient DispatchOutboxCollector (instead of writing to the outbox in a separate scope) and
     // folded into the SAME HandlerCommitRequest as the fan-out children → pre-fanout side-effects +

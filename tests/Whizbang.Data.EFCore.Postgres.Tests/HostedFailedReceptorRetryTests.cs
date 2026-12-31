@@ -53,6 +53,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public class HostedFailedReceptorRetryTests {
   private const string TOPIC = "inbox";
   private static readonly DateTimeOffset _alreadyDue = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+  // A hop's timestamp is carried, never compared: a fixed instant keeps the test off the clock.
+  private static readonly DateTimeOffset _hopTime = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
   [Test]
   [Timeout(300_000)]
@@ -143,7 +145,7 @@ public class HostedFailedReceptorRetryTests {
         MessageId = MessageId.From(messageId),
         Payload = new ScheduledPrefixTruncate((Guid)TrackedGuid.New(), ThroughVersion: 7, Archive: false),
         Hops = [
-          new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }
+          new MessageHop { Type = HopType.Current, Timestamp = _hopTime, ServiceInstance = ServiceInstanceInfo.Unknown }
         ],
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
       };
@@ -205,7 +207,7 @@ public class HostedFailedReceptorRetryTests {
         MessageId = MessageId.From(messageId),
         Payload = new HostedAttributeFreeReceived((Guid)TrackedGuid.New()),
         Hops = [
-          new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }
+          new MessageHop { Type = HopType.Current, Timestamp = _hopTime, ServiceInstance = ServiceInstanceInfo.Unknown }
         ],
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
       };

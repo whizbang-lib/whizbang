@@ -385,7 +385,10 @@ public sealed class InboxDispatchWorkerLongHandlerLeaseTests {
         ? [new ReceptorInfo(typeof(RebuildEverything), "Maintenance.RebuildEverythingReceptor", async (_, _, _, _, ct) => {
           Token = ct;
           Entered.SetResult();
-          await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+          // Held until the handler's token is canceled; no clock is involved.
+          var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+          await using var registration = ct.Register(() => canceled.TrySetCanceled(ct));
+          await canceled.Task;
           return null;
         }) { LongRunning = LongRunningDeclaration.Inline(maximum) }]
         : [];

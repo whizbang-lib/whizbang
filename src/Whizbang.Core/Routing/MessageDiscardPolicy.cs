@@ -31,7 +31,7 @@ public readonly record struct MessageDiscardDecision(
 
 /// <summary>
 /// Centralised "should this message be skipped?" decision, reused at the two gates
-/// where Whizbang considers dropping a message — transport receive and inbox dispatch.
+/// where Whizbang considers dropping a message: transport receive and inbox dispatch.
 /// Nothing is discarded on the way out: the outbox drain publishes every row it holds. Also owns the structured-log and OTel-counter side effects so
 /// every gate emits consistent telemetry at consistent levels.
 /// </summary>

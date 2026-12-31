@@ -50,7 +50,7 @@ public class ScopedWorkCoordinatorStrategyCoverageTests {
       coordinator: coordinator,
       instanceProvider: instanceProvider,
       newWorkSignal: null,
-      // INewWorkSignal — not needed for this test
+      // INewWorkSignal: not needed for this test
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: inboxChannelWriter, detachedWork: new DetachedLifecycleWork());
