@@ -233,8 +233,12 @@ public class JsonElementMemberStorageTests {
     var stjId = await _seedThroughTheSerializerAsync(_model(TrackedGuid.New()));
     var efId = await _seedThroughEntityFrameworkAsync(_model(TrackedGuid.New()));
 
-    await Assert.That(await _scalarAsync($"SELECT (data - 'Id')::text FROM {TABLE} WHERE id = '{efId}'"))
-      .IsEqualTo(await _scalarAsync($"SELECT (data - 'Id')::text FROM {TABLE} WHERE id = '{stjId}'"));
+    // The serializer leaves out a member that is null and Entity Framework writes it, for a member of any type.
+    await Assert.That(await _scalarAsync($"SELECT jsonb_strip_nulls(data - 'Id')::text FROM {TABLE} WHERE id = '{efId}'"))
+      .IsEqualTo(await _scalarAsync($"SELECT jsonb_strip_nulls(data - 'Id')::text FROM {TABLE} WHERE id = '{stjId}'"));
+    await Assert.That(await _scalarAsync($"SELECT (data -> 'Payload')::text FROM {TABLE} WHERE id = '{efId}'"))
+      .IsEqualTo(await _scalarAsync($"SELECT (data -> 'Payload')::text FROM {TABLE} WHERE id = '{stjId}'"))
+      .Because("a null inside the value is part of it, and both keep it");
     await Assert.That(await _scalarAsync($"SELECT jsonb_typeof(data #> '{{Cells,1,Value}}') FROM {TABLE} WHERE id = '{efId}'"))
       .IsEqualTo("array").Because("PostgreSQL can read inside it");
     await _assertSameAsSeededAsync(await _readAsync(efId));
