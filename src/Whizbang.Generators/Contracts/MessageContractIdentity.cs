@@ -51,7 +51,7 @@ public static class MessageContractIdentity {
     var identified = new List<IdentifiedContract>();
     var errors = new List<ContractIdentityError>();
     foreach (var contract in contracts) {
-      var twin = contracts.FirstOrDefault(other => !ReferenceEquals(other, contract) && _isPinnedAs(contract.Self.PinnedId, other.Self.PinnedId));
+      var twin = contracts.FirstOrDefault(other => other.Self.Type != contract.Self.Type && _isPinnedAs(contract.Self.PinnedId, other.Self.PinnedId));
       if (twin is not null) {
         errors.Add(new(ContractIdentityProblem.PinnedIdShared, contract, twin.Self.Type));
       } else if (_messageOf(contract, locks, out var error) is { } message) {
@@ -60,10 +60,17 @@ public static class MessageContractIdentity {
         errors.Add(error!);
       }
     }
+    // A version a type only passes over is another type's when one makes it.
+    var made = new HashSet<(string, int)>(identified.Where(static i => i.Contract.IsMade).Select(static i => (i.Message, i.Contract.Version)));
+    identified.RemoveAll(i => !i.Contract.IsMade && made.Contains((i.Message, i.Contract.Version)));
     _refuseVersionsClaimedTwice(identified, errors);
     // In the order the types were given, so two builds of one source report alike.
-    var order = contracts.Select(static (contract, i) => (contract, i)).ToDictionary(static c => c.contract.Self.Type, static c => c.i, StringComparer.Ordinal);
-    return (identified, [.. errors.OrderBy(e => order[e.Contract.Self.Type])]);
+    var order = contracts.Select(static c => c.Self.Type).Distinct(StringComparer.Ordinal).Select(static (type, i) => (type, i))
+      .ToDictionary(static t => t.type, static t => t.i, StringComparer.Ordinal);
+    // What is wrong with a type is said once, however many versions it describes.
+    return (identified, [.. errors.OrderBy(e => order[e.Contract.Self.Type])
+      .GroupBy(static e => (e.Problem, e.Contract.Self.Type, e.Other, e.Problem == ContractIdentityProblem.VersionClaimedTwice ? e.Contract.Version : 0))
+      .Select(static same => same.First())]);
   }
 
   private static string? _messageOf(DeclaredContract contract, IReadOnlyList<MessageContractLock> locks, out ContractIdentityError? error) {

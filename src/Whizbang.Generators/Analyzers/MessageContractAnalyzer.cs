@@ -65,12 +65,16 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
         return;
       }
       var messages = new ConcurrentBag<INamedTypeSymbol>();
+      var others = new ConcurrentBag<INamedTypeSymbol>();
       start.RegisterSymbolAction(symbol => {
-        if (symbol.Symbol is INamedTypeSymbol type && DeclaredContractReader.IsMessage(type)) {
-          messages.Add(type);
+        if (symbol.Symbol is INamedTypeSymbol type) {
+          (DeclaredContractReader.IsMessage(type) ? messages : others).Add(type);
         }
       }, SymbolKind.NamedType);
-      start.RegisterCompilationEndAction(end => _check(end, messages));
+      start.RegisterCompilationEndAction(end => {
+        FieldVersionCheck.ReportOutsideMessages(end, messages, others);
+        _check(end, messages);
+      });
     });
   }
 
@@ -96,8 +100,7 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     var ledger = files.Where(static f => PinnedTypeLedger.IsLedgerPath(f.Key)).Select(static f => PinnedTypeLedger.TryParse(f.Value)).FirstOrDefault();
     var formerNames = (ledger?.ToPinnedFormerNames() ?? []).ToLookup(static n => n.PinnedId, static n => n.FormerClrTypeName, StringComparer.OrdinalIgnoreCase);
     var types = messages.ToDictionary(TypeNameUtilities.BuildClrTypeName, StringComparer.Ordinal);
-    var contracts = types.OrderBy(static t => t.Key, StringComparer.Ordinal)
-      .Select(t => DeclaredContractReader.Read(t.Value, context.Compilation, formerNames)).ToList();
+    var contracts = _contractsOf(context, types, formerNames, out var isWhole);
 
     var (identified, errors) = MessageContractIdentity.Resolve(contracts, set.Locks);
     foreach (var error in errors) {
@@ -105,14 +108,29 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     }
     var requireReason = !ConfigurationUtilities.IsTurnedOff(options, REASON_PROPERTY);
     if (_modeOf(asked) is { } mode) {
-      _lock(context, errors.Count > 0 ? new([], []) : MessageContractLockPlan.For(identified, set, mode, requireReason), types);
+      _lock(context, errors.Count > 0 || !isWhole ? new([], []) : MessageContractLockPlan.For(identified, set, mode, requireReason), types);
       return;
     }
     foreach (var finding in MessageContractCheck.Run(identified, set.Locks, requireReason)
         // A type whose message isn't known may be the one that seems gone.
-        .Where(f => errors.Count == 0 || f.Kind != ContractFindingKind.VersionGone)) {
+        .Where(f => (errors.Count == 0 && isWhole) || f.Kind != ContractFindingKind.VersionGone)) {
       context.ReportDiagnostic(_diagnosticOf(finding, types));
     }
+  }
+
+  /// <summary>What every message declares, by name. Not whole when a message's field versions can't be right, which is reported.</summary>
+  private static List<DeclaredContract> _contractsOf(
+      CompilationAnalysisContext context, Dictionary<string, INamedTypeSymbol> types, ILookup<string, string> formerNames, out bool isWhole) {
+    var contracts = new List<DeclaredContract>();
+    isWhole = true;
+    foreach (var type in types.OrderBy(static t => t.Key, StringComparer.Ordinal).Select(static t => t.Value)) {
+      if (FieldVersionCheck.Read(context, type) is { } members) {
+        contracts.AddRange(DeclaredContractReader.Read(type, members, context.Compilation, formerNames));
+      } else {
+        isWhole = false;
+      }
+    }
+    return contracts;
   }
 
   private static ContractLockMode? _modeOf(string asked) => asked.ToUpperInvariant() switch {

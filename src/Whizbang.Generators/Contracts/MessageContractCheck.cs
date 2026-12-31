@@ -65,13 +65,15 @@ public static class MessageContractCheck {
       if (locked.Shape.Hash != contract.Contract.Shape.Hash) {
         yield return _on(contract, ContractFindingKind.Changed, _inWords(MessageContractDifferences.Between(locked.Shape, contract.Contract.Shape)));
       }
+    } else if (!contract.Contract.IsMade) {
+      yield break; // The later version that passes over this one is what is wrong.
     } else if (_next(contract, locks, types) is { } next && next != version) {
       yield return _on(contract, ContractFindingKind.VersionSkipped, next.ToString(CultureInfo.InvariantCulture));
       yield break;
     } else {
       yield return _on(contract, ContractFindingKind.NotLocked, "");
     }
-    if (requireReason && version > 1 && !contract.Contract.Reasons.Any(ContractReasons.SaysSomething)) {
+    if (requireReason && version > 1 && contract.Contract.IsMade && !contract.Contract.Reasons.Any(ContractReasons.SaysSomething)) {
       yield return _on(contract, ContractFindingKind.ReasonMissing, "");
     }
   }
@@ -82,7 +84,7 @@ public static class MessageContractCheck {
   /// </summary>
   private static int _next(IdentifiedContract contract, List<MessageContractLock> locks, List<IdentifiedContract> types) {
     var version = contract.Contract.Version;
-    var declared = new HashSet<int>(types.Select(static t => t.Contract.Version));
+    var declared = new HashSet<int>(types.Where(static t => t.Contract.IsMade).Select(static t => t.Contract.Version));
     var isNamed = contract.Contract.Key is not null || contract.Contract.Anchor != contract.Contract.Self;
     if (locks.Count == 0 && isNamed && version == declared.Min() && version > 0) {
       return version;

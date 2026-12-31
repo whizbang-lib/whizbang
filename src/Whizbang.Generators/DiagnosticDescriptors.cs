@@ -991,7 +991,7 @@ public static class DiagnosticDescriptors {
   public static readonly DiagnosticDescriptor MessageContractChanged = new(
       id: "WHIZ210",
       title: "Message Changed Without a New Message Contract Version",
-      messageFormat: "'{0}' changed since version {1} of message '{2}' was locked: {3}. Give the change a new version that says why, then run 'whizbang contracts lock --new' or 'dotnet build -p:WhizbangLockContracts=new'. If version {1} was never released, 'whizbang contracts lock --update' or 'dotnet build -p:WhizbangLockContracts=update' rewrites it instead.",
+      messageFormat: "'{0}' changed since version {1} of message '{2}' was locked: {3}. Give the change a new version that says why, with [InVersions] on the member or [SchemaVersion] on the type, then run 'whizbang contracts lock --new' or 'dotnet build -p:WhizbangLockContracts=new'. If version {1} was never released, 'whizbang contracts lock --update' or 'dotnet build -p:WhizbangLockContracts=update' rewrites it instead.",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,

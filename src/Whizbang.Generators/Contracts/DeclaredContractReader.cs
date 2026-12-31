@@ -20,22 +20,41 @@ internal static class DeclaredContractReader {
   public static bool IsMessage(INamedTypeSymbol type) =>
     type is { IsAbstract: false, IsGenericType: false, TypeKind: TypeKind.Class or TypeKind.Struct } && _kindOf(type) is not null;
 
-  /// <summary>What <paramref name="type"/>, a message, declares.</summary>
+  /// <summary>
+  /// What <paramref name="type"/>, a message, declares: one contract for each version it describes, from its own first one to
+  /// the highest its members make.
+  /// </summary>
   /// <param name="type">The message's type.</param>
+  /// <param name="members">The versions its members are in, all of which can be right.</param>
   /// <param name="compilation">The compilation it is declared in.</param>
   /// <param name="formerNames">The former names the pinned-type ledger records, by pinned id.</param>
-  public static DeclaredContract Read(INamedTypeSymbol type, Compilation compilation, ILookup<string, string> formerNames) {
+  public static IEnumerable<DeclaredContract> Read(
+      INamedTypeSymbol type, IReadOnlyList<MemberVersions> members, Compilation compilation, ILookup<string, string> formerNames) {
     var declared = _attributeOf(type);
     var (key, anchor) = _messageOf(type);
-    var reason = declared is null ? null : AttributeUtilities.GetStringValue(declared, "Reason");
-    return new(
-      _anchorOf(type, formerNames),
-      key,
-      anchor is null ? null : _anchorOf(anchor, formerNames),
-      declared?.ConstructorArguments.LastOrDefault().Value as int? ?? 1,
-      reason is null ? [] : [reason],
-      MessageContractShapeReader.Read(type, _kindOf(type)!, compilation));
+    var self = _anchorOf(type, formerNames);
+    var named = anchor is null ? null : _anchorOf(anchor, formerNames);
+    var first = FirstVersionOf(type);
+    var made = members.SelectMany(static m => m.Makes)
+      .Append((Version: first, Reason: declared is null ? null : AttributeUtilities.GetStringValue(declared, "Reason")))
+      .Where(m => m.Version >= first).ToLookup(static m => m.Version, static m => m.Reason);
+    var nameOf = members.ToDictionary<MemberVersions, ISymbol>(static m => m.Property, SymbolEqualityComparer.Default);
+    for (var version = first; version <= CurrentVersionOf(type, members); version++) {
+      var at = version;
+      yield return new(
+        self, key, named, version,
+        [.. made[version].OfType<string>().Distinct().OrderBy(static r => r, StringComparer.Ordinal)],
+        MessageContractShapeReader.Read(type, _kindOf(type)!, compilation, property => nameOf[property].NameIn(at)),
+        made.Contains(version));
+    }
   }
+
+  /// <summary>The first version <paramref name="type"/> describes: the one it declares, or 1.</summary>
+  public static int FirstVersionOf(INamedTypeSymbol type) => _attributeOf(type)?.ConstructorArguments.LastOrDefault().Value as int? ?? 1;
+
+  /// <summary>The highest version <paramref name="type"/> or one of its members makes.</summary>
+  public static int CurrentVersionOf(INamedTypeSymbol type, IEnumerable<MemberVersions> members) =>
+    members.SelectMany(static m => m.Makes).Select(static m => m.Version).Append(FirstVersionOf(type)).Max();
 
   /// <summary>The name the type or one it leads to gives, or else the type the message is named after; neither for a loop.</summary>
   private static (string? Key, INamedTypeSymbol? Anchor) _messageOf(INamedTypeSymbol type) {

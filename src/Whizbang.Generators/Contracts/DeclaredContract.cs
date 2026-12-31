@@ -18,10 +18,15 @@ public sealed record ContractAnchor(string Type, string? PinnedId, EquatableArra
 /// <param name="Version">The version it declares, or 1.</param>
 /// <param name="Reasons">Why the version exists.</param>
 /// <param name="Shape">What a reader of its JSON depends on.</param>
+/// <param name="IsMade">
+/// Whether something on the type makes this version. False for one its members only pass over on the way to a later one, which
+/// is then a lock to match when there is one, another type's version, or a version skipped.
+/// </param>
 public sealed record DeclaredContract(
   ContractAnchor Self,
   string? Key,
   ContractAnchor? Anchor,
   int Version,
   EquatableArray<string> Reasons,
-  MessageContractShape Shape);
+  MessageContractShape Shape,
+  bool IsMade = true);

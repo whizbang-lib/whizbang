@@ -55,25 +55,52 @@ public static class MessageContractShapeReader {
   /// <param name="message">The message's type.</param>
   /// <param name="kind"><c>event</c>, <c>command</c> or <c>message</c>.</param>
   /// <param name="compilation">The compilation the message is declared in, which initializers are evaluated in.</param>
-  public static MessageContractShape Read(INamedTypeSymbol message, string kind, Compilation compilation) {
+  public static MessageContractShape Read(INamedTypeSymbol message, string kind, Compilation compilation) =>
+    Read(message, kind, compilation, static property => JsonMemberRules.PropertyName(property) ?? property.Name);
+
+  /// <summary>The shape <paramref name="message"/> had in one version.</summary>
+  /// <param name="message">The message's type.</param>
+  /// <param name="kind"><c>event</c>, <c>command</c> or <c>message</c>.</param>
+  /// <param name="compilation">The compilation the message is declared in, which initializers are evaluated in.</param>
+  /// <param name="nameOf">The name each of the message's own members had, or null for one that wasn't there.</param>
+  internal static MessageContractShape Read(
+      INamedTypeSymbol message, string kind, Compilation compilation, System.Func<IPropertySymbol, string?> nameOf) {
     var context = new ReadContext(compilation, new(System.StringComparer.Ordinal), []);
-    var fields = _fieldsOf(message, context);
+    var fields = _fieldsOf(message, context, nameOf);
     return new MessageContractShape(kind, fields, [.. context.Types.OrderBy(static t => t.Name, System.StringComparer.Ordinal)]);
   }
 
   /// <summary>One reading: the compilation, the names of the types met so far, and the types described.</summary>
   private sealed record ReadContext(Compilation Compilation, HashSet<string> Named, List<ContractType> Types);
 
+  /// <summary>The members of <paramref name="type"/> a reader depends on: the ones JSON carries and something can set.</summary>
+  internal static IEnumerable<IPropertySymbol> MembersOf(INamedTypeSymbol type) =>
+    type.GetAllProperties().Where(p => !p.IsIndexer && JsonMemberRules.IgnoreCondition(p) != JsonMemberRules.IGNORE_ALWAYS
+      && (p.SetMethod is not null || _parameterOf(type, p) is not null));
+
+  /// <summary>
+  /// Whether a document without the member can still be read into the type: null is a value it may have, it has a default of
+  /// its own, or its type does.
+  /// </summary>
+  internal static bool CanBeMissing(INamedTypeSymbol owner, IPropertySymbol property) =>
+    !JsonMemberRules.IsRequired(property)
+    && (property.Type.IsValueType || JsonMemberRules.AdmitsNull(property.Type)
+      || _parameterOf(owner, property) is { HasExplicitDefaultValue: true }
+      || property.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is PropertyDeclarationSyntax { Initializer: not null }));
+
   private static EquatableArray<ContractField> _fieldsOf(INamedTypeSymbol type, ReadContext context) =>
-    [.. type.GetAllProperties()
-      .Where(p => !p.IsIndexer && JsonMemberRules.IgnoreCondition(p) != JsonMemberRules.IGNORE_ALWAYS
-        && (p.SetMethod is not null || _parameterOf(type, p) is not null))
-      .Select(p => _fieldOf(type, p, context))
+    _fieldsOf(type, context, static property => JsonMemberRules.PropertyName(property) ?? property.Name);
+
+  private static EquatableArray<ContractField> _fieldsOf(INamedTypeSymbol type, ReadContext context, System.Func<IPropertySymbol, string?> nameOf) =>
+    [.. MembersOf(type)
+      .Select(p => (Member: p, Name: nameOf(p)))
+      .Where(static named => named.Name is not null)
+      .Select(named => _fieldOf(type, named.Member, named.Name!, context))
       .OrderBy(static f => f.Name, System.StringComparer.Ordinal)];
 
-  private static ContractField _fieldOf(INamedTypeSymbol owner, IPropertySymbol property, ReadContext context) =>
+  private static ContractField _fieldOf(INamedTypeSymbol owner, IPropertySymbol property, string name, ReadContext context) =>
     new(
-      Name: JsonMemberRules.PropertyName(property) ?? property.Name,
+      Name: name,
       Type: _converterOf(property) is { } converter ? $"converter<{converter}>" : _typeOf(property.Type, context),
       Required: JsonMemberRules.IsRequired(property),
       Nullable: JsonMemberRules.AdmitsNull(property.Type),
