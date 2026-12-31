@@ -10,17 +10,17 @@ using Whizbang.Data.Postgres;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// 1830 (#3409): <c>notify_schedules_due()</c> had no caller since the schedule due-poll source
+/// 1834 (#3409): <c>notify_schedules_due()</c> had no caller since the schedule due-poll source
 /// (<c>PgScheduleDuePollSource</c>) took over raising the schedule doorbell, so the function is dropped. The reverse
 /// script puts back the definition an earlier release shipped, and applying the migration again drops it again.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1830_TheUnusedScheduleDueNotifyIsDropped.sql</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1830_TheUnusedScheduleDueNotifyIsDropped.down.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1834_TheUnusedScheduleDueNotifyIsDropped.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1834_TheUnusedScheduleDueNotifyIsDropped.down.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard1")]
 public class ScheduleDueNotifyRemovalTests : EFCoreTestBase {
-  private const string MIGRATION = "1830_TheUnusedScheduleDueNotifyIsDropped";
+  private const string MIGRATION = "1834_TheUnusedScheduleDueNotifyIsDropped";
   private const string COUNT_SQL = "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'notify_schedules_due'";
 
   [Test]

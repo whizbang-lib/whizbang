@@ -19,7 +19,7 @@
 --                                       into the window, is no row of a stream's walk, and is no retry or vanished
 --                                       peer's lease to wait behind. So it is neither leased nor charged, and the
 --                                       rows behind it on its stream are the stream's next ones.
---                claim_work             copied from its last word (1711): takes the fact as its last parameter and
+--                claim_work             copied from its last word (1802): takes the fact as its last parameter and
 --                                       hands it to the outbox acquisition. Its guards and its re-offer are unchanged:
 --                                       the re-offer returns only streams the caller holds a row of, and such a caller
 --                                       no longer comes to hold a row that needs a transport.
@@ -48,9 +48,9 @@
 --              walk reads the destination of the rows it visits and passes over the ones that need a transport, so
 --              its poll is priced by how many such rows stand ahead of what it can take.
 --
--- Reversal: reversible (the down file restores 1690's claim_orphaned_outbox, 1711's claim_work, 1691's fetch and 1692's
+-- Reversal: reversible (the down file restores 1690's claim_orphaned_outbox, 1802's claim_work, 1691's fetch and 1692's
 --           continuation verbatim)
--- Dependencies: 1690 (claim_orphaned_outbox), 1711 (claim_work), 1691 (fetch_outbox_batch_in_stream_order), 1692
+-- Dependencies: 1690 (claim_orphaned_outbox), 1802 (claim_work), 1691 (fetch_outbox_batch_in_stream_order), 1692
 --               (wh_continue_outbox_streams_in_emission_order)
 -- Objects: claim_orphaned_outbox, claim_work, fetch_outbox_batch_in_stream_order,
 --          wh_continue_outbox_streams_in_emission_order
@@ -741,7 +741,7 @@ COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_outbox(UUID, INTEGER, INTEGER, TIM
   ' 1340 (#2845): reads p_head_overfetch times the heads as candidates, oldest first, and takes each stream by a transaction-scoped advisory try-lock on it (none in map mode), so a stream a concurrent claim took is replaced by the next; then locks in one sequence driven in (stream_id, created_at, message_id) order: each stream''s first head, and only when it is obtained the rest of its rows, so a stream whose head another session holds leaves no row locked.';
 
 -- ---------------------------------------------------------------------------------------------
--- claim_work: copied from its last word (1711), with the 1840 delta: p_has_transport, handed to the outbox acquisition.
+-- claim_work: copied from its last word (1802), with the 1840 delta: p_has_transport, handed to the outbox acquisition.
 -- ---------------------------------------------------------------------------------------------
 SELECT __SCHEMA__.drop_all_overloads('claim_work');
 
@@ -855,6 +855,15 @@ SELECT __SCHEMA__.drop_all_overloads('claim_work');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxCanonicalLockOrderSqlTests.cs:ClaimWork_TheInboxAcquisitionAndItsRenewal_LockInOneMessageIdPassAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxCanonicalLockOrderSqlTests.cs:ClaimWork_RenewsTheCallersLapsedLeases_WithoutAnAttempt_InTheAcquisitionsPassAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxCanonicalLockOrderSqlTests.cs:ClaimWork_WithNothingToAcquire_StillRenewsTheCallersLapsedLeasesAsync</tests>
+-- <docs>fundamentals/work-coordinator/claim-loop#the-re-offer-hands-on-only-what-the-drain-can-fetch</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:AWaitingUrgentStream_DoesNotKeepALeasedDispatchableStreamFromTheDrainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:WaitingCommands_DoNotKeepTheEventsOfTheirOwnBandFromTheDrainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:AWaitingUrgentStream_DoesNotKeepNewWorkFromBeingClaimedAndDispatchedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:WaitingRowsThatFillTheOutstandingBudget_StopNeitherLeasedNorNewWorkAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:AWaitingStream_IsOfferedAgainOnceItsHeadIsDue_AndGoesOutInOrderAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:AStreamWithARowBeforeTheOneThatWaits_IsStillOfferedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:MoreWaitingStreamsThanAWalkPassesOver_StillLeaveThePlaceToALaterLaneAsync</tests>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperInboxDrainPrefixTests.cs:AWaitingUrgentStream_DoesNotKeepOtherWorkFromTheDrainAsync</tests>
 -- <docs>fundamentals/work-coordinator/claim-loop#an-instance-with-no-transport</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TransportlessClaimSqlTests.cs:ClaimWork_FromAnInstanceWithNoTransport_OffersOnlyTheStreamsItCanDeliver_AndChargesNoOtherRowAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TransportlessClaimSqlTests.cs:ClaimWork_ACallerThatSaysNothing_ClaimsEveryRow_AsBeforeAsync</tests>
@@ -948,6 +957,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.claim_work(
 DECLARE
   c_source_outbox CONSTANT VARCHAR(20) := __CATEGORY_OUTBOX__;
   c_source_inbox CONSTANT VARCHAR(20) := __CATEGORY_INBOX__;
+  -- 1802 (#3346): the waiting streams one re-offer walk passes over at most, as many as the default batch of streams.
+  c_max_waiting_streams_passed CONSTANT INTEGER := 1000;
   v_has_any_work BOOLEAN;
   -- 167: the idle band's admission, decided once per poll in the outer block. 170: it bounds inbox
   -- ACQUISITION and the perspective lane loop; the inbox re-offer no longer reads it.
@@ -1522,7 +1533,7 @@ BEGIN
         WITH RECURSIVE lanes AS (
           -- Two walks side by side, one per class, seeded at the drawn point. A seed is a bound and
           -- not a candidate.
-          SELECT c.fresh_lane, v_start AS stream_id, false AS wrapped, true AS is_seed, 0 AS steps,
+          SELECT c.fresh_lane, v_start AS stream_id, false AS wrapped, true AS is_seed, 0 AS steps, 0 AS passed, false AS waits,
                  NULL::INTEGER AS priority, NULL::UUID AS message_id, NULL::TIMESTAMPTZ AS received_at,
                  NULL::INTEGER AS attempts, NULL::INTEGER AS partition_number, NULL::INTEGER AS status
           FROM (VALUES (true), (false)) AS c(fresh_lane)
@@ -1530,7 +1541,9 @@ BEGIN
           -- 1500 (#3218): a stream in flight on the caller's instance is stepped over, not offered, and costs no step of the
           -- batch: the walk still lands on it in one probe, and the probe after it starts past it.
           SELECT h.fresh_lane, n.stream_id, n.wrapped, false,
-                 h.steps + CASE WHEN (n.stream_id = ANY(p_in_flight_inbox_streams)) IS TRUE THEN 0 ELSE 1 END,
+                 -- 1802 (#3346): nor does a stream that waits for a row this instance does not hold; those are counted apart.
+                 h.steps + CASE WHEN w.waits OR (n.stream_id = ANY(p_in_flight_inbox_streams)) IS TRUE THEN 0 ELSE 1 END,
+                 h.passed + CASE WHEN w.waits THEN 1 ELSE 0 END, w.waits,
                  n.priority, n.message_id, n.received_at, n.attempts, n.partition_number, n.status
           FROM lanes h
           CROSS JOIN LATERAL (
@@ -1586,8 +1599,31 @@ BEGIN
              LIMIT 1)
             LIMIT 1
           ) n
+          -- 1802 (#3346): whether the stream's rows in this lane wait: a pending row of the lane's kind stands before the
+          -- first of them that this instance does not hold under a live lease (a failed row waiting for its retry, a row
+          -- another instance leases, one nobody holds). The drain's fetch returns nothing at or behind such a row (1800, by
+          -- the same rule), so the stream, offered, was fetched as nothing on every poll; most urgent band first, it took a
+          -- narrowed claim's one place until the retry, and no other stream reached the drain (349 is the same case for an
+          -- unstored event). One range of the kind's own index per stream walked, from the stream's first row to this one.
+          -- A stream in flight is dropped below whatever the answer, so it is not asked about.
+          CROSS JOIN LATERAL (
+            SELECT CASE WHEN (n.stream_id = ANY(p_in_flight_inbox_streams)) IS TRUE OR n.stream_id = __EMPTY_UUID__::uuid THEN FALSE
+                   ELSE EXISTS (
+                     SELECT 1 FROM __SCHEMA__.wh_inbox_state g
+                     WHERE g.stream_id = n.stream_id
+                       AND g.processed_at IS NULL
+                       AND g.is_event = v_is_event
+                       AND (g.received_at, g.message_id) < (n.received_at, n.message_id)
+                       AND (g.instance_id IS DISTINCT FROM p_instance_id OR g.lease_expiry IS NULL OR g.lease_expiry <= v_now)
+                       AND (g.scheduled_for IS NULL OR g.scheduled_for <= v_now
+                            OR ((g.status & 32768) <> 0 AND g.scheduled_for < 'infinity'::TIMESTAMPTZ)))
+                   END AS waits
+          ) w
           -- One step, one stream: each class may take the whole batch, and the interleave apportions.
           WHERE h.steps < v_remaining
+            -- 1802 (#3346): a poll passes over this many waiting streams a lane and class, then goes on to the next lane. The
+            -- walk starts at a random stream (598), so what one poll did not reach a later one does.
+            AND h.passed < c_max_waiting_streams_passed
         ),
         inbox_candidates AS (
           -- A stream met in both classes stands as its retried row: that row is its head (126).
@@ -1596,6 +1632,7 @@ BEGIN
                  l.partition_number, l.status
           FROM lanes l
           WHERE NOT l.is_seed
+            AND NOT l.waits  -- 1802 (#3346): the drain can fetch nothing of it
             -- 1500 (#3218): the streams in flight are dropped here, where the walk's results are selected, never inside
             -- its probe. There the list is no index condition, so a probe that met a stream in flight read every held
             -- row of it in turn to reach the next stream, and a claim read in proportion to the in-flight backlog (1486).
@@ -1899,7 +1936,7 @@ COMMENT ON FUNCTION __SCHEMA__.claim_work(UUID, TEXT, TEXT, INTEGER, INTEGER, IN
   'filter on their held-lanes entry ((lease_expiry > now) IS TRUE), never as an index condition, so a walk is one '
   'probe per held stream on any statistics. 566 (#2554, #2555): with the service''s switch on (wh_partition_ownership_by_map), decided through wh_i_own alone. 598 (#2580): each walk starts at _claim_walk_start(), a random stream '
   'unless the session set the measurement seed whizbang.claim_walk_seed, which nothing in the framework sets. 740 (#2633): '
-  'p_derivation_scheme, the calling build''s derivation scheme, is stamped on an inbox row''s first claim.';
+  'p_derivation_scheme, the calling build''s derivation scheme, is stamped on an inbox row''s first claim. 1802 (#3346): the inbox re-offer passes over a stream whose rows in the lane all wait behind a pending row of their kind the caller does not hold under a live lease, which the drain''s fetch (1800) returns nothing of.';
 
 -- ---------------------------------------------------------------------------------------------
 -- fetch_outbox_batch_in_stream_order: copied from its last word (1691), with the 1840 delta: p_has_transport.

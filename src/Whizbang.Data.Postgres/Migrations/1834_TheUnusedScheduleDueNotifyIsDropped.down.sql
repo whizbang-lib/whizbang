@@ -1,8 +1,8 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Reverses 1830_TheUnusedScheduleDueNotifyIsDropped.sql: restores 066's notify_schedules_due(), which a release before
--- 1830 ships and never calls.
+-- Reverses 1834_TheUnusedScheduleDueNotifyIsDropped.sql: restores 066's notify_schedules_due(), which a release before
+-- 1834 ships and never calls.
 SELECT __SCHEMA__.drop_all_overloads('notify_schedules_due');
 
 -- <docs>fundamentals/temporal/temporal-engine</docs>
