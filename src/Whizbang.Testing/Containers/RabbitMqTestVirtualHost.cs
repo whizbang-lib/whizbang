@@ -163,7 +163,7 @@ public sealed partial class RabbitMqTestVirtualHost : IAsyncDisposable {
         await log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleted virtual host {name}, left by an earlier run".AsMemory(), cancellationToken);
         removed.Add(name);
       }
-    } catch (HttpRequestException ex) {
+    } catch (Exception ex) when (_brokerDidNotAnswer(ex, cancellationToken)) {
       await log.WriteLineAsync($"[RabbitMqTestVirtualHost] Removing abandoned virtual hosts stopped: {ex.Message}".AsMemory(), cancellationToken);
     }
     return removed;
@@ -209,12 +209,17 @@ public sealed partial class RabbitMqTestVirtualHost : IAsyncDisposable {
       if (await _deleteAsync(_management, $"/api/vhosts/{Uri.EscapeDataString(Name)}", CancellationToken.None) is { } deleted) {
         await _log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleting virtual host {Name} failed: {deleted}; it is left on the broker");
       }
-    } catch (HttpRequestException ex) {
+    } catch (Exception ex) when (_brokerDidNotAnswer(ex, CancellationToken.None)) {
       await _log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleting virtual host {Name} failed ({ex.Message}); it is left on the broker");
     } finally {
       _management.Dispose();
     }
   }
+
+  /// <summary>Whether <paramref name="failure"/> is a broker that cannot be reached or does not answer in time. The client's
+  /// own timeout is a <see cref="TaskCanceledException"/>, as the caller's cancellation is, which is not the broker's.</summary>
+  private static bool _brokerDidNotAnswer(Exception failure, CancellationToken caller) =>
+    failure is HttpRequestException || (failure is TaskCanceledException && !caller.IsCancellationRequested);
 
   /// <summary>Deletes the virtual host at <paramref name="vhost"/>; null on success, otherwise the broker's answer.</summary>
   private static Task<string?> _deleteAsync(HttpClient management, string vhost, CancellationToken cancellationToken) =>

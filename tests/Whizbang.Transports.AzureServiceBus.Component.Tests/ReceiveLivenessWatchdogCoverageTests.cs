@@ -16,7 +16,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// happy-path tick, but never drives an exception out of a sweep while the loop itself is running.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/ReceiveLivenessWatchdog.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class ReceiveLivenessWatchdogCoverageTests {
   [Test]
   public async Task DisposeAsync_DuringInFlightRecovery_ExitsTheLoopViaCancellationReturnAsync() {

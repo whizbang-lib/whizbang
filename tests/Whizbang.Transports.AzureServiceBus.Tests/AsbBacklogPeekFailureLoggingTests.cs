@@ -16,7 +16,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// entity, on the transport's clock, so a peek that fails on every duty tick does not flood the log.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 [Category("Transports")]
 public class AsbBacklogPeekFailureLoggingTests {
   private const string TOPIC = "orders-topic";

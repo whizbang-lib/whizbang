@@ -60,6 +60,12 @@ internal sealed record AsbReceiveDecision {
   public JsonElement? RawPayload { get; init; }
 
   /// <summary>
+  /// The payload exactly as its sender wrote it, when <see cref="Envelope"/> was read into its typed form (#3389); null
+  /// when the envelope already holds it as received.
+  /// </summary>
+  public JsonElement? ReceivedPayload { get; init; }
+
+  /// <summary>
   /// Topology arc phase 8.5 — set when the <c>DeadLetter</c> action was chosen by the Core poison
   /// detector rather than by a broker-metadata failure. The transport carries it to
   /// <see cref="Whizbang.Core.Routing.IPoisonMessageDetector.RecordQuarantine"/> so the quarantine

@@ -279,7 +279,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       using var pooledChannel = await _channelPool.RentAsync(cancellationToken);
       var channel = pooledChannel.Channel;
 
-      // Declare exchange (cached — only first call per exchange hits the broker; marked
+      // Declare exchange (cached: only first call per exchange hits the broker; marked
       // destinations were already verified passively above and sit in the same cache)
       if (!requiresProvisionedEntity) {
         await _ensureExchangeDeclaredAsync(channel, exchangeName, cancellationToken);
@@ -424,7 +424,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     try {
       Exception?[] failures;
       using (var pooledChannel = await _channelPool.RentAsync(cancellationToken)) {
-        // Declare exchange (cached — only first call per exchange hits the broker; marked
+        // Declare exchange (cached: only first call per exchange hits the broker; marked
         // destinations were already verified passively above and sit in the same cache)
         if (!requiresProvisionedEntity) {
           await _ensureExchangeDeclaredAsync(pooledChannel.Channel, exchangeName, cancellationToken);
@@ -1110,12 +1110,12 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       return null;
     }
 
-    var envelope = _deserializeBody(args, body.Span, out var envelopeTypeName);
+    var envelope = _deserializeBody(args, body.Span, out var envelopeTypeName, out var receivedPayload);
     if (envelope == null) {
       await NackDeserializationFailureAsync(channel, args, queueName);
       return null;
     }
-    return new TransportMessage(envelope, envelopeTypeName);
+    return new TransportMessage(envelope, envelopeTypeName) { ReceivedPayload = receivedPayload };
   }
 
   /// <summary>
@@ -1379,8 +1379,10 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   /// <summary>
   /// Reads a delivery's body as an envelope, for both subscription paths (<see cref="_receiveAsync"/>).
   /// </summary>
-  private IMessageEnvelope? _deserializeBody(BasicDeliverEventArgs args, ReadOnlySpan<byte> body, out string? envelopeTypeName) {
+  private IMessageEnvelope? _deserializeBody(
+      BasicDeliverEventArgs args, ReadOnlySpan<byte> body, out string? envelopeTypeName, out JsonElement? receivedPayload) {
     envelopeTypeName = null;
+    receivedPayload = null;
 
     if (body.Length == 0) {
       _logger?.LogError("Message {MessageId} has an empty body; skipping",
@@ -1434,7 +1436,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       );
     }
 
-    var envelope = _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName);
+    var envelope = _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName, out receivedPayload);
     if (envelope is not null && _logger?.IsEnabled(LogLevel.Debug) == true) {
       var envelopeType = TypeNameFormatter.DisplayName(envelope.GetType());
       var payloadType = envelope.Payload is { } envelopePayload ? TypeNameFormatter.DisplayName(envelopePayload.GetType()) : "null";
@@ -1456,13 +1458,9 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   /// every neighbor in its batch were flushed again on every sliding window and never settled.
   /// </summary>
   /// <returns>The envelope, or <see langword="null"/> when the body is not a readable envelope.</returns>
-  private IMessageEnvelope? _readTypedOrAsReceived(string json, JsonTypeInfo typeInfo, string? messageId, string envelopeTypeName) {
-    IMessageEnvelope? envelope = null;
-    try {
-      envelope = JsonSerializer.Deserialize(json, typeInfo) as IMessageEnvelope;
-    } catch (Exception ex) when (ex is JsonException or ArgumentException) {
-      // the typed read rejects the body; it is read as received below
-    }
+  private IMessageEnvelope? _readTypedOrAsReceived(
+      string json, JsonTypeInfo typeInfo, string? messageId, string envelopeTypeName, out JsonElement? receivedPayload) {
+    var envelope = ReceivedEnvelopeReader.TryReadTyped(json, typeInfo, out receivedPayload);
     if (envelope is null) {
       _logger?.LogError("Failed to deserialize message {MessageId} as {EnvelopeType}", messageId, envelopeTypeName);
       return _readAsReceived(json, messageId, envelopeTypeName);

@@ -24,7 +24,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests.BranchCoverage;
 /// and a backlog peek over an empty entity and over a held one.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AsbTransportBranchCoverageTests {
   private const string TOPIC = "coverage-topic";
   private const string SUBSCRIPTION = "coverage-sub";

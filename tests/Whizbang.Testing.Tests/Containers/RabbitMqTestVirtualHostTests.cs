@@ -269,12 +269,47 @@ public class RabbitMqTestVirtualHostTests {
     var log = new StringWriter();
     var api = _creates();
     var host = await _createAsync(api, log);
-    api.Unreachable = true;
+    api.Failure = new HttpRequestException("unreachable");
 
     await host.DisposeAsync();
 
     await Assert.That(log.ToString()).Contains(host.Name).And.Contains("unreachable");
   }
+
+  [Test]
+  public async Task Dispose_ABrokerThatDoesNotAnswerInTime_IsLoggedNotThrownAsync() {
+    var log = new StringWriter();
+    var api = _creates();
+    var host = await _createAsync(api, log);
+    api.Failure = _clientTimeout();
+
+    await host.DisposeAsync();
+
+    await Assert.That(log.ToString()).Contains(host.Name).And.Contains("left on the broker");
+    await Assert.That(api.Disposed).IsTrue();
+  }
+
+  [Test]
+  public async Task RemoveAbandoned_ABrokerThatDoesNotAnswerInTime_IsLoggedNotThrownAsync() {
+    var log = new StringWriter();
+    var api = new ScriptedManagementApi { Failure = _clientTimeout() };
+
+    await Assert.That(await _removeAsync(api, log)).IsEmpty();
+    await Assert.That(log.ToString()).Contains("timed out");
+  }
+
+  [Test]
+  public async Task RemoveAbandoned_ACallersOwnCancellation_IsThrownAsync() {
+    using var canceled = new CancellationTokenSource();
+    await canceled.CancelAsync();
+    using var management = _client(new ScriptedManagementApi { Failure = new TaskCanceledException("canceled", null, canceled.Token) });
+
+    await Assert.That(async () => await RabbitMqTestVirtualHost.RemoveAbandonedAsync(
+      management, TimeSpan.FromHours(6), new FakeTimeProvider(_now), TextWriter.Null, canceled.Token)).Throws<TaskCanceledException>();
+  }
+
+  // What HttpClient throws when its own timeout ends a request, rather than the caller's token.
+  private static TaskCanceledException _clientTimeout() => new("timed out", new TimeoutException());
 
   [Test]
   public async Task PublicEntryPoints_RequireTheirAddressesAsync() {
@@ -326,8 +361,8 @@ public class RabbitMqTestVirtualHostTests {
 
     public string Body { get; set; } = "";
 
-    /// <summary>Whether the broker is gone: every request fails to connect.</summary>
-    public bool Unreachable { get; set; }
+    /// <summary>What every request fails with, for a broker that is gone or does not answer in time; null when it answers.</summary>
+    public Exception? Failure { get; set; }
 
     public bool Disposed { get; private set; }
 
@@ -343,8 +378,8 @@ public class RabbitMqTestVirtualHostTests {
     }
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
-      if (Unreachable) {
-        throw new HttpRequestException("unreachable");
+      if (Failure is not null) {
+        throw Failure;
       }
       var path = request.RequestUri!.AbsolutePath;
       if (path.IndexOf(NAME, StringComparison.Ordinal) is var at and >= 0) {

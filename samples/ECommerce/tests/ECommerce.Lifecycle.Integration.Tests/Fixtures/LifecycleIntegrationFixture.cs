@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using ECommerce.Integration.Tests.Fixtures;
+using ECommerce.Integration.TestUtilities.Fixtures;
 using ECommerce.Lifecycle.Integration.Tests.Domain;
 using ECommerce.Lifecycle.Integration.Tests.Generated;
 using Microsoft.EntityFrameworkCore;
@@ -280,7 +281,7 @@ public sealed class LifecycleIntegrationFixture(
 
     // Connect to postgres db to create the test database
     connectionBuilder.Database = "postgres";
-    await using var connection = new NpgsqlConnection(connectionBuilder.ConnectionString);
+    await using var connection = new NpgsqlConnection(PerTestDatabaseFactory.ForSetup(connectionBuilder.ConnectionString));
     await connection.OpenAsync(ct);
 
     // Create database if not exists
@@ -299,7 +300,7 @@ public sealed class LifecycleIntegrationFixture(
       var connectionBuilder = new NpgsqlConnectionStringBuilder(_postgresConnection);
       var dbName = connectionBuilder.Database;
       connectionBuilder.Database = "postgres";
-      await using var connection = new NpgsqlConnection(connectionBuilder.ConnectionString);
+      await using var connection = new NpgsqlConnection(PerTestDatabaseFactory.ForSetup(connectionBuilder.ConnectionString));
       await connection.OpenAsync();
 
       await using var terminateCommand = connection.CreateCommand();

@@ -936,7 +936,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
     // Connect to postgres database (the template) to create our test database
     builder.Database = "postgres";
-    var adminConnectionString = builder.ConnectionString;
+    var adminConnectionString = PerTestDatabaseFactory.ForSetup(builder.ConnectionString);
 
     await using var connection = new Npgsql.NpgsqlConnection(adminConnectionString);
     await connection.OpenAsync(ct);
@@ -1314,7 +1314,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
       // Connect to postgres database (the template) to drop our test database
       builder.Database = "postgres";
-      var adminConnectionString = builder.ConnectionString;
+      var adminConnectionString = PerTestDatabaseFactory.ForSetup(builder.ConnectionString);
 
       await using var connection = new Npgsql.NpgsqlConnection(adminConnectionString);
       await connection.OpenAsync();

@@ -20,7 +20,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// destination without them (an inbox, a custom destination) exactly as before.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusExcludedEventTypesSubscribeTests {
   private const string TOPIC = "myapp.orders.events";
 

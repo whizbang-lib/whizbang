@@ -1659,7 +1659,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       }
 
       _logHandedToHandler(args.Message, destination);
-      await batchHandler([new TransportMessage(envelope, envelopeTypeName)], args.CancellationToken);
+      await batchHandler([new TransportMessage(envelope, envelopeTypeName) { ReceivedPayload = decision.ReceivedPayload }], args.CancellationToken);
       // #1720: a raw receptor runs once the handler has stored the message, never instead of storing it.
       await _invokeRawReceptorAsync(decision, args.CancellationToken);
       await args.CompleteMessageAsync(args.Message, cancellationToken: args.CancellationToken);
@@ -1838,7 +1838,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     foreach (var pending in batch) {
       var (envelope, envelopeTypeName, decision) = await _deserializeReceivedMessageAsync(pending.Args, destination);
       if (envelope is not null) {
-        transportMessages.Add(new TransportMessage(envelope, envelopeTypeName));
+        transportMessages.Add(new TransportMessage(envelope, envelopeTypeName) { ReceivedPayload = decision.ReceivedPayload });
         successfulArgs.Add((pending.Args, decision));
       }
     }
