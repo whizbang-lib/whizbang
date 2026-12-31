@@ -1,0 +1,135 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Diagnostics.Metrics;
+using System.Text.Json;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Attributes;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
+using Whizbang.Core.Serialization;
+using Whizbang.Core.ValueObjects;
+
+namespace Whizbang.Core.Tests.Messaging;
+
+/// <summary>What this service needs of version 2 of a cart it has no code for. Registered by the generators, as an application's is.</summary>
+[RepresentsMessage("Elsewhere.Sales.CartCreated", Version = 2)]
+public sealed record CartForShipping([property: StreamId] Guid Id) : IEvent {
+  /// <summary>Only version 2 has it.</summary>
+  public required string Coupon { get; init; }
+}
+
+/// <summary>What it needs of any other version.</summary>
+[RepresentsMessage("Elsewhere.Sales.CartCreated")]
+public sealed record AnyCartForShipping([property: StreamId] Guid Id) : IEvent {
+  /// <summary>Every version has it.</summary>
+  public required string Customer { get; init; }
+
+  /// <summary>Not every version has it.</summary>
+  public int Count { get; init; } = 7;
+}
+
+/// <summary>
+/// #3373: a stored or received message this service has no type for, read as the local type that represents it. The stored
+/// name and payload stay the sender's.
+/// </summary>
+/// <docs>fundamentals/events/reading-a-message-as-your-own-type</docs>
+/// <code-under-test>src/Whizbang.Core/Messaging/RepresentedMessageReader.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Messaging/StoredTypeResolver.cs</code-under-test>
+public class RepresentedMessageReadTests {
+  private const string STORED_NAME = "Elsewhere.Sales.CartCreated, Elsewhere.Sales.Contracts";
+  private static readonly Guid _id = Guid.Parse("0198c5a0-0000-7000-8000-000000000001");
+  private static readonly JsonSerializerOptions _options = JsonContextRegistry.CreateCombinedOptions();
+
+  [Test]
+  public async Task TheNewestTypeThatCanHoldIt_IsTheOneItIsReadAsAsync() {
+    await Assert.That(_read($$"""{ "Id": "{{_id}}", "Customer": "Ann", "Coupon": "TEN", "Total": 5 }""")).IsEqualTo(new CartForShipping(_id) { Coupon = "TEN" });
+    await Assert.That(_read($$"""{ "Id": "{{_id}}", "Customer": "Ann", "Total": 5 }""")).IsEqualTo(new AnyCartForShipping(_id) { Customer = "Ann", Count = 7 });
+    await Assert.That(_read($$"""{ "Id": "{{_id}}", "Customer": "Ann", "Coupon": null, "Count": 2 }""")).IsEqualTo(new AnyCartForShipping(_id) { Customer = "Ann", Count = 2 });
+  }
+
+  [Test]
+  public async Task BothReaders_ReadItAlikeAsync() {
+    var payload = _json($$"""{ "Id": "{{_id}}", "Customer": "Ann", "Coupon": "TEN" }""");
+    var envelope = new MessageEnvelope<JsonElement> { MessageId = MessageId.New(), Payload = payload, Hops = [], DispatchContext = _context };
+
+    await Assert.That(new EnvelopeSerializer(_options).DeserializeMessage(envelope, STORED_NAME)).IsEqualTo(new CartForShipping(_id) { Coupon = "TEN" });
+  }
+
+  [Test]
+  public async Task AMessageNoneCanHold_IsRefused_WithWhatEachIsMissing_AndCountedAsync() {
+    long counted = 0;
+    string? message = null;
+    using var listener = new MeterListener();
+    listener.InstrumentPublished = static (instrument, l) => {
+      if (instrument.Name == "whizbang.messages.representation_refused") {
+        l.EnableMeasurementEvents(instrument);
+      }
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      foreach (var tag in tags) {
+        if (tag.Key == "message" && tag.Value as string == "Elsewhere.Sales.CartCreated") {
+          Interlocked.Add(ref counted, value);
+          message = tag.Value as string;
+        }
+      }
+    });
+    listener.Start();
+
+    var refused = await Assert.That(() => _read($$"""{ "Id": "{{_id}}" }""")).Throws<MessageRepresentationRefusedException>();
+
+    await Assert.That(refused!.StoredName).IsEqualTo(STORED_NAME);
+    await Assert.That(refused.Reasons.ToArray()).IsEquivalentTo([
+      "CartForShipping (version 2) requires Coupon", "AnyCartForShipping (any version) requires Customer"]);
+    await Assert.That(refused.Message).Contains("can't be read here");
+    await Assert.That(counted).IsEqualTo(1);
+    await Assert.That(message).IsNotNull();
+  }
+
+  [Test]
+  public async Task AValueOfAnotherType_IsARefusalToo_AndTheNextTypeIsTriedAsync() {
+    await Assert.That(_read($$"""{ "Id": "{{_id}}", "Customer": "Ann", "Coupon": 5 }""")).IsEqualTo(new AnyCartForShipping(_id) { Customer = "Ann" });
+
+    var refused = await Assert.That(() => _read($$"""{ "Id": "{{_id}}", "Customer": "Ann", "Count": "many" }""")).Throws<MessageRepresentationRefusedException>();
+    await Assert.That(refused!.Reasons[1]).StartsWith("AnyCartForShipping (any version) can't hold it");
+    await Assert.That(refused.InnerException).IsTypeOf<JsonException>();
+  }
+
+  [Test]
+  public async Task AMessageNothingRepresents_FailsAsItAlwaysDidAsync() {
+    var failed = await Assert.That(() => new JsonLifecycleMessageDeserializer(_options).DeserializeFromJsonElement(_json("{}"), "Elsewhere.Unknown, Elsewhere"))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(failed).IsNotTypeOf<MessageRepresentationRefusedException>();
+    await Assert.That(failed!.Message).Contains("Failed to resolve message type");
+  }
+
+  [Test]
+  public async Task AReceivedEnvelope_KeepsItsPayloadAsItWasSentAsync() {
+    // It is not known yet which type will read it, and what the sender wrote is what gets stored.
+    const string envelopeName = "Whizbang.Core.Observability.MessageEnvelope`1[[Elsewhere.Sales.CartCreated, Elsewhere.Sales.Contracts]], Whizbang.Core";
+
+    await Assert.That(StoredTypeResolver.TypeInfoOf(envelopeName, _options)!.Type).IsEqualTo(typeof(MessageEnvelope<JsonElement>));
+    await Assert.That(StoredTypeResolver.TypeInfoOf(envelopeName.Replace("CartCreated", "Unknown"), _options)).IsNull();
+  }
+
+  [Test]
+  public async Task ARepresentation_IsNoNameOfTheMessageAsync() {
+    // Everything that asks what a name is called now, or writes a message, must not take the stand-in for the message.
+    await Assert.That(StoredTypeResolver.TypeInfoOf(STORED_NAME, _options)).IsNull();
+    await Assert.That(StoredTypeResolver.TryResolve(STORED_NAME, out _)).IsFalse();
+    await Assert.That(StoredTypeResolver.TryGetCurrentName(STORED_NAME, out _)).IsFalse();
+    await Assert.That(StoredTypeResolver.CurrentThenStored(STORED_NAME).ToArray()).IsEquivalentTo([STORED_NAME]);
+  }
+
+  private static readonly MessageDispatchContext _context = new() {
+    Mode = Whizbang.Core.Dispatch.DispatchModes.Local,
+    Source = MessageSource.Local,
+  };
+
+  private static object _read(string payload) => new JsonLifecycleMessageDeserializer(_options).DeserializeFromJsonElement(_json(payload), STORED_NAME);
+
+  private static JsonElement _json(string text) => JsonElement.Parse(text);
+}
