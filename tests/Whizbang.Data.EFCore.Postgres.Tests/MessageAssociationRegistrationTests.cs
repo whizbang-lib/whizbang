@@ -7,7 +7,9 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
+using Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
