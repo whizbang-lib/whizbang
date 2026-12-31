@@ -330,7 +330,7 @@ public class RabbitMQPublisherConfirmTests {
           return Task.FromException(_closed());
         }
         connection.IsOpen = silent;
-        return silent ? Task.Delay(Timeout.InfiniteTimeSpan, token) : Task.FromException(_closed());
+        return silent ? new TaskCompletionSource().Task.WaitAsync(token) : Task.FromException(_closed());
       },
     };
     connection = new FakeConnection(() => Task.FromResult<IChannel>(channel));

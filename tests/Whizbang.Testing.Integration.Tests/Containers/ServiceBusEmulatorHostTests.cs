@@ -371,9 +371,11 @@ public sealed class ServiceBusEmulatorHostTests : IDisposable {
 
   /// <summary>
   /// A clock on which the pause between two polls or pulls is over as soon as it starts, and the removal's deadline, the
-  /// one longer timer, never passes.
+  /// one longer timer, never passes. It reads the stand-in daemon's time.
   /// </summary>
   private sealed class PausesPassAtOnce : TimeProvider {
+    public override DateTimeOffset GetUtcNow() => StandInDockerDaemon.Now;
+
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
       base.CreateTimer(callback, state, dueTime < ServiceBusEmulatorHost.RemovalDeadline ? TimeSpan.Zero : Timeout.InfiniteTimeSpan, period);
   }

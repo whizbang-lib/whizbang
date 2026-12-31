@@ -229,7 +229,7 @@ public class RabbitMQPublisherConfirmIntegrationTests {
     Hops = [
       new MessageHop {
         Type = HopType.Current,
-        Timestamp = DateTimeOffset.UtcNow,
+        Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         Topic = EXCHANGE,
         ServiceInstance = ServiceInstanceInfo.Unknown,
       }

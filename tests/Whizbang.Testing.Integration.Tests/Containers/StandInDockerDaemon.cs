@@ -12,11 +12,14 @@ namespace Whizbang.Testing.Tests.Containers;
 /// keeps every command, so a test can say which run touched which container.
 /// </summary>
 internal sealed partial class StandInDockerDaemon {
+  /// <summary>The time on this daemon's machine, which stands still; a host under test reads the same.</summary>
+  internal static readonly DateTimeOffset Now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
   internal sealed record Container(string Project, string Image, string Labels, int Id) {
     public string Status { get; set; } = "running";
 
     /// <summary>When it started, as docker writes it.</summary>
-    public string StartedAt { get; init; } = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffffff'00Z'", System.Globalization.CultureInfo.InvariantCulture);
+    public string StartedAt { get; init; } = Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffff'00Z'", System.Globalization.CultureInfo.InvariantCulture);
   }
 
   private int _created;

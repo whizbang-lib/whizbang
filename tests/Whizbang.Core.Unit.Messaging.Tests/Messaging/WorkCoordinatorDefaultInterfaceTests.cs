@@ -279,7 +279,7 @@ public class WorkCoordinatorDefaultInterfaceTests {
   public async Task GetOrphanedLifecycleEventsAsync_DefaultImplementation_ReturnsEmptyListAsync() {
     var registry = new Dictionary<string, IReadOnlyList<string>>();
 
-    var before = DateTimeOffset.UtcNow;
+    var before = DateTimeOffset.UtcNow; // review-checks:allow the default member returns the host's clock, which is what this compares it with
     var now = await _coordinator.GetDatabaseTimeAsync();
     var page = await _coordinator.GetOrphanedLifecycleEventsAsync(registry, new OrphanedLifecycleWindow(now.AddMinutes(-5), now));
 

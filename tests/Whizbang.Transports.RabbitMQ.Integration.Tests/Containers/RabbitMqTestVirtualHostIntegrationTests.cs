@@ -46,7 +46,7 @@ public class RabbitMqTestVirtualHostIntegrationTests {
   public async Task RemoveAbandoned_RemovesAKilledRunsHostAndKeepsTheOthersAsync(CancellationToken cancellationToken) {
     await using var live = await SharedRabbitMqContainer.CreateVirtualHostAsync("live", cancellationToken: cancellationToken);
     using var management = _management();
-    var killed = $"{RabbitMqTestVirtualHost.NAME_PREFIX}killed-{DateTimeOffset.UtcNow.AddYears(-1):yyyyMMddHHmmss}-{Guid.NewGuid():N}";
+    var killed = $"{RabbitMqTestVirtualHost.NAME_PREFIX}killed-20250101000000-{Guid.NewGuid():N}";
     using (var created = await management.PutAsync($"/api/vhosts/{killed}", content: null, cancellationToken)) {
       _ = created.EnsureSuccessStatusCode();
     }

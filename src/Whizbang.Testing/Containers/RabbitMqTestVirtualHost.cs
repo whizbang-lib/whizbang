@@ -8,6 +8,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Testing.Containers;
 
@@ -117,7 +118,7 @@ public sealed partial class RabbitMqTestVirtualHost : IAsyncDisposable {
         _ = await RemoveAbandonedAsync(management, options.StaleAfter, options.Clock, options.Log, cancellationToken);
       }
       var stamp = options.Clock.GetUtcNow().ToString(STAMP_FORMAT, CultureInfo.InvariantCulture);
-      var name = $"{NAME_PREFIX}{purpose}-{stamp}-{Guid.NewGuid():N}";
+      var name = $"{NAME_PREFIX}{purpose}-{stamp}-{TrackedGuid.New().Value:N}";
       var path = Uri.EscapeDataString(name);
       var user = Uri.EscapeDataString(Uri.UnescapeDataString(broker.UserInfo.Split(':')[0]));
       var vhost = $"/api/vhosts/{path}";
