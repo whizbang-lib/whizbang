@@ -71,7 +71,8 @@ public class InboxDispatchWorkerCompletesAfterHandlingTests {
     await h.Worker.DispatchQueuedAsync(work with { Attempts = 2 }, CancellationToken.None);
     await h.Worker.DetachedWork.DrainAsync(CancellationToken.None);
 
-    await Assert.That(invoker.Ran.Select(static r => r.Stage).Where(static s => s != LifecycleStage.ImmediateDetached)).IsEquivalentTo(
+    await Assert.That(invoker.Ran.Select(static r => r.Stage).Where(static s => s is LifecycleStage.PreInboxDetached or LifecycleStage.PreInboxInline
+        or LifecycleStage.PostInboxDetached or LifecycleStage.PostInboxInline)).IsEquivalentTo(
       [LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline, LifecycleStage.PostInboxDetached,
         LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("a retry that passed over the failed stage would complete the row with its handler never having succeeded");
@@ -145,7 +146,7 @@ public class InboxDispatchWorkerCompletesAfterHandlingTests {
     public LifecycleStageTracker? Claims { get; init; }
 
     public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
-      if (Claims?.TryClaim(envelope.MessageId.Value, stage) == false) {
+      if (Claims is not null && !Claims.TryClaim(envelope.MessageId.Value, stage)) {
         return ValueTask.CompletedTask;
       }
       Ran.Enqueue((stage, CommitsSoFar()));

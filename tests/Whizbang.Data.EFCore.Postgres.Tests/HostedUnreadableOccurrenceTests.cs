@@ -54,9 +54,7 @@ public class HostedUnreadableOccurrenceTests {
     var cancellationToken = hang.Token;
     await SharedPostgresContainer.InitializeAsync(cancellationToken);
     var database = await PerTestDatabaseFactory.CreateAsync("hostedunread", cancellationToken: cancellationToken);
-    // Not the real type's full name under another assembly: the schedule would record that type's pinned id, and the
-    // occurrence would fire under the name the type has now, which this build reads (#3282).
-    var unknownName = $"UnreadableOccurrence.Truncate{(Guid)TrackedGuid.New():N}, UnreadableOccurrence";
+    var unknownName = $"{typeof(ScheduledPrefixTruncate).FullName}, UnreadableOccurrence.{(Guid)TrackedGuid.New():N}";
     var (control, lost, readable) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
     try {
       var onFirstBuild = new RecordingTruncator(readable);
@@ -140,7 +138,20 @@ public class HostedUnreadableOccurrenceTests {
     builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
     builder.Services.Replace(ServiceDescriptor.Singleton(truncator));
     builder.Services.Replace(ServiceDescriptor.Singleton<IGenerationProvider>(new FixedGeneration(generation)));
+    // The type was renamed once, so its schedules fire under the name it has now (#3282), which this build reads whatever
+    // name was stored. With no rename known, as for most types, an occurrence fires under the stored name.
+    builder.Services.Replace(ServiceDescriptor.Singleton<IMessageTypeCatalog>(new CatalogWithNoRename()));
     return builder.Build();
+  }
+
+  /// <summary>The service's catalog, with no former name for the type the occurrences are of.</summary>
+  private sealed class CatalogWithNoRename : IMessageTypeCatalog {
+    private static readonly IReadOnlyList<MessageTypeCatalogEntry> _entries = [
+      .. new Generated.GeneratedMessageTypeCatalog().GetAll(),
+      .. new Whizbang.Core.Generated.GeneratedMessageTypeCatalog().GetAll()
+        .Select(static e => e.Type == typeof(ScheduledPrefixTruncate) ? e with { FormerNames = [] } : e)];
+
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => _entries;
   }
 
   private sealed class FixedGeneration(string generation) : IGenerationProvider {

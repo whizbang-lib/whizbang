@@ -483,6 +483,13 @@ public class ScheduleOccurrenceIdSqlTests : EFCoreTestBase {
     return new DateTimeOffset(DateTime.SpecifyKind(firedAt, DateTimeKind.Utc), TimeSpan.Zero);
   }
 
+  /// <summary>The invoker of a service that has no receptor of what these tests fire.</summary>
+  private sealed class NoReceptors : IReceptorInvoker {
+    public ValueTask InvokeAsync(
+        IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) =>
+      ValueTask.CompletedTask;
+  }
+
   private (ServiceProvider Provider, System.Text.Json.JsonSerializerOptions JsonOptions) _createService() {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -501,6 +508,8 @@ public class ScheduleOccurrenceIdSqlTests : EFCoreTestBase {
     services.AddWhizbangLifecycleMessageDeserializer();
     services.AddWhizbangMessageSecurity();
     services.AddSingleton<IScopeContextAccessor, ScopeContextAccessor>();
+    // An occurrence is received by the drain itself, so a service with no invoker is one it cannot be delivered to (#3285).
+    services.AddScoped<IReceptorInvoker>(static _ => new NoReceptors());
 
     return (services.BuildServiceProvider(), jsonOptions);
   }
