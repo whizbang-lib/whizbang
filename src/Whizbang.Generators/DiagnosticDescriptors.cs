@@ -980,7 +980,7 @@ public static class DiagnosticDescriptors {
   );
 
   // ==========================================================================
-  // WHIZ210-221: Message contract locking
+  // WHIZ210-223: Message contract locking
   // ==========================================================================
 
   /// <summary>
@@ -1172,6 +1172,38 @@ public static class DiagnosticDescriptors {
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
       description: "Events are never deleted with the class that described them. As long as one may be stored, a type that can read it has to exist.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ222: Error: lock command has no mode (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz222</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractLockModeUnknown = new(
+      id: "WHIZ222",
+      title: "Lock Command Has No Mode",
+      messageFormat: "WhizbangLockContracts is '{0}'. Set it to 'new' to lock each changed message as a new version, or to 'update' to rewrite versions that were never released.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Locking a change as a new version and rewriting an unreleased one leave different histories, so neither is assumed.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ223: Info: message contract lock to write (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz223</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractLockContent = new(
+      id: "WHIZ223",
+      title: "Message Contract Lock To Write",
+      messageFormat: "Version {1} of message '{0}' is ready to lock",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Info,
+      isEnabledByDefault: true,
+      description: "Reported only by a lock command. The build writes the file it carries.",
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 

@@ -43,13 +43,13 @@ public class MessageContractAnalyzerTests {
   [Test]
   [RequiresAssemblyFiles]
   public async Task ALockedMessage_BuildsAsync() {
-    await Assert.That(_ids(await _runAsync(CART, _lock(CART, "Cart")))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync(CART, _locked(CART, "Cart")))).IsEqualTo("");
   }
 
   [Test]
   [RequiresAssemblyFiles]
   public async Task AChangedMessage_IsAnErrorOnItsType_NamingTheFieldAndBothWaysToLockAsync() {
-    var found = await _runAsync(CART_CHANGED, _lock(CART, "Cart"));
+    var found = await _runAsync(CART_CHANGED, _locked(CART, "Cart"));
 
     await Assert.That(_ids(found)).IsEqualTo("WHIZ210");
     await Assert.That(_text(found[0])).Contains("'Cart' changed since version 1 of message 'TestApp.Cart' was locked: added 'Coupon' (string)");
@@ -63,8 +63,8 @@ public class MessageContractAnalyzerTests {
   public async Task AnAttributedChange_StillNeedsItsLockAsync() {
     var changed = """[SchemaVersion(2, Reason = "Coupons")] """ + CART_CHANGED;
 
-    await Assert.That(_ids(await _runAsync(changed, _lock(CART, "Cart")))).IsEqualTo("WHIZ211");
-    await Assert.That(_ids(await _runAsync(changed, _lock(CART, "Cart"), _lock(changed, "Cart", version: 2)))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync(changed, _locked(CART, "Cart")))).IsEqualTo("WHIZ211");
+    await Assert.That(_ids(await _runAsync(changed, _locked(CART, "Cart"), _locked(changed, "Cart", version: 2)))).IsEqualTo("");
   }
 
   [Test]
@@ -73,8 +73,8 @@ public class MessageContractAnalyzerTests {
     var skipped = """[SchemaVersion(3, Reason = "Coupons")] """ + CART_CHANGED;
     var silent = "[SchemaVersion(2)] " + CART_CHANGED;
 
-    await Assert.That(_ids(await _runAsync(skipped, _lock(CART, "Cart")))).IsEqualTo("WHIZ213");
-    await Assert.That(_ids(await _runAsync(silent, _lock(CART, "Cart"), _lock(silent, "Cart", version: 2)))).IsEqualTo("WHIZ214");
+    await Assert.That(_ids(await _runAsync(skipped, _locked(CART, "Cart")))).IsEqualTo("WHIZ213");
+    await Assert.That(_ids(await _runAsync(silent, _locked(CART, "Cart"), _locked(silent, "Cart", version: 2)))).IsEqualTo("WHIZ214");
   }
 
   [Test]
@@ -82,9 +82,9 @@ public class MessageContractAnalyzerTests {
   public async Task TheTwoSettings_TurnOffWhatTheyNameAsync() {
     var silent = "[SchemaVersion(2)] " + CART_CHANGED;
 
-    await Assert.That(_ids(await _runAsync(silent, [_lock(CART, "Cart"), _lock(silent, "Cart", version: 2)], "WhizbangRequireContractReason"))).IsEqualTo("");
-    await Assert.That(_ids(await _runAsync(CART_CHANGED, [_lock(CART, "Cart")], "WhizbangRequireContractReason"))).IsEqualTo("WHIZ210");
-    await Assert.That(_ids(await _runAsync(CART_CHANGED, [_lock(CART, "Cart")], "WhizbangContractLocks"))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync(silent, [_locked(CART, "Cart"), _locked(silent, "Cart", version: 2)], "WhizbangRequireContractReason"))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync(CART_CHANGED, [_locked(CART, "Cart")], "WhizbangRequireContractReason"))).IsEqualTo("WHIZ210");
+    await Assert.That(_ids(await _runAsync(CART_CHANGED, [_locked(CART, "Cart")], "WhizbangContractLocks"))).IsEqualTo("");
   }
 
   [Test]
@@ -111,7 +111,7 @@ public class MessageContractAnalyzerTests {
         [SchemaVersion(typeof(B), 2, Reason = "Coupons")] public record A : IEvent;
         [SchemaVersion(typeof(A), 3, Reason = "Coupons")] public record B : IEvent;
         [SchemaVersion(typeof(C), 2, Reason = "Coupons")] public record C : IEvent;
-        """, _lock(CART, "Cart"));
+        """, _locked(CART, "Cart"));
 
     await Assert.That(_ids(found)).IsEqualTo("WHIZ216 WHIZ216 WHIZ216");
   }
@@ -127,24 +127,24 @@ public class MessageContractAnalyzerTests {
         """;
 
     await Assert.That(_ids(await _runAsync(source,
-      _lock(CART, "Cart"), _lock(source, "CartV2", version: 2, message: "TestApp.Cart"),
-      _lock(source, "CartV3", version: 3, message: "TestApp.Cart"), _lock(source, "CartV4", version: 4, message: "TestApp.Cart")))).IsEqualTo("");
+      _locked(CART, "Cart"), _locked(source, "CartV2", version: 2, message: "TestApp.Cart"),
+      _locked(source, "CartV3", version: 3, message: "TestApp.Cart"), _locked(source, "CartV4", version: 4, message: "TestApp.Cart")))).IsEqualTo("");
   }
 
   [Test]
   [RequiresAssemblyFiles]
   public async Task OneVersionTwice_AndOnePinnedIdTwice_AreErrorsAsync() {
-    await Assert.That(_ids(await _runAsync(CART + "\n[SchemaVersion(\"TestApp.Cart\", 1)] public record Other : IEvent;", _lock(CART, "Cart"))))
+    await Assert.That(_ids(await _runAsync(CART + "\n[SchemaVersion(\"TestApp.Cart\", 1)] public record Other : IEvent;", _locked(CART, "Cart"))))
       .IsEqualTo("WHIZ217 WHIZ217");
-    await Assert.That(_ids(await _runAsync($"[PinnedId(\"{PIN_A}\")] {CART}\n[PinnedId(\"{PIN_A}\")] public record Other : IEvent;", _lock(CART, "Cart"))))
+    await Assert.That(_ids(await _runAsync($"[PinnedId(\"{PIN_A}\")] {CART}\n[PinnedId(\"{PIN_A}\")] public record Other : IEvent;", _locked(CART, "Cart"))))
       .IsEqualTo("WHIZ218 WHIZ218");
   }
 
   [Test]
   [RequiresAssemblyFiles]
   public async Task AKeyOrAPinnedIdThatChanged_IsAnErrorAsync() {
-    await Assert.That(_ids(await _runAsync("[SchemaVersion(\"basket\", 1)] " + CART, _lock(CART, "Cart")))).IsEqualTo("WHIZ219");
-    await Assert.That(_ids(await _runAsync($"[PinnedId(\"{PIN_B}\")] {CART}", _lock($"[PinnedId(\"{PIN_A}\")] {CART}", "Cart", pin: PIN_A)))).IsEqualTo("WHIZ220");
+    await Assert.That(_ids(await _runAsync("[SchemaVersion(\"basket\", 1)] " + CART, _locked(CART, "Cart")))).IsEqualTo("WHIZ219");
+    await Assert.That(_ids(await _runAsync($"[PinnedId(\"{PIN_B}\")] {CART}", _locked($"[PinnedId(\"{PIN_A}\")] {CART}", "Cart", pin: PIN_A)))).IsEqualTo("WHIZ220");
   }
 
   [Test]
@@ -155,17 +155,78 @@ public class MessageContractAnalyzerTests {
     var ledger = ("/repo/.whizbang/pinned-type-ledger.json",
       $$"""{ "version": 1, "types": [ { "pinnedId": "{{PIN_A}}", "clrTypeName": "TestApp.Basket", "formerNames": ["TestApp.Cart"] } ] }""");
 
-    await Assert.That(_ids(await _runAsync(renamed, _lock(CART, "Cart", pin: PIN_A)))).IsEqualTo("");
-    await Assert.That(_ids(await _runAsync(renamed, _lock(CART, "Cart"), ledger))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync(renamed, _locked(CART, "Cart", pin: PIN_A)))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync(renamed, _locked(CART, "Cart"), ledger))).IsEqualTo("");
   }
 
   [Test]
   [RequiresAssemblyFiles]
   public async Task ADeletedEvent_IsAnErrorAsync() {
-    var found = await _runAsync("public record Other : ICommand;", _lock(CART, "Cart"), _lock("public record Other : ICommand;", "Other", kind: "command"));
+    var found = await _runAsync("public record Other : ICommand;", _locked(CART, "Cart"), _locked("public record Other : ICommand;", "Other", kind: "command"));
 
     await Assert.That(_ids(found)).IsEqualTo("WHIZ221");
     await Assert.That(_text(found[0])).Contains("TestApp.Cart");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ALockBuild_CarriesEachFile_InsteadOfTheErrorItPutsRightAsync() {
+    var found = await _lockBuildAsync("new", CART + "\npublic record Pay : ICommand;");
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ223 WHIZ223");
+    await Assert.That(found[0].Severity).IsEqualTo(DiagnosticSeverity.Info);
+    var (kind, file, content) = _carried(found[0]);
+    await Assert.That(kind).IsEqualTo("Add");
+    await Assert.That(file).IsEqualTo("TestApp.Cart/v1.json");
+    await Assert.That(content).IsEqualTo(_locked(CART, "Cart").Item2);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ALockBuild_ThatFindsNothingToDo_CarriesNothingAsync() {
+    await Assert.That(_ids(await _lockBuildAsync("new", CART, _locked(CART, "Cart")))).IsEqualTo("");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AnUpdate_CarriesTheRewriteOfWhatChangedAsync() {
+    var found = await _lockBuildAsync("UPDATE", CART_CHANGED, _locked(CART, "Cart"));
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ223");
+    await Assert.That(_carried(found[0]).Kind).IsEqualTo("Rewrite");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ALockBuild_StillReportsWhatItCannotPutRight_AndCarriesNothingAsync() {
+    // B4 and G4: refused as a whole.
+    await Assert.That(_ids(await _lockBuildAsync("new", CART_CHANGED + "\npublic record Pay : ICommand;", _locked(CART, "Cart")))).IsEqualTo("WHIZ210");
+    await Assert.That(_ids(await _lockBuildAsync("new", CART + """
+
+        [SchemaVersion("TestApp.Cart", 1)] public record Other : IEvent;
+        """))).IsEqualTo("WHIZ217 WHIZ217");
+    await Assert.That(_ids(await _lockBuildAsync("new", CART, ("/repo/.whizbang/contracts/TestApp.Cart/v1.json", "")))).IsEqualTo("WHIZ215");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("true")]
+  [Arguments("1")]
+  [Arguments("both")]
+  public async Task ALockBuildWithoutAMode_AsksForOneAsync(string mode) {
+    // B5.
+    var found = await _lockBuildAsync(mode, CART);
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ222");
+    await Assert.That(_text(found[0])).Contains("'new'");
+    await Assert.That(_text(found[0])).Contains("'update'");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AnEmptyMode_IsAnOrdinaryBuildAsync() {
+    // G5: MSBuild hands over every visible property, set or not.
+    await Assert.That(_ids(await _lockBuildAsync("", CART))).IsEqualTo("WHIZ212");
   }
 
   [Test]
@@ -190,7 +251,22 @@ public class MessageContractAnalyzerTests {
     .OrderBy(static d => d.Location.SourceSpan.Start)];
 
   [RequiresAssemblyFiles]
-  private static (string, string?) _lock(
+  private static async Task<Diagnostic[]> _lockBuildAsync(string mode, string types, params (string, string?)[] files) => [..
+    (await AnalyzerTestHelper.GetDiagnosticsAsync<MessageContractAnalyzer>(
+      _source(types), files, new() { ["build_property.WhizbangLockContracts"] = mode }))
+    .Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal))
+    .OrderBy(static d => d.Location.SourceSpan.Start).ThenBy(static d => _text(d), StringComparer.Ordinal)];
+
+  private static (string Kind, string File, string Content) _carried(Diagnostic diagnostic) {
+    var parts = diagnostic.Properties[MessageContractAnalyzer.LOCK_PROPERTY]!.Split('.');
+    return (parts[0], _decoded(parts[1]), _decoded(parts[2]));
+  }
+
+  private static string _decoded(string part) =>
+    System.Text.Encoding.UTF8.GetString(System.Buffers.Text.Base64Url.DecodeFromChars(part));
+
+  [RequiresAssemblyFiles]
+  private static (string, string?) _locked(
       string types, string type, int version = 1, string? message = null, string? pin = null, string kind = "event") {
     var compilation = AnalyzerTestHelper.CreateCompilationWithFrameworkReferences(_source(types));
     var shape = MessageContractShapeReader.Read(compilation.GetTypeByMetadataName("TestApp." + type)!, kind, compilation);

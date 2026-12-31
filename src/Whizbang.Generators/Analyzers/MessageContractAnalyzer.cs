@@ -42,7 +42,12 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     DiagnosticDescriptors.MessageContractKeyChanged,
     DiagnosticDescriptors.MessagePinnedIdDiffersFromLock,
     DiagnosticDescriptors.MessageContractVersionGone,
+    DiagnosticDescriptors.MessageContractLockModeUnknown,
+    DiagnosticDescriptors.MessageContractLockContent,
   ];
+
+  /// <summary>The property of a WHIZ223 that carries the file: its kind, path and text, the last two in base64url.</summary>
+  public const string LOCK_PROPERTY = "whizbangLock";
 
   /// <inheritdoc/>
   public override void Initialize(AnalysisContext context) {

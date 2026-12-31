@@ -14,8 +14,10 @@ public sealed record UnusableLock(string Path, ContractLockProblem Problem);
 /// <summary>Every message contract lock of a project, or what is wrong with its files.</summary>
 /// <param name="Locks">The locks that could be read.</param>
 /// <param name="Unusable">The files that couldn't.</param>
+/// <param name="Folders">The folder each message's locks are in, by its key.</param>
 /// <tests>tests/Whizbang.Generators.Tests/Contracts/MessageContractLockSetTests.cs</tests>
-public sealed record MessageContractLockSet(IReadOnlyList<MessageContractLock> Locks, IReadOnlyList<UnusableLock> Unusable) {
+public sealed record MessageContractLockSet(
+  IReadOnlyList<MessageContractLock> Locks, IReadOnlyList<UnusableLock> Unusable, IReadOnlyDictionary<string, string> Folders) {
   /// <summary>Reads the lock files among <paramref name="files"/>.</summary>
   /// <param name="files">Paths and texts. A file that isn't a lock file is passed over.</param>
   public static MessageContractLockSet Read(IEnumerable<KeyValuePair<string, string>> files) {
@@ -34,7 +36,7 @@ public sealed record MessageContractLockSet(IReadOnlyList<MessageContractLock> L
         unusable.Add(new(file.Key, problem));
       }
     }
-    return new(locks, unusable);
+    return new(locks, unusable, new Dictionary<string, string>());
   }
 
   private static ContractLockProblem _problemOfPlace(string path, MessageContractLock read, HashSet<(string, int)> seen) {
