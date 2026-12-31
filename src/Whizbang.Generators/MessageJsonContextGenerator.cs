@@ -975,6 +975,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "DERIVED_TYPE_REGISTRATIONS", derivedTypeRegistrations);
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "REQUIRED_MEMBER_DECLARATIONS", _generateRequiredMemberDeclarations(allTypes));
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "FORMER_MEMBER_NAMES", _generateFormerMemberNames(allTypes));
+    initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "MESSAGE_CONTRACTS", _generateMessageContracts(allTypes));
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "STORED_VECTOR_PATHS", _generateStoredVectorPathRegistrations(assembly, vectorPaths));
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "PROTECTED_TYPES", _generateProtectedTypeRegistrations(messages));
 
@@ -2137,6 +2138,16 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     var taken = new HashSet<string>(message.Properties.Select(static p => p.WireName), StringComparer.OrdinalIgnoreCase);
     return [.. message.Properties.SelectMany(static p => p.FormerNames.Select(name => (Member: p, Name: name)))
       .GroupBy(static f => f.Name, StringComparer.OrdinalIgnoreCase).Where(g => !taken.Contains(g.Key) && !g.Skip(1).Any()).Select(static g => g.First())];
+  }
+
+  /// <summary>The <c>MessageContracts.Register</c> calls, one per type that is not version 1 of a message named after it.</summary>
+  private static string _generateMessageContracts(ImmutableArray<JsonMessageTypeInfo> types) {
+    var sb = new StringBuilder();
+    foreach (var type in types.Where(static t => t.ContractVersion > 1 || t.ContractKey is not null)) {
+      var key = type.ContractKey is null ? "" : $", \"{_stringLiteralContent(type.ContractKey)}\"";
+      sb.AppendLine($"  global::Whizbang.Core.Messaging.MessageContracts.Registered.Register(typeof({type.FullyQualifiedName}), {type.ContractVersion.ToString(CultureInfo.InvariantCulture)}{key});");
+    }
+    return sb.ToString();
   }
 
   /// <summary>The <c>FormerMemberNames.Register</c> calls for the module initializer, one per renamed member.</summary>
@@ -3861,6 +3872,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     var properties = _getAllPropertiesIncludingInherited(type)
         .Select(static p => _toPropertyInfo(p))
         .ToArray();
+    var (contractVersion, contractKey) = DeclaredContractReader.IsMessage(type) ? DeclaredContractReader.CurrentOf(type) : (1, null);
 
     return new JsonMessageTypeInfo(
         FullyQualifiedName: TypeNameUtilities.FullyQualified(type),
@@ -3874,6 +3886,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         ConstructorArgumentCount: _constructorArgumentCount(type, properties)
     ) {
       IsPerspectiveModel = isPerspectiveModel,
+      ContractVersion = contractVersion,
+      ContractKey = contractKey,
       // #2850: a command's or event's protected members get the converter that seals them under their subject's key;
       // #2918: a perspective model's get the document converter, which stores each in its projection storage.
       Protection = isCommand || isEvent || isPerspectiveModel

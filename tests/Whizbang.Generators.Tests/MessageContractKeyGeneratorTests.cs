@@ -32,8 +32,18 @@ public class MessageContractKeyGeneratorTests {
     await Assert.That(_generated(_ledger("Shop.Basket", "Shop.Cart"), _cartLock))
       .Contains("""[assembly: global::System.Reflection.AssemblyMetadata("Whizbang.MessageContract", "Shop.Basket=Shop.Cart")]""");
     // The message carries it too, so a service that only knows the former name still recognizes it.
-    await Assert.That(_generated(_ledger("Shop.Basket", "Shop.Cart"), _cartLock))
+    await Assert.That(_generatedFor("namespace Shop; public record Basket;", _ledger("Shop.Basket", "Shop.Cart"), _cartLock))
       .Contains("""MessageContracts.Registered.RegisterKey(typeof(global::Shop.Basket), "Shop.Cart");""");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("public class Nothing;")]
+  [Arguments("namespace Shop; public class Outer { private record Basket; }")]
+  public async Task ATypeThatIsGone_IsNeverNamedInCodeAsync(string source) {
+    // The ledger still has it after its class was deleted, and naming it would break the build.
+    await Assert.That(_generatedFor(source, _ledger("Shop.Basket", "Shop.Cart"), _cartLock)).DoesNotContain("typeof");
+    await Assert.That(_generatedFor(source, _ledger("Shop.Outer+Basket", "Shop.Cart"), _cartLock)).DoesNotContain("typeof").Because("a private type can't be named either");
   }
 
   [Test]
@@ -70,8 +80,11 @@ public class MessageContractKeyGeneratorTests {
   }
 
   [RequiresAssemblyFiles]
-  private static string _generated(params (string, string?)[] files) =>
-    string.Join("\n", GeneratorTestHelper.RunGenerator<MessageContractKeyGenerator>("public class Nothing;", files)
+  private static string _generated(params (string, string?)[] files) => _generatedFor("public class Nothing;", files);
+
+  [RequiresAssemblyFiles]
+  private static string _generatedFor(string source, params (string, string?)[] files) =>
+    string.Join("\n", GeneratorTestHelper.RunGenerator<MessageContractKeyGenerator>(source, files)
       .GeneratedTrees.Select(static t => t.ToString()));
 
   private static (string, string?) _ledger(string name, string formerName) => (LEDGER_PATH,

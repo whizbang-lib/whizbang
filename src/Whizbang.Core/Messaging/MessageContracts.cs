@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Frozen;
 using System.ComponentModel;
 
 namespace Whizbang.Core.Messaging;
@@ -21,29 +22,66 @@ public sealed class MessageContracts {
   /// <summary>The table generated code registers in.</summary>
   public static MessageContracts Registered { get; } = new();
 
-  private readonly System.Collections.Concurrent.ConcurrentDictionary<Type, MessageContract> _byType = new();
+  private readonly Lock _gate = new();
+  private readonly Dictionary<Type, (string? Key, int Version)> _declared = [];
+
+  // What is asked: rebuilt on the first question after a registration, which happens only while assemblies load.
+  private Tables? _tables = Tables.Empty;
+
+  private sealed record Tables(FrozenDictionary<Type, MessageContract> ByType, FrozenDictionary<string, Type[]> ByKey) {
+    public static Tables Empty { get; } = new(FrozenDictionary<Type, MessageContract>.Empty, FrozenDictionary<string, Type[]>.Empty);
+  }
 
   /// <summary>Registers a type's version, and its message's key when it isn't the type's own name.</summary>
   /// <param name="type">The message type.</param>
   /// <param name="version">The version it writes, 1 or higher.</param>
-  /// <param name="key">The message's key, or null for the type's name.</param>
+  /// <param name="key">The message's key, or null for the type's name, or the one <see cref="RegisterKey"/> gives.</param>
   [EditorBrowsable(EditorBrowsableState.Never)]
   public void Register(Type type, int version, string? key = null) {
     ArgumentNullException.ThrowIfNull(type);
-    _byType[type] = new(key ?? "", version);
+    ArgumentOutOfRangeException.ThrowIfLessThan(version, 1);
+    _declare(type, declared => (key ?? declared.Key, version));
   }
 
   /// <summary>Registers the key of a message whose type was renamed since it was first locked.</summary>
   /// <param name="type">The message type, by its name now.</param>
   /// <param name="key">The message's key.</param>
   [EditorBrowsable(EditorBrowsableState.Never)]
-  public void RegisterKey(Type type, string key) => _byType[type] = new(key, 0);
+  public void RegisterKey(Type type, string key) {
+    ArgumentNullException.ThrowIfNull(type);
+    ArgumentException.ThrowIfNullOrWhiteSpace(key);
+    _declare(type, declared => (key, declared.Version));
+  }
 
   /// <summary>What <paramref name="type"/> is a version of, or null for version 1 of a message named after it.</summary>
   /// <param name="type">The message type.</param>
-  public MessageContract? Of(Type type) => _byType.GetValueOrDefault(type);
+  public MessageContract? Of(Type type) => (Volatile.Read(ref _tables) ?? _freeze()).ByType.GetValueOrDefault(type);
 
   /// <summary>The types that are versions of the message <paramref name="key"/> names, the newest first.</summary>
   /// <param name="key">The message's key.</param>
-  public IReadOnlyList<Type> TypesOf(string key) => [.. _byType.Where(e => e.Value.Key == key).Select(static e => e.Key)];
+  public IReadOnlyList<Type> TypesOf(string key) {
+    ArgumentNullException.ThrowIfNull(key);
+    return (Volatile.Read(ref _tables) ?? _freeze()).ByKey.TryGetValue(key, out var types) ? types : [];
+  }
+
+  // Two generators know one half each, the key or the version, and no order is promised between them.
+  private void _declare(Type type, Func<(string? Key, int Version), (string? Key, int Version)> with) {
+    lock (_gate) {
+      _declared[type] = with(_declared.GetValueOrDefault(type, (null, 1)));
+      Volatile.Write(ref _tables, null);
+    }
+  }
+
+  // Rebuilt under the gate, so it holds every registration made before it; one made after it drops it again.
+  private Tables _freeze() {
+    lock (_gate) {
+      var byType = _declared.ToFrozenDictionary(
+        static e => e.Key, static e => new MessageContract(e.Value.Key ?? TypeNameFormatter.GetFullName(TypeNameFormatter.Format(e.Key)), e.Value.Version));
+      var byKey = byType.GroupBy(static e => e.Value.Key, StringComparer.Ordinal)
+        .ToFrozenDictionary(static g => g.Key, static g => g.OrderByDescending(static e => e.Value.Version).Select(static e => e.Key).ToArray(), StringComparer.Ordinal);
+      var tables = new Tables(byType, byKey);
+      Volatile.Write(ref _tables, tables);
+      return tables;
+    }
+  }
 }

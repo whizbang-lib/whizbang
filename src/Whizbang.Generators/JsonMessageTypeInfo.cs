@@ -61,6 +61,12 @@ internal sealed record JsonMessageTypeInfo(
   /// <see langword="null"/> when it is not a command or event with a <c>[Protected]</c> member.
   /// </summary>
   public Utilities.ProtectedTypeInfo? Protection { get; init; }
+
+  /// <summary>The version of its message the type writes (#3372), 1 for a type that is no message.</summary>
+  public int ContractVersion { get; init; } = 1;
+
+  /// <summary>The key of its message, or <see langword="null"/> when that is the type's own name.</summary>
+  public string? ContractKey { get; init; }
 }
 
 /// <summary>

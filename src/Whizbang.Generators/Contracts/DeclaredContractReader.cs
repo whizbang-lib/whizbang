@@ -25,6 +25,18 @@ internal static class DeclaredContractReader {
     && KindOf(type) is not null && !Representation.Is(type);
 
   /// <summary>
+  /// The version <paramref name="type"/>, a message, writes, and the key it declares, or null when that is its own name. A
+  /// message whose type was renamed says nothing about it here: its lock does (<see cref="MessageContractKeyGenerator"/>).
+  /// </summary>
+  public static (int Version, string? Key) CurrentOf(INamedTypeSymbol type) {
+    var members = MessageContractShapeReader.MembersOf(type).Select(p => MemberVersions.Read(type, p));
+    var (key, anchor) = _messageOf(type);
+    var own = TypeNameUtilities.BuildClrTypeName(type);
+    var declared = key ?? (anchor is null ? own : TypeNameUtilities.BuildClrTypeName(anchor));
+    return (CurrentVersionOf(type, members), declared == own ? null : declared);
+  }
+
+  /// <summary>
   /// What <paramref name="type"/>, a message, declares: one contract for each version it describes, from its own first one to
   /// the highest its members make.
   /// </summary>
