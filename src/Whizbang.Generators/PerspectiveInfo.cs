@@ -69,7 +69,8 @@ internal sealed record PerspectiveInfo(
     int DeletedLivesRetention = -1,
     int DeletedLivesArchiveAfterDays = -1,
     string? SoftDeleteMarkerJsonName = null,
-    bool SoftDeleteMarkerIsBool = false
+    bool SoftDeleteMarkerIsBool = false,
+    EquatableArray<string>? NeverChangingEventTypes = null
 );
 
 /// <summary>

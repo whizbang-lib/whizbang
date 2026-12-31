@@ -192,6 +192,30 @@ public class RunnerBasePrepareCompleteTests {
     await Assert.That(completion.UnchangedReason).IsEqualTo(PerspectiveRowUnchangedReason.NoModel);
   }
 
+  /// <summary>The set-based write skips a stored row no event changed, as the per-pair write does.</summary>
+  [Test]
+  public async Task ABatchWhoseEveryEventChangesNothing_OverAStoredRow_PreparesNoWriteAsync() {
+    var harness = new RbHarness();
+    harness.Rows.Prepares = true;
+    harness.Runner.Apply = (_, _) => (null, ModelAction.None);
+    harness.Runner.NeverChanges = _ => true;
+    var first = harness.Add(harness.Marked("a"));
+    var second = harness.Add(harness.Marked("b"));
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "a" }, first.MessageId.Value, first.LocalCommitSequence);
+
+    var prepared = await harness.Runner.PrepareAsync(harness.StreamId, RbHarness.NAME, first.MessageId.Value, [second], null);
+
+    await Assert.That(prepared.RunsPerPair).IsFalse();
+    await Assert.That(prepared.Write).IsNull()
+      .Because("no event of the batch changed the row, so there is nothing to write");
+
+    var completion = await harness.Runner.CompleteAsync(prepared, null);
+
+    await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
+    await Assert.That(completion.LastEventId).IsEqualTo(second.MessageId.Value);
+    await Assert.That(completion.RowChanged).IsFalse();
+  }
+
   /// <summary>#3081: the set-based write of a rebuild removes a stale row the fold does not produce, as the per-pair write does.</summary>
   [Test]
   public async Task ARebuildBatchThatProducesNoModel_OverAStaleRow_PreparesItsRemoval_AndCompletesChangedAsync() {

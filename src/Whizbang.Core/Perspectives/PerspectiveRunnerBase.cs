@@ -170,6 +170,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   protected virtual bool IsUnconditionalPurge(global::Whizbang.Core.IEvent @event) => false;
 
   /// <summary>
+  /// True for an event whose Apply can do nothing but leave the row as it is (#3447). None by default. An Apply that only
+  /// sometimes returns no change is not one: what it decides depends on the row, so the row must record its event.
+  /// </summary>
+  [SuppressMessage("Naming", "CA1716:Identifiers should not match keywords", Justification = "Overridden only by generated C# runners, whose Apply dispatch names the event @event (#2469)")]
+  protected virtual bool NeverChangesTheRow(global::Whizbang.Core.IEvent @event) => false;
+
+  /// <summary>
   /// True for an event whose Apply returns the model, the only kind that can decide the row alone (#1869). An Apply that
   /// returns an action or an ApplyResult can purge, and a stream holding such an event is replayed in full. None by
   /// default.
@@ -976,6 +983,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // #2805: set once the batch's row write begins. From then on a failure is the write's: nothing in the batch is
     // applied, so no partial progress is saved over it.
     public bool RowWriteBegun;
+    // #3447: the batch holds only events that can never change the stored row, so the row is not written and no snapshot follows.
+    public bool LeavesTheRow;
     public RowWriteKind RowWrite;
     public long SaveStartTicks;
     public bool SnapshotDue;
@@ -2241,6 +2250,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     state.SaveStartTicks = _timeProvider.GetTimestamp();
     // Issue #1002: whether this run ends in a snapshot, decided before the write, so a model the write strips in
     // place is serialized before it only when a snapshot is actually due.
+    state.LeavesTheRow = _leavesTheRow(state, movesLives);
     var snapshotDue = _snapshotStore is not null && _snapshotOptions?.Value.Enabled == true
         && !pendingPurge && updatedModel is not null && hasWrittenUpdate && lastSuccessfulEventId.HasValue
         && state.EventsSinceSnapshotBefore + eventsProcessed >= _snapshotCadence(_snapshotOptions.Value).Threshold
@@ -2250,7 +2260,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (pendingPurge) {
       // A stream that began this batch purged and stayed so has no row to remove.
       state.RowWrite = state.PurgeEventId.HasValue ? RowWriteKind.Purge : RowWriteKind.None;
-    } else if (updatedModel != null && _writesTheModel(hasWrittenUpdate, movesLives, endsDeleted)) {
+    } else if (!state.LeavesTheRow && updatedModel != null && _writesTheModel(hasWrittenUpdate, movesLives, endsDeleted)) {
       state.CheckpointCommitSequence = _recordedCommitSequence(
           await _commitSequenceOfAsync(lastSuccessfulEventId!.Value, state.BatchState, cancellationToken),
           state.ProcessedEvents,
@@ -2295,6 +2305,22 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// </summary>
   private (bool MovesLives, bool EndsDeleted) _livesOf(ApplyState state) =>
       (state.Lives is { Changed: true } || (state.PurgedInBatch && _traits.KeepsLives), state.Lives is { IsDeleted: true });
+
+  /// <summary>
+  /// Whether a live batch leaves its stored row as it is: every event is one whose Apply can never change the row, and
+  /// nothing else in the batch would (a scope to set, a fan-out folded beside the events, a floor to record).
+  /// </summary>
+  /// <remarks>
+  /// The row then keeps the position of the last event written to it, behind the cursor. That is safe only for these
+  /// events: a late event stored before one of them folds onto the row as its replay would, because no Apply of theirs
+  /// can answer differently after it. An Apply that returns no change for some rows could, so its batch is written and
+  /// the row's position moves past it, which is what sends the late event to a rewind (#1347).
+  /// </remarks>
+  private bool _leavesTheRow(ApplyState state, bool movesLives) =>
+      !movesLives && state.ModelLoadedFromDb && !state.Rebuilding && !state.PendingPurge
+      && state.ScopeEventScope is null && _traits.InheritScopeAlways == default
+      && state.LiveFanOutKeys is null && state.CommitSequenceFloor is null
+      && state.Events.Count > 0 && state.Events.All(e => NeverChangesTheRow(e.Payload));
 
   private static bool _writesTheModel(bool hasWrittenUpdate, bool movesLives, bool endsDeleted) =>
       hasWrittenUpdate || (movesLives && endsDeleted);
@@ -2688,8 +2714,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// </summary>
   private bool _liveSnapshotMayFollow(ApplyState state) =>
       _snapshotStore is not null && _snapshotOptions?.Value.Enabled == true
-      && !state.PendingPurge && state.UpdatedModel is not null && state.HasWrittenUpdate && state.LastSuccessfulEventId.HasValue
-      && state.Lives is not { IsDeleted: true };
+      && !state.PendingPurge && !state.LeavesTheRow && state.UpdatedModel is not null && state.HasWrittenUpdate
+      && state.LastSuccessfulEventId.HasValue && state.Lives is not { IsDeleted: true };
 
   /// <summary>
   /// Counts the batch toward its stream's snapshot cadence and, when a snapshot is due, takes it (#1002, #1963,

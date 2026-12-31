@@ -139,6 +139,7 @@ internal sealed class RbRunner(
   public Func<RbModel?, IEvent, (RbModel?, ModelAction)>? Apply { get; set; }
 
   public Func<IEvent, bool>? Purges { get; set; }
+  public Func<IEvent, bool>? NeverChanges { get; set; }
   public Func<IEvent, bool>? DecidesAlone { get; set; }
   public Func<RbModel, Dictionary<string, object?>?>? Physical { get; set; }
   public Func<RbModel, RbModel>? Strip { get; set; }
@@ -158,6 +159,7 @@ internal sealed class RbRunner(
   }
 
   protected override bool IsUnconditionalPurge(IEvent @event) => Purges?.Invoke(@event) ?? base.IsUnconditionalPurge(@event);
+  protected override bool NeverChangesTheRow(IEvent @event) => NeverChanges?.Invoke(@event) ?? base.NeverChangesTheRow(@event);
   protected override bool DecidesTheRowAlone(IEvent @event) => DecidesAlone?.Invoke(@event) ?? base.DecidesTheRowAlone(@event);
   protected override Dictionary<string, object?>? PhysicalFieldValues(RbModel model) =>
     Physical is null ? base.PhysicalFieldValues(model) : Physical(model);

@@ -310,6 +310,101 @@ public class RunnerBaseLiveApplyTests {
       .Because("a live batch folds onto the row; only a rebuild, which folds the whole stream, may judge it stale");
   }
 
+  /// <summary><c>ApplyResult.None()</c> is documented as "No change (skip update)", on a stored row as on a new stream.</summary>
+  [Test]
+  public async Task ALiveBatchWhoseEveryEventChangesNothing_OverAStoredRow_WritesNoRowAsync() {
+    var harness = new RbHarness();
+    harness.Runner.Apply = (_, _) => (null, ModelAction.None);
+    harness.Runner.NeverChanges = _ => true;
+    var first = harness.Add(harness.Marked("a"));
+    var second = harness.Add(harness.Marked("b"));
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "a" }, first.MessageId.Value, first.LocalCommitSequence);
+
+    var completion = await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, first.MessageId.Value, [second]);
+
+    await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
+    await Assert.That(completion.LastEventId).IsEqualTo(second.MessageId.Value)
+      .Because("the cursor moves past an event that changes nothing");
+    await Assert.That(harness.Rows.Row(harness.StreamId).Marks).IsEqualTo("a");
+    await Assert.That(harness.Rows.Writes).IsEqualTo(0)
+      .Because("no event of the batch changed the row, so there is nothing to write");
+  }
+
+  /// <summary>
+  /// An Apply that returned no change for this row may answer differently once a late event has changed it, so the row
+  /// records the event (#1347): the late event is then below the row's position, and the stream is replayed.
+  /// </summary>
+  [Test]
+  public async Task AnEventThatOnlySometimesChangesNothing_MovesTheRowsPosition_SoALateEventReplaysItAsync() {
+    var harness = new RbHarness();
+    // RbOther changes a row only once "late" is in it.
+    harness.Runner.Apply = (model, e) => e switch {
+      RbMarked marked => (model! with { Marks = model.Marks + marked.Mark }, ModelAction.None),
+      _ when model!.Marks.Contains("late", StringComparison.Ordinal) => (model with { Marks = model.Marks + "+seen" }, ModelAction.None),
+      _ => (null, ModelAction.None),
+    };
+    var first = harness.Add(harness.Marked("a"));
+    var late = harness.Add(harness.Marked("late"));
+    var conditional = harness.Add(new RbOther { StreamId = harness.StreamId });
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "a" }, first.MessageId.Value, first.LocalCommitSequence);
+
+    await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, first.MessageId.Value, [conditional]);
+    await Assert.That(harness.Rows.MetadataOf(harness.StreamId).EventId).IsEqualTo(conditional.MessageId.Value.ToString("D"));
+
+    // The cursor given is behind the row, as when its move has not been stored yet.
+    await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, first.MessageId.Value, [late]);
+    await Assert.That(harness.Rows.Row(harness.StreamId).Marks).IsEqualTo("alate+seen");
+  }
+
+  [Test]
+  public async Task AScopeEventThatChangesNothingElse_StillWritesTheRowsScopeAsync() {
+    var harness = new RbHarness();
+    harness.Runner.Apply = (_, _) => (null, ModelAction.None);
+    harness.Runner.NeverChanges = _ => true;
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "a" });
+    var scoped = harness.Add(new RbScoped { StreamId = harness.StreamId, Scope = new PerspectiveScope { TenantId = "moved" } });
+
+    await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, null, [scoped]);
+
+    await Assert.That(harness.Rows.Writes).IsEqualTo(1);
+    await Assert.That(harness.Rows.WrittenScopes.Single().Scope!.TenantId).IsEqualTo("moved");
+  }
+
+  [Test]
+  public async Task ABatchThatLeavesTheRow_TakesNoSnapshot_AndTheNextWriteDoesAsync() {
+    var harness = new RbHarness {
+      Snapshots = new RbSnapshots { HasAny = true },
+      SnapshotOptions = new PerspectiveSnapshotOptions { Enabled = true, SnapshotEveryNEvents = 1 },
+    };
+    harness.Runner.Apply = (model, e) => e is RbOther ? (null, ModelAction.None) : (model! with { Marks = model.Marks + "b" }, ModelAction.None);
+    harness.Runner.NeverChanges = e => e is RbOther;
+    var first = harness.Add(harness.Marked("a"));
+    var nothing = harness.Add(new RbOther { StreamId = harness.StreamId });
+    var changes = harness.Add(harness.Marked("b"));
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "a" }, first.MessageId.Value, first.LocalCommitSequence);
+
+    await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, first.MessageId.Value, [nothing]);
+    await Assert.That(harness.Snapshots!.Created).IsEmpty();
+
+    await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, nothing.MessageId.Value, [changes]);
+    await Assert.That(harness.Snapshots.Created.Single().EventId).IsEqualTo(changes.MessageId.Value);
+  }
+
+  [Test]
+  public async Task ALiveBatchWithOneEventThatChangesTheRow_AmongOnesThatDoNot_WritesTheRowOnceAsync() {
+    var harness = new RbHarness();
+    harness.Runner.Apply = (model, e) => e is RbOther ? (null, ModelAction.None) : (model! with { Marks = model.Marks + "b" }, ModelAction.None);
+    var first = harness.Add(harness.Marked("a"));
+    var changes = harness.Add(harness.Marked("b"));
+    var changesNothing = harness.Add(new RbOther { StreamId = harness.StreamId });
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "a" }, first.MessageId.Value, first.LocalCommitSequence);
+
+    await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, first.MessageId.Value, [changes, changesNothing]);
+
+    await Assert.That(harness.Rows.Row(harness.StreamId).Marks).IsEqualTo("ab");
+    await Assert.That(harness.Rows.Writes).IsEqualTo(1);
+  }
+
   [Test]
   public async Task ARebuildWhoseWriteIsRefused_ReportsWhetherTheRowWasAlreadyRightAsync() {
     var harness = new RbHarness();

@@ -231,6 +231,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     string[] mustExistEventTypes = [.. dispatches.Where(static d => _hasMustExist(d.Implementation)).Select(static d => d.Info.EventTypeName)];
     EventReturnTypeInfo[] eventReturnTypes = [.. dispatches.Select(static d => d.Info)];
     string[] unconditionalPurges = [.. dispatches.Where(static d => _canOnlyPurge(d.Implementation)).Select(static d => d.Info.EventTypeName)];
+    string[] neverChanges = [.. dispatches.Where(static d => _canOnlyLeaveTheRow(d.Implementation)).Select(static d => d.Info.EventTypeName)];
     var (isOverwriteOnly, overwriteDecisive) = _extractOverwriteOnly(classSymbol, eventReturnTypes);
 
     // Compute nested-aware simple name for unique hintNames
@@ -307,7 +308,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
             DeletedLivesRetention: deletedLivesRetention,
             DeletedLivesArchiveAfterDays: deletedLivesArchiveAfterDays,
             SoftDeleteMarkerJsonName: softDeleteMarker,
-            SoftDeleteMarkerIsBool: softDeleteMarkerIsBool),
+            SoftDeleteMarkerIsBool: softDeleteMarkerIsBool,
+            NeverChangingEventTypes: neverChanges.Length > 0 ? neverChanges : null),
         Warning: null
     );
   }
@@ -790,6 +792,11 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     if (perspective.UnconditionalPurgeEventTypes is { Length: > 0 } purgeTypes) {
       sb.AppendLine(INHERITDOC_LINE);
       sb.AppendLine($"protected override bool IsUnconditionalPurge(global::Whizbang.Core.IEvent @event) => @event is {string.Join(" or ", purgeTypes)};");
+      sb.AppendLine();
+    }
+    if (perspective.NeverChangingEventTypes is { Length: > 0 } neverChanging) {
+      sb.AppendLine(INHERITDOC_LINE);
+      sb.AppendLine($"protected override bool NeverChangesTheRow(global::Whizbang.Core.IEvent @event) => @event is {string.Join(" or ", neverChanging)};");
       sb.AppendLine();
     }
     if (perspective.OverwriteDecisiveEventTypes is { Length: > 0 } decisive) {
@@ -1330,11 +1337,21 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   /// </summary>
   internal static bool CanOnlyPurge(IMethodSymbol? implementation) => _canOnlyPurge(implementation);
 
-  private static bool _canOnlyPurge(IMethodSymbol? implementation) =>
+  private static bool _canOnlyPurge(IMethodSymbol? implementation) => _canOnlyReturn(implementation, "Purge");
+
+  /// <summary>
+  /// Whether the implementing Apply can do nothing but leave the row as it is: the same rule as <see cref="_canOnlyPurge"/>
+  /// for <c>ApplyResult&lt;T&gt;.None()</c>, <c>ModelAction.None</c> and <c>(null, ModelAction.None)</c>. An Apply with a
+  /// condition is left out: a wrong call loses a write, and a row that skips an event whose answer depends on the row
+  /// could no longer tell that a late event belongs before it.
+  /// </summary>
+  private static bool _canOnlyLeaveTheRow(IMethodSymbol? implementation) => _canOnlyReturn(implementation, "None");
+
+  private static bool _canOnlyReturn(IMethodSymbol? implementation, string action) =>
     implementation is { DeclaringSyntaxReferences.Length: 1 }
     && implementation.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax declaration
     && _onlyReturned(declaration) is { } returned
-    && _isPurge(returned);
+    && _isAction(returned, action);
 
   private static ExpressionSyntax? _onlyReturned(MethodDeclarationSyntax declaration) =>
     declaration.ExpressionBody?.Expression
@@ -1342,28 +1359,28 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         ? expression
         : null);
 
-  private static bool _isPurge(ExpressionSyntax expression) {
+  private static bool _isAction(ExpressionSyntax expression, string action) {
     while (expression is ParenthesizedExpressionSyntax parenthesized) {
       expression = parenthesized.Expression;
     }
     return expression switch {
-      // ApplyResult<T>.Purge()
+      // ApplyResult<T>.Purge(), for the action Purge
       InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0, Expression: MemberAccessExpressionSyntax access } =>
-        access.Name.Identifier.ValueText == "Purge" && _names(access.Expression, "ApplyResult"),
-      // ModelAction.Purge
-      MemberAccessExpressionSyntax access => _isModelActionPurge(access),
+        access.Name.Identifier.ValueText == action && _names(access.Expression, "ApplyResult"),
+      // ModelAction.Purge, likewise
+      MemberAccessExpressionSyntax access => _isModelAction(access, action),
       // (null, ModelAction.Purge)
       TupleExpressionSyntax { Arguments.Count: 2 } tuple =>
         tuple.Arguments[0].Expression is LiteralExpressionSyntax literal
           && (literal.IsKind(SyntaxKind.NullLiteralExpression) || literal.IsKind(SyntaxKind.DefaultLiteralExpression))
           && tuple.Arguments[1].Expression is MemberAccessExpressionSyntax second
-          && _isModelActionPurge(second),
+          && _isModelAction(second, action),
       _ => false,
     };
   }
 
-  private static bool _isModelActionPurge(MemberAccessExpressionSyntax access) =>
-    access.Name.Identifier.ValueText == "Purge" && _names(access.Expression, "ModelAction");
+  private static bool _isModelAction(MemberAccessExpressionSyntax access, string action) =>
+    access.Name.Identifier.ValueText == action && _names(access.Expression, "ModelAction");
 
   // The receiver is the named type, written bare, generic or qualified (ApplyResult<T>, Perspectives.ModelAction,
   // global::…ApplyResult<T>): a qualified name is a member access whose last name is the type.

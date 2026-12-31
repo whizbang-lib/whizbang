@@ -423,6 +423,9 @@ public class PerspectiveRunnerModelActionTests : EFCoreTestBase {
     var runner1 = await CreateRunnerAsync(eventStore, perspectiveStore1);
     var result1 = await runner1.RunAsync(streamId, "action_test", null, CancellationToken.None);
 
+    await using var beforeContext = CreateDbContext();
+    var before = await beforeContext.Set<PerspectiveRow<ActionTestModel>>().SingleAsync(r => r.Id == streamId);
+
     // Second batch: a single Ignored event against the existing row
     await AppendEventAsync(eventStore, streamId, new ActionTestIgnoredEvent {
       StreamId = streamId
@@ -443,6 +446,8 @@ public class PerspectiveRunnerModelActionTests : EFCoreTestBase {
     await Assert.That(row).IsNotNull();
     await Assert.That(row!.Data.Name).IsEqualTo("Pre-existing");
     await Assert.That(row.Data.Value).IsEqualTo(123);
+    await Assert.That(row.Version).IsEqualTo(before.Version)
+      .Because("the event can never change the row, so the row is not written at all");
   }
 
   /// <summary>
