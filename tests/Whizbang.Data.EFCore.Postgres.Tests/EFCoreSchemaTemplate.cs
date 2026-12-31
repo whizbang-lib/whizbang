@@ -300,7 +300,7 @@ internal static partial class EFCoreSchemaTemplate {
     // No pooling: the session advisory lock goes with the connection when it closes, however this method ends.
     await using var admin = new NpgsqlConnection(_adminConnectionString(server));
     await admin.OpenAsync(cancellationToken);
-    await _executeAsync(admin, "SELECT pg_advisory_lock(@key)", cancellationToken, ("key", _lockKey(templateName)));
+    await _executeAsync(admin, "SELECT pg_advisory_lock(@key)", cancellationToken, ("key", LockKey(templateName)));
 
     var isTemplate = await _isTemplateAsync(admin, templateName, cancellationToken);
     if (isTemplate == true && await _copyIsCurrentAsync(server, templateName, fingerprint, migrate, cancellationToken)) {
@@ -367,7 +367,7 @@ internal static partial class EFCoreSchemaTemplate {
     }.ConnectionString;
 
   /// <summary>A process-stable key per template name, so a build blocks only the callers of the same template.</summary>
-  private static long _lockKey(string templateName) =>
+  internal static long LockKey(string templateName) =>
     BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes("whizbang-ef-template/" + templateName)));
 
   private static async Task _executeAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken,
