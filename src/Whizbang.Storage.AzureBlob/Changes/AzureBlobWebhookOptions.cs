@@ -12,7 +12,7 @@ namespace Whizbang.Storage.AzureBlob;
 /// the two is set; the service does not start otherwise.
 /// </summary>
 /// <docs>fundamentals/storage/azure-blob-change-events#who-may-post</docs>
-/// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobWebhookConfigurationTests.cs</tests>
+/// <tests>tests/Whizbang.Storage.AzureBlob.Component.Tests/AzureBlobWebhookConfigurationTests.cs</tests>
 public sealed class AzureBlobWebhookOptions {
   /// <summary>The fewest characters a shared secret may have.</summary>
   public const int MINIMUM_SECRET_LENGTH = 32;

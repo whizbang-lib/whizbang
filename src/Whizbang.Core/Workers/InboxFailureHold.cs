@@ -11,7 +11,7 @@ namespace Whizbang.Core.Workers;
 /// go at the hand-over was dispatched again at once, on the attempt that had just failed, with no backoff.
 /// </summary>
 /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxFailurePendingHoldTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxFailurePendingHoldTests.cs</tests>
 internal static class InboxFailureHold {
   /// <summary>
   /// Holds <paramref name="messageId"/> until its failure lands, then runs <paramref name="enqueue"/>. A failure the

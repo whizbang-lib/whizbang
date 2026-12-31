@@ -7,7 +7,6 @@ using Azure.Storage.Blobs.ChangeFeed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
-using TUnit.Assertions.Enums;
 using Whizbang.Core.StorageChanges;
 
 namespace Whizbang.Storage.AzureBlob.Tests;
@@ -90,24 +89,26 @@ public class AzureBlobChangeFeedStartTests {
 
   [Test]
   public async Task TwoInstances_StartingAtOnce_StartFromOneTime_AndDeliverTheChangeOnceAsync() {
-    var service = new Service(_at(10, 20)) { Ledger = new MeetingLedger(new InMemoryStorageChangeLedger(), readers: 2) };
+    var ledger = new InterruptedLedger(new InMemoryStorageChangeLedger());
+    var service = new Service(_at(10, 20)) { Ledger = ledger };
     var (one, other) = (service.Instance(), service.Instance());
+    // One reads that nothing is saved; before it goes on, the other reads the same and saves its start. The clock moves
+    // between them, so the two starts are not the same position.
+    StorageChangePoll? otherFirst = null;
+    ledger.AfterTheNextRead = async () => {
+      otherFirst = await service.PollAtAsync(other, _at(10, 21));
+      service.Time.SetUtcNow(_at(10, 22));
+    };
 
-    var first = await Task.WhenAll(one.PollAsync(SOURCE, default), _laterAsync());
+    var oneFirst = await one.PollAsync(SOURCE, default);
     service.Feed.Record(segment: _at(10), at: _at(10, 40), "after");
     service.Feed.LastConsumable = _at(10);
     _ = await service.PollAtAsync(one, _at(12, 5));
     _ = await service.PollAtAsync(other, _at(12, 6));
 
-    await Assert.That(first.Select(static p => p.Outcome).Order()).IsEquivalentTo(
-      [StorageChangePollOutcome.CaughtUp, StorageChangePollOutcome.Overtaken], CollectionOrdering.Matching).Because("one start is saved, and the other gives way to it");
+    await Assert.That(otherFirst!.Outcome).IsEqualTo(StorageChangePollOutcome.CaughtUp);
+    await Assert.That(oneFirst.Outcome).IsEqualTo(StorageChangePollOutcome.Overtaken).Because("one start is saved, and the other gives way to it");
     await Assert.That(service.Delivered).IsEquivalentTo(["after"]);
-
-    // The other's clock reads a minute later, so the two starts are not the same position.
-    async Task<StorageChangePoll> _laterAsync() {
-      service.Time.Advance(TimeSpan.FromMinutes(1));
-      return await other.PollAsync(SOURCE, default);
-    }
   }
 
   [Test]
@@ -188,17 +189,16 @@ public class AzureBlobChangeFeedStartTests {
     public IServiceScope CreateScope() => throw new NotSupportedException();
   }
 
-  /// <summary>The first <paramref name="readers"/> reads of a position answer together, so each reader read it before any saved.</summary>
-  private sealed class MeetingLedger(IStorageChangeLedger inner, int readers) : IStorageChangeLedger {
-    private readonly TaskCompletionSource _met = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private int _arrived;
+  /// <summary>Runs <see cref="AfterTheNextRead"/> once, after a position was read and before the reader has it.</summary>
+  private sealed class InterruptedLedger(IStorageChangeLedger inner) : IStorageChangeLedger {
+    public Func<Task>? AfterTheNextRead { get; set; }
 
     public async Task<string?> ReadCursorAsync(string source, CancellationToken cancellationToken) {
       var position = await inner.ReadCursorAsync(source, cancellationToken);
-      if (Interlocked.Increment(ref _arrived) == readers) {
-        _met.TrySetResult();
+      if (AfterTheNextRead is { } interruption) {
+        AfterTheNextRead = null;
+        await interruption();
       }
-      await _met.Task.WaitAsync(cancellationToken);
       return position;
     }
 

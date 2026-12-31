@@ -81,7 +81,7 @@ public sealed record StorageChangeSaveResult(StorageChangeSaveOutcome Outcome, I
 /// (<c>wh_storage_change_cursors</c> and <c>wh_storage_change_dispatched</c>); without a driver they are kept in process.
 /// </summary>
 /// <docs>fundamentals/storage/storage-change-events#checkpoints-and-deduplication</docs>
-/// <tests>tests/Whizbang.Core.Tests/StorageChanges/InMemoryStorageChangeLedgerTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/StorageChanges/InMemoryStorageChangeLedgerTests.cs</tests>
 public interface IStorageChangeLedger {
   /// <summary>The position saved for <paramref name="source"/>, or <see langword="null"/> when none was.</summary>
   /// <param name="source">The source's name.</param>
@@ -129,7 +129,7 @@ public interface IStorageChangeLedger {
 /// same. Register a Postgres driver for the guarantee.
 /// </summary>
 /// <docs>fundamentals/storage/storage-change-events#without-a-database</docs>
-/// <tests>tests/Whizbang.Core.Tests/StorageChanges/InMemoryStorageChangeLedgerTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/StorageChanges/InMemoryStorageChangeLedgerTests.cs</tests>
 public sealed class InMemoryStorageChangeLedger : IStorageChangeLedger, IDisposable {
   private readonly SemaphoreSlim _turn = new(1, 1);
   private readonly Dictionary<string, string> _cursors = new(StringComparer.Ordinal);

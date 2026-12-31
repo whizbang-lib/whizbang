@@ -15,7 +15,7 @@ namespace Whizbang.Storage.AzureBlob;
 /// <param name="options">The package's options.</param>
 /// <param name="webhooks">Knows whether an endpoint is mapped.</param>
 /// <docs>fundamentals/storage/azure-blob-change-events#the-webhook-source</docs>
-/// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobWebhookConfigurationTests.cs</tests>
+/// <tests>tests/Whizbang.Storage.AzureBlob.Component.Tests/AzureBlobWebhookConfigurationTests.cs</tests>
 internal sealed class AzureBlobWebhookEndpointCheck(IOptions<AzureBlobStorageOptions> options, StorageChangeWebhooks webhooks) : IHostedLifecycleService {
   /// <inheritdoc />
   public Task StartedAsync(CancellationToken cancellationToken) =>
