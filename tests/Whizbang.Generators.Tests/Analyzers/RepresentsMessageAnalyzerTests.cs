@@ -101,6 +101,14 @@ public class RepresentsMessageAnalyzerTests {
       .Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal)).Select(static d => d.Id).ToArray()).IsEmpty();
   }
 
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ARepresentation_NeedsNoPinnedIdAsync() {
+    await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<PinnedIdAnalyzer>(_source($$"""[RepresentsMessage("Sales.CartCreated")] {{CART}}""")))
+      .Where(static d => d.Id == "WHIZ110").ToArray()).IsEmpty();
+    await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<PinnedIdAnalyzer>(_source(CART))).Count(static d => d.Id == "WHIZ110")).IsEqualTo(1);
+  }
+
   [RequiresAssemblyFiles]
   private static async Task<Diagnostic[]> _runAsync(string types) => [..
     (await AnalyzerTestHelper.GetDiagnosticsAsync<RepresentsMessageAnalyzer>(_source(types)))

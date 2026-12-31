@@ -16,9 +16,13 @@ namespace Whizbang.Generators.Contracts;
 internal static class DeclaredContractReader {
   private const string SCHEMA_VERSION_ATTRIBUTE = "global::Whizbang.Core.Attributes.SchemaVersionAttribute";
 
-  /// <summary>Whether <paramref name="type"/> is a message that can be sent: concrete, and not generic.</summary>
+  /// <summary>
+  /// Whether <paramref name="type"/> is a message of its project that can be sent: concrete, not generic, and not a stand-in
+  /// for another service's message.
+  /// </summary>
   public static bool IsMessage(INamedTypeSymbol type) =>
-    type is { IsAbstract: false, IsGenericType: false, TypeKind: TypeKind.Class or TypeKind.Struct } && _kindOf(type) is not null;
+    type is { IsAbstract: false, IsGenericType: false, TypeKind: TypeKind.Class or TypeKind.Struct }
+    && KindOf(type) is not null && !Representation.Is(type);
 
   /// <summary>
   /// What <paramref name="type"/>, a message, declares: one contract for each version it describes, from its own first one to
@@ -44,7 +48,7 @@ internal static class DeclaredContractReader {
       yield return new(
         self, key, named, version,
         [.. made[version].Select(static m => m.Reason).OfType<string>().Distinct().OrderBy(static r => r, StringComparer.Ordinal)],
-        MessageContractShapeReader.Read(type, _kindOf(type)!, compilation, property => nameOf[property].NameIn(at)),
+        MessageContractShapeReader.Read(type, KindOf(type)!, compilation, property => nameOf[property].NameIn(at)),
         made.Contains(version),
         made[version].All(static m => m.IsItsOwn));
     }
@@ -96,10 +100,14 @@ internal static class DeclaredContractReader {
     return new(TypeNameUtilities.BuildClrTypeName(type), pinnedId, pinnedId is null ? [] : [.. formerNames[pinnedId]]);
   }
 
+  /// <summary>Whether <paramref name="type"/> says which version of a message it is.</summary>
+  public static bool HasVersion(INamedTypeSymbol type) => _attributeOf(type) is not null;
+
   private static AttributeData? _attributeOf(INamedTypeSymbol type) =>
     type.GetAttributes().FirstOrDefault(static a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, SCHEMA_VERSION_ATTRIBUTE));
 
-  private static string? _kindOf(INamedTypeSymbol type) {
+  /// <summary><c>event</c>, <c>command</c> or <c>message</c>, or null for a type that is none of them.</summary>
+  public static string? KindOf(INamedTypeSymbol type) {
     if (TypeNameHelper.ImplementsInterface(type, StandardInterfaceNames.I_EVENT)) {
       return "event";
     }
