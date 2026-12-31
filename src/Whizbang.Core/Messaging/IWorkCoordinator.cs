@@ -7211,7 +7211,7 @@ public record PerspectiveCursorCompletion {
 
   /// <summary>
   /// Whether this run was a rewind that read the stream to its end and found no event to apply (#3464). Nothing was
-  /// written, <see cref="LastEventId"/> is empty and <see cref="Status"/> is <c>None</c>.
+  /// written, no position was reached and <see cref="Status"/> is <c>None</c>.
   /// </summary>
   /// <remarks>
   /// It is not <c>Completed</c>, which says the events of the batch are applied: whether the request is finished is the

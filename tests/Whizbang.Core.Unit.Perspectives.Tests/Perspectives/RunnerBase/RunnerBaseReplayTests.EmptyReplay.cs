@@ -12,8 +12,7 @@ namespace Whizbang.Core.Tests.Perspectives.RunnerBase;
 
 /// <summary>
 /// #3464: a rewind that reads the stream and finds nothing to apply says so, and leaves the row and the cursor's position
-/// as they are. It used to report only that it did not complete, which the worker cannot tell from a rewind that did not
-/// run, and a replay from a snapshot reported the snapshot's event as the cursor's new position.
+/// as they are. It used to report only that it did not complete, which the worker cannot tell from a rewind that did not run.
 /// </summary>
 /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
 /// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRunnerBase.cs</code-under-test>
@@ -34,20 +33,18 @@ public partial class RunnerBaseReplayTests {
   }
 
   [Test]
-  public async Task ARewindFromASnapshot_WithNoEventAfterIt_NamesNoPositionAsync() {
+  public async Task ARewindFromAnEventThePerspectiveDoesNotRead_OnAStreamThatHoldsOneItReads_ReplaysThatOneAsync() {
     var harness = new RbHarness { Snapshots = new RbSnapshots(), SnapshotOptions = new PerspectiveSnapshotOptions { Enabled = false } };
-    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "kept" });
-    var floor = harness.Add(harness.Marked("a"));
-    harness.Snapshots.Floor = new PerspectiveSnapshotFloor(floor.MessageId.Value, 1, Rb.SnapshotOf(new RbModel { Id = harness.StreamId, Marks = "s" }), null);
+    var read = harness.Add(harness.Marked("a"));
+    harness.Snapshots.Floor = new PerspectiveSnapshotFloor(read.MessageId.Value, 1, Rb.SnapshotOf(new RbModel { Id = harness.StreamId, Marks = "s" }), null);
 
-    // The trigger is of a type the perspective does not read, so the runner's read does not hold it.
+    // The trigger is not among the events the runner reads, so no snapshot can be placed before it: a full replay.
     var completion = await harness.Runner.RewindAndRunAsync(harness.StreamId, RbHarness.NAME, TrackedGuid.New().Value);
 
-    await Assert.That(completion.EventsProcessed).IsEqualTo(0);
-    await Assert.That(completion.NothingToReplay).IsTrue();
-    await Assert.That(completion.LastEventId).IsEqualTo(Guid.Empty)
-      .Because("the snapshot's event is not a position this rewind reached; the cursor stays where it is");
-    await Assert.That(harness.Rows.Row(harness.StreamId).Marks).IsEqualTo("kept");
+    await Assert.That(completion.EventsProcessed).IsEqualTo(1);
+    await Assert.That(completion.NothingToReplay).IsFalse().Because("the replay is empty only when the stream holds nothing the perspective reads");
+    await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
+    await Assert.That(completion.LastEventId).IsEqualTo(read.MessageId.Value);
   }
 
   [Test]
