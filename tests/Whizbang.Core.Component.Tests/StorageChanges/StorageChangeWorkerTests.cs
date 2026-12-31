@@ -134,7 +134,7 @@ public class StorageChangeWorkerTests {
       if (Interlocked.Increment(ref _in) == expected) {
         _allIn.TrySetResult();
       }
-      await Task.Delay(Timeout.Infinite, cancellationToken);
+      await Task.Delay(Timeout.Infinite, cancellationToken); // review-checks:allow waits on cancellation only, never on time; the worker's stop is the signal
       return StorageChangeBatch.Empty(cursor);
     }
 

@@ -844,7 +844,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LogDiagPreInboxReturned(_logger, work.MessageId);
     }
 
-    // Mark inbox completion via handler-commit channel — InboxHandlerWorker batches these and
+    // Mark inbox completion via handler-commit channel: InboxHandlerWorker batches these and
     // calls commit_handler_batch. A refusal at the inline PreInbox stage (#2653) completes the row the same way, and its
     // refusal event rides this completion's outbox messages: no write of its own.
     var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored,

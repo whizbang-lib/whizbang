@@ -59,7 +59,7 @@ public class BatchFlusherGivenUpTests {
     // The flush answers only to the stop's cancellation, which follows the drain bound.
     var flusher = new BatchFlusher<int>(async (_, ct) => {
       flushing.TrySetResult();
-      await Task.Delay(Timeout.Infinite, ct);
+      await Task.Delay(Timeout.Infinite, ct); // review-checks:allow waits on cancellation only, never on time; the flusher's stop is the signal
     }, _options(drainTimeoutMs: 1), NullLogger.Instance, timeProvider: null, started: false) { OnGivenUp = givenUp.AddRange };
     flusher.Start();
     await flusher.EnqueueAsync(1);
