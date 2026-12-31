@@ -1247,6 +1247,8 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public bool ThrowOnDeserialize { get; init; }
     /// <summary>A call that is given any of these events throws, as a store or decorator does on one row it cannot read.</summary>
     public HashSet<Guid> ThrowForEventIds { get; init; } = [];
+    /// <summary>What such a call throws.</summary>
+    public Func<Exception> Failure { get; init; } = static () => new InvalidOperationException("simulated deserialization failure");
     public int DeserializeCallCount => Volatile.Read(ref _deserializeCallCount);
 
     public void EnqueueDeserialized(List<MessageEnvelope<IEvent>> envelopes) =>
@@ -1255,7 +1257,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public List<MessageEnvelope<IEvent>> DeserializeStreamEvents(IReadOnlyList<StreamEventData> streamEvents, IReadOnlyList<Type> eventTypes) {
       Interlocked.Increment(ref _deserializeCallCount);
       if (ThrowOnDeserialize || streamEvents.Any(row => ThrowForEventIds.Contains(row.EventId))) {
-        throw new InvalidOperationException("simulated deserialization failure");
+        throw Failure();
       }
       if (_deserializedResponses.TryDequeue(out var next)) {
         return [.. next];

@@ -502,7 +502,7 @@ public class DapperPerspectiveAssociationTests : PostgresTestBase {
     await Assert.That(await initializer.IsCurrentAsync()).IsTrue();
   }
 
-  [RepresentsMessage("Elsewhere.Associations.OrderPlaced, Elsewhere.Contracts")]
+  [global::Whizbang.Core.Attributes.RepresentsMessage("Elsewhere.Associations.OrderPlaced, Elsewhere.Contracts")]
   public sealed record OrderPlacedElsewhere([property: StreamId] Guid OrderId) : IEvent;
 
   public sealed record OrderPlacedAfterTheRename([property: StreamId] Guid OrderId) : IEvent;

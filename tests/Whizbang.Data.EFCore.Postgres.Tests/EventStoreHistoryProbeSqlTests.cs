@@ -19,6 +19,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// with <c>+</c> for nested types, and the match must go through the framework helper.
 /// </summary>
 public static class HistoryProbeContracts {
+  [global::Whizbang.Core.Attributes.RepresentsMessage("Elsewhere.History.Handled, Elsewhere.Contracts")]
   public sealed record HandledEvent : IEvent {
     [StreamId]
     public Guid StreamId { get; init; }
@@ -62,6 +63,18 @@ public class EventStoreHistoryProbeSqlTests : EFCoreTestBase {
   // perspective folds", not "any earlier event". On a stream shared by several contracts the
   // untyped question is true on first contact, and every first contact re-folded.
   // -------------------------------------------------------------------------------------------
+
+  /// <summary>#3374: history this perspective folds through a local type, stored under its sender's name.</summary>
+  [Test]
+  public async Task TypedProbe_OlderEventAHandledTypeRepresents_ReturnsTrueAsync() {
+    await using var context = CreateDbContext();
+    var conn = await _openAsync(context);
+    IEventStore store = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var streamId = Guid.NewGuid();
+    await _seedPointerAsync(conn, Guid.CreateVersion7(DateTimeOffset.UtcNow.AddDays(-61)), streamId, 1, "Elsewhere.History.Handled, Elsewhere.Contracts");
+
+    await Assert.That(await store.HasStreamEventsBeforeAsync(streamId, Guid.CreateVersion7(), [typeof(HistoryProbeContracts.HandledEvent)])).IsTrue();
+  }
 
   [Test]
   public async Task TypedProbe_OlderEventsOfOtherTypesOnly_ReturnsFalseAsync() {

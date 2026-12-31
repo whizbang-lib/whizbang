@@ -71,7 +71,7 @@ public class DapperEventStoreRepresentedReadTests : PostgresTestBase {
   }
 
   [Test]
-  public async Task AnEventNoTypeCanHold_FailsTheRead_AndTheDrainLeavesItOutAsync() {
+  public async Task AnEventNoTypeCanHold_FailsTheRead_AndTheDrainsReadToo_ButNoOtherRowsAsync() {
     var store = _store();
     var (stream, last) = await _seedAsync(store);
     await _rewriteAsync(last, $$"""{ "StreamId": "{{stream}}" }""");
@@ -81,8 +81,12 @@ public class DapperEventStoreRepresentedReadTests : PostgresTestBase {
 
     // With metadata, as every stored row has: this driver skips one without any, which would hide what is asked here.
     StreamEventData row(string data) => new() { StreamId = stream, EventId = Guid.CreateVersion7(), EventType = SENDERS_NAME, EventData = data, Metadata = "{}", EventWorkId = Guid.CreateVersion7() };
-    var drained = store.DeserializeStreamEvents([row($$"""{ "StreamId": "{{stream}}", "Ordinal": 1 }"""), row("{}")], _both);
-    await Assert.That(_told(drained)).IsEqualTo("DapperRepresentedProbe 1");
+    var good = row($$"""{ "StreamId": "{{stream}}", "Ordinal": 1 }""");
+    var refused = row("{}");
+    // Left out, a refused row looks like one another local type reads. The drain reads row by row after a throw.
+    await Assert.That(() => store.DeserializeStreamEvents([good, refused], _both)).Throws<MessageRepresentationRefusedException>();
+    await Assert.That(_told(store.DeserializeStreamEvents([good], _both))).IsEqualTo("DapperRepresentedProbe 1");
+    await Assert.That(store.DeserializeStreamEvents([refused], [typeof(HistoryProbeContracts.HandledEvent)])).IsEmpty().Because("nobody asked for it");
   }
 
   private DapperPostgresEventStore _store() {

@@ -156,6 +156,80 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     await Assert.That(harness.FailureCapture.Items).IsEmpty();
   }
 
+  /// <summary>
+  /// #3374: no local type can hold the message. It is this build's gap, not a broken event, so its failure says so and a
+  /// build that can read it gets it back.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_RowNoRepresentingTypeCanHold_IsFailedAsThisBuildsGapAsync(CancellationToken cancellationToken) {
+    var streamId = Guid.CreateVersion7();
+    var goodEvent = Guid.CreateVersion7();
+    var refusedEvent = Guid.CreateVersion7();
+    var refusedWork = Guid.CreateVersion7();
+    const string sent = "Elsewhere.Drain.Refused, Elsewhere.Contracts";
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.EnqueueStreamEvents([
+      _raw(streamId, goodEvent, Guid.CreateVersion7()), _raw(streamId, refusedEvent, refusedWork) with { EventType = sent }]);
+    var eventStore = new DrainEventStore {
+      ThrowForEventIds = [refusedEvent],
+      Failure = static () => new MessageRepresentationRefusedException(sent, ["CartForShipping (any version) is missing Customer"]),
+    };
+    eventStore.EnqueueDeserialized([_envelope(goodEvent, new DrainDeepEvent("good"))]);
+    var runner = new DrainRunner();
+
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner));
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await coordinator.FirstCompletion.WaitAsync(cancellationToken);
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    await Assert.That(runner.ReceivedBatches.SelectMany(b => b)).IsEquivalentTo([goodEvent]);
+    // Rows are failed before any event is applied, so the completion above means this decision has been made.
+    await Assert.That(harness.FailureCapture.Items.Count).IsEqualTo(1);
+    var failure = harness.FailureCapture.Items.Single().failure;
+    await Assert.That(failure.MessageId).IsEqualTo(refusedWork);
+    await Assert.That(failure.Reason).IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
+    await Assert.That(failure.Error).Contains("is missing Customer", StringComparison.Ordinal);
+  }
+
+  /// <summary>
+  /// #3374: the database queues a message for every perspective that applies a type standing for it. When another local type
+  /// is the one that reads it, this row has nothing to apply; left alone, it was leased again forever.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_RowAnotherLocalTypeReads_IsCompletedWithoutApplyingAsync(CancellationToken cancellationToken) {
+    MessageRepresentations.Registered.Register(new("Elsewhere.Drain.ReadAsAnother, Elsewhere.Contracts", 1, typeof(DrainDeepEvent), [], []));
+    var streamId = Guid.CreateVersion7();
+    var anothersWork = Guid.CreateVersion7();
+    var unknownWork = Guid.CreateVersion7();
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.EnqueueStreamEvents([
+      _raw(streamId, Guid.CreateVersion7(), anothersWork) with { EventType = "Elsewhere.Drain.ReadAsAnother, Elsewhere.Contracts" },
+      _raw(streamId, Guid.CreateVersion7(), unknownWork) with { EventType = "Contracts.EventFromANewerVersion, Contracts" }]);
+    var eventStore = new DrainEventStore();
+    eventStore.EnqueueDeserialized([]);
+    var runner = new DrainRunner();
+
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner));
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await harness.CompletionCapture.WaitForEventWorkIdsAsync(TimeSpan.FromSeconds(25), anothersWork);
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    await Assert.That(harness.CompletionCapture.EventWorkIds).IsEquivalentTo([anothersWork])
+      .Because("a type nothing here stands for may be one a newer instance knows, and is left for it");
+    await Assert.That(harness.FailureCapture.Items).IsEmpty();
+    await Assert.That(runner.RunWithEventsCallCount).IsEqualTo(0);
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task DrainMode_CollectiveRowsNoHandlerHereApplies_AreCompletedWithoutApplying_WarnedOncePerTypeAndCountedAsync(

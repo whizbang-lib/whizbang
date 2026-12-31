@@ -82,7 +82,7 @@ public class EventStoreRepresentedReadTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task AnEventNoTypeCanHold_FailsTheRead_AndTheDrainLeavesItOutAsync() {
+  public async Task AnEventNoTypeCanHold_FailsTheRead_AndTheDrainsReadToo_ButNoOtherRowsAsync() {
     await using var context = CreateDbContext();
     var store = new EFCoreEventStore<WorkCoordinationDbContext>(context);
     var (stream, _) = await _seedAsync(context, store);
@@ -91,10 +91,13 @@ public class EventStoreRepresentedReadTests : EFCoreTestBase {
 
     await Assert.That(async () => await _polymorphicAsync(store, stream, _both)).Throws<MessageRepresentationRefusedException>();
 
-    // The drain reads what it can, logs the rest, and its worker parks the row it finds unread.
     StreamEventData row(string data) => new() { StreamId = stream, EventId = Guid.CreateVersion7(), EventType = SENDERS_NAME, EventData = data, EventWorkId = Guid.CreateVersion7() };
-    var drained = store.DeserializeStreamEvents([row($$"""{ "StreamId": "{{stream}}", "Ordinal": 1 }"""), row("{}")], _both);
-    await Assert.That(_told(drained)).IsEqualTo("RepresentedProbe 1");
+    var good = row($$"""{ "StreamId": "{{stream}}", "Ordinal": 1 }""");
+    var refused = row("{}");
+    // Left out, a refused row looks like one another local type reads. The drain reads row by row after a throw.
+    await Assert.That(() => store.DeserializeStreamEvents([good, refused], _both)).Throws<MessageRepresentationRefusedException>();
+    await Assert.That(_told(store.DeserializeStreamEvents([good], _both))).IsEqualTo("RepresentedProbe 1");
+    await Assert.That(store.DeserializeStreamEvents([refused], [typeof(HistoryProbeContracts.HandledEvent)])).IsEmpty().Because("nobody asked for it");
   }
 
   private static async Task<(Guid Stream, Guid Last)> _seedAsync(WorkCoordinationDbContext context, EFCoreEventStore<WorkCoordinationDbContext> store) {
