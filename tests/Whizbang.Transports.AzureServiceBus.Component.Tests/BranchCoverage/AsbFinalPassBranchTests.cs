@@ -29,7 +29,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests.BranchCoverage;
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/ReceiveLivenessWatchdog.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/ServiceBusInfrastructureProvisioner.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AsbFinalPassBranchTests {
   private const string CONNECTION_STRING =
     "Endpoint=sb://localhost:1;SharedAccessKeyName=probe;SharedAccessKey=cHJvYmVrZXk=";

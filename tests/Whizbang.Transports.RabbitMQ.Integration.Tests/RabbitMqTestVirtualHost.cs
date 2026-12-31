@@ -79,7 +79,8 @@ internal sealed class RabbitMqTestVirtualHost : IAsyncDisposable {
       if (deleted is not null) {
         await _log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleting virtual host {_name} failed: {deleted}; it is left on the broker");
       }
-    } catch (HttpRequestException ex) {
+    } catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) {
+      // The client's own timeout surfaces as TaskCanceledException, not HttpRequestException; no caller's token is passed.
       await _log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleting virtual host {_name} failed ({ex.Message}); it is left on the broker");
     } finally {
       _management.Dispose();

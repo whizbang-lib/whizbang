@@ -102,6 +102,58 @@ public class ReceivedEnvelopeReaderTests {
     await Assert.That(() => ReceivedEnvelopeReader.TryRead("{}", null!)).Throws<ArgumentNullException>();
   }
 
+  [Test]
+  public async Task TryReadTyped_AFieldThisBuildDoesNotHave_IsInTheReceivedPayloadAsync() {
+    var id = (Guid)TrackedGuid.New();
+    var body = _body(id).Replace("\"reference\":\"R-1\"", "\"reference\":\"R-1\",\"p\":{\"later\":[1,2]}", StringComparison.Ordinal);
+
+    var envelope = ReceivedEnvelopeReader.TryReadTyped(body, _envelopeInfo, out var payload);
+
+    await Assert.That(envelope!.MessageId.Value).IsEqualTo(id);
+    await Assert.That(payload!.Value.GetRawText()).IsEqualTo("""{"reference":"R-1","p":{"later":[1,2]}}""")
+      .Because("it is the envelope's own payload whole, whatever its members are called");
+  }
+
+  [Test]
+  public async Task TryReadTyped_APayloadWrittenTwice_IsTheOneTheSerializerReadsAsync() {
+    var body = _body((Guid)TrackedGuid.New());
+    body = $$"""{"p":{"reference":"first"},{{body[1..]}}""";
+
+    var envelope = ReceivedEnvelopeReader.TryReadTyped(body, _envelopeInfo, out var payload);
+
+    await Assert.That(payload!.Value.GetRawText()).IsEqualTo(((JsonElement)envelope!.Payload).GetRawText())
+      .Because("what is stored and what is handled must be the same payload");
+  }
+
+  [Test]
+  [Arguments("null")]
+  [Arguments("""{"id": not json""")]
+  [Arguments("""{"id":"00000000-0000-0000-0000-000000000000"}""")]
+  public async Task TryReadTyped_ABodyTheTypedReadRejects_ReturnsNeitherAsync(string body) {
+    await Assert.That(ReceivedEnvelopeReader.TryReadTyped(body, _envelopeInfo, out var payload)).IsNull();
+    await Assert.That(payload).IsNull();
+  }
+
+  [Test]
+  public async Task TryReadTyped_ATypeThatIsNotAnEnvelope_ReturnsNeitherAsync() {
+    await Assert.That(ReceivedEnvelopeReader.TryReadTyped("\"text\"", _options.GetTypeInfo(typeof(string)), out var payload)).IsNull();
+    await Assert.That(payload).IsNull();
+  }
+
+  [Test]
+  public async Task TryReadTyped_NullArguments_ThrowAsync() {
+    await Assert.That(() => ReceivedEnvelopeReader.TryReadTyped(null!, _envelopeInfo, out _)).Throws<ArgumentNullException>();
+    await Assert.That(() => ReceivedEnvelopeReader.TryReadTyped("{}", null!, out _)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task PayloadOf_AnEnvelopeWithNoPayload_IsNullAsync() {
+    await Assert.That(ReceivedEnvelopeReader.PayloadOf("""{"id":{"p":1},"h":[]}"""u8, _options)).IsNull()
+      .Because("only the envelope's own member is its payload");
+  }
+
+  private static readonly JsonTypeInfo _envelopeInfo = _options.GetTypeInfo(typeof(MessageEnvelope<JsonElement>));
+
   private static string _body(Guid id) => JsonSerializer.Serialize(new MessageEnvelope<JsonElement> {
     MessageId = MessageId.From(id),
     Payload = JsonElement.Parse("""{"reference":"R-1"}"""),

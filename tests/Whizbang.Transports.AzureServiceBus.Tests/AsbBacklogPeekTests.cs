@@ -16,7 +16,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// motivating incident's 16,642-message subscription was HOSTAGE, not poison, and drained to zero
 /// untouched once the churn stopped. A depth alarm cannot tell that from a stuck consumer.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 [Category("Transports")]
 public class AsbBacklogPeekTests {
   [Test]

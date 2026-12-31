@@ -117,7 +117,7 @@ internal class AsbReceiveDecisionMaker {
         _findRawReceptor(envelopeTypeName, rawReceptorRegistry));
     }
 
-    var envelope = _tryReadTyped(bodyJson, typeInfo);
+    var envelope = Whizbang.Core.Transports.ReceivedEnvelopeReader.TryReadTyped(bodyJson, typeInfo, out var receivedPayload);
     if (envelope is null) {
       return _asReceivedOrDeadLetter(bodyJson, jsonOptions, envelopeTypeName,
         AsbReceiveReason.DESERIALIZATION_FAILED, $"Could not deserialize envelope as '{envelopeTypeName}'", rawReceptor: null);
@@ -129,6 +129,7 @@ internal class AsbReceiveDecisionMaker {
     return new AsbReceiveDecision {
       Action = AsbReceiveAction.Process,
       Envelope = envelope,
+      ReceivedPayload = receivedPayload,
       EnvelopeTypeName = envelopeTypeName,
       Reason = AsbReceiveReason.OK,
       Description = "Envelope deserialized; ready for handler dispatch",
@@ -182,19 +183,6 @@ internal class AsbReceiveDecisionMaker {
     }
 
     return typeInfo;
-  }
-
-  /// <summary>
-  /// The body read as the typed envelope, or <see langword="null"/> when the typed read rejects it: not the type's JSON,
-  /// or a message id that is not a UUIDv7 (an <see cref="ArgumentException"/> as it is read). The caller then reads it
-  /// as received (#1720).
-  /// </summary>
-  private static IMessageEnvelope? _tryReadTyped(string bodyJson, JsonTypeInfo typeInfo) {
-    try {
-      return JsonSerializer.Deserialize(bodyJson, typeInfo) as IMessageEnvelope;
-    } catch (Exception ex) when (ex is JsonException or ArgumentException) {
-      return null;
-    }
   }
 
   /// <summary>

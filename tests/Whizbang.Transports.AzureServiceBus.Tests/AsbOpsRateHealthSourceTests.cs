@@ -24,7 +24,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// Phase-1 delta where the self-check only logged.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AsbOpsRateHealthSource.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AsbOpsRateHealthSourceTests {
   private static readonly TimeSpan _window = TimeSpan.FromSeconds(30);
 

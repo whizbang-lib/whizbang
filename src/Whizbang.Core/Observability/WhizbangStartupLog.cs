@@ -17,7 +17,7 @@ namespace Whizbang.Core.Observability;
 /// Warns once when the process runs on a .NET runtime whose JIT can lose a local across an await (#3391).
 /// Logger category: Whizbang.Startup
 /// </summary>
-/// <docs>operations/observability/logging#startup</docs>
+/// <docs>operations/observability/logging-categories#startup</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Observability/WhizbangStartupLoggerTests.cs</tests>
 public sealed partial class WhizbangStartupLogger(
   ILoggerFactory loggerFactory,

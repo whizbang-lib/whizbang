@@ -1,8 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.Transports;
@@ -29,16 +29,13 @@ public sealed class BrokerReadTransport(JsonSerializerOptions options) : ITransp
 
   /// <summary>Delivers one message's bytes under its envelope type name.</summary>
   public Task DeliverAsync(byte[] body, string envelopeType) {
-    IMessageEnvelope? envelope = null;
-    if (JsonContextRegistry.GetTypeInfoByName(envelopeType, options) is { } typeInfo) {
-      try {
-        envelope = JsonSerializer.Deserialize(body, typeInfo) as IMessageEnvelope;
-      } catch (JsonException) {
-        // Read as received below, as both transports do.
-      }
-    }
-    envelope ??= JsonSerializer.Deserialize(body, (JsonTypeInfo<MessageEnvelope<JsonElement>>)options.GetTypeInfo(typeof(MessageEnvelope<JsonElement>)))!;
-    return (_handler ?? throw new InvalidOperationException("Nothing subscribed."))([new TransportMessage(envelope, envelopeType)], CancellationToken.None);
+    var json = Encoding.UTF8.GetString(body);
+    JsonElement? receivedPayload = null;
+    var envelope = JsonContextRegistry.GetTypeInfoByName(envelopeType, options) is { } typeInfo
+      ? ReceivedEnvelopeReader.TryReadTyped(json, typeInfo, out receivedPayload)
+      : null;
+    envelope ??= ReceivedEnvelopeReader.TryRead(json, options)!;
+    return (_handler ?? throw new InvalidOperationException("Nothing subscribed."))([new TransportMessage(envelope, envelopeType) { ReceivedPayload = receivedPayload }], CancellationToken.None);
   }
 
   /// <inheritdoc />
