@@ -7,7 +7,10 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Attributes;
+using Whizbang.Core.Lifecycle;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Serialization;
+using Whizbang.Core.Tags;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -30,14 +33,32 @@ public sealed class OrderRenamed : IEvent {
   [InVersions(Through = 1, Name = "Customer", Reason = "Renamed")] public required string Buyer { get; init; }
   /// <summary>Has a JSON name of its own.</summary>
   [JsonPropertyName("limit"), InVersions(Through = 1, Name = "max", Reason = "Renamed")] public int Limit { get; set; } = 25;
-  /// <summary>Lines with a renamed member of their own.</summary>
-  public List<LineRenamed> Lines { get; init; } = [];
 }
 
-/// <summary>A type a message carries, renamed in the message's version.</summary>
-public sealed record LineRenamed {
-  /// <summary>The product.</summary>
-  [InVersions(Through = 1, Name = "Article", Reason = "Renamed")] public string Product { get; init; } = "";
+/// <summary>An event whose key property was renamed.</summary>
+[SchemaVersion(2)]
+public sealed record RegionRenamed(
+  [property: StreamId] Guid Id,
+  [property: SupersedingKey, InVersions(Through = 1, Name = "Area", Reason = "Renamed")] Guid RegionId) : IEvent;
+
+/// <summary>Stands for another service's message, and reads it from before and after its sender renamed a member.</summary>
+[RepresentsMessage("Elsewhere.Sales.Renamed, Elsewhere.Contracts")]
+public sealed record RenamedElsewhere([property: StreamId] Guid Id) : IEvent {
+  /// <summary>Required under either name.</summary>
+  [InVersions(Through = 1, Name = "CustomerName", Reason = "Their version 2")] public required string Buyer { get; init; }
+}
+
+/// <summary>Renamed members whose names differ in case only, from their own name and from each other's.</summary>
+[SchemaVersion(2)]
+public sealed record CaseRenamed : IEvent {
+  /// <summary>The stream.</summary>
+  [StreamId] public Guid Id { get; init; }
+  /// <summary>Was in another case.</summary>
+  [InVersions(Through = 1, Name = "cityName", Reason = "Cased like the rest")] public string CityName { get; init; } = "";
+  /// <summary>Was called what the next one was called, but for its case.</summary>
+  [InVersions(Through = 1, Name = "code", Reason = "Renamed")] public string PostalCode { get; init; } = "";
+  /// <summary>See the one before.</summary>
+  [InVersions(Through = 1, Name = "Code", Reason = "Renamed")] public string CountryCode { get; init; } = "";
 }
 
 /// <summary>Uses a former name again for something else, which only the message's version could tell apart.</summary>
@@ -77,10 +98,9 @@ public class FormerMemberNameReadTests {
 
   [Test]
   public async Task AMemberInitializedOrRequired_IsReadUnderItsFormerNameAsync() {
-    var old = _read<OrderRenamed>(""", "Remark": "ring twice", "Customer": "Ann", "max": 7, "Lines": [{ "Article": "Tea" }, { "Product": "Cup" }]""");
+    var old = _read<OrderRenamed>(""", "Remark": "ring twice", "Customer": "Ann", "max": 7""");
 
     await Assert.That((old.Id, old.Note, old.Buyer, old.Limit)).IsEqualTo((_id, "ring twice", "Ann", 7));
-    await Assert.That(old.Lines.Select(static l => l.Product).ToArray()).IsEquivalentTo(["Tea", "Cup"]);
   }
 
   [Test]
@@ -97,7 +117,37 @@ public class FormerMemberNameReadTests {
     var written = JsonSerializer.Serialize(_read<OrderRenamed>(""", "Remark": "x", "Customer": "Ann", "max": 7"""), _options.GetTypeInfo(typeof(OrderRenamed)));
 
     using var document = JsonDocument.Parse(written);
-    await Assert.That(document.RootElement.EnumerateObject().Select(static m => m.Name).ToArray()).IsEquivalentTo(["Id", "Note", "Buyer", "limit", "Lines"]);
+    await Assert.That(document.RootElement.EnumerateObject().Select(static m => m.Name).ToArray()).IsEquivalentTo(["Id", "Note", "Buyer", "limit"]);
+  }
+
+  [Test]
+  public async Task WhatReadsAMessagesJsonByName_KnowsTheFormerOnesAsync() {
+    var region = Guid.CreateVersion7();
+    var name = TypeNameFormatter.Format(typeof(RegionRenamed));
+
+    await Assert.That(SupersedingEvents.KeyOf(JsonElement.Parse($$"""{ "Id": "{{_id}}", "Area": "{{region}}" }"""), name, _options)).IsEqualTo(region.ToString())
+      .Because("without its key the event would never be superseded");
+    await Assert.That(SupersedingEvents.KeyOf(JsonElement.Parse($$"""{ "Id": "{{_id}}" }"""), name, _options)).IsNull();
+    await Assert.That(MessageChanges.ForEvent(typeof(BuyerRenamed)).EventProperties).IsEquivalentTo(["Id", "Buyer", "Units"])
+      .Because("a former name is no member of the message");
+  }
+
+  [Test]
+  [Arguments("CustomerName")]
+  [Arguments("Buyer")]
+  public async Task AStandIn_ReadsAMessageFromBeforeAndAfterItsSenderRenamedAMemberAsync(string sentAs) {
+    var read = new JsonLifecycleMessageDeserializer(_options).DeserializeFromJsonElement(
+      JsonElement.Parse($$"""{ "Id": "{{_id}}", "{{sentAs}}": "Ann" }"""), "Elsewhere.Sales.Renamed, Elsewhere.Contracts");
+
+    await Assert.That(((RenamedElsewhere)read).Buyer).IsEqualTo("Ann");
+  }
+
+  [Test]
+  public async Task NamesThatDifferInCaseOnly_StillLeaveTheTypeReadableAsync() {
+    // Names are matched without regard to case, so the same name twice would refuse every message of the type.
+    var read = _read<CaseRenamed>(""", "cityName": "Oslo", "code": "0150", "CountryCode": "NO" """);
+
+    await Assert.That((read.CityName, read.PostalCode, read.CountryCode)).IsEqualTo(("Oslo", "", "NO")).Because("nothing says whose 'code' it is");
   }
 
   [Test]

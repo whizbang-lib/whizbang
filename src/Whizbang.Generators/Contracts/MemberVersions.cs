@@ -48,6 +48,10 @@ internal sealed class MemberVersions {
     ? [(range.From, range.Reason, true)]
     : [(range.From, range.Reason, false), (range.Through + 1, range.Reason, true)];
 
+  /// <summary>The JSON names the member had, oldest first, leaving out its own.</summary>
+  public IEnumerable<string> FormerNames => _ranges.Select(static r => r.Name).OfType<string>().Distinct()
+    .Where(name => name != (JsonMemberRules.PropertyName(Property) ?? Property.Name));
+
   /// <summary>Reads the attributes on <paramref name="property"/>, or on the constructor parameter it comes from.</summary>
   public static MemberVersions Read(INamedTypeSymbol owner, IPropertySymbol property) {
     var parameters = owner.InstanceConstructors.SelectMany(static c => c.Parameters)

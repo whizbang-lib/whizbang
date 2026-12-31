@@ -18,12 +18,43 @@ public sealed record GeneratedProtectionRegistered(
     [Protected(DataClass.PersonalData, purpose: "Marketing")] int? Score,
     string Country) : IEvent;
 
+/// <summary>A protected event whose subject id and protected member were renamed in version 2.</summary>
+[SchemaVersion(2)]
+public sealed record GeneratedProtectionRenamed(
+    [DataSubjectId, StreamId, InVersions(Through = 1, Name = "CustomerId", Reason = "Not only customers")] Guid PersonId,
+    [Protected(DataClass.PersonalData), InVersions(Through = 1, Name = "FullName", Reason = "What they go by")] string DisplayName) : IEvent;
+
 /// <summary>
 /// Tests the glue the generator emits into this assembly's JSON context for <see cref="GeneratedProtectionRegistered"/>:
 /// the type is registered with its subject ids, and the real combined options seal and open its protected members.
 /// </summary>
 /// <code-under-test>src/Whizbang.Generators/MessageJsonContextGenerator.cs</code-under-test>
 public class GeneratedProtectionTests {
+  /// <summary>
+  /// #3375: a protected event written before its subject id and its protected member were renamed. Its subject is what finds
+  /// the key, so read by today's name alone, the value could not be opened and was as good as erased.
+  /// </summary>
+  [Test]
+  public async Task AProtectedEventFromBeforeARename_IsStillOpenedAsync() {
+    var leases = new ProtectedPayloadLeases(
+      new SubjectKeyCache(new FakeSubjectKeyStore(), Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider()), new AesGcmFieldCipher());
+    var typeInfo = JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(GeneratedProtectionRenamed));
+    var today = new GeneratedProtectionRenamed(Guid.CreateVersion7(), "Ada Lovelace");
+    string before;
+    using (leases.EnterForWrite(today)) {
+      before = JsonSerializer.Serialize(today, typeInfo).Replace("\"PersonId\"", "\"CustomerId\"", StringComparison.Ordinal)
+        .Replace("\"DisplayName\"", "\"FullName\"", StringComparison.Ordinal);
+    }
+    await Assert.That(before).Contains("CustomerId").And.Contains("FullName").And.DoesNotContain("Ada Lovelace");
+
+    await Assert.That(ProtectedTypes.SubjectIdsOf(typeof(GeneratedProtectionRenamed), JsonElement.Parse(before))).IsEquivalentTo([today.PersonId]);
+    object? read;
+    using (leases.EnterForRead(typeof(GeneratedProtectionRenamed), before)) {
+      read = JsonSerializer.Deserialize(before, typeInfo);
+    }
+    await Assert.That(read).IsEqualTo(today);
+  }
+
   private static readonly Guid _customer = Guid.CreateVersion7();
   private static readonly GeneratedProtectionRegistered _event = new(_customer, "Ada Lovelace", "TAX-9", 42, "GB");
 

@@ -10,6 +10,7 @@ using System.Reflection;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Whizbang.Generators.Contracts;
 using Whizbang.Generators.Ledger;
 using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Shared.Utilities;
@@ -107,7 +108,16 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       InitAccessorOwner: p.SetMethod is { IsInitOnly: true } && _initAccessorIsReachable(p.ContainingType)
         ? TypeNameUtilities.FullyQualified(p.ContainingType)
         : null,
-      VectorForm: _storedVectorForm(p));
+      VectorForm: _storedVectorForm(p)) {
+    FormerNames = _canBeSetAfterConstruction(p) ? [.. MemberVersions.Read(p.ContainingType, p).FormerNames] : [],
+  };
+
+  /// <summary>
+  /// Whether generated code can set <paramref name="p"/> on an object that exists already, which reading it under a former
+  /// name takes (#3375): the constructor parameter or initializer it is set through is bound to its own name.
+  /// </summary>
+  private static bool _canBeSetAfterConstruction(IPropertySymbol p) =>
+    p.SetMethod is { } setter && p.ContainingType.TypeKind == TypeKind.Class && (!setter.IsInitOnly || _initAccessorIsReachable(p.ContainingType));
 
   /// <summary>
   /// Whether generated code can call an init accessor <paramref name="owner"/> declares through
@@ -1931,7 +1941,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// The methods a type's metadata costs its class, an upper bound: its factory, property and constructor-parameter
   /// methods and its creator lambda, then per property a getter, a setter and an init accessor.
   /// </summary>
-  private static int _metadataMethodWeight(JsonMessageTypeInfo type) => 4 + (3 * type.Properties.Length);
+  private static int _metadataMethodWeight(JsonMessageTypeInfo type) => 4 + (3 * type.Properties.Length) + type.Properties.Sum(static p => p.FormerNames.Length);
 
   /// <summary>
   /// Splits the context's types, in order, into the nested classes their metadata factories are written in (#2840).
@@ -2084,14 +2094,16 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo[] constructionMembers, string propertyCreationSnippet,
       string vectorConverterSnippet) {
     var construction = new HashSet<string>(constructionMembers.Select(static p => p.Name), StringComparer.Ordinal);
-    foreach (var prop in message.Properties.Where(p => p.IsInitOnly && !construction.Contains(p.Name))) {
+    var formerNames = _formerNamesReadBy(message);
+    foreach (var prop in message.Properties.Where(p => p.IsInitOnly
+        && (!construction.Contains(p.Name) || formerNames.Any(f => f.Member.Name == p.Name)))) {
       sb.AppendLine($"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = \"set_{prop.Name}\")]");
       sb.AppendLine($"private static extern void {_initAccessorName(message, prop)}({prop.InitAccessorOwner} target, {prop.Type} value);");
       sb.AppendLine();
     }
 
     sb.AppendLine($"private static JsonPropertyInfo[] CreatePropertiesFor_{message.UniqueIdentifier}(MessageJsonContext context, JsonSerializerOptions options) {{");
-    sb.AppendLine($"  var properties = new JsonPropertyInfo[{message.Properties.Length}];");
+    sb.AppendLine($"  var properties = new JsonPropertyInfo[{message.Properties.Length + formerNames.Count}];");
     sb.AppendLine();
 
     for (int i = 0; i < message.Properties.Length; i++) {
@@ -2123,8 +2135,53 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       }
       sb.AppendLine();
     }
+    for (int i = 0; i < formerNames.Count; i++) {
+      var (member, name) = formerNames[i];
+      _appendFormerName(sb, message, member, name, message.Properties.Length + i, construction.Contains(member.Name), vectorConverterSnippet);
+    }
     sb.AppendLine("  return properties;");
     sb.AppendLine("}");
+    sb.AppendLine();
+  }
+
+  /// <summary>
+  /// The former names a message's members are read under (#3375). A name that is another member's now, or was two members',
+  /// is left out: without the message's version nothing says which of them it means. A read model's own members have none:
+  /// its rows are rewritten by a rebuild, and a missing required member there is refused.
+  /// </summary>
+  private static List<(PropertyInfo Member, string Name)> _formerNamesReadBy(JsonMessageTypeInfo message) {
+    if (message.RequiredMembers == RequiredMemberReading.Refused) {
+      return [];
+    }
+    // Without regard to case, as the framework's options match names: a second one would refuse every message of the type.
+    var taken = new HashSet<string>(message.Properties.Select(static p => p.WireName), StringComparer.OrdinalIgnoreCase);
+    return [.. message.Properties.SelectMany(static p => p.FormerNames.Select(name => (Member: p, Name: name)))
+      .GroupBy(static f => f.Name, StringComparer.OrdinalIgnoreCase).Where(g => !taken.Contains(g.Key) && !g.Skip(1).Any()).Select(static g => g.First())];
+  }
+
+  /// <summary>
+  /// Appends a member once more under a name it had, for reading only: it has no getter, so it is never written. A member a
+  /// construction sets has its own name's value by then, or its type's default when the message lacks that name, and only
+  /// then takes this one's.
+  /// </summary>
+  private static void _appendFormerName(
+      StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo member, string name, int index, bool isConstructionMember,
+      string vectorConverterSnippet) {
+    var at = index.ToString(CultureInfo.InvariantCulture);
+    var assign = member.IsInitOnly
+      ? $"{_initAccessorName(message, member)}(({member.InitAccessorOwner})obj, value!)"
+      : $"(({message.FullyQualifiedName})obj).{member.Name} = value!";
+    var setter = isConstructionMember
+      ? $"static (obj, value) => {{ if (global::System.Collections.Generic.EqualityComparer<{member.Type}>.Default.Equals((({message.FullyQualifiedName})obj).{member.Name}, default!)) {{ {assign}; }} }}"
+      : $"static (obj, value) => {assign}";
+    sb.AppendLine($"  // {member.Name}, under a name it had in an earlier version of the message.");
+    sb.AppendLine($"  properties[{at}] = CreateProperty<{member.Type}>(options, \"{member.Name} as {_stringLiteralContent(name)}\", \"{_stringLiteralContent(name)}\", null!, {setter}, {METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{member.Type}>(options));");
+    if (_storedVectorConverterStatement(vectorConverterSnippet, member, index) is { } vectorConverter) {
+      sb.AppendLine(vectorConverter);
+    }
+    if (_protectedMemberConverterStatement(message, member, index) is { } protectedConverter) {
+      sb.AppendLine(protectedConverter);
+    }
     sb.AppendLine();
   }
 
