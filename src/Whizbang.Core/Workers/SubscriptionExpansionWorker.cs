@@ -6,6 +6,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Perspectives;
 using Whizbang.Core.Observability;
 
 namespace Whizbang.Core.Workers;
@@ -59,11 +60,9 @@ public sealed partial class SubscriptionExpansionWorker(
     // The registry keys on the no-assembly CLR name (persisted rows predate any form change and
     // must not re-baseline), but the ORIGIN matches redelivery types against event_type in the
     // assembly-qualified WIRE form — so the outgoing request maps through this table.
-    var wireByClrName = new Dictionary<string, string>(StringComparer.Ordinal);
-    foreach (var wire in ConsumedMessageTypes.EventTypeNames(services)) {
-      wireByClrName.TryAdd(TypeNameFormatter.GetFullName(wire), wire);
-    }
-    var catalogTypes = wireByClrName.Keys.ToList();
+    // A type moved to another assembly has one CLR name and a wire form for each.
+    var wireByClrName = ConsumedMessageTypes.EventTypeNames(services).ToLookup(TypeNameFormatter.GetFullName, StringComparer.Ordinal);
+    var catalogTypes = wireByClrName.Select(wires => wires.Key).ToList();
     if (catalogTypes.Count == 0) {
       return;
     }
@@ -77,6 +76,9 @@ public sealed partial class SubscriptionExpansionWorker(
     }
 
     var registeredNames = registered.Select(r => r.EventType).ToHashSet(StringComparer.Ordinal);
+    await _reconcileRenamesAsync(coordinator, registered, registeredNames,
+      RenamedTypeAssociations.From(services.GetService<IMessageTypeCatalog>())
+        .Where(type => wireByClrName.Contains(TypeNameFormatter.GetFullName(type.CurrentName))), cancellationToken).ConfigureAwait(false);
     var expansions = catalogTypes.Where(t => !registeredNames.Contains(t)).ToList();
     if (expansions.Count > 0) {
       await coordinator.RegisterConsumedTypesAsync(expansions, asBaseline: false, cancellationToken).ConfigureAwait(false);
@@ -107,13 +109,50 @@ public sealed partial class SubscriptionExpansionWorker(
 
     // A pending name with no catalog entry (type since removed) passes through unchanged:
     // an unmatched name at the origin is a no-op, same as today.
-    var pendingWireForms = pending
-      .ConvertAll(p => wireByClrName.TryGetValue(p, out var wire) ? wire : p);
+    var pendingWireForms = pending.SelectMany(p => wireByClrName[p].DefaultIfEmpty(p)).ToList();
     await _enqueueBackfillsAsync(coordinator, pendingWireForms, cancellationToken).ConfigureAwait(false);
     await coordinator.MarkConsumedTypeBackfillRequestedAsync(pending, cancellationToken).ConfigureAwait(false);
     services.GetService<Observability.StreamIntegrityMetrics>()?.BackfillsRequested.Add(pending.Count);
     LogBackfillRequested(_logger, pending.Count);
   }
+
+  /// <summary>
+  /// A renamed event is one type under several names. When a former name is registered and the current one is not, this
+  /// service consumed the event all along, so the current name joins <paramref name="registeredNames"/> as a baseline and
+  /// is no expansion. A former name that is not registered stays one: events stored under it were never asked for.
+  /// </summary>
+  /// <remarks>
+  /// A release before this one registered the current name as an expansion, and its receive gate dropped what was still
+  /// sent under the former name while the audit's seal moved past it. That leaves the current name registered after the
+  /// former one and not as a baseline, so the former name is asked for once more.
+  /// </remarks>
+  private async Task _reconcileRenamesAsync(
+      IWorkCoordinator coordinator, IReadOnlyList<ConsumedTypeRegistration> registered, HashSet<string> registeredNames,
+      IEnumerable<RenamedMessageType> renamed, CancellationToken cancellationToken) {
+    var byName = registered.ToDictionary(r => r.EventType, StringComparer.Ordinal);
+    foreach (var type in renamed) {
+      var current = TypeNameFormatter.GetFullName(type.CurrentName);
+      var formers = type.FormerNames.Select(TypeNameFormatter.GetFullName).Where(byName.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
+      if (!byName.TryGetValue(current, out var now)) {
+        if (formers.Count > 0) {
+          await coordinator.RegisterConsumedTypesAsync([current], asBaseline: true, cancellationToken).ConfigureAwait(false);
+          registeredNames.Add(current);
+          LogRenamed(_logger, formers[0], current);
+        }
+        continue;
+      }
+      foreach (var former in formers.Where(former => _lostUnderFormerName(byName[former], now))) {
+        await coordinator.RequeueConsumedTypeBackfillAsync(former, now.FirstSeenAt!.Value, cancellationToken).ConfigureAwait(false);
+        LogRenamedEarlier(_logger, former, current);
+      }
+    }
+  }
+
+  private static bool _lostUnderFormerName(ConsumedTypeRegistration former, ConsumedTypeRegistration current) =>
+    current.Status != ConsumedTypeBackfillStatus.Baseline
+    && former.Status != ConsumedTypeBackfillStatus.Pending
+    && former.FirstSeenAt < current.FirstSeenAt
+    && !(former.BackfillRequestedAt >= current.FirstSeenAt);
 
   /// <summary>
   /// #2092: queues one paced backfill per pending type, nothing sent here. #2032: a type whose domain owner is known from
@@ -152,6 +191,14 @@ public sealed partial class SubscriptionExpansionWorker(
   [LoggerMessage(EventId = 73, Level = LogLevel.Warning,
     Message = "Backfill disabled — {PendingCount} expanded type(s) stay PENDING (audit surface)")]
   static partial void LogBackfillDisabled(ILogger logger, int pendingCount);
+
+  [LoggerMessage(EventId = 76, Level = LogLevel.Information,
+    Message = "Consumed type {FormerName} was renamed to {CurrentName}: its registration carries over, no backfill")]
+  static partial void LogRenamed(ILogger logger, string formerName, string currentName);
+
+  [LoggerMessage(EventId = 77, Level = LogLevel.Warning,
+    Message = "Consumed type {CurrentName} was renamed from {FormerName} on an earlier release, which did not receive events sent under the former name; its history is asked for once more")]
+  static partial void LogRenamedEarlier(ILogger logger, string formerName, string currentName);
 
   [LoggerMessage(EventId = 75, Level = LogLevel.Error,
     Message = "Subscription-expansion reconciliation failed; expansions re-detect next boot")]

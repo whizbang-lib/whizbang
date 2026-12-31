@@ -7212,14 +7212,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public Task<IReadOnlyList<ConsumedTypeRegistration>> GetConsumedTypeRegistrationsAsync(
     CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<IReadOnlyList<ConsumedTypeRegistration>>(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT event_type, backfill_status FROM {schema}.wh_consumed_types ORDER BY event_type";
+      cmd.CommandText = $"SELECT event_type, backfill_status, first_seen_at, backfill_requested_at FROM {schema}.wh_consumed_types ORDER BY event_type";
 
       var results = new List<ConsumedTypeRegistration>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
       while (await reader.ReadAsync(cancellationToken)) {
         results.Add(new ConsumedTypeRegistration {
           EventType = reader.GetString(0),
-          Status = (ConsumedTypeBackfillStatus)reader.GetInt16(1)
+          Status = (ConsumedTypeBackfillStatus)reader.GetInt16(1),
+          FirstSeenAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken),
+          BackfillRequestedAt = await reader.IsDBNullAsync(3, cancellationToken)
+            ? null : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken)
         });
       }
       return results;
@@ -7272,6 +7275,31 @@ public class EFCoreWorkCoordinator<TDbContext>(
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_pending", NpgsqlTypes.NpgsqlDbType.Smallint) {
         Value = (short)ConsumedTypeBackfillStatus.Pending
+      });
+      return await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:Requeue_MakesATypePendingAgain_UnlessItWasRequestedSinceAsync</tests>
+  public async Task RequeueConsumedTypeBackfillAsync(
+    string eventType,
+    DateTimeOffset notRequestedSince,
+    CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
+    await _withCoordinatorCommandAsync(async (cmd, schema) => {
+      // The registry keeps the name without its assembly; a backfill keeps the wire form, assembly included.
+      cmd.CommandText =
+        $"WITH requeued AS (UPDATE {schema}.wh_consumed_types SET backfill_status = @p_pending, backfill_requested_at = NULL " +
+        "WHERE event_type = @p_type AND (backfill_requested_at IS NULL OR backfill_requested_at < @p_since) RETURNING event_type) " +
+        $"DELETE FROM {schema}.wh_subscription_backfills b USING requeued r " +
+        "WHERE split_part(b.event_type, ',', 1) = r.event_type AND b.completed_at IS NOT NULL";
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_pending", NpgsqlTypes.NpgsqlDbType.Smallint) {
+        Value = (short)ConsumedTypeBackfillStatus.Pending
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", NpgsqlTypes.NpgsqlDbType.Text) { Value = eventType });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
+        Value = notRequestedSince.ToUniversalTime()
       });
       return await cmd.ExecuteNonQueryAsync(cancellationToken);
     }, cancellationToken).ConfigureAwait(false);
