@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -16,6 +17,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// the evicted row was reported, rebuilt and evicted again for good.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1955_AnEvictionRecordCoversTheHighestCommitSequenceFolded.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1956_AnEarlierEvictionRecordIsCorrectedWhenItIsRead.sql</code-under-test>
 public partial class EvictedRowCoverageSqlTests {
   private const string OTHER_TYPE = "Contracts.EvictedCoverageUnfoldedEvent";
 
@@ -156,6 +158,100 @@ public partial class EvictedRowCoverageSqlTests {
     await Assert.That(await _foldedThroughAsync(conn, unfolded)).IsNull();
   }
 
+  // ----- Records an earlier release stored -----
+
+  [Test]
+  public async Task ARecordAnEarlierReleaseStored_IsCorrectedWhenTheAuditReadsIt_AndIsNoGapAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    await _arrangeAsync(conn);
+    // More records than one page reports, so the page that corrects some is read again for the rest.
+    var streams = new List<(Guid Stream, long Highest)>();
+    for (var i = 0; i < 5; i++) {
+      var (stream, _, sequences) = await _seedInvertedAsync(conn);
+      await _earlierRecordAsync(conn, stream, sequences[2], evictedMinutesAgo: 100);
+      streams.Add((stream, sequences[0]));
+    }
+
+    var gaps = await _gapsAsync(ctx, max: 2);
+
+    await Assert.That(gaps).IsEmpty().Because("each row had folded its whole stream before it was evicted (#3444)");
+    foreach (var (stream, highest) in streams) {
+      await Assert.That(await _foldedThroughAsync(conn, stream)).IsEqualTo(highest);
+    }
+  }
+
+  [Test]
+  public async Task AnEarlierRecord_IsLeftAlone_WhereItCannotBeToldThatTheRowHadFoldedTheEventAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    await _arrangeAsync(conn);
+    // The late first version was stored after the eviction.
+    var arrivedAfter = TrackedGuid.New().Value;
+    // It was stored before the eviction, but by less than the settle window: its transaction may have committed after.
+    var arrivedNear = TrackedGuid.New().Value;
+    foreach (var (stream, arrived) in new[] { (arrivedAfter, 90), (arrivedNear, 130) }) {
+      var sequence = await _nextSequenceAsync(conn);
+      await _seedEventAsync(conn, stream, 2, minutesAgo: 300, commitSequence: sequence);
+      await _seedEventAsync(conn, stream, 1, minutesAgo: arrived);
+      await _earlierRecordAsync(conn, stream, sequence, evictedMinutesAgo: 100);
+    }
+    // The event is a later version than the cursor's last: the row had not reached it.
+    var pastTheCursor = TrackedGuid.New().Value;
+    var at = await _nextSequenceAsync(conn);
+    await _seedEventAsync(conn, pastTheCursor, 1, minutesAgo: 300, commitSequence: at);
+    await _seedEventAsync(conn, pastTheCursor, 2, minutesAgo: 300);
+    await _earlierRecordAsync(conn, pastTheCursor, at, evictedMinutesAgo: 100);
+    // One event is provable and another is not.
+    var (mixed, _, mixedSequences) = await _seedInvertedAsync(conn);
+    await _seedEventAsync(conn, mixed, 4, minutesAgo: 90);
+    await _earlierRecordAsync(conn, mixed, mixedSequences[2], evictedMinutesAgo: 100);
+    // The event the record names is gone, so its version is unknown.
+    var (unplaced, _, unplacedSequences) = await _seedInvertedAsync(conn);
+    await _earlierRecordAsync(conn, unplaced, unplacedSequences[1] - 1, evictedMinutesAgo: 100);
+    Guid[] all = [arrivedAfter, arrivedNear, pastTheCursor, mixed, unplaced];
+    var before = await _recordsAsync(conn);
+
+    var gaps = await _gapsAsync(ctx);
+
+    await Assert.That(gaps).IsEquivalentTo(all);
+    await Assert.That(await _recordsAsync(conn)).IsEqualTo(before).Because("a record nothing proves short is not raised");
+  }
+
+  [Test]
+  public async Task AnEarlierRecord_IsNotRaisedPastAnEventStillQueuedAsync() {
+    // The pair is a gap for version 1's sake; version 2 is queued, so the row had not folded all it is short of.
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    await _arrangeAsync(conn);
+    var stream = TrackedGuid.New().Value;
+    var at = await _nextSequenceAsync(conn);
+    await _seedEventAsync(conn, stream, 1, minutesAgo: 300);
+    await _seedEventAsync(conn, stream, 2, minutesAgo: 300);
+    await _seedEventAsync(conn, stream, 3, minutesAgo: 300, commitSequence: at);
+    await _queueAsync(conn, stream, version: 2);
+    await _earlierRecordAsync(conn, stream, at, evictedMinutesAgo: 100);
+
+    await Assert.That(await _gapsAsync(ctx)).IsEquivalentTo([stream]);
+    await Assert.That(await _foldedThroughAsync(conn, stream)).IsEqualTo(at);
+  }
+
+  [Test]
+  public async Task ARecordWrittenByTheRuleInForce_IsNeverCorrectedAsync() {
+    // The queued first version was not folded, and the record says so. Its work lost, the stream reads like an earlier
+    // record that can be raised; the record's rule tells them apart.
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    await _arrangeAsync(conn);
+    var (stream, last, sequences) = await _seedInvertedAsync(conn);
+    await _queueAsync(conn, stream, version: 1);
+    await _foldAndEvictAsync(conn, stream, last);
+    await _executeAsync(conn, $"DELETE FROM wh_perspective_events WHERE stream_id = '{stream}'");
+
+    await Assert.That(await _gapsAsync(ctx)).IsEquivalentTo([stream]);
+    await Assert.That(await _foldedThroughAsync(conn, stream)).IsEqualTo(sequences[2]);
+  }
+
   // ----- Cost -----
 
   [Test]
@@ -237,12 +333,25 @@ public partial class EvictedRowCoverageSqlTests {
     FROM wh_event_store WHERE stream_id = '{stream}' AND version = {version}
     """);
 
+  /// <summary>A record as an earlier release wrote it: the last event's own commit sequence, and no rule.</summary>
+  private static Task _earlierRecordAsync(NpgsqlConnection conn, Guid stream, long foldedThrough, int evictedMinutesAgo) =>
+    _executeAsync(conn, $"""
+      INSERT INTO wh_perspective_evictions (stream_id, perspective_name, folded_through, evicted_at)
+      VALUES ('{stream}', '{PERSPECTIVE}', {foldedThrough}, NOW() - INTERVAL '{evictedMinutesAgo} minutes')
+      """);
+
   private static async Task<long?> _foldedThroughAsync(NpgsqlConnection conn, Guid stream) {
     await using var cmd = new NpgsqlCommand(
       "SELECT folded_through FROM wh_perspective_evictions WHERE stream_id = @s AND perspective_name = @n", conn);
     cmd.Parameters.AddWithValue("s", stream);
     cmd.Parameters.AddWithValue("n", PERSPECTIVE);
     return (long?)await cmd.ExecuteScalarAsync();
+  }
+
+  private static async Task<string> _recordsAsync(NpgsqlConnection conn) {
+    await using var cmd = new NpgsqlCommand(
+      "SELECT string_agg(ev::text, E'\\n' ORDER BY ev.stream_id, ev.perspective_name) FROM wh_perspective_evictions ev", conn);
+    return Convert.ToString(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture)!;
   }
 
   private static Task<long> _eventStoreRowsReadAsync(NpgsqlConnection conn) => _scalarAsync(conn, """

@@ -10,13 +10,14 @@ using TUnit.Core;
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
 /// <summary>
-/// #3444 on a database the Dapper runner migrated: an eviction and a drained journal row
-/// name the highest commit sequence the evicted row had folded, as they do under EF Core. This
+/// #3444 on a database the Dapper runner migrated: an eviction, a drained journal row and the correction of a record an
+/// earlier release stored all name the highest commit sequence the evicted row had folded, as they do under EF Core. This
 /// driver has no coverage audit, so the record is what it leaves; the EF Core twin, <c>EvictedRowCoverageSqlTests</c>,
 /// reads it through the audit.
 /// </summary>
 /// <docs>fundamentals/perspectives/row-retention#what-an-eviction-removes</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1955_AnEvictionRecordCoversTheHighestCommitSequenceFolded.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1956_AnEarlierEvictionRecordIsCorrectedWhenItIsRead.sql</code-under-test>
 [Category("Integration")]
 public class DapperEvictionRecordTests : PostgresTestBase {
   private const string TABLE = "wh_per_dapper_evict_record";
@@ -54,6 +55,28 @@ public class DapperEvictionRecordTests : PostgresTestBase {
       .DrainRowEvictionJournalAsync(10);
 
     await Assert.That(await _foldedThroughAsync(conn, stream)).IsEqualTo(highest);
+  }
+
+  [Test]
+  public async Task AnEarlierRecord_IsCorrected_OnlyWhereEveryEventWasStoredBeforeTheEvictionAsync() {
+    await using var conn = await _arrangeAsync();
+    var (before, _, beforeHighest) = await _seedInvertedAsync(conn);
+    var (after, _, afterHighest) = await _seedInvertedAsync(conn);
+    // Each record as an earlier release wrote it: version 2's commit sequence, one below version 1's.
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_perspective_evictions (stream_id, perspective_name, folded_through, evicted_at)
+      SELECT stream_id, @name, commit_sequence, NOW() - CASE WHEN stream_id = @before THEN INTERVAL '1 hour' ELSE INTERVAL '9 hours' END
+      FROM wh_event_store WHERE version = 2 AND stream_id IN (@before, @after)
+      """, new { name = PERSPECTIVE, before, after });
+
+    var corrected = await conn.ExecuteScalarAsync<int>(
+      "SELECT _wh_correct_eviction_records(@Streams, @Names, INTERVAL '1 hour')",
+      new { Streams = new[] { before, after }, Names = new[] { PERSPECTIVE, PERSPECTIVE } });
+
+    await Assert.That(corrected).IsEqualTo(1);
+    await Assert.That(await _foldedThroughAsync(conn, before)).IsEqualTo(beforeHighest);
+    await Assert.That(await _foldedThroughAsync(conn, after)).IsEqualTo(afterHighest - 1)
+      .Because("the first version was stored after that eviction, so the evicted row never folded it");
   }
 
   private async Task<NpgsqlConnection> _arrangeAsync() {
