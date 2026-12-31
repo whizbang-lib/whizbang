@@ -27,6 +27,13 @@ public record DapperFormerNameProbeEvent : IEvent {
   public required int Ordinal { get; init; }
 }
 
+/// <summary>Another event of the same stream, whose body has none of <see cref="DapperFormerNameProbeEvent"/>'s own members.</summary>
+public record DapperFormerNameProbeEventNeighbor : IEvent {
+  [StreamId]
+  public required Guid StreamId { get; init; }
+  public required string Note { get; init; }
+}
+
 /// <summary>
 /// The Dapper driver's polymorphic reads over a stream whose first event is stored under its type's former name, as
 /// <c>EventStoreFormerNameReadTests</c> holds for the EF Core driver (scenario E5 of the message versioning plan).
@@ -113,5 +120,70 @@ public class DapperEventStoreFormerNameReadTests : PostgresTestBase {
       })], _asked);
 
     await Assert.That(_ordinals(read)).IsEquivalentTo(_both);
+  }
+
+  // A stream of three: the asked type under its former name, another type, and the asked type under its current name.
+  private async Task<(Guid Stream, Guid Last)> _seedMixedAsync(DapperPostgresEventStore store) {
+    var stream = Guid.CreateVersion7();
+    var old = await _appendAsync(store, stream, new DapperFormerNameProbeEvent { StreamId = stream, Ordinal = 1 });
+    await _appendAsync(store, stream, new DapperFormerNameProbeEventNeighbor { StreamId = stream, Note = "not asked for" });
+    var last = await _appendAsync(store, stream, new DapperFormerNameProbeEvent { StreamId = stream, Ordinal = 2 });
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    var renamed = await conn.ExecuteAsync(
+      "UPDATE wh_event_store SET event_type = @FORMER WHERE event_id = @old", new { FORMER, old });
+    await Assert.That(renamed).IsEqualTo(1).Because("the row must really carry the former name");
+    return (stream, last);
+  }
+
+  private static async Task<Guid> _appendAsync<TEvent>(DapperPostgresEventStore store, Guid stream, TEvent payload)
+      where TEvent : notnull {
+    var id = MessageId.New();
+    await store.AppendAsync(stream, new MessageEnvelope<TEvent> {
+      MessageId = id,
+      Payload = payload,
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    });
+    return id.Value;
+  }
+
+  private static int[] _typedOrdinals(IEnumerable<MessageEnvelope<DapperFormerNameProbeEvent>> read) => [.. read.Select(e => e.Payload.Ordinal)];
+
+  private static async Task<List<MessageEnvelope<DapperFormerNameProbeEvent>>> _listAsync(IAsyncEnumerable<MessageEnvelope<DapperFormerNameProbeEvent>> read) {
+    var list = new List<MessageEnvelope<DapperFormerNameProbeEvent>>();
+    await foreach (var envelope in read) {
+      list.Add(envelope);
+    }
+    return list;
+  }
+
+  [Test]
+  public async Task ReadAsync_BySequence_ReadsOnlyTheAskedType_UnderEitherNameAsync() {
+    var store = _store();
+    var (stream, _) = await _seedMixedAsync(store);
+
+    var read = await _listAsync(store.ReadAsync<DapperFormerNameProbeEvent>(stream, fromSequence: 0));
+
+    await Assert.That(_typedOrdinals(read)).IsEquivalentTo(_both);
+  }
+
+  [Test]
+  public async Task ReadAsync_ByEventId_ReadsOnlyTheAskedType_UnderEitherNameAsync() {
+    var store = _store();
+    var (stream, _) = await _seedMixedAsync(store);
+
+    var read = await _listAsync(store.ReadAsync<DapperFormerNameProbeEvent>(stream, fromEventId: null));
+
+    await Assert.That(_typedOrdinals(read)).IsEquivalentTo(_both);
+  }
+
+  [Test]
+  public async Task GetEventsBetweenAsync_ReadsOnlyTheAskedType_UnderEitherNameAsync() {
+    var store = _store();
+    var (stream, last) = await _seedMixedAsync(store);
+
+    var read = await store.GetEventsBetweenAsync<DapperFormerNameProbeEvent>(stream, afterEventId: null, last);
+
+    await Assert.That(_typedOrdinals(read)).IsEquivalentTo(_both);
   }
 }

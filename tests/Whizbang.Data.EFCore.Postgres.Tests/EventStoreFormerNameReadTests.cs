@@ -22,6 +22,13 @@ public record FormerNameProbeEvent : IEvent {
   public required int Ordinal { get; init; }
 }
 
+/// <summary>Another event of the same stream, whose body has none of <see cref="FormerNameProbeEvent"/>'s own members.</summary>
+public record FormerNameProbeEventNeighbor : IEvent {
+  [StreamId]
+  public required Guid StreamId { get; init; }
+  public required string Note { get; init; }
+}
+
 /// <summary>
 /// Every polymorphic read of the event store, over a stream whose first event is stored under its type's former name and
 /// whose second is stored under the current one (scenario E5 of the message versioning plan). A read that skips the first
@@ -108,5 +115,66 @@ public class EventStoreFormerNameReadTests : EFCoreTestBase {
     })], _asked);
 
     await Assert.That(_ordinals(read)).IsEquivalentTo(_both);
+  }
+
+  // A stream of three: the asked type under its former name, another type, and the asked type under its current name.
+  private static async Task<(Guid Stream, Guid Last)> _seedMixedAsync(
+      WorkCoordinationDbContext context, EFCoreEventStore<WorkCoordinationDbContext> store) {
+    var stream = Guid.CreateVersion7();
+    var old = await _appendAsync(store, stream, 1);
+    await store.AppendAsync(stream, new MessageEnvelope<FormerNameProbeEventNeighbor> {
+      MessageId = MessageId.New(),
+      Payload = new FormerNameProbeEventNeighbor { StreamId = stream, Note = "not asked for" },
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    });
+    var last = await _appendAsync(store, stream, 2);
+    var renamed = await context.Database.ExecuteSqlRawAsync(
+      "UPDATE wh_event_store SET event_type = {0} WHERE event_id = {1}", FORMER, old);
+    await Assert.That(renamed).IsEqualTo(1).Because("the row must really carry the former name");
+    return (stream, last);
+  }
+
+  private static int[] _typedOrdinals(IEnumerable<MessageEnvelope<FormerNameProbeEvent>> read) => [.. read.Select(e => e.Payload.Ordinal)];
+
+  private static async Task<List<MessageEnvelope<FormerNameProbeEvent>>> _listAsync(IAsyncEnumerable<MessageEnvelope<FormerNameProbeEvent>> read) {
+    var list = new List<MessageEnvelope<FormerNameProbeEvent>>();
+    await foreach (var envelope in read) {
+      list.Add(envelope);
+    }
+    return list;
+  }
+
+  [Test]
+  public async Task ReadAsync_BySequence_ReadsOnlyTheAskedType_UnderEitherNameAsync() {
+    await using var context = CreateDbContext();
+    var store = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var (stream, _) = await _seedMixedAsync(context, store);
+
+    var read = await _listAsync(store.ReadAsync<FormerNameProbeEvent>(stream, fromSequence: 0));
+
+    await Assert.That(_typedOrdinals(read)).IsEquivalentTo(_both);
+  }
+
+  [Test]
+  public async Task ReadAsync_ByEventId_ReadsOnlyTheAskedType_UnderEitherNameAsync() {
+    await using var context = CreateDbContext();
+    var store = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var (stream, _) = await _seedMixedAsync(context, store);
+
+    var read = await _listAsync(store.ReadAsync<FormerNameProbeEvent>(stream, fromEventId: null));
+
+    await Assert.That(_typedOrdinals(read)).IsEquivalentTo(_both);
+  }
+
+  [Test]
+  public async Task GetEventsBetweenAsync_ReadsOnlyTheAskedType_UnderEitherNameAsync() {
+    await using var context = CreateDbContext();
+    var store = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var (stream, last) = await _seedMixedAsync(context, store);
+
+    var read = await store.GetEventsBetweenAsync<FormerNameProbeEvent>(stream, afterEventId: null, last);
+
+    await Assert.That(_typedOrdinals(read)).IsEquivalentTo(_both);
   }
 }
