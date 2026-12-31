@@ -5,7 +5,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Whizbang.Generators.Shared.Utilities;
 using Whizbang.Generators.Utilities;
@@ -104,7 +103,7 @@ public static class MessageContractShapeReader {
       Type: _converterOf(property) is { } converter ? $"converter<{converter}>" : _typeOf(property.Type, context),
       Required: JsonMemberRules.IsRequired(property),
       Nullable: JsonMemberRules.AdmitsNull(property.Type),
-      Default: _defaultOf(owner, property, context.Compilation),
+      Default: MemberDefaults.Of(property, _parameterOf(owner, property), context.Compilation),
       StreamId: ProtectedDataResolver.AttributeOf(owner, property, StandardInterfaceNames.STREAM_ID_ATTRIBUTE) is not null,
       Protected: _protectionOf(owner, property),
       Ignored: JsonMemberRules.IgnoreCondition(property));
@@ -227,57 +226,4 @@ public static class MessageContractShapeReader {
       .Where(static c => c.DeclaredAccessibility == Accessibility.Public)
       .SelectMany(static c => c.Parameters)
       .FirstOrDefault(p => string.Equals(p.Name, property.Name, System.StringComparison.OrdinalIgnoreCase));
-
-  /// <summary>
-  /// The value a member holds when a document leaves it out: its initializer, or its constructor parameter's default. Null
-  /// when that is the type's own default, however it was written.
-  /// </summary>
-  /// <remarks>
-  /// An initializer in another assembly can't be read from its metadata, so none is recorded there, even when an editor
-  /// hands over that assembly's source: the shape must not depend on who is building.
-  /// </remarks>
-  private static string? _defaultOf(INamedTypeSymbol owner, IPropertySymbol property, Compilation compilation) {
-    var initializer = property.DeclaringSyntaxReferences
-      .Where(r => compilation.ContainsSyntaxTree(r.SyntaxTree))
-      .Select(static r => (r.GetSyntax() as PropertyDeclarationSyntax)?.Initializer?.Value)
-      .FirstOrDefault(static v => v is not null);
-    if (initializer is not null) {
-      return _written(initializer, property.Type, compilation.GetSemanticModel(initializer.SyntaxTree));
-    }
-    return _parameterOf(owner, property) is { HasExplicitDefaultValue: true } parameter
-      ? _literal(parameter.ExplicitDefaultValue, property.Type)
-      : null;
-  }
-
-  /// <summary>An initializer by its value when it is a constant, and otherwise as written, without spacing or comments.</summary>
-  private static string? _written(ExpressionSyntax value, ITypeSymbol type, SemanticModel model) {
-    while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } forgiven) {
-      value = forgiven.Operand;
-    }
-    if (value.IsKind(SyntaxKind.DefaultLiteralExpression) || value.IsKind(SyntaxKind.DefaultExpression)) {
-      return null;
-    }
-    if (model.GetConstantValue(value) is { HasValue: true } constant) {
-      return _literal(constant.Value, type);
-    }
-    return model.GetSymbolInfo(value).Symbol is IFieldSymbol { Name: "Empty", ContainingType.SpecialType: SpecialType.System_String }
-      ? _literal(string.Empty, type)
-      : string.Join(" ", value.DescendantTokens().Select(static token => token.Text));
-  }
-
-  /// <summary>A constant as text, or null when it is the default of <paramref name="type"/>.</summary>
-  private static string? _literal(object? value, ITypeSymbol type) {
-    // Null is the only default of a type that admits it: a nullable number that starts at zero says something.
-    var text = value switch {
-      null => null,
-      string s => SymbolDisplay.FormatLiteral(s, quote: true),
-      char c => SymbolDisplay.FormatLiteral(c, quote: true),
-      bool b => b ? "true" : "false",
-      // One text for 1m and 1.00m.
-      decimal d => d.ToString("G29", CultureInfo.InvariantCulture),
-      System.IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
-      _ => value.ToString(),
-    };
-    return text is "0" or "false" or "'\\0'" && !JsonMemberRules.AdmitsNull(type) ? null : text;
-  }
 }
