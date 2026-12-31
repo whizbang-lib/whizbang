@@ -242,6 +242,97 @@ public class MessageContractShapeReaderTests {
     await Assert.That(shape.Types.Length).IsEqualTo(0);
   }
 
+  private const string SHAPES = """
+      public record Drawing : IEvent { public Shape? Main { get; init; } }
+      [JsonPolymorphic, JsonDerivedType(typeof(Circle), "round"), JsonDerivedType(typeof(Square), "square")]
+      public abstract record Shape { public string? Color { get; init; } }
+      public record Circle : Shape { public int Radius { get; init; } }
+      public record Square : Shape { public int Side { get; init; } }
+      """;
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ABaseTypesVariants_AreRecordedUnderTheValueTheyAreStoredWithAsync() {
+    // The generated JSON writes the simple name and ignores the attribute's own value, so the simple name is what counts.
+    var shape = _read(SHAPES, "Drawing");
+
+    var described = shape.Types.Single(static t => t.Name == "TestApp.Shape");
+    await Assert.That(described.Variants!.Select(static v => $"{v.Value} {v.Type}").ToArray())
+      .IsEquivalentTo(["Circle {TestApp.Circle}", "Square {TestApp.Square}"]);
+    await Assert.That(shape.Types.Single(static t => t.Name == "TestApp.Circle").Fields.Select(static f => f.Name).ToArray())
+      .IsEquivalentTo(["Color", "Radius"]);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ASecondVariantOfTheSameSimpleName_ChangesTheValueOfTheFirst_AndTheHashAsync() {
+    // Payloads stored as "Circle" can no longer be read once both are written by their full names.
+    var both = _read(
+      SHAPES.Replace("typeof(Square), \"square\"", "typeof(Other.Circle), \"other\"")
+      + "\npublic static class Other { public record Circle : Shape { public int Radius { get; init; } } }", "Drawing");
+
+    await Assert.That(both.Types.Single(static t => t.Name == "TestApp.Shape").Variants!.Select(static v => v.Value).ToArray())
+      .IsEquivalentTo(["TestApp.Circle", "TestApp.Other.Circle"]);
+    await Assert.That(both.Hash).IsNotEqualTo(_read(SHAPES, "Drawing").Hash);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("Circle", "Disc", "a variant renamed: its stored value changes with it")]
+  [Arguments(", JsonDerivedType(typeof(Square), \"square\")", "", "a variant removed")]
+  [Arguments("int Side", "long Side", "a change inside a variant")]
+  public async Task AChangeToAVariant_ChangesTheHashAsync(string before, string after, string because) {
+    await Assert.That(SHAPES).Contains(before);
+
+    await Assert.That(_read(SHAPES.Replace(before, after), "Drawing").Hash).IsNotEqualTo(_read(SHAPES, "Drawing").Hash).Because(because);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("Shape", "Figure", "the base's own name is never written")]
+  [Arguments("\"round\"", "\"circular\"", "the attribute's value is never written")]
+  public async Task WhatIsNeverWritten_KeepsTheHashAsync(string before, string after, string because) {
+    await Assert.That(SHAPES).Contains(before);
+
+    await Assert.That(_read(SHAPES.Replace(before, after), "Drawing").Hash).IsEqualTo(_read(SHAPES, "Drawing").Hash).Because(because);
+    await Assert.That(_read(SHAPES, "Drawing").Types.Length).IsEqualTo(3);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AnInterfacesVariants_AreTheMessagesThatImplementItAsync() {
+    // Only messages are registered for an interface, so a class that isn't one can't be stored there.
+    const string source = """
+        public record Order : IEvent { public IPayment? Payment { get; init; } }
+        public interface IPayment { }
+        public record Card : IEvent, IPayment { public string? Number { get; init; } }
+        public record Cash : ICommand, IPayment { }
+        public abstract record Draft : IEvent, IPayment { }
+        internal record Hidden : IEvent, IPayment { }
+        public record NotAMessage : IPayment { }
+        """;
+    var shape = _read(source, "Order");
+    var added = _read(source + "\npublic static class Other { public record Card : IEvent, IPayment { public string? Number { get; init; } } }", "Order");
+
+    await Assert.That(shape.Types.Single(static t => t.Name == "TestApp.IPayment").Variants!.Select(static v => v.Value).ToArray())
+      .IsEquivalentTo(["Card", "Cash"]);
+    await Assert.That(added.Types.Single(static t => t.Name == "TestApp.IPayment").Variants!.Select(static v => v.Value).ToArray())
+      .IsEquivalentTo(["Cash", "TestApp.Card", "TestApp.Other.Card"]);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AnyMessageAtAll_IsNamedAndNotOpenedAsync() {
+    // A member that may hold any message holds messages with locks of their own, stored by full name.
+    var shape = _read("""
+        public record Batch : IEvent { public List<IMessage>? All { get; init; } public IEvent? One { get; init; } public ICommand? Next { get; init; } }
+        """, "Batch");
+
+    await Assert.That(shape.Fields.Select(static f => f.Type).ToArray())
+      .IsEquivalentTo(["list<any message>", "any command", "any event"]);
+    await Assert.That(shape.Types.Length).IsEqualTo(0);
+  }
+
   [Test]
   [RequiresAssemblyFiles]
   public async Task AProtectedMember_RecordsItsClassAndPurposeAsync() {

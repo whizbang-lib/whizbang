@@ -30,6 +30,7 @@ public class MessageContractLockTests {
         new("Domain.Line", "object", [new("Name", "string", Default: "\"\\\\ \\\"\"")], []),
         new("Domain.Money", "converter", [], [], "Domain.MoneyConverter"),
         new("Domain.Status", "enum", [], ["Open=0", "Paid=1"]),
+        new("Domain.Shape", "object", [], [], null, [new("Circle", "{Domain.Line}"), new("Square", "{Domain.Money}")]),
       ]));
 
   private static readonly MessageContractShape _small = new("event",
@@ -77,6 +78,16 @@ public class MessageContractLockTests {
     await Assert.That(problem).IsEqualTo(ContractLockProblem.None);
     await Assert.That(read).IsEqualTo(_cart);
     await Assert.That(read!.ToJson()).IsEqualTo(_cart.ToJson());
+  }
+
+  [Test]
+  public async Task AVariant_IsOneLineWithTheValueItIsStoredWithAsync() {
+    await Assert.That(_cart.ToJson()).Contains("""
+              "variants": [
+                { "$type": "Circle", "type": "{Domain.Line}" },
+                { "$type": "Square", "type": "{Domain.Money}" }
+              ]
+        """.ReplaceLineEndings("\n"));
   }
 
   [Test]
@@ -141,6 +152,7 @@ public class MessageContractLockTests {
   [Test]
   [Arguments("\"type\": \"guid\", \"required\": true", "\"type\": \"guid\"")]
   [Arguments("\"Paid=1\"", "\"Paid=2\"")]
+  [Arguments("\"$type\": \"Circle\"", "\"$type\": \"Domain.Circle\"")]
   [Arguments("\"kind\": \"event\"", "\"kind\": \"command\"")]
   public async Task AShapeEditedByHand_IsRefusedAsync(string before, string after) {
     await Assert.That(_cart.ToJson()).Contains(before);
@@ -167,6 +179,8 @@ public class MessageContractLockTests {
   [Arguments("list<{Domain.Line}?>", "list<{Domain.Nowhere}?>")]
   [Arguments("\"name\": \"Domain.Line\"", "\"name\": \"Domain.Money\"")]
   [Arguments("  \"hash\": ", "  \"sum\": ")]
+  [Arguments("\"$type\": \"Circle\", ", "")]
+  [Arguments("\"type\": \"{Domain.Money}\"", "\"type\": \"{Domain.Nowhere}\"")]
   public async Task AMissingOrWrongPart_IsMalformedAsync(string before, string after) {
     var text = _cart.ToJson();
     await Assert.That(text).Contains(before);
