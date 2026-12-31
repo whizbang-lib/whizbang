@@ -8821,6 +8821,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
       .ConfigureAwait(false);
   }
 
+  /// <inheritdoc />
+  /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorLifecycleAndJanitorTests.cs:SettleEmptyRewindAsync_ClearsTheFlagAndCompletesTheRow_UnlessTheGenerationMovedOnAsync</tests>
+  public async Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    return await CoordinatorCatalogSql.SettleEmptyRewindAsync(cmd, PgIdentifier.QualifyPrefix(schema), rewind, cancellationToken).ConfigureAwait(false);
+  }
+
   /// <summary>
   /// Deletes processed perspective event rows via complete_perspective_events SQL function.
   /// Called after drain mode processing completes for a batch of events.

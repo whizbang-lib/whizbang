@@ -203,6 +203,12 @@ public partial class DapperWorkCoordinator {
       CoordinatorCatalogSql.CarryFlaggedRewindsAsync(cmd, prefix, maxCursors, retryAfter, cancellationToken), cancellationToken);
 
   /// <inheritdoc />
+  /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AnEmptyRewind_IsSettledWithItsRow_AndNotTwiceUnderAnOldGenerationAsync</tests>
+  public Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) =>
+    _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.SettleEmptyRewindAsync(cmd, prefix, rewind, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
   public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) =>
     _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.LocalServiceIdAsync(cmd, prefix, cancellationToken), cancellationToken);
 

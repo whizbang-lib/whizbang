@@ -4723,7 +4723,13 @@ public partial class PerspectiveWorker(
       Guid TriggerEventId,
       long? TriggerCommitSequence,
       int? EventsBehind,
-      IEventStore? EventStore);
+      IEventStore? EventStore) {
+    /// <summary>
+    /// The queued rows hold no event the perspective applies, so a replay remembered to have found nothing answers this one
+    /// too (#3464). A request with an event it applies in hand is always run.
+    /// </summary>
+    public bool RowsHoldNothingItApplies { get; init; }
+  }
 
   /// <summary>
   /// Invokes a rewind and records it. Every rewind the worker performs goes through here, whichever
@@ -4754,8 +4760,7 @@ public partial class PerspectiveWorker(
     // #2366: the same trigger on a stream with no event stored since the last rewind replays the same input to the same
     // state. Settled with the last rewind's completion, never run again.
     var streamVersion = eventStore is null ? -1 : await eventStore.GetLastSequenceAsync(streamId, cancellationToken).ConfigureAwait(false);
-    if (streamVersion >= 0
-        && _rewindRepeats.Repeat(streamId, perspectiveName, rewindTriggerEventId, streamVersion) is { } repeat) {
+    if (_rememberedRewind(request, streamVersion) is { } repeat) {
       _metrics?.RewindRepeats.Add(1, new KeyValuePair<string, object?>(METRIC_TAG_PERSPECTIVE_NAME, perspectiveName));
       if (repeat.Repeats == _rewindOptions.RepeatWarningThreshold) {
         LogRewindRepeating(_logger, perspectiveName, streamId, rewindTriggerEventId, repeat.Repeats);
@@ -4794,7 +4799,7 @@ public partial class PerspectiveWorker(
       _metrics?.RewindFinished();
     }
 
-    if (streamVersion >= 0 && result.Status == PerspectiveProcessingStatus.Completed) {
+    if (streamVersion >= 0 && _readTheStreamToItsEnd(result)) {
       _rewindRepeats.Remember(streamId, perspectiveName, rewindTriggerEventId, streamVersion, result);
     }
     // #2366: every event at or below the replay's frontier is applied. Held here for both paths that rewind (the drain's
@@ -4837,6 +4842,22 @@ public partial class PerspectiveWorker(
 
     return result;
   }
+
+  /// <summary>
+  /// The remembered rewind that answers <paramref name="request"/> without running it (#2366), or null when it must run.
+  /// One that found nothing to apply answers only a request whose rows hold nothing the perspective applies (#3464).
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.EmptyReplay.cs:DrainMode_APairWithAnEventItApplies_IsRewound_WhateverAnEmptyReplayOfTheStreamFoundBeforeAsync</tests>
+  private RewindRepeatGuard.Outcome? _rememberedRewind(RewindRequest request, long streamVersion) =>
+    streamVersion >= 0
+      && _rewindRepeats.Repeat(request.StreamId, request.PerspectiveName, request.TriggerEventId, streamVersion) is { } repeat
+      && (request.RowsHoldNothingItApplies || !repeat.Completion.NothingToReplay)
+        ? repeat
+        : null;
+
+  /// <summary>Whether a rewind replayed the stream, applying what it read or finding nothing to apply (#3464).</summary>
+  private static bool _readTheStreamToItsEnd(PerspectiveCursorCompletion result) =>
+    result.Status == PerspectiveProcessingStatus.Completed || result.NothingToReplay;
 
   /// <summary>
   /// Bootstrap snapshot for an existing stream that has events but no snapshots yet.
@@ -6294,6 +6315,18 @@ public partial class PerspectiveWorker(
   [LoggerMessage(EventId = 103, Level = LogLevel.Information,
     Message = "The lifecycle replay lost its duty to another instance and stopped; it asks for it again and goes on with what is left")]
   static partial void LogLifecycleReplayDutyLost(ILogger logger);
+
+  // Called from PerspectiveWorker.FlaggedRewinds.cs; declared here for the same reason (#2484).
+  [LoggerMessage(EventId = 104, Level = LogLevel.Information,
+    Message = "Rewind of {PerspectiveName} on stream {StreamId} (trigger {TriggerEventId}) found no event to apply: its flag is "
+            + "cleared and its {RowCount} queued row(s) completed; the row and the cursor's position are left as they are (#3464)")]
+  private static partial void LogEmptyRewindSettled(
+    ILogger logger, string perspectiveName, Guid streamId, Guid triggerEventId, int rowCount);
+
+  [LoggerMessage(EventId = 105, Level = LogLevel.Debug,
+    Message = "Rewind of {PerspectiveName} on stream {StreamId} (trigger {TriggerEventId}) found no event to apply here, but the store "
+            + "holds a newer rewind or an event the perspective reads: its queued rows are left for the next lease (#3464)")]
+  private static partial void LogEmptyRewindNotSettled(ILogger logger, string perspectiveName, Guid streamId, Guid triggerEventId);
 
   // Called from PerspectiveWorker.LeasedWithoutFailure.cs; declared here for the same reason (#2484).
   [LoggerMessage(EventId = 94, Level = LogLevel.Warning,

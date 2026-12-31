@@ -182,6 +182,31 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task AnEmptyRewind_IsSettledWithItsRow_AndNotTwiceUnderAnOldGenerationAsync() {
+    var coordinator = _coordinator();
+    var stream = Guid.NewGuid();
+    var eventId = Guid.NewGuid();
+    var workId = Guid.NewGuid();
+    await _commitAsync(eventId, stream, EVENT_TYPE, flags: 0);
+    await _executeAsync("DELETE FROM wh_perspective_events WHERE stream_id = @stream", new { stream });
+    await _cursorAsync(stream, eventId, status: 2 | 32, trigger: eventId);
+    await _executeAsync("""
+      INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at)
+      VALUES (@workId, @stream, @perspective, @eventId, 0, 1, 0, NOW())
+      """, new { workId, stream, perspective = PERSPECTIVE, eventId });
+    var generation = await _scalarAsync<long>("SELECT COALESCE(generation, 0) FROM wh_perspective_cursors WHERE stream_id = @stream", new { stream });
+    var rewind = new EmptyRewind(stream, PERSPECTIVE, eventId, [workId], generation - 1);
+
+    var fenced = await coordinator.SettleEmptyRewindAsync(rewind);
+    var settled = await coordinator.SettleEmptyRewindAsync(rewind with { Generation = generation });
+
+    await Assert.That((fenced, settled)).IsEqualTo((false, true));
+    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @stream", new { stream })).IsEqualTo(0L);
+    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @stream AND (status & 32) = 0", new { stream }))
+      .IsEqualTo(1L);
+  }
+
+  [Test]
   public async Task ThePostgresDriver_RegistersTheFlaggedRewindCarryStepAsync() {
     var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection().AddWhizbangPostgres(
       ConnectionString, Whizbang.Data.Dapper.Postgres.Tests.Generated.WhizbangJsonContext.CreateOptions(), false, (string?)null, null);

@@ -16,7 +16,8 @@ namespace Whizbang.Core.Workers;
 /// the stream since, it reads the same events in the same order and can only reach the state the last one reached.
 /// Running it again costs a full replay and writes a rewind-started and rewind-completed pair, and nothing changes; a
 /// stream something keeps flagging would do that forever. The repeat is settled with the last rewind's completion
-/// instead: its work rows complete and its flag clears exactly as after the rewind itself.
+/// instead: its work rows complete and its flag clears exactly as after the rewind itself. A rewind that found nothing to
+/// apply is remembered too, and settled at the store again rather than replayed (#3464).
 /// </para>
 /// <para>
 /// Bounded: past <see cref="Capacity"/> streams remembered, the memory is cleared and refilled, which costs at most one

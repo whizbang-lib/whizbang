@@ -512,6 +512,35 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task SettleEmptyRewindAsync_ClearsTheFlagAndCompletesTheRow_UnlessTheGenerationMovedOnAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openConnectionAsync(dbContext);
+    var streamId = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    var workId = (Guid)TrackedGuid.New();
+    await _insertEventStoreRowAsync(connection, eventId, streamId, "T");
+    await _insertCursorAsync(connection, streamId, "A.First", eventId, status: 2 | 32, rewindTriggerEventId: eventId);
+    await using (var queue = connection.CreateCommand()) {
+      queue.CommandText = "INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at) "
+        + "VALUES (@w, @s, 'A.First', @e, 0, 1, 0, NOW())";
+      queue.Parameters.AddWithValue("w", workId);
+      queue.Parameters.AddWithValue("s", streamId);
+      queue.Parameters.AddWithValue("e", eventId);
+      await queue.ExecuteNonQueryAsync();
+    }
+    var coordinator = _createCoordinator(dbContext);
+    var generation = (await coordinator.GetPerspectiveCursorAsync(streamId, "A.First"))!.Generation;
+    var rewind = new Whizbang.Core.Messaging.EmptyRewind(streamId, "A.First", eventId, [workId], generation - 1);
+
+    await Assert.That(await coordinator.SettleEmptyRewindAsync(rewind)).IsFalse();
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s", ("s", streamId))).IsEqualTo(1L);
+    await Assert.That(await coordinator.SettleEmptyRewindAsync(rewind with { Generation = generation })).IsTrue();
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s", ("s", streamId))).IsEqualTo(0L);
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @s AND status = 2", ("s", streamId)))
+      .IsEqualTo(1L);
+  }
+
+  [Test]
   public async Task GetCursorsRequiringRewindAsync_NoFlaggedCursors_ReturnsEmptyAsync() {
     await using var dbContext = CreateDbContext();
     var connection = await _openConnectionAsync(dbContext);
