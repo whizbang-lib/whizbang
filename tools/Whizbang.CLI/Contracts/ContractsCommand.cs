@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.RegularExpressions;
+
 namespace Whizbang.CLI.Contracts;
 
 /// <summary>How a build ended.</summary>
@@ -21,7 +23,7 @@ internal sealed record ContractsEnvironment(
 /// </summary>
 /// <docs>tools/cli-contracts</docs>
 /// <tests>tests/Whizbang.CLI.Tests/Contracts/ContractsCommandTests.cs</tests>
-internal static class ContractsCommand {
+internal static partial class ContractsCommand {
   /// <summary>Everything is locked, or was locked now.</summary>
   public const int EXIT_DONE = 0;
 
@@ -40,8 +42,174 @@ internal static class ContractsCommand {
   /// <returns>The exit code: 0, 1 or 2.</returns>
   public static async Task<int> RunAsync(
       string[] args, TextWriter output, TextWriter error, ContractsEnvironment environment, CancellationToken cancellationToken) {
-    await output.WriteAsync($"{args.Length}{environment.Folder}".AsMemory(), cancellationToken);
-    await error.FlushAsync(cancellationToken);
-    return -1;
+    var options = _parse(args, out var usageError);
+    if (options is null) {
+      await _lineAsync(error, $"whizbang contracts: {usageError}");
+      await _lineAsync(error, "Run 'whizbang contracts --help' for usage.");
+      return EXIT_USAGE;
+    }
+    if (options.Help) {
+      await output.WriteAsync(HELP.AsMemory(), CancellationToken.None);
+      return EXIT_DONE;
+    }
+    var project = options.Project ?? environment.Folder;
+    if (options.Command == "status") {
+      return await _statusAsync(project, output, environment, cancellationToken);
+    }
+    if (options.Mode is null && environment.AskAsync is null) {
+      await _lineAsync(error, "whizbang contracts: say what to lock. --new locks each changed message as a new version; --update rewrites versions that were never released.");
+      return EXIT_USAGE;
+    }
+    if ((options.Mode ?? await _chooseAsync(project, output, environment, cancellationToken)) is not { } mode) {
+      await _lineAsync(error, "Nothing was written.");
+      return EXIT_REFUSED;
+    }
+    string[] arguments = [project, $"-p:WhizbangLockContracts={mode}", .. options.SharedBranch is { } branch ? [$"-p:WhizbangSharedBranch={branch}"] : Array.Empty<string>()];
+    var build = await environment.BuildAsync(arguments, cancellationToken);
+    if (!build.Succeeded) {
+      await _errorsAsync(error, build);
+      return EXIT_REFUSED;
+    }
+    foreach (var said in build.Lines.Select(static line => line.Trim()).Where(static line => line.StartsWith(PREFIX, StringComparison.Ordinal)).Distinct()) {
+      await _lineAsync(output, said[PREFIX.Length..]);
+    }
+    return EXIT_DONE;
   }
+
+  private const string PREFIX = "Whizbang: ";
+  private const string NEW = "new";
+  private const string UPDATE = "update";
+
+  /// <summary>
+  /// The mode to lock in when none was given: new, unless a message changed under a version that is already locked. Then only
+  /// the author knows whether that version is still theirs to change. Null when they don't say.
+  /// </summary>
+  private static async Task<string?> _chooseAsync(string project, TextWriter output, ContractsEnvironment environment, CancellationToken cancellationToken) {
+    var changed = _errorsOf(await environment.BuildAsync([project], cancellationToken)).Where(static e => e.Contains("WHIZ210", StringComparison.Ordinal)).ToList();
+    if (changed.Count == 0) {
+      return NEW;
+    }
+    foreach (var change in changed) {
+      await _lineAsync(output, change);
+    }
+    while (true) {
+      var answer = (await environment.AskAsync!("[u]pdate the locked version, if it was never released, or lock [n]ew versions? (Enter to stop) "))?.Trim().ToUpperInvariant();
+      switch (answer) {
+        case null or "":
+          return null;
+        case "U" or "UPDATE":
+          return UPDATE;
+        case "N" or "NEW":
+          return NEW;
+        default:
+          break;
+      }
+    }
+  }
+
+  private static async Task<int> _statusAsync(string project, TextWriter output, ContractsEnvironment environment, CancellationToken cancellationToken) {
+    var inventory = ContractInventory.Read(Path.GetFullPath(project, environment.Folder));
+    var widest = inventory.Latest.Select(static l => l.Message.Length).DefaultIfEmpty(0).Max();
+    foreach (var latest in inventory.Latest) {
+      await _lineAsync(output, $"{latest.Message.PadRight(widest)}  {latest.Kind,-7}  v{latest.Version}");
+    }
+    foreach (var file in inventory.Unreadable) {
+      await _lineAsync(output, $"{file} can't be read");
+    }
+    var build = await environment.BuildAsync([project], cancellationToken);
+    await _lineAsync(output, "");
+    if (build.Succeeded) {
+      await _lineAsync(output, "Every message matches its lock.");
+    } else {
+      await _errorsAsync(output, build);
+    }
+    return EXIT_DONE;
+  }
+
+  private static async Task _errorsAsync(TextWriter to, BuildResult build) {
+    var errors = _errorsOf(build);
+    foreach (var line in errors.Count > 0 ? errors : build.Lines) {
+      await _lineAsync(to, line);
+    }
+  }
+
+  /// <summary>Each error once, without the project MSBuild adds to it, or the place of one that has none.</summary>
+  private static List<string> _errorsOf(BuildResult build) =>
+    [.. build.Lines.Select(static line => _error().Match(line)).Where(static match => match.Success)
+      .Select(static match => match.Groups["place"].Value is "CSC" or "MSBUILD" ? match.Groups["what"].Value : $"{match.Groups["place"].Value}: {match.Groups["what"].Value}")
+      .Distinct()];
+
+  [GeneratedRegex(@"^\s*(?<place>.*?)\s*: error (?<what>\w+: .*?)( \[[^\]]*\])?$", RegexOptions.CultureInvariant, 1000)]
+  private static partial Regex _error();
+
+  private static Task _lineAsync(TextWriter to, string line) => to.WriteLineAsync(line.AsMemory(), CancellationToken.None);
+
+  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, bool Help);
+
+  private static Options? _parse(string[] args, out string? usageError) {
+    usageError = null;
+    var options = new Options(args.FirstOrDefault() ?? "", null, null, null, Help: args.Any(static a => a is "--help" or "-h"));
+    if (options.Help) {
+      return options;
+    }
+    if (options.Command is not ("lock" or "status")) {
+      usageError = options.Command.Length == 0 ? "say what to do: lock or status." : $"'{options.Command}' is not a command. Use lock or status.";
+      return null;
+    }
+    var remaining = new Queue<string>(args.Skip(1));
+    while (usageError is null && remaining.TryDequeue(out var arg)) {
+      options = _with(options, arg, remaining, out usageError);
+    }
+    return usageError is null ? options : null;
+  }
+
+  private static Options _with(Options options, string arg, Queue<string> remaining, out string? usageError) {
+    usageError = null;
+    if (options.Command == "lock" && arg is "--new" or "--update") {
+      var mode = arg[2..];
+      usageError = options.Mode is null || options.Mode == mode ? null : "--new and --update can't be combined.";
+      return options with { Mode = mode };
+    }
+    if (arg is not ("--project" or "-p") && !(options.Command == "lock" && arg == "--shared-branch")) {
+      usageError = $"unknown option '{arg}'.";
+      return options;
+    }
+    if (!remaining.TryDequeue(out var value)) {
+      usageError = $"{arg} needs a value.";
+      return options;
+    }
+    return arg == "--shared-branch" ? options with { SharedBranch = value } : options with { Project = value };
+  }
+
+  private const string HELP = """
+    Message contract locking
+
+    Usage: whizbang contracts lock [--new | --update] [options]
+           whizbang contracts status [options]
+
+    lock builds the project and records its messages in .whizbang/contracts, one committed file for each version of each
+    message. It writes the same files as dotnet build -p:WhizbangLockContracts=new|update. Nothing is written when the
+    project doesn't build, or when any message needs a change first.
+
+    status lists the latest locked version of every message, and what the build check finds.
+
+    Options:
+      --new                    Lock each new or changed message as a new version
+      --update                 Rewrite the locks of changed messages whose versions were never released
+                               Without either, the command asks when a locked message changed
+      --project, -p <path>     A project, a solution, or a folder with one (default: the current folder)
+      --shared-branch <name>   The branch a version is released by reaching (default: the remote's default branch)
+      --help, -h               Show this help
+
+    Exit codes:
+      0  Locked, or there was nothing to lock
+      1  Refused; the output says what to change
+      2  Bad arguments, or neither --new nor --update without a terminal to ask at
+
+    Examples:
+      whizbang contracts lock --new
+      whizbang contracts lock --update --project src/Orders.Contracts
+      whizbang contracts status
+
+    """;
 }

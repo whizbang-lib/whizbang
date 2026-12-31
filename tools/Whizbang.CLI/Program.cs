@@ -4,6 +4,7 @@
 using System.Globalization;
 using Whizbang.CLI.Audit;
 using Whizbang.CLI.Central;
+using Whizbang.CLI.Contracts;
 using Whizbang.Core.Diagnostics;
 using Whizbang.Data.Dapper.Sqlite.Schema;
 using Whizbang.Data.Postgres.Schema;
@@ -38,6 +39,7 @@ try {
     "redeliver" => await _handleRedeliverCommandAsync(args),
     "audit" => await AuditCommand.RunAsync(args[1..], Console.Out, Console.Error),
     "central" => await CentralCommand.RunAsync(args[1..], Console.Out, Console.Error),
+    "contracts" => await ContractsCommand.RunAsync(args[1..], Console.Out, Console.Error, DotnetBuild.Environment(), CancellationToken.None),
     _ => throw new InvalidOperationException($"Unknown command: {args[0]}")
   };
 } catch (Exception ex) {
@@ -820,6 +822,7 @@ void _showHelp() {
   Console.WriteLine("  streams         Purge durable streams from a service's store (dry run, audited)");
   Console.WriteLine("  redeliver       Ask an origin service to republish the stored events of a list of streams");
   Console.WriteLine("  audit           Check the Whizbang packages a project uses against published security advisories");
+  Console.WriteLine("  contracts       Lock the versions of a project's messages, and show which are locked");
   Console.WriteLine("  central         Enroll services with the central service: key pairs, enrollment, revocation");
   Console.WriteLine();
   Console.WriteLine("Options:");

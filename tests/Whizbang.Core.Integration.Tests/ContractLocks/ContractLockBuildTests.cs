@@ -27,6 +27,9 @@ public class ContractLockBuildTests {
   private const string CART_VERSION_2 = """[SchemaVersion(2, Reason = "Coupons")] """ + CART_CHANGED;
   private const string PAY = "\npublic record Pay([property: StreamId] Guid Id) : ICommand;";
 
+  // Both can use the assembly under test, and compile on every operating system.
+  private static readonly string _twoFrameworks = $"net{Environment.Version.Major}.0;net{Environment.Version.Major}.0-windows";
+
   [Test]
   public async Task TheFirstLock_RecordsEveryMessage_AndOrdinaryBuildsNeverWriteAsync() {
     // G1, A3, B6 and G5.
@@ -167,6 +170,37 @@ public class ContractLockBuildTests {
     await Assert.That(both[1].Built).IsTrue().Because(both[1].Output);
     await Assert.That(project.ReadLocks().Keys.ToArray()).IsEquivalentTo(["Shop.Cart/v1.json", "Shop.Pay/v1.json"]);
     await Assert.That((await project.BuildAsync()).Built).IsTrue();
+  }
+
+  [Test]
+  public async Task AProjectForTwoFrameworks_LocksEachMessageOnceAsync() {
+    // B9.
+    using var project = await ContractLockProject.CreateAsync(CART + PAY, _twoFrameworks);
+
+    var locking = await project.BuildAsync("new");
+
+    await Assert.That(locking.Built).IsTrue().Because(locking.Output);
+    await Assert.That(project.ReadLocks().Keys.ToArray()).IsEquivalentTo(["Shop.Cart/v1.json", "Shop.Pay/v1.json"]);
+    await Assert.That((await project.BuildAsync()).Built).IsTrue();
+  }
+
+  [Test]
+  public async Task AShapeThatDependsOnTheFramework_IsRefusedAsync() {
+    // B9. A reader can't know which of the two wrote the message.
+    using var project = await ContractLockProject.CreateAsync("""
+        #if WINDOWS
+        public record Cart([property: StreamId] Guid Id, decimal Total) : IEvent;
+        #else
+        public record Cart([property: StreamId] Guid Id, double Total) : IEvent;
+        #endif
+        """, _twoFrameworks);
+
+    var locking = await project.BuildAsync("new");
+
+    await Assert.That(locking.Built).IsFalse();
+    // Refused by whichever build comes second: while writing when they ran together, or by the check when they didn't.
+    await Assert.That(locking.Output.Contains("same shape in every target framework", StringComparison.Ordinal)
+      || locking.Output.Contains("WHIZ210", StringComparison.Ordinal)).IsTrue().Because(locking.Output);
   }
 
   [Test]

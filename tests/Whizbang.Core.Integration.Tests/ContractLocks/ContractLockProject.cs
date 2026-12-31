@@ -25,8 +25,10 @@ internal sealed class ContractLockProject : IDisposable {
   /// <summary>Where its locks are.</summary>
   public string Locks => Path.Combine(Folder, ".whizbang", "contracts");
 
+  // The package's files are imported once a framework is chosen, as NuGet does: the outer build of a project with several
+  // sees none of them.
   /// <summary>Makes the project, with <paramref name="source"/> as its one source file, and restores it.</summary>
-  public static async Task<ContractLockProject> CreateAsync(string source) {
+  public static async Task<ContractLockProject> CreateAsync(string source, string? frameworks = null) {
     var project = new ContractLockProject();
     var package = Path.Combine(AppContext.BaseDirectory, "contract-locks");
     Directory.CreateDirectory(project.Folder);
@@ -36,11 +38,12 @@ internal sealed class ContractLockProject : IDisposable {
     }
     await File.WriteAllTextAsync(Path.Combine(project.Folder, "App.csproj"), $"""
         <Project Sdk="Microsoft.NET.Sdk">
-          <Import Project="{package}/SoftwareExtravaganza.Whizbang.Generators.props" />
+          <Import Project="{package}/SoftwareExtravaganza.Whizbang.Generators.props" Condition="'$(TargetFramework)' != ''" />
           <PropertyGroup>
-            <TargetFramework>net{Environment.Version.Major}.0</TargetFramework>
+            <TargetFrameworks>{frameworks ?? $"net{Environment.Version.Major}.0"}</TargetFrameworks>
             <Nullable>enable</Nullable>
             <ImplicitUsings>enable</ImplicitUsings>
+            <EnableWindowsTargeting>true</EnableWindowsTargeting>
             <NuGetAudit>false</NuGetAudit>
             <WhizbangGuidInterceptionEnabled>false</WhizbangGuidInterceptionEnabled>
           </PropertyGroup>
@@ -48,7 +51,7 @@ internal sealed class ContractLockProject : IDisposable {
             <Reference Include="{AppContext.BaseDirectory}/Whizbang.Core.dll;{AppContext.BaseDirectory}/Microsoft.Extensions.*.dll" />
             <Analyzer Include="{package}/Whizbang.Generators.dll" />
           </ItemGroup>
-          <Import Project="{package}/SoftwareExtravaganza.Whizbang.Generators.targets" />
+          <Import Project="{package}/SoftwareExtravaganza.Whizbang.Generators.targets" Condition="'$(TargetFramework)' != ''" />
         </Project>
         """);
     await project.WriteAsync(source);
@@ -69,6 +72,13 @@ internal sealed class ContractLockProject : IDisposable {
     var asked = mode is null ? "" : $"-p:WhizbangLockContracts={mode}";
     var result = await _runAsync(_dotnet, $"build \"{Folder}\" --no-restore -nodeReuse:false -tl:off {asked} {arguments}", mustSucceed: false);
     return (result.ExitCode == 0, result.StandardOutput + result.StandardError);
+  }
+
+  /// <summary>Runs <c>whizbang contracts</c> on the project, with no terminal.</summary>
+  public async Task<(int Exit, string Output)> RunCliAsync(string arguments) {
+    var cli = Path.Combine(AppContext.BaseDirectory, "Whizbang.CLI.dll");
+    var result = await _runAsync(_dotnet, $"\"{cli}\" contracts {arguments} --project \"{Folder}\"", mustSucceed: false);
+    return (result.ExitCode, result.StandardOutput + result.StandardError);
   }
 
   /// <summary>Every lock file, by its path under the contracts folder, with its text.</summary>
