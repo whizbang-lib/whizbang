@@ -950,6 +950,9 @@ internal sealed class RecordingChannel : IChannel {
   /// </summary>
   public Func<string?, CancellationToken, Task>? PublishConfirm { get; set; }
 
+  /// <summary>The broker's answer each time it is asked whether an exchange exists.</summary>
+  public Func<Task>? ExchangeCheck { get; set; }
+
   /// <summary>Awaits <paramref name="count"/> ACK attempts (completion signal — not polling).</summary>
   public async Task WaitForAckAttemptsAsync(int count, TimeSpan? timeout = null) {
     var perSignalTimeout = timeout ?? TimeSpan.FromSeconds(30);
@@ -1097,7 +1100,7 @@ internal sealed class RecordingChannel : IChannel {
   public static ValueTask ConfirmSelectAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
   public Task<uint> ConsumerCountAsync(string queue, CancellationToken cancellationToken = default) => throw new NotImplementedException();
   public Task ExchangeBindAsync(string destination, string source, string routingKey, IDictionary<string, object?>? arguments = null, bool noWait = false, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-  public Task ExchangeDeclarePassiveAsync(string exchange, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+  public Task ExchangeDeclarePassiveAsync(string exchange, CancellationToken cancellationToken = default) => ExchangeCheck?.Invoke() ?? throw new NotImplementedException();
   public Task ExchangeDeleteAsync(string exchange, bool ifUnused = false, bool noWait = false, CancellationToken cancellationToken = default) => throw new NotImplementedException();
   public Task ExchangeUnbindAsync(string destination, string source, string routingKey, IDictionary<string, object?>? arguments = null, bool noWait = false, CancellationToken cancellationToken = default) => throw new NotImplementedException();
   public Task<uint> MessageCountAsync(string queue, CancellationToken cancellationToken = default) => throw new NotImplementedException();

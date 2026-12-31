@@ -95,6 +95,18 @@ public class RabbitMqTestVirtualHostTests {
   }
 
   [Test]
+  public async Task Create_AGrantTheBrokerRefuses_FailsNamingTheVirtualHostAsync() {
+    var api = new ScriptedManagementApi()
+      .On(HttpMethod.Put, VHOST, HttpStatusCode.Created)
+      .On(HttpMethod.Put, PERMISSIONS, HttpStatusCode.Forbidden);
+
+    var failure = await Assert.That(async () => await _createAsync(api)).Throws<InvalidOperationException>();
+
+    await Assert.That(failure!.Message).Contains(NAME).And.Contains("403");
+    await Assert.That(api.Disposed).IsTrue();
+  }
+
+  [Test]
   public async Task Create_AClientError_FailsAtOnceWithoutRetryingAsync() {
     var api = new ScriptedManagementApi()
       .On(HttpMethod.Put, VHOST, HttpStatusCode.Unauthorized);

@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
@@ -9,6 +10,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Routing;
 using Whizbang.Core.Tests.Workers;
 using Whizbang.Core.Transports;
 
@@ -280,6 +282,35 @@ public class RabbitMQPublisherConfirmTests {
     await Assert.That(channel.Published.Skip(4).Select(p => p.Properties.MessageId)
       .SequenceEqual(items.Skip(1).Select(i => i.MessageId.ToString()))).IsTrue()
       .Because("what was confirmed is not sent again, and the rest keeps its order");
+  }
+
+  /// <summary>
+  /// An exchange its consumer provisions is never declared by a publisher, so sending item by item asks for it again. Once
+  /// it is gone, the items left fail as unroutable, and what was confirmed stays sent.
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_SendingItemByItem_ToAnExchangeItsConsumerProvisions_NeverDeclaresItAsync(CancellationToken cancellationToken) {
+    var items = _items(4);
+    var bad = items[2].MessageId.ToString();
+    var sent = 0;
+    var checks = 0;
+    var channel = new RecordingChannel {
+      PublishConfirm = (id, _) => ++sent is 1 || (sent > items.Count && id != bad) ? Task.CompletedTask : Task.FromException(_closed()),
+      ExchangeCheck = () => ++checks < 3 ? Task.CompletedTask : Task.FromException(_closed()),
+    };
+    var transport = await RabbitTestWire.NewInitializedTransportAsync(new FakeConnection(() => Task.FromResult<IChannel>(channel)));
+    var provisioned = _destination with {
+      Metadata = new Dictionary<string, JsonElement> {
+        [CommandInboxNaming.RequireProvisionedEntityMetadataKey] = JsonElement.Parse("true"),
+      },
+    };
+
+    var results = await transport.PublishBatchAsync(items, provisioned, cancellationToken);
+
+    await Assert.That(results.Select(r => r.Success).SequenceEqual([true, true, false, false])).IsTrue();
+    await Assert.That(results[2].Error).Contains(nameof(AlreadyClosedException));
+    await Assert.That(results[3].Error).Contains(nameof(UnroutableDestinationException));
+    await Assert.That(channel.DeclaredExchanges).IsEmpty();
   }
 
   /// <summary>Sending item by item stops when the broker falls silent or the connection goes, or each item would wait out the limit.</summary>

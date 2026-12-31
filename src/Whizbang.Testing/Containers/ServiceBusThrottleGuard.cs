@@ -75,6 +75,10 @@ public sealed class ServiceBusThrottleGuard : IDisposable {
     throw new InvalidOperationException(_stuck.Message, _stuck.InnerException);
   }
 
+  /// <summary>The refusal among an event's values; null when it carries none, or no values at all.</summary>
+  internal static string? RefusalIn(IEnumerable<object?>? payload) =>
+    payload?.OfType<string>().FirstOrDefault(report => report.Contains("ServiceBusy", StringComparison.Ordinal));
+
   /// <summary>Stops watching.</summary>
   public void Dispose() {
     _refusals.Dispose();
@@ -104,7 +108,7 @@ public sealed class ServiceBusThrottleGuard : IDisposable {
     }
 
     protected override void OnEventWritten(EventWrittenEventArgs eventData) {
-      if (eventData.Payload?.OfType<string>().FirstOrDefault(_isRefusal) is not { } report) {
+      if (RefusalIn(eventData.Payload) is not { } report) {
         return;
       }
       var refusal = new Refusal(new DateTimeOffset(eventData.TimeStamp, TimeSpan.Zero), report.Split('\n')[0].Trim());
@@ -113,7 +117,5 @@ public sealed class ServiceBusThrottleGuard : IDisposable {
         Console.WriteLine($"[ServiceBusEmulator] The emulator refused a request at {refusal.At:HH:mm:ss} UTC: {refusal.Answer}");
       }
     }
-
-    private static bool _isRefusal(string report) => report.Contains("ServiceBusy", StringComparison.Ordinal);
   }
 }

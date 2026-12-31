@@ -492,7 +492,10 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   private async Task _publishAloneWhatAClosedChannelLeftAsync(
       IReadOnlyList<BulkPublishItem> items, Exception?[] failures, TransportDestination destination, bool requiresProvisionedEntity,
       CancellationToken cancellationToken) {
-    for (var i = 0; items.Count > 1 && i < failures.Length && _connection.IsOpen; i++) {
+    if (items.Count == 1) {
+      return; // it was sent by itself already
+    }
+    for (var i = 0; i < failures.Length && _connection.IsOpen; i++) {
       if (failures[i] is not OperationInterruptedException) {
         continue;
       }

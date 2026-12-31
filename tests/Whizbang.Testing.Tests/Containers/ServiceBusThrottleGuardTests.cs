@@ -86,6 +86,13 @@ public sealed class ServiceBusThrottleGuardTests {
     await Assert.That(_givenUp).IsEqualTo(0);
   }
 
+  [Test]
+  public async Task ARefusal_IsFoundAmongAnEventsValues_WhichMayBeMissingAsync() {
+    await Assert.That(ServiceBusThrottleGuard.RefusalIn(null)).IsNull();
+    await Assert.That(ServiceBusThrottleGuard.RefusalIn([3, null, "a timeout"])).IsNull();
+    await Assert.That(ServiceBusThrottleGuard.RefusalIn([3, BUSY])).IsEqualTo(BUSY);
+  }
+
   /// <summary>The public constructor listens to the Service Bus client's source, not to this test's.</summary>
   [Test]
   public async Task ByDefault_ItListensToTheServiceBusClientAsync() {
