@@ -62,7 +62,7 @@ public class JsonElementMemberProjection : IPerspectiveFor<JsonElementMemberMode
 /// as one, required or nullable, nested and inside a collection of records. Entity
 /// Framework read such a member as a string and could not turn it into a value, so every query over the model threw.
 /// </summary>
-/// <docs>fundamentals/perspectives/json-members</docs>
+/// <docs>fundamentals/perspectives/dictionary-members#json-values</docs>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/Perspectives/JsonElementMemberConvention.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
