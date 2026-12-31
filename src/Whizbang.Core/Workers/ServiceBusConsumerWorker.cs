@@ -399,7 +399,7 @@ public partial class ServiceBusConsumerWorker(
         _receptorRegistry, scopedProvider.GetRequiredService<IEventTypeProvider>());
       var localServiceId = await _localServiceId.ForAsync(envelope, envelopeType, _ownedDomains, scopedProvider, ct).ConfigureAwait(false);
       reason = ReceiveConsumerGate.EchoOnReceipt(envelope, envelopeType, _ownedDomains, serviceName,
-        t => known.Contains(EventTypeMatchingHelper.NormalizeTypeName(t)), localServiceId);
+        t => ReceiveConsumerGate.IsKnownEvent(known, t), localServiceId);
     }
     if (reason == InboxReceiveDiscard.RETURNED_OWN_EVENT) {
       LogReturnedOwnEventRefused(_logger, envelope.MessageId, envelopeType!, envelope.SourceServiceId);

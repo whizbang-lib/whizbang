@@ -213,7 +213,9 @@ public sealed partial class TransportSubscriptionBuilder {
     var context = new InboxSubscriptionContext(
         _serviceName,
         _routingOptions.OwnedDomains,
-        RuntimeCommandSubscriptionExtensions.WithRuntimeCommands(_receptorRegistry.GetHandledMessages(), RuntimeCommandSubscriptions)) {
+        RenamedHandledMessages.WithFormerNames(
+          RuntimeCommandSubscriptionExtensions.WithRuntimeCommands(_receptorRegistry.GetHandledMessages(), RuntimeCommandSubscriptions),
+          _messageCatalog)) {
       // Consumed event namespaces reuse EventSubscriptionDiscovery (perspectives + event
       // receptors + manual subscriptions) — the composite/raw-carry surface for strategies
       // computing "namespaces this service consumes ANY constituent from" (phase 5).
@@ -464,8 +466,10 @@ public static class TransportSubscriptionBuilderExtensions {
       var context = new InboxSubscriptionContext(
           serviceName,
           routingOptions.OwnedDomains,
-          RuntimeCommandSubscriptionExtensions.WithRuntimeCommands(
-            registry.GetHandledMessages(), sp.GetServices<IRuntimeCommandSubscription>())) {
+          RenamedHandledMessages.WithFormerNames(
+            RuntimeCommandSubscriptionExtensions.WithRuntimeCommands(
+              registry.GetHandledMessages(), sp.GetServices<IRuntimeCommandSubscription>()),
+            sp.GetService<IMessageTypeCatalog>())) {
         ConsumedEventNamespaces = discovery?.DiscoverEventNamespaces()
           ?? System.Collections.Frozen.FrozenSet<string>.Empty
       };

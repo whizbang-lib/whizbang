@@ -1385,7 +1385,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     for (var i = 0; i < inboxMessages.Count; i++) {
       var msg = inboxMessages[i];
       if (msg.IsEvent && msg.DiscardedOnReceive is null
-          && !_knownEventTypeNames.Contains(EventTypeMatchingHelper.NormalizeTypeName(msg.MessageType))
+          && !ReceiveConsumerGate.IsKnownEvent(_knownEventTypeNames, msg.MessageType)
           // An event the discard policy keeps with no consumer (an absorbed namespace) is stored on purpose (#1776).
           && discardPolicy?.EvaluateReceive(msg.MessageType, string.Empty, string.Empty).ShouldDiscard != false) {
         LogStoredSettledOnReceive(_logger, msg.MessageId, msg.MessageType, InboxReceiveDiscard.UNKNOWN_EVENT_TYPE);
@@ -1812,7 +1812,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
   private bool _isKnownEventType(string envelopeType) =>
-    _knownEventTypeNames!.Contains(EventTypeMatchingHelper.NormalizeTypeName(envelopeType));
+    ReceiveConsumerGate.IsKnownEvent(_knownEventTypeNames!, envelopeType);
 
   // Namespace extraction moved to TypeNameFormatter.GetPayloadNamespace (testable utility)
 }
