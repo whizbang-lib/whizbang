@@ -11,6 +11,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Signals;
+using Whizbang.Core.Tests.Workers;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Component.Tests;
@@ -87,7 +88,8 @@ public class ClaimWorkerPartitionAssignmentTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
   }
 
   [Test]

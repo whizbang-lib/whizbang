@@ -257,6 +257,7 @@ public class ClaimWorkerDoorbellInFlightTests {
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       timeProvider: sp.GetRequiredService<TimeProvider>());
   }
 

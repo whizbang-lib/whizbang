@@ -152,7 +152,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     return (worker, coord, gate);
   }
 
@@ -325,7 +326,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     // No signalingGate.
 
     using var cts = new CancellationTokenSource();
@@ -373,7 +375,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -420,7 +423,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -500,7 +504,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -556,7 +561,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);

@@ -594,35 +594,36 @@ public class ClaimWorkerAcquisitionBoundsTests {
   /// <summary>
   /// #3426: every claim says whether the host has a transport, from its publish strategy. The strategy registered when
   /// no transport package is present reports itself unconfigured, and the claim then leases only the outbox rows the
-  /// instance can deliver. A strategy over a transport, and a worker built without one, claim as before.
+  /// instance can deliver. A strategy over a transport claims as before.
   /// </summary>
   [Test]
   public async Task Claim_SaysWhetherTheInstanceHasATransport_FromItsPublishStrategyAsync() {
     var options = new ClaimWorkerOptions { PollingIntervalMilliseconds = 20, PollingMaxIntervalMilliseconds = 60 };
     var withNone = new ScriptedCoordinator(_ => _emptyBatch());
     var withOne = new ScriptedCoordinator(_ => _emptyBatch());
-    var builtWithout = new ScriptedCoordinator(_ => _emptyBatch());
     using var transportless = _startWorker(withNone, options, publishStrategy: NullMessagePublishStrategy.Instance);
-    using var transported = _startWorker(withOne, options, publishStrategy: new ConfiguredStrategy());
-    using var unaware = _startWorker(builtWithout, options);
+    using var transported = _startWorker(withOne, options, publishStrategy: TransportPresentPublishStrategy.Instance);
 
     await withNone.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
     await withOne.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
-    await builtWithout.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
 
     await Assert.That(withNone.Requests[0].HasTransport).IsFalse()
       .Because("the strategy registered when there is no transport reports itself unconfigured");
     await Assert.That(withOne.Requests[0].HasTransport).IsTrue();
-    await Assert.That(builtWithout.Requests[0].HasTransport).IsTrue()
-      .Because("a worker built without a strategy claims as an instance with a transport does");
   }
 
-  /// <summary>A publish strategy over a transport: configured, as the interface's default says.</summary>
-  private sealed class ConfiguredStrategy : IMessagePublishStrategy {
-    public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+  /// <summary>
+  /// #3426: the publish strategy is a required dependency, never an optional one that is silently absent: a worker
+  /// cannot be built without the fact every claim states.
+  /// </summary>
+  [Test]
+  public async Task Constructor_WithNoPublishStrategy_ThrowsNamingTheParameterAsync() {
+    var coord = new ScriptedCoordinator(_ => _emptyBatch());
+    var options = new ClaimWorkerOptions { PollingIntervalMilliseconds = 20, PollingMaxIntervalMilliseconds = 60 };
 
-    public Task<MessagePublishResult> PublishAsync(OutboxWork work, CancellationToken cancellationToken) =>
-      throw new NotSupportedException("The claim worker publishes nothing.");
+    var thrown = Assert.Throws<ArgumentNullException>(() => _buildWorker(coord, options, null, null, null, null, null, publishStrategy: null!));
+
+    await Assert.That(thrown.ParamName).IsEqualTo("publishStrategy");
   }
 
   [Test]
@@ -835,11 +836,27 @@ public class ClaimWorkerAcquisitionBoundsTests {
       TimeProvider? timeProvider = null,
       IInboxChannelWriter? inboxChannel = null,
       IMessagePublishStrategy? publishStrategy = null) {
+    var worker = _buildWorker(coord, options, completionMeter, perspectiveDrainChannel, inboxDrainChannel, timeProvider,
+      inboxChannel, publishStrategy ?? TransportPresentPublishStrategy.Instance);
+    var cts = new CancellationTokenSource();
+    worker.StartAsync(cts.Token).GetAwaiter().GetResult();
+    return new WorkerHarness(worker, cts);
+  }
+
+  private static ClaimWorker _buildWorker(
+      ScriptedCoordinator coord,
+      ClaimWorkerOptions options,
+      WorkCompletionMeter? completionMeter,
+      IPerspectiveDrainChannel? perspectiveDrainChannel,
+      IInboxDrainChannel? inboxDrainChannel,
+      TimeProvider? timeProvider,
+      IInboxChannelWriter? inboxChannel,
+      IMessagePublishStrategy publishStrategy) {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinator>(coord);
     var sp = services.BuildServiceProvider();
-    var worker = new ClaimWorker(
+    return new ClaimWorker(
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
       instanceProvider: new StubInstance(coord.InstanceId),
       notificationListener: new NoOpWorkNotificationListener(),
@@ -854,12 +871,9 @@ public class ClaimWorkerAcquisitionBoundsTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: publishStrategy,
       completionMeter: completionMeter,
-      timeProvider: timeProvider,
-      publishStrategy: publishStrategy);
-    var cts = new CancellationTokenSource();
-    worker.StartAsync(cts.Token).GetAwaiter().GetResult();
-    return new WorkerHarness(worker, cts);
+      timeProvider: timeProvider);
   }
 
   private sealed class WorkerHarness(ClaimWorker worker, CancellationTokenSource cts) : IDisposable {

@@ -22,10 +22,11 @@
      and OutboxPublishWorkerOptions are gone; so are WorkBatch.OutboxWork, which every work coordinator returned empty,
      and the members of IWorkChannelWriter and WorkChannelWriter that carried outbox rows to the worker. The two wake
      signals of IWorkChannelWriter stay. Upgrade note in changelog.d/3397.md. -->
-<!-- #3426 (2026-12-30, pre-1.0 break under the owner's standing rule): ClaimWorker's constructor gains a last, optional
-     parameter, the host's publish strategy, from which each claim says whether its instance has a transport. The
-     earlier signature is gone for an assembly compiled against it; source that builds the worker compiles unchanged,
-     and a host that registers its workers with AddWhizbang is unaffected. -->
+<!-- #3426 (2026-12-30, pre-1.0 break under the owner's standing rule): ClaimWorker's constructor gains a required
+     parameter after the signal bus, the host's publish strategy, from which each claim says whether its instance has
+     a transport. The earlier signature is gone: code that builds the worker by hand passes the strategy, and a host
+     that registers its workers with AddWhizbang is unaffected, since the framework registers a strategy for every
+     host. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>

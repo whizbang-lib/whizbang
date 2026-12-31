@@ -134,6 +134,7 @@ public class ClaimWorkerDoorbellLivenessTests {
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       busLiveness: liveness);
   }
 

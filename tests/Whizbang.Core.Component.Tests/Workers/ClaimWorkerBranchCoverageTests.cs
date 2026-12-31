@@ -257,7 +257,8 @@ public class ClaimWorkerBranchCoverageTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
   }
 
   private static WorkerHarness _startWorker(
@@ -297,6 +298,7 @@ public class ClaimWorkerBranchCoverageTests {
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: signalBus,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       busLiveness: busLiveness,
       priorityHooks: priorityHooks);
     var cts = new CancellationTokenSource();

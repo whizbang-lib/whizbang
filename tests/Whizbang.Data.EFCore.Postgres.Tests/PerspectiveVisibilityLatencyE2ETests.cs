@@ -185,6 +185,7 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
       signalingGate: sharedConnection,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       busLiveness: doorbellVerdicts);
 
     // Production defaults on purpose (300 ms drain sliding window, 4 drain consumers,

@@ -162,6 +162,7 @@ public class OutstandingBudgetChurnFeedbackTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       completionMeter: meter);
   }
 
@@ -257,6 +258,7 @@ public class OutstandingBudgetChurnFeedbackTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       completionMeter: new WorkCompletionMeter());
 
     using var cts = new CancellationTokenSource();

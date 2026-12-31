@@ -177,7 +177,8 @@ public class ClaimWorkerLifecycleTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: bus ?? NullSignalBus.Instance);
+      signalBus: bus ?? NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
   }
 
   [Test]

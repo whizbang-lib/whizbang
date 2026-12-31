@@ -130,7 +130,8 @@ public class ClaimWorkerStealLogTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
     try {

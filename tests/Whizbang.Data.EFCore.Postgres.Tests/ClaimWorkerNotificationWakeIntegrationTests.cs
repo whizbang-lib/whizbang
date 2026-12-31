@@ -129,7 +129,8 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     await ((IHostedService)sharedConn).StartAsync(cts.Token);
@@ -279,7 +280,8 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     await ((IHostedService)sharedConn).StartAsync(cts.Token);

@@ -174,7 +174,8 @@ public class RecoveredPerspectiveDeadLetterApplyTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var workerOptions = new PerspectiveWorkerOptions { MaxConcurrentDrainConsumers = 1 };
     var perspectiveWorker = new PerspectiveWorker(

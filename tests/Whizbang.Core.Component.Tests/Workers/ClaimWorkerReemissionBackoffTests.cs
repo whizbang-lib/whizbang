@@ -153,7 +153,8 @@ public class ClaimWorkerReemissionBackoffTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -216,7 +217,8 @@ public class ClaimWorkerReemissionBackoffTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     // Every claim immediately re-arms the wake, as our own completion signals do in production.
     coord.AfterClaim = worker.RequestImmediatePoll;
@@ -275,7 +277,8 @@ public class ClaimWorkerReemissionBackoffTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     // Drive the first two claims promptly (completion-feedback shape), so claim 2 is the
     // re-offer that engages the spacing. Stop pulling the lever after that: the nap that
@@ -342,7 +345,8 @@ public class ClaimWorkerReemissionBackoffTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var fed = 0;
     coord.AfterClaim = () => {
@@ -406,7 +410,8 @@ public class ClaimWorkerReemissionBackoffTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     // Constant feedback: every claim pulls the wake lever, the shape a chatty fleet produces.
     coord.AfterClaim = worker.RequestImmediatePoll;
@@ -458,7 +463,8 @@ public class ClaimWorkerReemissionBackoffTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -608,7 +614,8 @@ public class ClaimWorkerReemissionBackoffTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     beforeStart?.Invoke(worker);
     var woke = 0;
     coord.AfterClaim = () => {

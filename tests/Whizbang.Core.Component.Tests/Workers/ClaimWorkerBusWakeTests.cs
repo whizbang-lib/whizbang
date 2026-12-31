@@ -91,7 +91,8 @@ public class ClaimWorkerBusWakeTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: bus);
+      signalBus: bus,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     return (worker, coord, bus, new CancellationTokenSource(TimeSpan.FromSeconds(15)));
   }
 

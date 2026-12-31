@@ -156,6 +156,7 @@ public class ClaimWorkerCoverageTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       churnFeedback: churnFeedback,
       databaseFailureEscalation: escalation);
     return (worker, coord);

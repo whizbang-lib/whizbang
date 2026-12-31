@@ -13,6 +13,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Priority;
 using Whizbang.Core.Signals;
+using Whizbang.Core.Tests.Workers;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 
@@ -110,6 +111,7 @@ public class ClaimWorkerPriorityBatchHookTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       priorityHooks: chain);
     return (worker, drain, coordinator);
   }

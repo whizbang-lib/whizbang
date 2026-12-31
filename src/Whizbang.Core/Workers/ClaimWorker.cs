@@ -199,6 +199,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     INotifySignalingGate signalingGate,
     IPinnedConnectionPool pinnedPool,
     ISignalBus signalBus,
+    // #3426: the host's publish strategy, which says whether a transport is registered. Required: the framework
+    // registers one for every host (the strategy of a host with no transport reports itself unconfigured), so a
+    // worker is never built without the fact.
+    IMessagePublishStrategy publishStrategy,
     SignalBusLivenessState? busLiveness = null,
     WorkCompletionMeter? completionMeter = null,
     ClaimChurnFeedback? churnFeedback = null,
@@ -210,11 +214,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // #1986: when a run of transient database failures escalates to one Error; null takes the defaults.
     DatabaseFailureEscalationOptions? databaseFailureEscalation = null,
     // #2045: the instance's run permit; every claim is a hold of it. A worker built without one is under no run control.
-    Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null,
-    // #3426: the host's publish strategy, which says whether a transport is registered. A worker built without one
-    // claims as an instance that has a transport does.
-    IMessagePublishStrategy? publishStrategy = null) {
-    _hasTransport = publishStrategy?.IsConfigured ?? true;
+    Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null) {
+    ArgumentNullException.ThrowIfNull(publishStrategy);
+    _hasTransport = publishStrategy.IsConfigured;
     RunPermit = runPermit ?? new Whizbang.Core.RunControl.WhizbangRunPermit();
     _priorityHooks = priorityHooks;
     _perspectiveMetrics = perspectiveMetrics;

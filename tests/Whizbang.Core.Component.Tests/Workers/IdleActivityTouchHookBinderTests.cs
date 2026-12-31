@@ -91,7 +91,8 @@ public class IdleActivityTouchHookBinderTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var heartbeatWorker = new HeartbeatWorker(
       scopeFactory: provider.GetRequiredService<IServiceScopeFactory>(),

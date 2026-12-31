@@ -108,7 +108,8 @@ public class ClaimWorkerBusWiredLingerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: bus);
+      signalBus: bus,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var waits = new List<int>();
     var enough = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
