@@ -13,6 +13,7 @@ using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Routing;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.Tests.Workers.SbEchoOwned;
 using Whizbang.Core.Transports;
 using Whizbang.Core.ValueObjects;
@@ -56,6 +57,21 @@ namespace Whizbang.Core.Tests.Workers {
     [Test]
     public async Task ThisServicesOwnEvent_AttributedToAnotherService_IsStoredSettledAsReturnedAsync() {
       var reasons = await _deliverAsync(_ownedEventWire, _envelope(OTHER_SERVICE, _otherServiceId));
+
+      await Assert.That(reasons.Single()).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
+    }
+
+    /// <summary>
+    /// An instance not yet released since the event was renamed sends it under its former name. It is still this service's
+    /// own event: read as an unknown one, it was handled and stored as the other service's.
+    /// </summary>
+    [Test]
+    public async Task ThisServicesOwnEvent_UnderItsFormerName_AttributedToAnotherService_IsStoredSettledAsReturnedAsync() {
+      var former = TypeNameFormatter.Format(typeof(OwnedNoteEvent)).Replace("OwnedNoteEvent", "FormerlyNamedNoteEvent", StringComparison.Ordinal);
+      JsonContextRegistry.RegisterTypeName(former, typeof(OwnedNoteEvent), JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+      var formerWire = _ownedEventWire.Replace("OwnedNoteEvent", "FormerlyNamedNoteEvent", StringComparison.Ordinal);
+
+      var reasons = await _deliverAsync(formerWire, _envelope(OTHER_SERVICE, _otherServiceId));
 
       await Assert.That(reasons.Single()).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
     }

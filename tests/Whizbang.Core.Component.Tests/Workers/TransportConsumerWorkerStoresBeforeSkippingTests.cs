@@ -14,6 +14,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Resilience;
 using Whizbang.Core.Routing;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.Security;
 using Whizbang.Core.Tests.Observability;
 using Whizbang.Core.Tests.Workers.StoreFirstOwned;
@@ -308,6 +309,24 @@ namespace Whizbang.Core.Tests.Workers {
       await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>());
 
       await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.OWNED_ECHO);
+    }
+
+    /// <summary>
+    /// An instance not yet released since the event was renamed sends it under its former name. It is still this service's
+    /// own event: read as an unknown one, it was handled and stored as the other service's.
+    /// </summary>
+    [Test]
+    public async Task ThisServicesOwnEvent_UnderItsFormerName_AttributedToAnotherService_IsStoredSettledAsReturnedAsync() {
+      var former = TypeNameFormatter.Format(typeof(OwnedShipmentEvent)).Replace("OwnedShipmentEvent", "FormerlyNamedShipmentEvent", StringComparison.Ordinal);
+      JsonContextRegistry.RegisterTypeName(former, typeof(OwnedShipmentEvent), JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+      var harness = new Harness(hasAnyConsumer: true, ownsNamespace: true, catalog: [typeof(OwnedShipmentEvent)],
+        localServiceId: _thisServiceId);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE, sourceServiceId: _otherServiceId);
+
+      await harness.DeliverAsync(envelope, _envelopeTypeOf<OwnedShipmentEvent>()
+        .Replace("OwnedShipmentEvent", "FormerlyNamedShipmentEvent", StringComparison.Ordinal));
+
+      await Assert.That(harness.ReasonFor(envelope.MessageId.Value)).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
     }
 
     [Test]
