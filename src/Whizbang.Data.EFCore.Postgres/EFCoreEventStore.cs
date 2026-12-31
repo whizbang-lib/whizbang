@@ -250,7 +250,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
-      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType)) {
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType, record.EventData.Value, _jsonOptions, _protectedPayloads)) {
         continue;   // another type's event in the same stream
       }
       // Deserialize the event payload using JsonTypeInfo for AOT compatibility
@@ -299,7 +299,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
-      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType)) {
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType, record.EventData.Value, _jsonOptions, _protectedPayloads)) {
         continue;   // another type's event in the same stream
       }
       // Deserialize the event payload using JsonTypeInfo for AOT compatibility
@@ -672,11 +672,12 @@ public sealed class EFCoreEventStore<TDbContext>(
   /// </summary>
   private MessageEnvelope<IEvent>? _envelopeOf(EventRow record, Dictionary<string, Type> typeMap) {
     // Look up the concrete type from the EventType column (canonical resolver, skip unknowns)
-    if (!EventTypeMatchingHelper.TryResolveType(typeMap, record.EventType, out var concreteType)) {
-      return null;
-    }
     if (record.EventData is null || record.Metadata is null) {
       return null;   // reaped ephemeral body, consumed, snapshot-covered history
+    }
+    if (!EventTypeMatchingHelper.TryResolveReadType(
+        typeMap, record.EventType, record.EventData.Value, _jsonOptions, _protectedPayloads, out var concreteType)) {
+      return null;
     }
 
     // Deserialize the event payload to the concrete type
@@ -738,7 +739,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
-      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType)) {
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType, record.EventData.Value, _jsonOptions, _protectedPayloads)) {
         continue;   // another type's event in the same stream
       }
       var eventData = (TMessage)_deserializePayload(record, record.EventData.Value, typeof(TMessage));
@@ -798,11 +799,12 @@ public sealed class EFCoreEventStore<TDbContext>(
 
     foreach (var record in records) {
       // Skip events that aren't in the perspective's list
-      if (!EventTypeMatchingHelper.TryResolveType(typeLookup, record.EventType, out var concreteType)) {
-        continue;
-      }
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
+      }
+      if (!EventTypeMatchingHelper.TryResolveReadType(
+          typeLookup, record.EventType, record.EventData.Value, _jsonOptions, _protectedPayloads, out var concreteType)) {
+        continue;
       }
 
       var eventData = _deserializePayload(record, record.EventData.Value, concreteType);
@@ -974,7 +976,7 @@ public sealed class EFCoreEventStore<TDbContext>(
   private MessageEnvelope<IEvent>? _tryBuildEnvelopeFromStreamEvent(
       StreamEventData raw,
       Dictionary<string, Type> typeMap) {
-    if (!EventTypeMatchingHelper.TryResolveType(typeMap, raw.EventType, out var concreteType)) {
+    if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, raw.EventType, raw.EventData, _jsonOptions, _protectedPayloads, out var concreteType)) {
       return null;
     }
 

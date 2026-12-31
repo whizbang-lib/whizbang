@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Text.Json;
@@ -62,6 +63,34 @@ internal static class RepresentedMessageReader {
     _refused.Add(1, new KeyValuePair<string, object?>("message", representations[0].Message));
     throw new MessageRepresentationRefusedException(storedName, reasons, unreadable);
   }
+
+  /// <summary>Whether one of <paramref name="candidates"/> represents the message <paramref name="storedName"/> names.</summary>
+  public static bool IsRepresentedAmong(Dictionary<string, Type> candidates, string storedName) {
+    ArgumentNullException.ThrowIfNull(candidates);
+    if (MessageRepresentations.Registered.IsEmpty || string.IsNullOrEmpty(storedName)) {
+      return false;
+    }
+    return MessageRepresentations.Registered.Of(storedName).Any(r => _isAmong(candidates, r.Type));
+  }
+
+  /// <summary>
+  /// The candidate that reads a represented message: the type the service reads this payload as, when it is among
+  /// <paramref name="candidates"/>.
+  /// </summary>
+  /// <exception cref="MessageRepresentationRefusedException">Every type that represents the message refuses it.</exception>
+  public static bool TryFindReadType(
+      Dictionary<string, Type> candidates, string storedName, JsonElement payload, JsonSerializerOptions options,
+      ProtectedPayloadLeases protectedPayloads, [NotNullWhen(true)] out Type? type) {
+    type = Read(storedName, payload, options, protectedPayloads)?.GetType();
+    if (type is not null && _isAmong(candidates, type)) {
+      return true;
+    }
+    type = null;
+    return false;
+  }
+
+  private static bool _isAmong(Dictionary<string, Type> candidates, Type type) =>
+    candidates.TryGetValue(TypeNameFormatter.NamesOf(type).FullNameWithAssembly, out var candidate) && candidate == type;
 
   private static object _readAs(Type type, JsonElement payload, JsonSerializerOptions options, ProtectedPayloadLeases protectedPayloads) {
     var typeInfo = StoredTypeResolver.TypeInfoOf(type, options)

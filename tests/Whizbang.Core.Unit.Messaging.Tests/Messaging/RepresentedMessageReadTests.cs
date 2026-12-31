@@ -31,6 +31,13 @@ public sealed record AnyCartForShipping([property: StreamId] Guid Id) : IEvent {
   public int Count { get; init; } = 7;
 }
 
+/// <summary>Stands for a message only one test refuses, so what it counts is its own.</summary>
+[RepresentsMessage("Elsewhere.Sales.Counted")]
+public sealed record CountedForShipping([property: StreamId] Guid Id) : IEvent {
+  /// <summary>What the message is refused for.</summary>
+  public required string Customer { get; init; }
+}
+
 /// <summary>
 /// #3373: a stored or received message this service has no type for, read as the local type that represents it. The stored
 /// name and payload stay the sender's.
@@ -70,7 +77,7 @@ public class RepresentedMessageReadTests {
     };
     listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
       foreach (var tag in tags) {
-        if (tag.Key == "message" && tag.Value as string == "Elsewhere.Sales.CartCreated") {
+        if (tag.Key == "message" && tag.Value as string == "Elsewhere.Sales.Counted") {
           Interlocked.Add(ref counted, value);
           message = tag.Value as string;
         }
@@ -84,6 +91,8 @@ public class RepresentedMessageReadTests {
     await Assert.That(refused.Reasons.ToArray()).IsEquivalentTo([
       "CartForShipping (version 2) requires Coupon", "AnyCartForShipping (any version) requires Customer"]);
     await Assert.That(refused.Message).Contains("can't be read here");
+    await Assert.That(() => new JsonLifecycleMessageDeserializer(_options).DeserializeFromJsonElement(_json("{}"), "Elsewhere.Sales.Counted, Elsewhere"))
+      .Throws<MessageRepresentationRefusedException>();
     await Assert.That(counted).IsEqualTo(1);
     await Assert.That(message).IsNotNull();
   }

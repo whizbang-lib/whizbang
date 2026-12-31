@@ -79,7 +79,8 @@ public class DapperEventStoreRepresentedReadTests : PostgresTestBase {
     await Assert.That(async () => await _listAsync(store.ReadPolymorphicAsync(stream, fromEventId: null, _both, CancellationToken.None)))
       .Throws<MessageRepresentationRefusedException>();
 
-    StreamEventData row(string data) => new() { StreamId = stream, EventId = Guid.CreateVersion7(), EventType = SENDERS_NAME, EventData = data, EventWorkId = Guid.CreateVersion7() };
+    // With metadata, as every stored row has: this driver skips one without any, which would hide what is asked here.
+    StreamEventData row(string data) => new() { StreamId = stream, EventId = Guid.CreateVersion7(), EventType = SENDERS_NAME, EventData = data, Metadata = "{}", EventWorkId = Guid.CreateVersion7() };
     var drained = store.DeserializeStreamEvents([row($$"""{ "StreamId": "{{stream}}", "Ordinal": 1 }"""), row("{}")], _both);
     await Assert.That(_told(drained)).IsEqualTo("DapperRepresentedProbe 1");
   }

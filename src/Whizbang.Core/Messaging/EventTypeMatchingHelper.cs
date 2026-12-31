@@ -324,6 +324,35 @@ public static class EventTypeMatchingHelper {
     TypedRead<TMessage>.Lookup is not { } lookup || TryResolveType(lookup, storedTypeName, out _);
 
   /// <summary>
+  /// <see cref="IsReadAs{TMessage}(string)"/>, and for a message this service has no type for, whether
+  /// <typeparamref name="TMessage"/> is the local type that reads this payload (<c>[RepresentsMessage]</c>).
+  /// </summary>
+  /// <typeparam name="TMessage">The type a stream is read as.</typeparam>
+  /// <param name="storedTypeName">The stored <c>EventType</c> string from the event row.</param>
+  /// <param name="payload">The stored payload.</param>
+  /// <param name="options">The options the payload is read with.</param>
+  /// <param name="protectedPayloads">The keys of protected members.</param>
+  /// <exception cref="MessageRepresentationRefusedException"><typeparamref name="TMessage"/> represents the message, and no local type can hold it.</exception>
+  /// <docs>fundamentals/events/reading-a-message-as-your-own-type</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventStoreRepresentedReadTests.cs:TypedReads_ReadOnlyWhatTheirTypeHoldsAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventStoreRepresentedReadTests.cs:TypedReads_ReadOnlyWhatTheirTypeHoldsAsync</tests>
+  public static bool IsReadAs<TMessage>(
+      string storedTypeName, string payload, JsonSerializerOptions options, DataProtection.ProtectedPayloadLeases protectedPayloads) =>
+    IsReadAs<TMessage>(storedTypeName)
+    || TryResolveReadType(TypedRead<TMessage>.Lookup!, storedTypeName, payload, options, protectedPayloads, out _);
+
+  /// <summary><see cref="IsReadAs{TMessage}(string, string, JsonSerializerOptions, DataProtection.ProtectedPayloadLeases)"/> for a payload that is JSON already.</summary>
+  /// <typeparam name="TMessage">The type a stream is read as.</typeparam>
+  /// <param name="storedTypeName">The stored <c>EventType</c> string from the event row.</param>
+  /// <param name="payload">The stored payload.</param>
+  /// <param name="options">The options the payload is read with.</param>
+  /// <param name="protectedPayloads">The keys of protected members.</param>
+  public static bool IsReadAs<TMessage>(
+      string storedTypeName, JsonElement payload, JsonSerializerOptions options, DataProtection.ProtectedPayloadLeases protectedPayloads) =>
+    IsReadAs<TMessage>(storedTypeName)
+    || TryResolveReadType(TypedRead<TMessage>.Lookup!, storedTypeName, payload, options, protectedPayloads, out _);
+
+  /// <summary>
   /// The candidate a stored event is read as: <see cref="TryResolveType"/>, and for a message this service has no type for,
   /// the local type that represents it (<c>[RepresentsMessage]</c>). For reads only: whoever asks what an event is, rather
   /// than how to read it, asks <see cref="TryResolveType"/>.
@@ -347,7 +376,9 @@ public static class EventTypeMatchingHelper {
       DataProtection.ProtectedPayloadLeases protectedPayloads, [NotNullWhen(true)] out Type? resolved) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(protectedPayloads);
-    return TryResolveType(lookup, storedTypeName, out resolved) && payload.ValueKind != JsonValueKind.Undefined;
+    return TryResolveType(lookup, storedTypeName, out resolved)
+      || (RepresentedMessageReader.IsRepresentedAmong(lookup, storedTypeName)
+        && RepresentedMessageReader.TryFindReadType(lookup, storedTypeName, payload, options, protectedPayloads, out resolved));
   }
 
   /// <summary><see cref="TryResolveReadType(Dictionary{string, Type}, string, JsonElement, JsonSerializerOptions, DataProtection.ProtectedPayloadLeases, out Type?)"/>
@@ -364,7 +395,14 @@ public static class EventTypeMatchingHelper {
       DataProtection.ProtectedPayloadLeases protectedPayloads, [NotNullWhen(true)] out Type? resolved) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(protectedPayloads);
-    return TryResolveType(lookup, storedTypeName, out resolved) && payload is not null;
+    if (TryResolveType(lookup, storedTypeName, out resolved)) {
+      return true;
+    }
+    if (payload is null || !RepresentedMessageReader.IsRepresentedAmong(lookup, storedTypeName)) {
+      return false;
+    }
+    using var document = JsonDocument.Parse(payload);
+    return RepresentedMessageReader.TryFindReadType(lookup, storedTypeName, document.RootElement, options, protectedPayloads, out resolved);
   }
 
   // One lookup per type for the life of the process, so a typed read builds nothing.

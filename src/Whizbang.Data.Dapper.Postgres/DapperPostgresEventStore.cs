@@ -105,7 +105,7 @@ public partial class DapperPostgresEventStore(
     }
 
     // Another type's event in the same stream is not this read's.
-    foreach (var row in rows.Where(static r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType))) {
+    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, JsonOptions, ProtectedPayloads))) {
       yield return _deserializeRow<TMessage>(row);
     }
   }
@@ -131,7 +131,7 @@ public partial class DapperPostgresEventStore(
     }
 
     // Another type's event in the same stream is not this read's.
-    foreach (var row in rows.Where(static r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType))) {
+    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, JsonOptions, ProtectedPayloads))) {
       yield return _deserializeRow<TMessage>(row);
     }
   }
@@ -577,10 +577,10 @@ public partial class DapperPostgresEventStore(
     var typeMap = EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
     var results = new List<MessageEnvelope<IEvent>>(streamEvents.Count);
     foreach (var raw in streamEvents) {
-      if (!EventTypeMatchingHelper.TryResolveType(typeMap, raw.EventType, out var concreteType)) {
-        continue;
-      }
       try {
+        if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, raw.EventType, raw.EventData, JsonOptions, ProtectedPayloads, out var concreteType)) {
+          continue;
+        }
         // #2323: a row whose metadata left out its message id has it from its event id; a row with no metadata at all
         // still names none, and is skipped as unreadable, as before.
         var jsonb = new JsonbPersistenceModel {
@@ -615,7 +615,7 @@ public partial class DapperPostgresEventStore(
     Dictionary<string, Type> typeMap,
     Guid streamId) {
 
-    var concreteType = _resolveEventType(row.EventType, typeMap, streamId);
+    var concreteType = _resolveEventType(row, typeMap, streamId);
     var jsonb = _rowToJsonbModel(row);
     var eventData = _deserializeEventData(jsonb, concreteType);
 
@@ -635,17 +635,17 @@ public partial class DapperPostgresEventStore(
   /// Unlike the EFCore/base read paths (which skip unknown types), this store throws on an
   /// unrecognized type — preserving its historical fail-loud contract for direct stream reads.
   /// </summary>
-  private static Type _resolveEventType(
-    string eventType,
+  private Type _resolveEventType(
+    EventRow row,
     Dictionary<string, Type> typeMap,
     Guid streamId) {
 
-    if (EventTypeMatchingHelper.TryResolveType(typeMap, eventType, out var concreteType)) {
+    if (EventTypeMatchingHelper.TryResolveReadType(typeMap, row.EventType, row.EventData, JsonOptions, ProtectedPayloads, out var concreteType)) {
       return concreteType;
     }
 
     throw new InvalidOperationException(
-      $"Event type '{eventType}' in stream {streamId} is not in the provided event types list. " +
+      $"Event type '{row.EventType}' in stream {streamId} is not in the provided event types list. " +
       $"Available types: {string.Join(", ", typeMap.Keys)}");
   }
 
