@@ -1,0 +1,117 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using Whizbang.Generators.Shared.Utilities;
+
+namespace Whizbang.Generators.Contracts;
+
+/// <summary>
+/// Reads a message contract lock file, strictly: every part the writer writes must be there and of the right kind, and
+/// the shape must still have the hash it was locked with. Anything else is a problem to report, never a missing lock.
+/// </summary>
+/// <tests>tests/Whizbang.Generators.Tests/Contracts/MessageContractLockTests.cs</tests>
+internal static class MessageContractLockReader {
+  private static readonly string[] _conflictMarkers = ["<<<<<<< ", ">>>>>>> "];
+
+  /// <summary>The lock in <paramref name="text"/>, or null with the <paramref name="problem"/>.</summary>
+  public static MessageContractLock? Read(string text, out ContractLockProblem problem) {
+    var content = text.TrimStart('\uFEFF');
+    if (string.IsNullOrWhiteSpace(content)) {
+      problem = ContractLockProblem.Empty;
+      return null;
+    }
+    // A marker starts its line; inside a value it can't, because a newline there is escaped.
+    if (content.Split('\n').Any(static line => _conflictMarkers.Any(marker => line.StartsWith(marker, StringComparison.Ordinal)))) {
+      problem = ContractLockProblem.Conflict;
+      return null;
+    }
+    try {
+      using var document = JsonDocument.Parse(content);
+      return _read(document.RootElement, out problem);
+    } catch (Exception e) when (e is JsonException or FormatException) {
+      problem = ContractLockProblem.Malformed;
+      return null;
+    }
+  }
+
+  private static MessageContractLock? _read(JsonElement root, out ContractLockProblem problem) {
+    // The format is read before anything else, because nothing else is known about a newer one.
+    if (_number(root, "format") > MessageContractLock.FORMAT) {
+      problem = ContractLockProblem.NewerFormat;
+      return null;
+    }
+    var shape = new MessageContractShape(
+      _text(root, "kind"),
+      [.. _items(root, "fields").Select(_field)],
+      [.. _items(root, "types").Select(_type)]);
+    var contractLock = new MessageContractLock(
+      _text(root, "message"), _number(root, "version"), _text(root, "type"), _optionalText(root, "pinnedId"),
+      [.. _items(root, "reasons").Select(_textOf)], shape);
+    var hash = _text(root, "hash");
+    _requireEveryTypeOnce(shape);
+    problem = string.Equals(hash, shape.Hash, StringComparison.Ordinal) ? ContractLockProblem.None : ContractLockProblem.Edited;
+    return problem == ContractLockProblem.None ? contractLock : null;
+  }
+
+  private static ContractField _field(JsonElement field) => new(
+    _text(field, "name"), _text(field, "type"), _flag(field, "required"), _flag(field, "nullable"),
+    _optionalText(field, "default"), _flag(field, "streamId"), _optionalText(field, "protected"), _optionalText(field, "ignored"));
+
+  private static ContractType _type(JsonElement type) => new(
+    _text(type, "name"), _text(type, "kind"),
+    [.. _optionalItems(type, "fields").Select(_field)], [.. _optionalItems(type, "members").Select(_textOf)],
+    _optionalText(type, "converter"));
+
+  /// <summary>Refuses a shape that describes one type twice, or names one it doesn't describe.</summary>
+  private static void _requireEveryTypeOnce(MessageContractShape shape) {
+    var described = new HashSet<string>(StringComparer.Ordinal);
+    if (!shape.Types.All(type => described.Add(type.Name))
+        || !shape.Fields.Concat(shape.Types.SelectMany(static t => t.Fields))
+          .SelectMany(static field => MessageContractShapeText.DescribedIn(field.Type)).All(described.Contains)) {
+      throw new FormatException("The types described and the types named are not the same.");
+    }
+  }
+
+  private static JsonElement? _find(JsonElement parent, string name) {
+    if (parent.ValueKind != JsonValueKind.Object) {
+      throw new FormatException("An object was expected.");
+    }
+    return parent.TryGetProperty(name, out var value) ? value : null;
+  }
+
+  private static JsonElement _require(JsonElement parent, string name) =>
+    _find(parent, name) ?? throw new FormatException($"'{name}' is missing.");
+
+  private static string _text(JsonElement parent, string name) => _textOf(_require(parent, name));
+
+  private static string? _optionalText(JsonElement parent, string name) =>
+    _find(parent, name) is { } value ? _textOf(value) : null;
+
+  private static string _textOf(JsonElement value) =>
+    value.ValueKind == JsonValueKind.String && value.GetString() is { } text && !string.IsNullOrWhiteSpace(text)
+      ? text
+      : throw new FormatException("Text was expected.");
+
+  private static int _number(JsonElement parent, string name) =>
+    _require(parent, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var number) && number > 0
+      ? number
+      : throw new FormatException($"'{name}' is not a number from 1 up.");
+
+  private static bool _flag(JsonElement parent, string name) => _find(parent, name) switch {
+    null => false,
+    { ValueKind: JsonValueKind.True } => true,
+    _ => throw new FormatException($"'{name}' is not true."),
+  };
+
+  private static List<JsonElement> _items(JsonElement parent, string name) => _itemsOf(_require(parent, name));
+
+  private static List<JsonElement> _optionalItems(JsonElement parent, string name) =>
+    _find(parent, name) is { } value ? _itemsOf(value) : [];
+
+  private static List<JsonElement> _itemsOf(JsonElement value) =>
+    value.ValueKind == JsonValueKind.Array ? [.. value.EnumerateArray()] : throw new FormatException("A list was expected.");
+}

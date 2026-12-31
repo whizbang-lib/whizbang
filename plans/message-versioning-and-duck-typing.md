@@ -2,7 +2,7 @@
 
 Examples of every approach: [message-contract-versioning-examples.md](message-contract-versioning-examples.md).
 
-**Status:** phase 0 done 2026-12-28 (findings below); 1a (#3389, PR #3390) merged 2026-12-30; phase 1 in progress since 2026-12-29 on `feat/message-versioning` (rename faults first, then the shared resolver); phases 2 to 6 not started. Issues: #3370 (phase 0), #3389 (1a), #3371, #3372, #3373, #3374, #3375, #3376 (phase 6); #2837 is answered by phase 4.
+**Status:** phase 0 done 2026-12-28 (findings below); 1a (#3389, PR #3390) merged 2026-12-30; phase 1 in progress since 2026-12-29 on `feat/message-versioning` (rename faults first, then the shared resolver); phase 2 started 2026-12-31; phases 3 to 6 not started. Issues: #3370 (phase 0), #3389 (1a), #3371, #3372, #3373, #3374, #3375, #3376 (phase 6); #2837 is answered by phase 4.
 
 **Outcome that matters most:** services that share one Contracts assembly can each deploy only when their own logic changes. One service can change a message while older services keep running and still understand it.
 
@@ -150,6 +150,19 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
 - **Upcasters run only on event store reads today**, so a receptor handling a received message never sees the upcast event, and the live drain does not widen to an upcaster's source types. Decision 9 needs both covered. Prove each with a failing test first.
 - **Startup or build error:** a perspective that applies only an event type an upcaster replaces, because it would silently receive nothing.
 - **Between services:** a service built before a new version existed can't have its type or an upcaster for it. It reads the message as the newest version of that key it has, when compatible; otherwise phase 5's rules apply.
+
+### Phase 2 progress
+Built in slices, each committed red, then green.
+- [x] `[SchemaVersion]` by version, name or type (`SchemaVersionAttributeTests`).
+- [x] The full nested shape and its hash (`MessageContractShapeReader`, `MessageContractShapeReaderTests`: A1, A4 to A7, A12). Nested types are numbered in the hash, not named, so renaming one is no change. Framework types are named and not opened. An initializer in another assembly isn't recorded, because an editor sees it and a command-line build doesn't.
+- [x] The lock file (`MessageContractLock`, `MessageContractLockTests`: B7, C5, C6, C12, G3). It also records the type's name and pinned id at lock time, which finds the message again after a rename, and a hash that shows an edit by hand.
+- [ ] Derived types and their `$type` values in the shape.
+- [ ] Keys: which message and version a type is (D1 to D8, D10), and file names (C13).
+- [ ] The build check and its errors (A2, A3, A8 to A11, C4), with a diagnostic id each.
+- [ ] `[InVersions]` on fields.
+- [ ] Locking: the build option, then the CLI over it (B1 to B9, G1 to G7).
+- [ ] The CI check against the shared branch (C7 to C11).
+- [ ] On the wire, waiting for the message key decision: key, version and hash on the envelope, definition id on event rows.
 
 ## Scenario matrix for contract locks (2026-12-29)
 

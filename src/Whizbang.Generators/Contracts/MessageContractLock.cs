@@ -45,14 +45,12 @@ public sealed record MessageContractLock(
   public const int FORMAT = 1;
 
   /// <summary>The file's text: the same bytes on every machine, with one line per member so changes merge line by line.</summary>
-  public string ToJson() => $"{Message} {FORMAT}";
+  public string ToJson() => MessageContractLockWriter.Write(this);
 
   /// <summary>Reads a lock file, or says why it can't be used. A damaged file is never taken for a missing one.</summary>
   /// <param name="text">The file's text.</param>
   /// <param name="problem">What is wrong with it, or <see cref="ContractLockProblem.None"/>.</param>
   /// <returns>The lock, or null when there is a problem.</returns>
-  public static MessageContractLock? Parse(string text, out ContractLockProblem problem) {
-    problem = text == "unread" ? ContractLockProblem.Empty : ContractLockProblem.None;
-    return null;
-  }
+  public static MessageContractLock? Parse(string text, out ContractLockProblem problem) =>
+    MessageContractLockReader.Read(text, out problem);
 }

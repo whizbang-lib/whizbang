@@ -34,6 +34,9 @@ internal sealed class MessageContractShapeText {
     return writer._text.ToString();
   }
 
+  /// <summary>The names of the described types a field's type holds, which it has in braces.</summary>
+  public static IEnumerable<string> DescribedIn(string type) => type.Split('{', '}').Where(static (_, i) => i % 2 == 1);
+
   private void _write(string kind, IEnumerable<ContractField> fields, IEnumerable<string> members, string? converter) {
     _append(kind, converter);
     foreach (var member in members.OrderBy(static m => m, System.StringComparer.Ordinal)) {
