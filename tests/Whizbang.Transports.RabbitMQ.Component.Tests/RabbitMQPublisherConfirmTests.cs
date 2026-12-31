@@ -118,7 +118,10 @@ public class RabbitMQPublisherConfirmTests {
     var items = _items(2);
 
     var publish = transport.PublishBatchAsync(items, _destination, cancellationToken);
+    await clock.WaitForArmedAsync(_limit, cancellationToken);
     broker.Confirm(1);
+    // The limit starts again once the confirm has been taken in; only then may the clock pass it.
+    await clock.WaitForArmedAsync(_limit, cancellationToken);
     clock.Advance(_limit);
     var results = await publish;
 
