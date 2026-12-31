@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Core.Routing;
 
@@ -80,13 +81,16 @@ public static class OwnedNamespaceMatcher {
   /// <exception cref="ArgumentNullException">Thrown when <paramref name="ownedDomains"/> is null.</exception>
   /// <docs>resilience/stream-integrity#the-local-lane-follows-ownership</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/OwnedNamespaceMatcherLocalLaneTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDomainOwnershipTests.cs:AMovedEvent_IsReportedByTheServiceThatOwnsEitherNamespaceAsync</tests>
   public static bool IsLocalEventType(string? storedEventType, IReadOnlyCollection<string> ownedDomains) {
     ArgumentNullException.ThrowIfNull(ownedDomains);
     if (ownedDomains.Count == 0) {
       return true;
     }
+    // An event stored under a former name is this service's when it owns the namespace the type has now or had then.
     return !string.IsNullOrEmpty(storedEventType)
-      && IsOwned(TypeNameFormatter.GetNamespace(storedEventType), ownedDomains);
+      && StoredTypeResolver.CurrentThenStored(storedEventType)
+        .Any(name => IsOwned(TypeNameFormatter.GetNamespace(name), ownedDomains));
   }
 
   /// <summary>

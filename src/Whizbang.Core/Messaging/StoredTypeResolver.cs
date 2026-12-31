@@ -70,4 +70,13 @@ public static class StoredTypeResolver {
     return currentName is not null
       && !string.Equals(currentName, EventTypeMatchingHelper.NormalizeTypeName(storedName), StringComparison.Ordinal);
   }
+
+  /// <summary>
+  /// The names a question about an event's namespace is asked of, in order: the name its type has now, then the stored one.
+  /// A rename can move a type to a namespace another service owns, or leave a namespace nobody owns.
+  /// </summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <returns>One name when the stored one is current or unknown, otherwise two.</returns>
+  internal static IReadOnlyList<string> CurrentThenStored(string storedName) =>
+    TryGetCurrentName(storedName, out var current) ? [current, storedName] : [storedName];
 }

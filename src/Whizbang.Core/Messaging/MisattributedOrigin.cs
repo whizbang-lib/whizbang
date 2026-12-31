@@ -40,7 +40,7 @@ public static class MisattributedOrigin {
     if (ownership.FindOwner(storedEventType) is not { } owner || owner.OwnerServiceId == namedOrigin) {
       return null;
     }
-    if (localOwnedDomains.Count > 0 && OwnedNamespaceMatcher.IsOwned(TypeNameFormatter.GetNamespace(storedEventType), localOwnedDomains)) {
+    if (localOwnedDomains.Count > 0 && OwnedNamespaceMatcher.IsLocalEventType(storedEventType, localOwnedDomains)) {
       return null;
     }
     return owner.OwnerServiceId;

@@ -80,8 +80,15 @@ public sealed class IntegrityDomainOwnership {
   /// namespace, or null when no domain contains it or the most specific one is contested.
   /// </summary>
   /// <param name="storedEventType">A stored type name (<c>wh_event_store.event_type</c>, the wire form).</param>
-  public IntegrityDomainClaim? FindOwner(string storedEventType) {
-    var ns = TypeNameFormatter.GetNamespace(storedEventType);
+  /// <remarks>An event stored under a former name is judged by the name its type has now, then by the stored one: until
+  /// its owner is released, the owner still announces the former namespace.</remarks>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDomainOwnershipTests.cs:AMovedEvent_WhoseFormerNamespaceAnotherServiceOwnsNow_IsStillTheCurrentNamespacesOwnersAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDomainOwnershipTests.cs:AMovedEvent_WhoseOwnerIsNotYetReleased_IsItsFormerNamespacesOwnersAsync</tests>
+  public IntegrityDomainClaim? FindOwner(string storedEventType) =>
+    StoredTypeResolver.CurrentThenStored(storedEventType).Select(_ownerOfName).FirstOrDefault(owner => owner is not null);
+
+  private IntegrityDomainClaim? _ownerOfName(string eventType) {
+    var ns = TypeNameFormatter.GetNamespace(eventType);
     string? best = null;
     foreach (var domain in _owners.Keys.Concat(_conflicted)) {
       if ((best is null || domain.Length > best.Length) && OwnedNamespaceMatcher.IsOwned(ns, [domain])) {
@@ -114,10 +121,17 @@ public sealed class IntegrityDomainOwnership {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityCheckpointReceptorTests.cs:Checkpoint_ABucketOfATypeThisServiceOwns_IsNotVerifiedAgainstAnotherOriginAsync</tests>
   public bool IsNotAuthoritative(string storedEventType, Guid originServiceId, IReadOnlyCollection<string> localOwnedDomains) {
     ArgumentNullException.ThrowIfNull(localOwnedDomains);
-    if (FindOwner(storedEventType) is { } owner) {
-      return owner.OwnerServiceId != originServiceId;
+    // Each name is judged whole before the next: a type this service owns now is its own, though another service claims
+    // the namespace the type used to have.
+    foreach (var name in StoredTypeResolver.CurrentThenStored(storedEventType)) {
+      if (_ownerOfName(name) is { } owner) {
+        return owner.OwnerServiceId != originServiceId;
+      }
+      if (_ownedLocally(name, localOwnedDomains)) {
+        return true;
+      }
     }
-    return _ownedLocally(storedEventType, localOwnedDomains);
+    return false;
   }
 
   /// <summary>
@@ -133,7 +147,8 @@ public sealed class IntegrityDomainOwnership {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDomainOwnershipTests.cs:HasNoOwner_ATypeNoClaimAndNoOwnDomainContains_HasNoOwnerAsync</tests>
   public bool HasNoOwner(string storedEventType, IReadOnlyCollection<string> localOwnedDomains) {
     ArgumentNullException.ThrowIfNull(localOwnedDomains);
-    return FindOwner(storedEventType) is null && !_ownedLocally(storedEventType, localOwnedDomains);
+    return StoredTypeResolver.CurrentThenStored(storedEventType)
+      .All(name => _ownerOfName(name) is null && !_ownedLocally(name, localOwnedDomains));
   }
 
   private static bool _ownedLocally(string storedEventType, IReadOnlyCollection<string> localOwnedDomains) =>
