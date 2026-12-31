@@ -50,3 +50,10 @@ description = """The transport metadata tests' sample JWT: header {"alg":"HS256"
 targetRules = ["jwt"]
 regexTarget = "secret"
 regexes = ['''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U$''']
+
+[[allowlists]]
+description = """Placeholder shared secret in the Azure Blob webhook configuration tests: the hexadecimal digits in \
+order, twice, which makes the 32 characters the setting requires. No service holds it."""
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^0123456789abcdef0123456789abcdef$''']
