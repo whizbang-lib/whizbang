@@ -204,6 +204,8 @@ WHIZ220 | active | Whizbang.Generators | Type Has a Locked Message's Name but No
 WHIZ221 | active | Whizbang.Generators | Locked Event Has No Type
 WHIZ222 | active | Whizbang.Generators | Lock Command Has No Mode
 WHIZ223 | active | Whizbang.Generators | Message Contract Lock To Write
+WHIZ224 | active | Whizbang.Generators | A released message contract version can't be updated
+WHIZ225 | active | Whizbang.Generators | The message contracts were not locked
 WHIZ300 | active | Whizbang.Generators | Perspective interfaces must use the same model type
 WHIZ301 | active | Whizbang.Generators | A perspective that never shows a stale order has a collective event applied to its model
 WHIZ302 | active | Whizbang.Generators | Filtered perspective field has no index

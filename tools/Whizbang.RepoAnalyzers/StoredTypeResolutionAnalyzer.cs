@@ -22,6 +22,9 @@ public sealed class StoredTypeResolutionAnalyzer : DiagnosticAnalyzer {
   private static readonly ImmutableHashSet<string> _lookups =
     ImmutableHashSet.Create("GetTypeInfoByName", "TryGetTypeByName", "TryGetTypeByFullName", "TryGetNameByDiscriminator");
 
+  /// <summary>WHIZ617: Error: a stored type name is resolved outside the shared resolver.</summary>
+  /// <docs>operations/diagnostics/whiz617</docs>
+  /// <tests>tests/Whizbang.RepoAnalyzers.Tests/StoredTypeResolutionAnalyzerTests.cs:ALookupOutsideTheResolver_IsReportedAsync</tests>
   private static readonly DiagnosticDescriptor _rule = new(
     id: "WHIZ617",
     title: "A stored type name is resolved outside the shared resolver",

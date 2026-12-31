@@ -23,7 +23,9 @@
   <ItemGroup>
     <CompilerVisibleProperty Include="WhizbangContractLocks" />
     <CompilerVisibleProperty Include="WhizbangRequireContractReason" />
+    <CompilerVisibleProperty Include="WhizbangLockContracts" />
   </ItemGroup>
+  <Import Project="$(MSBuildThisFileDirectory)SoftwareExtravaganza.Whizbang.Generators.ContractLocks.targets" />
   <ItemGroup Condition="'$(WhizbangContractLocks)' != 'false'">
     <AdditionalFiles Include="$(MSBuildProjectDirectory)/.whizbang/contracts/*/v*.json" />
   </ItemGroup>

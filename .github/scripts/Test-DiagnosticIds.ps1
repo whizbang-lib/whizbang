@@ -53,7 +53,10 @@ $script:ConstructionPattern = '(?:DiagnosticDescriptor|WhizbangRuntimeDiagnostic
 # The title is a string literal or a named constant (several generators share one error title).
 $script:IdPattern = '^WHIZ\d{3}$'
 $script:Statuses = @('active', 'retired', 'legacy')
-$script:MSBuildFiles = @('Directory.Build.targets', 'Directory.Build.props')
+$script:MSBuildFiles = @(
+  'Directory.Build.targets',
+  'Directory.Build.props',
+  'src/Whizbang.Generators/build/SoftwareExtravaganza.Whizbang.Generators.ContractLocks.targets')
 $script:IdTitlePattern = '^\s*(?:id:\s*)?"(?<id>[A-Z]+[0-9]+)"\s*,\s*(?:title:\s*)?(?:"(?<title>(?:[^"\\]|\\.)*)"|(?<title>[A-Za-z_][\w.]*)\s*[,)])'
 
 function Get-DiagnosticDescriptor {

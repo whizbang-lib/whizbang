@@ -26,6 +26,7 @@ public class MSBuildGlobalOptionsTests {
       "WhizbangIncludePinnedTypeLedger",
       "WhizbangContractLocks",
       "WhizbangRequireContractReason",
+      "WhizbangLockContracts",
       "EnableAotAnalyzer",
     ]);
   }

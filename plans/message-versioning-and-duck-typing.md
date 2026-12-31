@@ -167,9 +167,9 @@ Built in slices, each committed red, then green.
 - [x] The build check (`MessageContractAnalyzer` over `MessageContractCheck`, `DeclaredContractReader`, `MessageContractLockSet`): WHIZ210 to WHIZ221, one id per problem (A1 to A3, A7 to A11, C4, C5, D1, D3 to D5, D8 to D10, G1). Settings: `WhizbangContractLocks=false` leaves a project out, `WhizbangRequireContractReason=false` drops only the reason rule. When a lock file can't be used, that is the only error, because nothing else can be trusted then.
 - [ ] Before the PR: lock the messages of the shipped packages (`Whizbang.Core` has 79) and turn the check on for them. `Directory.Build.props` turns it off for this repository until then.
 - [ ] Open: a way to delete an event on purpose. WHIZ221 refuses it today, whatever its history; D9 allows it when a converter or the locked shape can still read what is stored. A deleted command is not reported.
-- [ ] Locking must see generated messages too, a saga's events among them. A generator can't see what another generated, but an analyzer can, so the lock build should take its files from what the check itself reads.
 - [ ] `[InVersions]` on fields.
-- [ ] Locking: the build option, then the CLI over it (B1 to B9, G1 to G7).
+- [x] Locking, the build option: `dotnet build -p:WhizbangLockContracts=new|update` (`MessageContractLockPlan`, `ContractLockBuildTests` on real projects in real Git repositories: A8, B1 to B6, B8, B9, G1, G4, G5). The analyzer works out the files and reports each as a WHIZ223; the compiler's log carries them to `SoftwareExtravaganza.Whizbang.Generators.ContractLocks.targets`, which writes all of them or none. Released means on the shared branch: `WhizbangSharedBranch`, or the remote's default branch, or its develop, main or master. An update of a released version is WHIZ224; not being able to tell, or to write, is WHIZ225. With no remote there is nobody a version was released to.
+- [ ] Locking, the CLI over the same build (B7), with `status` and `verify`. Still to prove for both: a saga's generated events are locked, Windows and Linux write the same bytes, a multi-target project.
 - [ ] The CI check against the shared branch (C7 to C11).
 - [ ] On the wire, waiting for the message key decision: key, version and hash on the envelope, definition id on event rows.
 

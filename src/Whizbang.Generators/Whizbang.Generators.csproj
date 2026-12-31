@@ -98,10 +98,12 @@
   <ItemGroup>
     <None Include="build\SoftwareExtravaganza.Whizbang.Generators.props" Pack="true" PackagePath="build\SoftwareExtravaganza.Whizbang.Generators.props" />
     <None Include="build\SoftwareExtravaganza.Whizbang.Generators.targets" Pack="true" PackagePath="build\SoftwareExtravaganza.Whizbang.Generators.targets" />
+    <None Include="build\SoftwareExtravaganza.Whizbang.Generators.ContractLocks.targets" Pack="true" PackagePath="build\SoftwareExtravaganza.Whizbang.Generators.ContractLocks.targets" />
   </ItemGroup>
   <ItemGroup>
     <None Include="build\SoftwareExtravaganza.Whizbang.Generators.props" Pack="true" PackagePath="buildTransitive\SoftwareExtravaganza.Whizbang.Generators.props" CopyToOutputDirectory="Never" />
     <None Include="build\SoftwareExtravaganza.Whizbang.Generators.targets" Pack="true" PackagePath="buildTransitive\SoftwareExtravaganza.Whizbang.Generators.targets" CopyToOutputDirectory="Never" />
+    <None Include="build\SoftwareExtravaganza.Whizbang.Generators.ContractLocks.targets" Pack="true" PackagePath="buildTransitive\SoftwareExtravaganza.Whizbang.Generators.ContractLocks.targets" CopyToOutputDirectory="Never" />
   </ItemGroup>
 
 </Project>
