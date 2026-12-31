@@ -980,7 +980,7 @@ public static class DiagnosticDescriptors {
   );
 
   // ==========================================================================
-  // WHIZ210-223: Message contract locking
+  // WHIZ210-229: Message contract locking
   // ==========================================================================
 
   /// <summary>
@@ -1204,6 +1204,70 @@ public static class DiagnosticDescriptors {
       defaultSeverity: DiagnosticSeverity.Info,
       isEnabledByDefault: true,
       description: "Reported only by a lock command. The build writes the file it carries.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ226: Error: member missing from some versions has no default (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz226</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageMemberNotInEveryVersionNeedsDefault = new(
+      id: "WHIZ226",
+      title: "Member Missing From Some Versions Has No Default",
+      messageFormat: "'{0}.{1}' isn't in every version of its message, so documents without it have to be readable. Make it nullable or give it a default, and don't mark it required.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A version without the member is read into the same class. A required member would refuse it, and a reference with no default would be null where the class says it can't be.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ227: Error: member versions can't be right (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz227</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageMemberVersionsInvalid = new(
+      id: "WHIZ227",
+      title: "Member Versions Can't Be Right",
+      messageFormat: "The versions given for '{0}.{1}' can't be right: {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Each [InVersions] on a member names versions from 1 up, in order, that no other one on the member names.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ228: Error: two members have one name in a version (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz228</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageMemberNameUsedTwice = new(
+      id: "WHIZ228",
+      title: "Two Members Have One Name in a Version",
+      messageFormat: "'{0}.{1}' and '{0}.{2}' are both called '{3}' in version {4}. A document can hold only one of them.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A member's old name can be reused only in versions where the first member no longer has it.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ229: Error: inversions outside a message (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz229</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor InVersionsOutsideMessage = new(
+      id: "WHIZ229",
+      title: "InVersions Outside a Message",
+      messageFormat: "[InVersions] on '{0}.{1}' has no effect: '{0}' is not a message, and its members are part of whichever message uses it. Version the message instead.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Versions belong to a message. A type used inside several messages would need a different version for each of them.",
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 

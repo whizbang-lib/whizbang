@@ -1,0 +1,307 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using Microsoft.CodeAnalysis;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Generators.Analyzers;
+using Whizbang.Generators.Contracts;
+
+namespace Whizbang.Generators.Tests.Analyzers;
+
+/// <summary>
+/// One class that describes every version of its message with <c>[InVersions]</c>. Each older version is compared with a lock
+/// made from the class as it was written then, so the class can't drift from its own history. Rows A8, A9, A10, D2 and D6.
+/// </summary>
+/// <docs>fundamentals/events/message-contract-versions</docs>
+/// <code-under-test>src/Whizbang.Generators/Contracts/MemberVersions.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Generators/Analyzers/MessageContractAnalyzer.cs</code-under-test>
+[Category("Analyzers")]
+[Category("MessageContracts")]
+public class MessageContractFieldVersionTests {
+  private const string VERSION_1 = "public record Cart : IEvent { public required string CustomerName { get; init; } public decimal Total { get; init; } }";
+
+  // Version 2 adds a field.
+  private const string VERSION_2 = """
+      public record Cart : IEvent {
+        public required string CustomerName { get; init; }
+        public decimal Total { get; init; }
+        [InVersions(From = 2, Reason = "Coupons")] public string? Coupon { get; init; }
+      }
+      """;
+
+  // Version 3 removes one, and version 4 renames one.
+  private const string VERSION_4 = """
+      public record Cart : IEvent {
+        [InVersions(From = 1, Through = 3, Name = "CustomerName", Reason = "A buyer may not be a customer")] public required string BuyerName { get; init; }
+        [InVersions(Through = 2, Reason = "Pricing calculates totals")] public decimal Total { get; init; }
+        [InVersions(From = 2, Reason = "Coupons")] public string? Coupon { get; init; }
+      }
+      """;
+
+  private const string AS_IT_WAS_IN_2 = "public record Cart : IEvent { public required string CustomerName { get; init; } public decimal Total { get; init; } public string? Coupon { get; init; } }";
+  private const string AS_IT_WAS_IN_3 = "public record Cart : IEvent { public required string CustomerName { get; init; } public string? Coupon { get; init; } }";
+  private const string AS_IT_WAS_IN_4 = "public record Cart : IEvent { public required string BuyerName { get; init; } public string? Coupon { get; init; } }";
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AnAddedField_MakesTheNextVersion_AndTheOldOneStillMatchesAsync() {
+    await Assert.That(_ids(await _runAsync(VERSION_2, _locked(VERSION_1, 1)))).IsEqualTo("WHIZ211 v2");
+    await Assert.That(_ids(await _runAsync(VERSION_2, _locked(VERSION_1, 1), _locked(AS_IT_WAS_IN_2, 2)))).IsEqualTo("");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task OneClass_MatchesEveryVersionItWentThroughAsync() {
+    await Assert.That(_ids(await _runAsync(VERSION_4,
+      _locked(VERSION_1, 1), _locked(AS_IT_WAS_IN_2, 2), _locked(AS_IT_WAS_IN_3, 3), _locked(AS_IT_WAS_IN_4, 4)))).IsEqualTo("");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AChangeThatAltersAnOlderVersion_IsFoundInThatVersionAsync() {
+    // The field was added in version 2, and the attribute says 3.
+    var wrong = VERSION_2.Replace("From = 2", "From = 3");
+
+    await Assert.That(_ids(await _runAsync(wrong, _locked(VERSION_1, 1), _locked(AS_IT_WAS_IN_2, 2), _locked(AS_IT_WAS_IN_2, 3)))).IsEqualTo("WHIZ210 v2");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AVersionNothingMakes_IsSkippedAsync() {
+    // A9: no field changes in version 2, so the next version is 2 and not 3.
+    var skips = await _runAsync(VERSION_2.Replace("From = 2", "From = 3"), _locked(VERSION_1, 1));
+
+    await Assert.That(_ids(skips)).IsEqualTo("WHIZ213 v3");
+    await Assert.That(skips[0].GetMessage(CultureInfo.InvariantCulture)).Contains("the next version is 2");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AVersionInBetweenThatAnotherClassIs_IsThatClassesAsync() {
+    var source = VERSION_2.Replace("From = 2", "From = 3") + "\n[SchemaVersion(typeof(Cart), 2, Reason = \"Buyers\")] public record CartV2 : IEvent;";
+
+    await Assert.That(_ids(await _runAsync(source, _locked(VERSION_1, 1), _locked("public record Cart : IEvent;", 2), _locked(AS_IT_WAS_IN_2, 3)))).IsEqualTo("");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AFieldAddedWithoutTheAttribute_IsAChangeToEveryVersionAsync() {
+    var forgot = VERSION_2.Replace("[InVersions(From = 2, Reason = \"Coupons\")] ", "");
+
+    await Assert.That(_ids(await _runAsync(forgot, _locked(VERSION_1, 1)))).IsEqualTo("WHIZ210 v1");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ALockBuild_WritesEveryVersionStillMissing_WithTheReasonsOfEachAsync() {
+    // A project that adopts locking late has the whole history in its attributes.
+    var found = await _runAsync(VERSION_4, "new", _locked(VERSION_1, 1));
+    var locks = found.Select(static d => MessageContractLock.Parse(_content(d), out _)!).ToArray();
+
+    await Assert.That(locks.Select(static l => $"{l.Message} v{l.Version}: {string.Join(", ", l.Reasons)}").ToArray()).IsEquivalentTo([
+      "TestApp.Cart v2: Coupons", "TestApp.Cart v3: Pricing calculates totals", "TestApp.Cart v4: A buyer may not be a customer"]);
+    await Assert.That(locks.Single(static l => l.Version == 3).Shape.Hash)
+      .IsEqualTo(MessageContractLock.Parse(_locked(AS_IT_WAS_IN_3, 3).Text!, out _)!.Shape.Hash);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task SeveralChangesInOneVersion_ShareIt_AndGatherTheirReasonsAsync() {
+    // A8: the same reason given twice is one reason.
+    var found = await _runAsync("""
+        public record Cart : IEvent {
+          [InVersions(From = 2, Reason = "Gifts")] public bool IsGift { get; init; }
+          [InVersions(From = 2, Reason = "Gifts")] public string? Message { get; init; }
+          [InVersions(Through = 1, Reason = "Card numbers are gone")] public string? Card { get; init; }
+        }
+        """, "new");
+    var second = MessageContractLock.Parse(_content(found[1]), out _)!;
+
+    await Assert.That(found.Length).IsEqualTo(2);
+    await Assert.That(second.Reasons.ToArray()).IsEquivalentTo(["Card numbers are gone", "Gifts"]);
+    await Assert.That(second.Shape.Fields.Select(static f => f.Name).ToArray()).IsEquivalentTo(["IsGift", "Message"]);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AVersionWithNoReasonAnywhere_IsMissingOneAsync() {
+    // A10.
+    var silent = VERSION_2.Replace(", Reason = \"Coupons\"", "");
+
+    await Assert.That(_ids(await _runAsync(silent, _locked(VERSION_1, 1), _locked(AS_IT_WAS_IN_2, 2)))).IsEqualTo("WHIZ214 v2");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ARenamedFieldRenamedAgain_HasTheNameOfEachVersionAsync() {
+    var found = await _runAsync("""
+        public record Cart : IEvent {
+          [InVersions(Through = 1, Name = "A", Reason = "First")]
+          [InVersions(From = 2, Through = 3, Name = "B", Reason = "Second")]
+          public string? C { get; init; }
+        }
+        """, "new");
+
+    await Assert.That(found.Select(static d => MessageContractLock.Parse(_content(d), out _)!.Shape.Fields[0].Name).ToArray()).IsEquivalentTo(["A", "B", "B", "C"]);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AClassThatBeginsLater_StartsAtItsOwnVersion_AndGrowsFromThereAsync() {
+    // Example 7 and then 2: whole-type and field versions together.
+    var found = await _runAsync("""
+        [SchemaVersion("cart", 7, Reason = "Several buyers")]
+        public record CartV7 : IEvent { public int Buyers { get; init; } [InVersions(From = 8, Reason = "Coupons")] public string? Coupon { get; init; } }
+        """, "new");
+
+    await Assert.That(found.Select(static d => MessageContractLock.Parse(_content(d), out _)!).Select(static l => $"v{l.Version} {l.Shape.Fields.Length} {l.Reasons[0]}").ToArray())
+      .IsEquivalentTo(["v7 1 Several buyers", "v8 2 Coupons"]);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AVersionAnotherClassHas_IsClaimedTwiceAsync() {
+    // D6.
+    var source = VERSION_2 + "\n[SchemaVersion(typeof(Cart), 2, Reason = \"Buyers\")] public record CartV2 : IEvent;";
+
+    await Assert.That(_ids(await _runAsync(source, _locked(VERSION_1, 1)))).IsEqualTo("WHIZ217 v2 WHIZ217 v2");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ARenamedClassThatAlsoChanged_KeepsItsHistoryAsync() {
+    // D2.
+    const string pin = "aaaaaaaa-0000-0000-0000-000000000001";
+    var renamed = $"[PinnedId(\"{pin}\")] " + VERSION_2.Replace("record Cart", "record Basket");
+
+    await Assert.That(_ids(await _runAsync(renamed, _locked(VERSION_1, 1, pin)))).IsEqualTo("WHIZ211 v2");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task PositionalParameters_CanCarryTheAttributeAsync() {
+    var found = await _runAsync("""
+        public record Cart(Guid Id, [InVersions(From = 2, Reason = "Coupons")] string? Coupon = null, [property: InVersions(From = 3, Reason = "Notes")] string? Note = null) : IEvent;
+        """, "new");
+
+    await Assert.That(found.Select(static d => MessageContractLock.Parse(_content(d), out _)!.Shape.Fields.Length).ToArray()).IsEquivalentTo([1, 2, 3]);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("public required string Coupon { get; init; }", "From = 2")]
+  [Arguments("public required int Coupon { get; init; }", "Through = 1")]
+  [Arguments("public string Coupon { get; init; }", "From = 2")]
+  [Arguments("[JsonRequired] public int Coupon { get; init; }", "From = 2")]
+  public async Task AFieldMissingFromAVersion_MustBeReadableWithoutItAsync(string member, string versions) {
+    var found = await _runAsync($$"""public record Cart : IEvent { [InVersions({{versions}}, Reason = "Coupons")] {{member}} }""", _locked(VERSION_1, 1));
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ226");
+    await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture)).Contains("'Cart.Coupon'");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("public int Coupon { get; init; }")]
+  [Arguments("public bool Coupon { get; init; } = true;")]
+  [Arguments("public string Coupon { get; init; } = \"none\";")]
+  [Arguments("public List<int>? Coupon { get; init; }")]
+  [Arguments("public required string? Coupon { get; init; }")] // Read as null when a document doesn't have it (#1874).
+  public async Task AFieldWithADefaultOfAnyKind_IsFineAsync(string member) {
+    await Assert.That(_ids(await _runAsync($$"""public record Cart : IEvent { [InVersions(From = 2, Reason = "Coupons")] {{member}} }""", _locked("public record Cart : IEvent;", 1))))
+      .IsEqualTo("WHIZ211 v2");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("[InVersions(From = 3, Through = 2)]", "before it starts")]
+  [Arguments("[InVersions(From = -1)]", "from 1 up")]
+  [Arguments("[InVersions(From = 20000)]", "more than 1000")]
+  [Arguments("[InVersions(Through = 2, Name = \"A\")] [InVersions(From = 2, Through = 3, Name = \"B\")]", "version 2 is given twice")]
+  [Arguments("[InVersions(From = 2)] [InVersions(Through = 3)]", "version 2 is given twice")]
+  [Arguments("[InVersions(From = 2, Name = \"A\")]", "Through")]
+  [Arguments("[InVersions(Through = 2, Name = \" \")]", "blank")]
+  [Arguments("[InVersions]", "says nothing")]
+  public async Task VersionsThatCannotBeRight_AreAnErrorThatSaysWhyAsync(string attributes, string because) {
+    // A9.
+    var found = await _runAsync($$"""public record Cart : IEvent { {{attributes}} public string? Coupon { get; init; } }""", _locked(VERSION_1, 1));
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ227");
+    await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture)).Contains(because);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task TwoFieldsWithOneNameInAVersion_IsAnError_AndReusingAFreedNameIsNotAsync() {
+    const string source = """
+        public record Cart : IEvent {
+          [InVersions(Through = 2, Name = "Code", Reason = "Split")] public string? Coupon { get; init; }
+          [InVersions(From = FROM, Reason = "Split")] public string? Code { get; init; }
+        }
+        """;
+    var clash = await _runAsync(source.Replace("FROM", "2"), _locked(VERSION_1, 1));
+
+    await Assert.That(_ids(clash)).IsEqualTo("WHIZ228");
+    await Assert.That(clash[0].GetMessage(CultureInfo.InvariantCulture)).Contains("'Code' in version 2");
+    await Assert.That((await _runAsync(source.Replace("FROM", "3"), "new")).Select(static d => d.Id).Distinct().ToArray()).IsEquivalentTo(["WHIZ223"]);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task OnATypeThatIsNotAMessage_ItIsAnErrorAsync() {
+    await Assert.That(_ids(await _runAsync(VERSION_1 + "\npublic record Line { [InVersions(From = 2)] public string? Note { get; init; } }", _locked(VERSION_1, 1))))
+      .IsEqualTo("WHIZ229");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ABaseTypesMembers_AreTheMessagesOwnAsync() {
+    var found = await _runAsync("""
+        public abstract record Base { [InVersions(From = 2, Reason = "Tenants")] public string? Tenant { get; init; } }
+        public record Cart : Base, IEvent { public int Total { get; init; } }
+        """, "new");
+
+    await Assert.That(found.Select(static d => MessageContractLock.Parse(_content(d), out _)!.Shape.Fields.Length).ToArray()).IsEquivalentTo([1, 2]);
+  }
+
+  [RequiresAssemblyFiles]
+  private static Task<Diagnostic[]> _runAsync(string types, params (string Path, string? Text)[] files) => _runAsync(types, "", files);
+
+  [RequiresAssemblyFiles]
+  private static async Task<Diagnostic[]> _runAsync(string types, string mode, params (string Path, string? Text)[] files) => [..
+    (await AnalyzerTestHelper.GetDiagnosticsAsync<MessageContractAnalyzer>(_source(types), files, new() { ["build_property.WhizbangLockContracts"] = mode }))
+    .Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal))
+    .OrderBy(static d => d.GetMessage(CultureInfo.InvariantCulture), StringComparer.Ordinal)];
+
+  [RequiresAssemblyFiles]
+  private static (string Path, string? Text) _locked(string types, int version, string? pin = null) {
+    var compilation = AnalyzerTestHelper.CreateCompilationWithFrameworkReferences(_source(types));
+    var shape = MessageContractShapeReader.Read(compilation.GetTypeByMetadataName("TestApp.Cart")!, "event", compilation);
+    return ($"/repo/.whizbang/contracts/TestApp.Cart/v{version}.json",
+      new MessageContractLock("TestApp.Cart", version, "TestApp.Cart", pin, ["Because"], shape).ToJson());
+  }
+
+  // Each id with the version its message names, where it names one.
+  private static string _ids(IEnumerable<Diagnostic> diagnostics) => string.Join(" ", diagnostics.Select(static d => {
+    var before = d.GetMessage(CultureInfo.InvariantCulture).Split(" of message ");
+    return before.Length > 1 ? $"{d.Id} v{before[0].Split(' ')[^1]}" : d.Id;
+  }));
+
+  private static string _content(Diagnostic diagnostic) => System.Text.Encoding.UTF8.GetString(
+    System.Buffers.Text.Base64Url.DecodeFromChars(diagnostic.Properties[MessageContractAnalyzer.LOCK_PROPERTY]!.Split('.')[2]));
+
+  private static string _source(string types) => $$"""
+      #nullable enable
+      using System;
+      using System.Collections.Generic;
+      using System.Text.Json.Serialization;
+      using Whizbang.Core;
+      using Whizbang.Core.Attributes;
+      namespace TestApp;
+      {{types}}
+      """;
+}

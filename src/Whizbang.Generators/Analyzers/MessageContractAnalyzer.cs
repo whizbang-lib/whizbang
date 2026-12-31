@@ -46,6 +46,10 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     DiagnosticDescriptors.MessageContractVersionGone,
     DiagnosticDescriptors.MessageContractLockModeUnknown,
     DiagnosticDescriptors.MessageContractLockContent,
+    DiagnosticDescriptors.MessageMemberNotInEveryVersionNeedsDefault,
+    DiagnosticDescriptors.MessageMemberVersionsInvalid,
+    DiagnosticDescriptors.MessageMemberNameUsedTwice,
+    DiagnosticDescriptors.InVersionsOutsideMessage,
   ];
 
   /// <summary>The property of a WHIZ223 that carries the file: its kind, path and text, the last two in base64url.</summary>
