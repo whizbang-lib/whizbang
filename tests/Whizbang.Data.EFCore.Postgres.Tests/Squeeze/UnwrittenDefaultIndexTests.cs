@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TUnit.Core;
 using Whizbang.Core.Serialization;
@@ -26,13 +28,17 @@ public class UnwrittenDefaultIndexTests : EFCoreTestBase {
       Messages.Add(formatter(state, exception));
   }
 
-  private async Task _runAsync(Func<SqueezeScenarios.Host, Task> scenario) {
+  private static SqueezeScenarios.Host _host(WorkCoordinationDbContext context, string connectionString) {
     var logger = new CapturingLogger();
+    return new SqueezeScenarios.Host(connectionString,
+      new EFCoreWorkCoordinator<WorkCoordinationDbContext>(context, JsonContextRegistry.CreateCombinedOptions(), logger) {
+        SqueezePrerequisitesUnmet = (_, _) => null,
+      }, logger.Messages);
+  }
+
+  private async Task _runAsync(Func<SqueezeScenarios.Host, Task> scenario) {
     await using var context = CreateDbContext();
-    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(context, JsonContextRegistry.CreateCombinedOptions(), logger) {
-      SqueezePrerequisitesUnmet = (_, _) => null,
-    };
-    await scenario(new SqueezeScenarios.Host(ConnectionString, coordinator, logger.Messages));
+    await scenario(_host(context, ConnectionString));
   }
 
   [Test]
@@ -52,6 +58,60 @@ public class UnwrittenDefaultIndexTests : EFCoreTestBase {
     _runAsync(SqueezeScenarios.ASqueezeThatStillDamagesAnIndex_IsRepaired_AndNotRepeatedAsync);
 
   [Test]
+  public Task ASqueezeThatDidNotRun_VouchesForNoIndexAsync() =>
+    _runAsync(SqueezeScenarios.ASqueezeThatDidNotRun_VouchesForNoIndexAsync);
+
+  [Test]
   public Task ASqueezeThatDamagesAnIndex_WithARowStoredTwice_LeavesTheRepairToTheCycleAsync() =>
     _runAsync(SqueezeScenarios.ASqueezeThatDamagesAnIndex_WithARowStoredTwice_LeavesTheRepairToTheCycleAsync);
+
+  [Test]
+  public Task DamagedIndexes_AreFound_AndASoundOneIsReadOnceAsync() =>
+    _runAsync(SqueezeScenarios.DamagedIndexes_AreFound_AndASoundOneIsReadOnceAsync);
+
+  [Test]
+  public Task AnIndexThePlannerPassesOver_IsNotTakenAsSoundAsync() =>
+    _runAsync(SqueezeScenarios.AnIndexThePlannerPassesOver_IsNotTakenAsSoundAsync);
+
+  [Test]
+  public Task ADamagedIndex_IsRebuilt_AndIsNoLongerReportedAsync() =>
+    _runAsync(SqueezeScenarios.ADamagedIndex_IsRebuilt_AndIsNoLongerReportedAsync);
+
+  [Test]
+  public Task RowsUnderOneKey_AreListed_AndTheRowWrittenLastIsLeftAsync() =>
+    _runAsync(SqueezeScenarios.RowsUnderOneKey_AreListed_AndTheRowWrittenLastIsLeftAsync);
+
+  [Test]
+  public Task RowsOfDifferentRecordsUnderOneKey_AreNeverRemovedAsync() =>
+    _runAsync(SqueezeScenarios.RowsOfDifferentRecordsUnderOneKey_AreNeverRemovedAsync);
+
+  [Test]
+  public Task ARebuildRefusedForARowStoredTwice_LeavesNoCopyBehindAsync() =>
+    _runAsync(SqueezeScenarios.ARebuildRefusedForARowStoredTwice_LeavesNoCopyBehindAsync);
+
+  [Test]
+  public Task ARebuildBehindAnOpenTransaction_GivesUp_AndTheNextOneCleansUpAsync() =>
+    _runAsync(SqueezeScenarios.ARebuildBehindAnOpenTransaction_GivesUp_AndTheNextOneCleansUpAsync);
+
+  [Test]
+  public async Task ATableTheRoleDoesNotOwn_IsReportedAndLeftAsync() {
+    await _runAsync(host => SqueezeScenarios.ATableTheRoleDoesNotOwn_IsReportedAndLeftAsync(host, connectionString => _host(
+      new WorkCoordinationDbContext(new DbContextOptionsBuilder<WorkCoordinationDbContext>().UseNpgsql(connectionString)
+        .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning)).Options), connectionString)));
+  }
+
+  /// <summary>With a schema-initialization connection configured, the indexes are read and rebuilt on it.</summary>
+  [Test]
+  public async Task WithASchemaInitConnection_TheRepairRunsOnItAsync() {
+    var services = new ServiceCollection();
+    services.AddKeyedSingleton<SchemaInitConnection>(typeof(WorkCoordinationDbContext), new SchemaInitConnection(ConnectionString));
+    await using var provider = services.BuildServiceProvider();
+    await using var context = new WorkCoordinationDbContext(new DbContextOptionsBuilder<WorkCoordinationDbContext>()
+      .UseNpgsql(ConnectionString)
+      .UseApplicationServiceProvider(provider)
+      .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
+      .Options);
+
+    await SqueezeScenarios.ADamagedIndex_IsRebuilt_AndIsNoLongerReportedAsync(_host(context, ConnectionString));
+  }
 }

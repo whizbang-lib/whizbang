@@ -615,6 +615,7 @@ Whizbang:Workers:LeaseRenewal:LeaseSeconds=300
 Whizbang:Workers:Maintenance:AllowTableRewrite=false
 Whizbang:Workers:Maintenance:BlueGreenRewriteMaxPerCycle=1
 Whizbang:Workers:Maintenance:ConcludeExhaustedInboxRows=true
+Whizbang:Workers:Maintenance:DamagedIndexStreamsPerCycle=100
 Whizbang:Workers:Maintenance:DestructionRetryBackoffSeconds=300
 Whizbang:Workers:Maintenance:Enabled=true
 Whizbang:Workers:Maintenance:ExhaustedInboxConcludeLimit=500

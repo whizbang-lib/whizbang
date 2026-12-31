@@ -2473,6 +2473,55 @@ public interface IWorkCoordinator {
     new(await ReindexQueueIndexAsync(indexName, cancellationToken).ConfigureAwait(false));
 
   /// <summary>
+  /// The indexes on framework tables a table rewrite left with blank entries, and those it may have where reading them
+  /// cannot tell (#3442), the damaged ones first. An index is read once after each rewrite.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One entry per index owed a repair; empty when the backend has none (the default).</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  Task<IReadOnlyList<DamagedIndex>> GetDamagedIndexesAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<DamagedIndex>>([]);
+
+  /// <summary>
+  /// Rebuilds a damaged index with <c>REINDEX CONCURRENTLY</c>, unless two rows still hold one of its keys (#3442).
+  /// </summary>
+  /// <param name="index">An index <see cref="GetDamagedIndexesAsync"/> reported.</param>
+  /// <param name="lockTimeout">The longest the rebuild waits for any one lock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What the rebuild did; no size when nothing was rebuilt, or by default.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  Task<QueueIndexRebuild> RebuildDamagedIndexAsync(DamagedIndex index, TimeSpan lockTimeout, CancellationToken cancellationToken = default) =>
+    Task.FromResult(new QueueIndexRebuild(null));
+
+  /// <summary>The streams that hold two or more rows under one key of a damaged index, in id order (#3442).</summary>
+  /// <param name="index">An index <see cref="GetDamagedIndexesAsync"/> reported as <see cref="DamagedIndex.KeyedByStream"/>.</param>
+  /// <param name="after">Only streams after this one; the empty id starts from the first.</param>
+  /// <param name="limit">The most streams to return.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams; none by default.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  Task<IReadOnlyList<Guid>> GetDuplicatedStreamsAsync(
+      DamagedIndex index, Guid after, int limit, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// Leaves one row, the one written last, for each key of the index a stream holds twice (#3442). Call only once the
+  /// stream has just been rebuilt from its events: the rows removed are not kept anywhere.
+  /// </summary>
+  /// <param name="index">An index <see cref="GetDamagedIndexesAsync"/> reported as <see cref="DamagedIndex.KeyedByStream"/>.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows removed; none by default.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  Task<int> RemoveDuplicateRowsAsync(DamagedIndex index, Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
   /// Records one transition on this instance's own row (#1636): the stage, what it is doing, the lifecycle phase and
   /// the library version, in one update. The only write of an instance's phase: a stage entered writes the phase it
   /// maps to, and a pause or a stand-by writes its phase and keeps the stage. Returns false when the instance has no row

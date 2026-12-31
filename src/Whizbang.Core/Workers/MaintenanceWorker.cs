@@ -418,6 +418,8 @@ public sealed partial class MaintenanceWorker(
       withdrawn?.UpdateSealReading(null);
       var maintenance = sp.GetService<Whizbang.Core.Observability.MaintenanceMetrics>();
       maintenance?.UpdateCutsAwaitingSeal(null);
+      // #3442: and the damaged indexes.
+      maintenance?.UpdateDamagedIndexes(null);
       // #3378: the streams that wait for the end-of-life step are the holder's to report too.
       maintenance?.UpdateStreamDispositionBacklog(null, default);
       // #3164: the health report is the holder's too; what this instance logged is forgotten, so it states the whole
@@ -2395,6 +2397,15 @@ public sealed class MaintenanceWorkerOptions {
   /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PgSqueezeTableRewriterTests.cs:TheLockTimeout_DefaultsToTwoSeconds_AndBindsFromConfigurationAsync</tests>
   public TimeSpan SqueezeLockTimeout { get; set; } = SqueezeLockTimeouts.Default.Guard;
+
+  /// <summary>
+  /// The most streams one maintenance cycle rebuilds from their events to repair a perspective table whose damaged index let
+  /// a second row in under one key (<c>Whizbang:Workers:Maintenance:DamagedIndexStreamsPerCycle</c>). Default 100; the rest
+  /// follow on later cycles. <c>0</c> rebuilds none, so such a table is only reported (#3442).
+  /// </summary>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DamagedIndexRepairStepTests.cs:TheStreamsPerCycle_DefaultTo100_BindFromConfiguration_AndAreValidatedAsync</tests>
+  public int DamagedIndexStreamsPerCycle { get; set; } = 100;
 
   /// <summary>
   /// The bloat ratio at or above which a table is offered for rewrite

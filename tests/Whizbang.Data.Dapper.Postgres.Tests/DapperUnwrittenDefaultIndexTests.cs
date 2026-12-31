@@ -25,13 +25,15 @@ public class DapperUnwrittenDefaultIndexTests : PostgresTestBase {
       Messages.Add(formatter(state, exception));
   }
 
-  private async Task _runAsync(Func<SqueezeScenarios.Host, Task> scenario) {
+  private static SqueezeScenarios.Host _host(string connectionString) {
     var logger = new CapturingLogger();
-    var coordinator = new DapperWorkCoordinator(ConnectionString, JsonContextRegistry.CreateCombinedOptions(), logger) {
-      SqueezePrerequisitesUnmet = (_, _) => null,
-    };
-    await scenario(new SqueezeScenarios.Host(ConnectionString, coordinator, logger.Messages));
+    return new SqueezeScenarios.Host(connectionString,
+      new DapperWorkCoordinator(connectionString, JsonContextRegistry.CreateCombinedOptions(), logger) {
+        SqueezePrerequisitesUnmet = (_, _) => null,
+      }, logger.Messages);
   }
+
+  private Task _runAsync(Func<SqueezeScenarios.Host, Task> scenario) => scenario(_host(ConnectionString));
 
   [Test]
   public Task ATableWithAnUnwrittenDefault_StaysSoundThroughEverySqueezeAsync() =>
@@ -50,6 +52,43 @@ public class DapperUnwrittenDefaultIndexTests : PostgresTestBase {
     _runAsync(SqueezeScenarios.ASqueezeThatStillDamagesAnIndex_IsRepaired_AndNotRepeatedAsync);
 
   [Test]
+  public Task ASqueezeThatDidNotRun_VouchesForNoIndexAsync() =>
+    _runAsync(SqueezeScenarios.ASqueezeThatDidNotRun_VouchesForNoIndexAsync);
+
+  [Test]
   public Task ASqueezeThatDamagesAnIndex_WithARowStoredTwice_LeavesTheRepairToTheCycleAsync() =>
     _runAsync(SqueezeScenarios.ASqueezeThatDamagesAnIndex_WithARowStoredTwice_LeavesTheRepairToTheCycleAsync);
+
+  [Test]
+  public Task DamagedIndexes_AreFound_AndASoundOneIsReadOnceAsync() =>
+    _runAsync(SqueezeScenarios.DamagedIndexes_AreFound_AndASoundOneIsReadOnceAsync);
+
+  [Test]
+  public Task AnIndexThePlannerPassesOver_IsNotTakenAsSoundAsync() =>
+    _runAsync(SqueezeScenarios.AnIndexThePlannerPassesOver_IsNotTakenAsSoundAsync);
+
+  [Test]
+  public Task ADamagedIndex_IsRebuilt_AndIsNoLongerReportedAsync() =>
+    _runAsync(SqueezeScenarios.ADamagedIndex_IsRebuilt_AndIsNoLongerReportedAsync);
+
+  [Test]
+  public Task RowsUnderOneKey_AreListed_AndTheRowWrittenLastIsLeftAsync() =>
+    _runAsync(SqueezeScenarios.RowsUnderOneKey_AreListed_AndTheRowWrittenLastIsLeftAsync);
+
+  [Test]
+  public Task RowsOfDifferentRecordsUnderOneKey_AreNeverRemovedAsync() =>
+    _runAsync(SqueezeScenarios.RowsOfDifferentRecordsUnderOneKey_AreNeverRemovedAsync);
+
+  [Test]
+  public Task ARebuildRefusedForARowStoredTwice_LeavesNoCopyBehindAsync() =>
+    _runAsync(SqueezeScenarios.ARebuildRefusedForARowStoredTwice_LeavesNoCopyBehindAsync);
+
+  [Test]
+  public Task ARebuildBehindAnOpenTransaction_GivesUp_AndTheNextOneCleansUpAsync() =>
+    _runAsync(SqueezeScenarios.ARebuildBehindAnOpenTransaction_GivesUp_AndTheNextOneCleansUpAsync);
+
+  [Test]
+  public async Task ATableTheRoleDoesNotOwn_IsReportedAndLeftAsync() {
+    await _runAsync(host => SqueezeScenarios.ATableTheRoleDoesNotOwn_IsReportedAndLeftAsync(host, _host));
+  }
 }

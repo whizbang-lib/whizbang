@@ -274,6 +274,12 @@ public static class WorkerPipelineExtensions {
       new BlueGreenTableRewriter(
         sp.GetRequiredService<IServiceScopeFactory>(),
         sp.GetRequiredService<ILogger<BlueGreenTableRewriter>>())));
+    // #3442: the indexes an earlier squeeze left with blank entries are repaired, ahead of the online rewrite.
+    // <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, DamagedIndexRepairStep>(sp =>
+      new DamagedIndexRepairStep(
+        sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>(),
+        sp.GetRequiredService<ILogger<DamagedIndexRepairStep>>())));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, OnlineTableRewriteStep>(sp =>
       new OnlineTableRewriteStep(
         sp.GetServices<ITableRewriter>(),
@@ -491,6 +497,11 @@ public static class WorkerPipelineExtensions {
       Whizbang.Core.Health.IWhizbangHealthSource,
       Whizbang.Core.Health.IntegrityPinAgeHealthSource>());
     services.TryAddSingleton<Whizbang.Core.Observability.MaintenanceMetrics>();
+    // TURNKEY (#3442): reports Degraded while an index a table rewrite damaged is not repaired.
+    // <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<
+      Whizbang.Core.Health.IWhizbangHealthSource,
+      Whizbang.Core.Health.DamagedIndexHealthSource>());
     services.TryAddSingleton<IntegrityCheckpointWorker>();
     services.TryAddSingleton<SubscriptionExpansionWorker>();
     services.TryAddSingleton<IntegrityAuditWorker>();

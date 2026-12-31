@@ -4025,6 +4025,58 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return await work(initConnection, qualified, cancellationToken).ConfigureAwait(false);
   }
 
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public Task<IReadOnlyList<DamagedIndex>> GetDamagedIndexesAsync(CancellationToken cancellationToken = default) =>
+    _onOwnerConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.FindAsync(conn, prefix, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>The rebuild runs only as the table's owner; a table the role does not own is reported and left alone.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public Task<QueueIndexRebuild> RebuildDamagedIndexAsync(DamagedIndex index, TimeSpan lockTimeout, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _onOwnerConnectionAsync(async (conn, prefix) => {
+      if (await TableMaintenanceSql.NotOwnedReasonAsync(conn, prefix + PgIdentifier.Quote(index.TableName), index.TableName, cancellationToken)
+            .ConfigureAwait(false) is { } notOwned) {
+        EFCoreWorkCoordinatorLog.QueueIndexNotTouched(_log, index.IndexName, QueueIndexSql.REBUILT, notOwned);
+        return new QueueIndexRebuild(null);
+      }
+      return await UnwrittenDefaultIndexes.RebuildAsync(conn, prefix, index, lockTimeout, cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public Task<IReadOnlyList<Guid>> GetDuplicatedStreamsAsync(
+      DamagedIndex index, Guid after, int limit, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _onOwnerConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.DuplicatedStreamsAsync(conn, prefix, index, after, limit, cancellationToken), cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public Task<int> RemoveDuplicateRowsAsync(DamagedIndex index, Guid streamId, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _onOwnerConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.RemoveOlderDuplicatesAsync(conn, prefix, index, streamId, cancellationToken), cancellationToken);
+  }
+
+  /// <summary>
+  /// Runs <paramref name="work"/> on the schema-initialization connection when one is configured (its role owns the
+  /// tables), otherwise on the coordinator's own, with the framework schema's prefix.
+  /// </summary>
+  private async Task<T> _onOwnerConnectionAsync<T>(
+      Func<System.Data.Common.DbConnection, string, Task<T>> work, CancellationToken cancellationToken) {
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+    var prefix = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "");
+    if (_schemaInitConnectionString() is { } initConnectionString) {
+      return await _onSchemaInitConnectionAsync(
+        initConnectionString, prefix, (conn, schemaPrefix, _) => work(conn, schemaPrefix), cancellationToken).ConfigureAwait(false);
+    }
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    return await work(__scope.Connection, prefix).ConfigureAwait(false);
+  }
+
   /// <summary>
   /// Runs <paramref name="work"/> on the index when the catalog says it is an index on a queue table with the validity
   /// <paramref name="wantValid"/>, on a connection whose role owns the table; otherwise logs why not and returns
