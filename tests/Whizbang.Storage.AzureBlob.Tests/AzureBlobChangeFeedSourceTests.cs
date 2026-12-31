@@ -97,16 +97,18 @@ public class AzureBlobChangeFeedSourceTests {
   public async Task Reading_ResumesFromTheTokenItReturned_AndStartsNowOrAtTheBeginningAsync() {
     var records = AzureChangeFixtures.ChangeFeedRecords();
     var client = new RecordedChangeFeedClient(records);
-    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 9, 7, 0, TimeSpan.Zero));
+    var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 10, 22, 0, TimeSpan.Zero));
 
     var first = await _source(client).ReadAsync(null, 2, default);
     var next = await _source(client).ReadAsync(first.Cursor, 2, default);
-    var fromNow = await _source(client, start: AzureBlobChangeFeedStart.Now, time: time).ReadAsync(null, 100, default);
+    var now = _source(client, start: AzureBlobChangeFeedStart.Now, time: time);
+    var start = await now.ReadAsync(null, 100, default);
+    var fromNow = await now.ReadAsync(start.Cursor, 100, default);
 
     await Assert.That(first.Changes.Select(c => c.Kind)).IsEquivalentTo([StorageChangeKind.ObjectCreated, StorageChangeKind.ObjectContentUpdated]);
     await Assert.That(next.Changes.Select(c => c.PropertyChange)).IsEquivalentTo([StoragePropertyChange.Metadata, StoragePropertyChange.Tags]);
     await Assert.That(fromNow.Changes[0].ProviderEventId).IsEqualTo("62616073-8020-0000-00ff-233467060cc3")
-      .Because("starting now skips what happened before");
+      .Because("starting now skips the segments that can hold nothing made after the start");
     await Assert.That(client.Calls).IsEquivalentTo(["beginning", "continue 2", "from 2026-12-20T09:07:00.0000000+00:00"],
       TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
@@ -184,6 +186,7 @@ public class AzureBlobChangeFeedSourceTests {
   private sealed class OnePage(Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent record) : Azure.AsyncPageable<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent> {
     public override async IAsyncEnumerable<Azure.Page<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent>> AsPages(
         string? continuationToken = null, int? pageSizeHint = null) {
+      RecordedChangeFeedClient.RefuseContinuation(continuationToken);
       await Task.CompletedTask;
       yield return Azure.Page<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent>.FromValues([record], null, new NoResponse());
     }
@@ -195,7 +198,7 @@ public class AzureBlobChangeFeedSourceTests {
 
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.ObjectRenamed)).Contains("EventGrid");
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.ContainerCreated)).Contains("No Azure Blob source reports container changes");
-    await Assert.That(source.DescribeFix(StorageChangeCapabilities.Push)).Contains("seconds to minutes");
+    await Assert.That(source.DescribeFix(StorageChangeCapabilities.Push)).Contains("more than an hour after it was made").And.Contains(":Source to EventGrid");
     await Assert.That(source.DescribeFix(StorageChangeCapabilities.ObjectRenamed | StorageChangeCapabilities.Push).Split(". ").Length)
       .IsGreaterThan(1).Because("each missing capability gets its own fix");
   }

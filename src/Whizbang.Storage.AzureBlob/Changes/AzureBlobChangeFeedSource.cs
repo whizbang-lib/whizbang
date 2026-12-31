@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using Azure.Storage.Blobs.ChangeFeed;
 using Whizbang.Core.StorageChanges;
 
@@ -8,14 +9,32 @@ namespace Whizbang.Storage.AzureBlob;
 
 /// <summary>
 /// Storage changes from the Azure Blob change feed (#3241): ordered per blob, durable, and read from a saved position (the
-/// change feed's continuation token), so a restart or a takeover misses nothing. Published seconds to minutes after a
-/// change, and needs change feed enabled on the account. Reports property, metadata, tag and tier changes and deletes;
+/// change feed's continuation token), so a restart or a takeover misses nothing. Late: the feed is kept in hourly segments,
+/// and the SDK reads only those the account has completed, so a change is reported only once its hour is over and
+/// published, which can be more than an hour after it was made. Needs change feed enabled on the account. Reports property,
+/// metadata, tag and tier changes and deletes;
 /// creates and overwrites when blob versioning is enabled (<see cref="AzureBlobChangeOptions.BlobVersioning"/>), since the feed
 /// tells them apart only by the version an overwrite replaced, and otherwise both as writes. It records no renames and no container changes.
 /// </summary>
+/// <remarks>
+/// With <see cref="AzureBlobChangeFeedStart.Now"/> and no saved position, the first read returns the time itself as the
+/// position, before the feed is read. Until its hour is published the feed returns no page, and so no continuation token; a
+/// start taken from the clock at every read would stay ahead of the feed, and nothing would ever be reported.
+/// </remarks>
 /// <docs>fundamentals/storage/azure-blob-change-events#the-change-feed-source</docs>
 /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeFeedSourceTests.cs</tests>
+/// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeFeedStartTests.cs</tests>
 public sealed class AzureBlobChangeFeedSource : IStorageChangeSource {
+  /// <summary>What a position that is a start time begins with; the SDK's continuation token is a JSON object, so it begins with a brace.</summary>
+  private const string START = "whizbang-start:";
+
+  /// <summary>
+  /// How long after a segment's time a change it holds can have been made: the segment's hour, and the 15 minutes Microsoft
+  /// gives as the bound of its approximate time. The feed is read from this much before the start, so no change made after
+  /// the start is in a segment passed over.
+  /// </summary>
+  private static readonly TimeSpan _segmentReach = TimeSpan.FromMinutes(75);
+
   private readonly BlobChangeFeedClient _client;
   private readonly AzureBlobChangeOptions _options;
   private readonly TimeProvider _time;
@@ -67,16 +86,21 @@ public sealed class AzureBlobChangeFeedSource : IStorageChangeSource {
       fixes.Add("No Azure Blob source reports container changes; remove ContainerCreated and ContainerDeleted from the watch.");
     }
     if ((missing & StorageChangeCapabilities.Push) != 0) {
-      fixes.Add("The change feed is published seconds to minutes after a change; set " + AzureBlobStorageOptions.CHANGES_SECTION
-        + ":Source to EventGrid for changes pushed as they happen.");
+      fixes.Add("The change feed reports a change only once its hour is over and published, which can be more than an hour after it was made; set "
+        + AzureBlobStorageOptions.CHANGES_SECTION + ":Source to EventGrid for changes pushed as they happen.");
     }
     return string.Join(" ", fixes);
   }
 
   /// <inheritdoc />
   public async Task<StorageChangeBatch> ReadAsync(string? cursor, int maxChanges, CancellationToken cancellationToken) {
+    if (cursor is null && _options.StartFrom == AzureBlobChangeFeedStart.Now) {
+      // Saved before the feed is read, so neither a feed with nothing published yet nor one that fails moves the start.
+      return StorageChangeBatch.Empty(START + _time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
+    }
     // One page of the feed: the SDK fills it up to the size asked for, and its token is the position after it.
-    var pages = _changes(cursor).AsPages(cursor, maxChanges).GetAsyncEnumerator(cancellationToken);
+    // The position goes to GetChangesAsync: the SDK's AsPages refuses a continuation token.
+    var pages = _changes(cursor).AsPages(pageSizeHint: maxChanges).GetAsyncEnumerator(cancellationToken);
     await using (pages.ConfigureAwait(false)) {
       if (!await pages.MoveNextAsync().ConfigureAwait(false)) {
         return StorageChangeBatch.Empty(cursor);
@@ -87,13 +111,20 @@ public sealed class AzureBlobChangeFeedSource : IStorageChangeSource {
     }
   }
 
-  // The feed from the saved position; with none, from now or from the beginning, as configured.
+  // The feed from the saved position, a continuation token or a start time; with none, from the beginning.
   private Azure.AsyncPageable<BlobChangeFeedEvent> _changes(string? cursor) {
-    if (cursor is not null) {
-      return _client.GetChangesAsync(cursor);
+    if (cursor is null) {
+      return _client.GetChangesAsync();
     }
-    return _options.StartFrom == AzureBlobChangeFeedStart.Beginning ? _client.GetChangesAsync() : _client.GetChangesAsync(_time.GetUtcNow(), null);
+    return cursor.StartsWith(START, StringComparison.Ordinal) ? _client.GetChangesAsync(_start(cursor) - _segmentReach, null) : _client.GetChangesAsync(cursor);
   }
+
+  private DateTimeOffset _start(string position) =>
+    DateTimeOffset.TryParseExact(position.AsSpan(START.Length), "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)
+      ? start
+      : throw new InvalidOperationException(
+        $"The saved position of the storage change source {Name} is '{position}', a start time that cannot be read. Delete the source's row "
+        + "from wh_storage_change_cursors to start it again, from now or from the beginning as configured.");
 
   /// <inheritdoc />
   /// <remarks>Nothing to acknowledge: the saved position is the acknowledgement.</remarks>

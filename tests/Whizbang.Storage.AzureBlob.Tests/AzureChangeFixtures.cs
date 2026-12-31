@@ -115,9 +115,17 @@ internal sealed class RecordedChangeFeedClient(IReadOnlyList<BlobChangeFeedEvent
     return new Pages(records, at);
   }
 
+  /// <summary>As the SDK's own pages do: they take a continuation token only through <c>GetChangesAsync(string)</c>.</summary>
+  public static void RefuseContinuation(string? continuationToken) {
+    if (continuationToken is not null) {
+      throw new ArgumentException("continuationToken not supported.  Use BlobChangeFeedClient.GetChangesAsync(string) instead", nameof(continuationToken));
+    }
+  }
+
   private sealed class Pages(IReadOnlyList<BlobChangeFeedEvent> records, int start) : AsyncPageable<BlobChangeFeedEvent> {
     public override async IAsyncEnumerable<Page<BlobChangeFeedEvent>> AsPages(string? continuationToken = null, int? pageSizeHint = null) {
-      var at = continuationToken is null ? start : int.Parse(continuationToken, CultureInfo.InvariantCulture);
+      RefuseContinuation(continuationToken);
+      var at = start;
       var size = pageSizeHint ?? 100;
       await Task.CompletedTask;
       while (true) {

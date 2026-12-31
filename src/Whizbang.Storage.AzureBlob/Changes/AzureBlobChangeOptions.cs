@@ -13,8 +13,8 @@ public enum AzureBlobChangeSource {
   None = 0,
 
   /// <summary>
-  /// The blob change feed: ordered per blob, durable and replayable from a saved position, published seconds to minutes
-  /// after the change. Needs change feed enabled on the account.
+  /// The blob change feed: ordered per blob, durable and replayable from a saved position. A change is reported only once its
+  /// hour is over and published, which can be more than an hour after it was made. Needs change feed enabled on the account.
   /// </summary>
   ChangeFeed = 1,
 
@@ -36,7 +36,10 @@ public enum AzureBlobChangeSource {
 /// <docs>fundamentals/storage/azure-blob-change-events#the-change-feed-source</docs>
 /// <tests>tests/Whizbang.Storage.AzureBlob.Tests/AzureBlobChangeFeedSourceTests.cs</tests>
 public enum AzureBlobChangeFeedStart {
-  /// <summary>At the hour the source first reads (the change feed is kept in hourly segments): what happened before is not dispatched.</summary>
+  /// <summary>
+  /// When the source first reads: the time is saved, and every change made after it is dispatched. The change feed is kept in
+  /// hourly segments of approximate time, so changes made up to about two and a quarter hours before it may be dispatched too.
+  /// </summary>
   Now = 0,
 
   /// <summary>At the oldest change the account still keeps.</summary>
