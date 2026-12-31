@@ -29,6 +29,8 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
     DiagnosticDescriptors.RepresentsMessageInvalid,
     DiagnosticDescriptors.RepresentsMessageTwice,
     DiagnosticDescriptors.RepresentedMessageIsHere,
+    DiagnosticDescriptors.RepresentationIncompatible,
+    DiagnosticDescriptors.MessageContractLockUnusable,
   ];
 
   /// <inheritdoc/>

@@ -1272,7 +1272,7 @@ public static class DiagnosticDescriptors {
   );
 
   // ==========================================================================
-  // WHIZ230-232: Reading another service's message as a local type
+  // WHIZ230-233: Reading another service's message as a local type
   // ==========================================================================
 
   /// <summary>
@@ -1320,6 +1320,22 @@ public static class DiagnosticDescriptors {
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
       description: "A type that stands for a message is for a service without the sender's code. Handle the real type, or drop the reference to it.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ233: Error: type can't read the message it represents (#3373).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz233</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor RepresentationIncompatible = new(
+      id: "WHIZ233",
+      title: "Type Can't Read the Message It Represents",
+      messageFormat: "'{0}' can't read message '{1}': {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The sender's message contract lock says what the message holds. A member this type requires has to be in it, with a type this one can hold.",
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 

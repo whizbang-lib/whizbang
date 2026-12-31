@@ -8,6 +8,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Generators.Analyzers;
+using Whizbang.Generators.Contracts;
 
 namespace Whizbang.Generators.Tests.Analyzers;
 
@@ -103,6 +104,46 @@ public class RepresentsMessageAnalyzerTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task TheSendersLock_SaysWhetherTheTypeCanReadItAsync() {
+    const string reader = "public record CartForShipping : IEvent { public required Guid CartId { get; init; } public string? Coupon { get; init; } }";
+    var first = _senders(1, [new("Id", "guid", Required: true)]);
+    var second = _senders(2, [new("CartId", "guid", Required: true), new("Total", "decimal")]);
+
+    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Cart\", Version = 2)] {reader}", first, second))).IsEqualTo("");
+    var found = await _runAsync($"[RepresentsMessage(\"Sales.Cart\", Version = 1)] {reader}", first, second);
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ233");
+    await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture))
+      .IsEqualTo("'CartForShipping' can't read message 'Sales.Cart': version 1: it requires 'CartId', which the message doesn't have");
+
+    // With no version named, the latest is the one that matters.
+    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Cart\")] {reader}", first, second))).IsEqualTo("");
+    await Assert.That(_ids(await _runAsync($"[RepresentsMessage(\"Sales.Other\")] {reader}", first))).IsEqualTo("").Because("nothing is known about that message");
+    await Assert.That((await _runAsync($"[RepresentsMessage(\"Sales.Cart\", Version = 3)] {reader}", first, second))[0].GetMessage(CultureInfo.InvariantCulture))
+      .Contains("version 3 is not among the locks at hand, which go up to 2");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ALockFromAnotherProjectsFolder_IsTheSenders_AndNotThisProjectsAsync() {
+    // The sender lives in the same repository, so the project names its folder instead of keeping a copy.
+    var file = ("/repo/Sales/.whizbang/contracts/Sales.Cart/v1.json", _senders(1, [new("Id", "guid", Required: true)]).Item2);
+    var source = _source("[RepresentsMessage(\"Sales.Cart\")] public record Mine : IEvent { public required Guid CartId { get; init; } }\npublic record Own : IEvent;");
+    Dictionary<string, string> options = new() { ["build_property.ProjectDir"] = "/repo/Shipping/" };
+
+    await Assert.That(_ids(await AnalyzerTestHelper.GetDiagnosticsAsync<RepresentsMessageAnalyzer>(source, [file], options))).IsEqualTo("WHIZ233");
+    // WHIZ212: this project's own message has never been locked. The sender's lock is neither one of its own, nor an event gone missing.
+    await Assert.That(_ids(await AnalyzerTestHelper.GetDiagnosticsAsync<MessageContractAnalyzer>(source, [file], options))).IsEqualTo("WHIZ212");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ASendersLockThatCannotBeRead_IsAnErrorAsync() {
+    await Assert.That(_ids(await _runAsync("[RepresentsMessage(\"Sales.Cart\")] public record Mine : IEvent;", ("/repo/.whizbang/represented/Sales.Cart/v1.json", "{"))))
+      .IsEqualTo("WHIZ215");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task ARepresentation_NeedsNoPinnedIdAsync() {
     await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<PinnedIdAnalyzer>(_source($$"""[RepresentsMessage("Sales.CartCreated")] {{CART}}""")))
       .Where(static d => d.Id == "WHIZ110").ToArray()).IsEmpty();
@@ -110,12 +151,15 @@ public class RepresentsMessageAnalyzerTests {
   }
 
   [RequiresAssemblyFiles]
-  private static async Task<Diagnostic[]> _runAsync(string types) => [..
-    (await AnalyzerTestHelper.GetDiagnosticsAsync<RepresentsMessageAnalyzer>(_source(types)))
+  private static async Task<Diagnostic[]> _runAsync(string types, params (string, string?)[] files) => [..
+    (await AnalyzerTestHelper.GetDiagnosticsAsync<RepresentsMessageAnalyzer>(_source(types), files))
     .Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal)).OrderBy(static d => d.Location.SourceSpan.Start)];
 
   private static string _ids(IEnumerable<Diagnostic> diagnostics) =>
     string.Join(" ", diagnostics.Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal)).Select(static d => d.Id));
+
+  private static (string, string?) _senders(int version, ContractField[] fields) => ($"/repo/.whizbang/represented/Sales.Cart/v{version}.json",
+    new MessageContractLock("Sales.Cart", version, "Sales.Cart", null, [], new("event", fields, [])).ToJson());
 
   private static string _source(string types) => $$"""
       #nullable enable
