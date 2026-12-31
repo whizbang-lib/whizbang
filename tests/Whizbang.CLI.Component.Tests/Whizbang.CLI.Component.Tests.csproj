@@ -32,5 +32,6 @@
        assemblies. -->
   <ItemGroup>
     <Compile Include="../Whizbang.CLI.Tests/Audit/StubOsvHandler.cs" Link="Shared/Audit/StubOsvHandler.cs" />
+    <Compile Include="../Whizbang.CLI.Tests/Contracts/ContractsCommandRunner.cs" Link="Shared/Contracts/ContractsCommandRunner.cs" />
   </ItemGroup>
 </Project>

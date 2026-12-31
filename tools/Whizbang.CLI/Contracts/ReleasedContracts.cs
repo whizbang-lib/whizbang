@@ -22,14 +22,14 @@ internal static class ReleasedContracts {
     if (await GitRepository.FindAsync(folder, cancellationToken) is not { } git) {
       return [$"{folder} is not a Git repository, or git can't be run, so released message contract versions can't be checked."];
     }
-    if ((await git.ReadAsync(["rev-parse", "--is-shallow-repository"], cancellationToken))?.Trim() != "false") {
-      return ["this clone has only part of the history, so released message contract versions can't be checked. Fetch all of it (with actions/checkout, fetch-depth: 0)."];
-    }
     var (branch, problem) = await git.FindSharedBranchAsync(sharedBranch, cancellationToken);
     if (branch is null) {
       return [problem];
     }
     var tip = (await git.CommitAsync(branch, cancellationToken))!;
+    if (await _isCutOffAsync(git, tip, cancellationToken)) {
+      return ["this clone's history ends before the commits that have to be compared, so released message contract versions can't be checked. Fetch all of it (with actions/checkout, fetch-depth: 0)."];
+    }
     var check = new Check(git, cancellationToken);
     if ((await git.ReadAsync(["merge-base", "HEAD", tip], cancellationToken))?.Trim() is { } began) {
       await check.StillThereAsync(began);
@@ -51,6 +51,26 @@ internal static class ReleasedContracts {
       }
     }
     return check.Found;
+  }
+
+  /// <summary>
+  /// Whether a shallow clone ends inside what is compared: at a commit made since this branch and the shared one parted, or at
+  /// the shared branch's own last commit, whose predecessor is then missing. Ending any earlier leaves nothing out.
+  /// </summary>
+  private static async Task<bool> _isCutOffAsync(GitRepository git, string tip, CancellationToken cancellationToken) {
+    var path = (await git.ReadAsync(["rev-parse", "--git-path", "shallow"], cancellationToken))!.Trim();
+    var file = Path.GetFullPath(path, git.Root);
+    if (!File.Exists(file)) {
+      return false;
+    }
+    var ends = (await File.ReadAllLinesAsync(file, cancellationToken)).ToHashSet(StringComparer.Ordinal);
+    var began = (await git.ReadAsync(["merge-base", "HEAD", tip], cancellationToken))?.Trim();
+    var head = await git.CommitAsync("HEAD", cancellationToken);
+    if (began is null || (head == tip && ends.Contains(tip))) {
+      return true;
+    }
+    var since = await git.ReadAsync(["rev-list", "HEAD", tip, "--not", began], cancellationToken) ?? "";
+    return since.Split('\n').Any(ends.Contains);
   }
 
   // The lock files of every project in the repository.
