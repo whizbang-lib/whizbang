@@ -80,12 +80,12 @@ public partial class OutboxDrainWorkerCoverageTests {
     await _drainAsync(worker, row, bulk);
 
     await Assert.That(completion.AllIds).IsEmpty().Because("completing it would delete it with its work undone");
-    var move = deadLetters.Moves.Single();
-    await Assert.That(move.SourceTable).IsEqualTo(DeadLetterSourceTable.OUTBOX);
-    await Assert.That(move.SourceId).IsEqualTo(messageId);
-    await Assert.That(move.Reason).IsEqualTo(expected).Because("an unreadable inbox message is dead-lettered under the same reason");
-    await Assert.That(move.Error!).Contains(messageId.ToString()).And.Contains(row.MessageType);
-    await Assert.That(move.Error!).Contains(malformed ? "JsonException" : "Failed to resolve message type")
+    var (sourceTable, sourceId, reason, error) = deadLetters.Moves.Single();
+    await Assert.That(sourceTable).IsEqualTo(DeadLetterSourceTable.OUTBOX);
+    await Assert.That(sourceId).IsEqualTo(messageId);
+    await Assert.That(reason).IsEqualTo(expected).Because("an unreadable inbox message is dead-lettered under the same reason");
+    await Assert.That(error!).Contains(messageId.ToString()).And.Contains(row.MessageType);
+    await Assert.That(error!).Contains(malformed ? "JsonException" : "Failed to resolve message type")
       .Because("the reason names the cause");
     await Assert.That(failure.All).IsEmpty().Because("the row is gone, so there is nothing left to retry");
     await Assert.That(invoker.Stages).IsEmpty();
@@ -313,27 +313,27 @@ public partial class OutboxDrainWorkerCoverageTests {
   [Test]
   public async Task AnOccurrenceThatIsNotDelivered_IsLogged_ByWhatBecameOfItAsync() {
     await using var sp = _servicesWith(new CapturingReceptorInvoker());
-    async Task<(Guid Id, List<(LogLevel Level, string Message, Exception? Error)> Entries)> drainAsync(IDeadLetterStore deadLetters) {
+    async Task<List<(LogLevel Level, string Message, Exception? Error)>> drainAsync(IDeadLetterStore deadLetters) {
       var logger = new CapturingLogger();
       var id = (Guid)TrackedGuid.New();
       await _drainAsync(
         _buildDirectCallWorker(new FailureChannel(), publish: new PublishStrategy(), sp: sp, logger: logger, deadLetters: deadLetters),
         _unreadableOccurrence(id, (Guid)TrackedGuid.New(), malformed: false), bulk: false);
-      return (id, [.. logger.Entries.Where(e => e.Level >= LogLevel.Warning && e.Message.Contains(id.ToString(), StringComparison.Ordinal))]);
+      return [.. logger.Entries.Where(e => e.Level >= LogLevel.Warning && e.Message.Contains(id.ToString(), StringComparison.Ordinal))];
     }
 
     var moved = await drainAsync(new ScriptedDeadLetterStore());
     var moveFailed = await drainAsync(new ScriptedDeadLetterStore { Throws = new InvalidOperationException("the table is unavailable") });
 
-    var record = moved.Entries.Single(e => e.Level == LogLevel.Error);
-    await Assert.That(record.Message).Contains(UNREGISTERED_TYPE).And.Contains(nameof(MessageFailureReason.SerializerRegistrationMissing));
-    await Assert.That(record.Error).IsNotNull();
-    await Assert.That(moved.Entries.Any(e => e.Message.Contains("was not delivered", StringComparison.Ordinal))).IsFalse();
+    var (_, message, exception) = moved.Single(e => e.Level == LogLevel.Error);
+    await Assert.That(message).Contains(UNREGISTERED_TYPE).And.Contains(nameof(MessageFailureReason.SerializerRegistrationMissing));
+    await Assert.That(exception).IsNotNull();
+    await Assert.That(moved.Any(e => e.Message.Contains("was not delivered", StringComparison.Ordinal))).IsFalse();
 
-    await Assert.That(moveFailed.Entries.Any(e => e.Level == LogLevel.Error)).IsFalse().Because("it is retried, so it is not lost yet");
-    await Assert.That(moveFailed.Entries.Count(e => e.Message.Contains("could not dead-letter schedule occurrence", StringComparison.Ordinal)
+    await Assert.That(moveFailed.Any(e => e.Level == LogLevel.Error)).IsFalse().Because("it is retried, so it is not lost yet");
+    await Assert.That(moveFailed.Count(e => e.Message.Contains("could not dead-letter schedule occurrence", StringComparison.Ordinal)
       && e.Error is InvalidOperationException)).IsEqualTo(1);
-    await Assert.That(moveFailed.Entries.Count(e => e.Message.Contains("was not delivered", StringComparison.Ordinal)
+    await Assert.That(moveFailed.Count(e => e.Message.Contains("was not delivered", StringComparison.Ordinal)
       && e.Message.Contains(UNREGISTERED_TYPE, StringComparison.Ordinal))).IsEqualTo(1);
   }
 
