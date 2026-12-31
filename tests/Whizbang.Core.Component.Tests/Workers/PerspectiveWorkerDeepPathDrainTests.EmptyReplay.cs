@@ -20,8 +20,8 @@ namespace Whizbang.Core.Tests.Workers;
 /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
 /// <code-under-test>src/Whizbang.Core/Workers/PerspectiveWorker.FlaggedRewinds.cs</code-under-test>
 public partial class PerspectiveWorkerDeepPathDrainTests {
-  private const int REWIND_COMPLETED_NOTHING_EVENT_ID = 99;
-  private const int REWIND_NOT_SETTLED_EVENT_ID = 100;
+  private const int REWIND_COMPLETED_NOTHING_EVENT_ID = 104;
+  private const int REWIND_NOT_SETTLED_EVENT_ID = 105;
 
   [Test]
   [Timeout(30000)]
