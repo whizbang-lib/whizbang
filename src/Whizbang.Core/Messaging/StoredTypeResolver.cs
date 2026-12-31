@@ -4,6 +4,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.Messaging;
@@ -21,12 +22,16 @@ namespace Whizbang.Core.Messaging;
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StoredTypeResolverTests.cs</tests>
 [TypeNameAuthority]
 public static class StoredTypeResolver {
-  /// <summary>The JSON type info <paramref name="storedName"/> is read with, or null when no type is registered for it.</summary>
+  /// <summary>
+  /// The JSON type info <paramref name="storedName"/> is read with, or null when no type is registered for it. The envelope of
+  /// a message that only a local type represents (<c>[RepresentsMessage]</c>) is read with its payload left as it was sent:
+  /// which type reads it is decided where it is handled, and what is stored is the sender's.
+  /// </summary>
   /// <param name="storedName">The name as stored or sent: of a message, or of its envelope.</param>
   /// <param name="options">The options to build the type info against.</param>
   /// <returns>The type info, or null.</returns>
   public static JsonTypeInfo? TypeInfoOf(string storedName, JsonSerializerOptions options) =>
-    JsonContextRegistry.GetTypeInfoByName(storedName, options);
+    JsonContextRegistry.GetTypeInfoByName(storedName, options) ?? _envelopeOfARepresentedMessage(storedName, options);
 
   /// <summary>The JSON type info a message of <paramref name="type"/> is written with, or null when it is not registered.</summary>
   /// <param name="type">The message's own type.</param>
@@ -34,6 +39,14 @@ public static class StoredTypeResolver {
   /// <returns>The type info, or null.</returns>
   public static JsonTypeInfo? TypeInfoOf(Type type, JsonSerializerOptions options) =>
     TypeInfoOf(TypeNameFormatter.Format(type), options);
+
+  private static JsonTypeInfo? _envelopeOfARepresentedMessage(string storedName, JsonSerializerOptions options) =>
+    !MessageRepresentations.Registered.IsEmpty
+    && !string.IsNullOrEmpty(storedName)
+    && EnvelopeTypeNameHelper.ExtractInnerTypeName(storedName) is { Length: > 0 } message
+    && RepresentedMessageReader.CanBeAsked(message)
+      ? options.GetTypeInfo(typeof(MessageEnvelope<JsonElement>))
+      : null;
 
   /// <summary>The type <paramref name="storedName"/> is read as.</summary>
   /// <param name="storedName">The name as stored or sent.</param>

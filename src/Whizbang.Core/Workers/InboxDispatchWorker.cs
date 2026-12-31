@@ -882,7 +882,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <see cref="System.Text.Json.JsonException"/> (malformed or mismatched JSON, a discriminator out
   /// of place), a <see cref="NotSupportedException"/> (metadata no registered context holds), or an
   /// <see cref="InvalidOperationException"/> reporting an unresolvable message type
-  /// (<c>"Failed to resolve message type..."</c>) anywhere in the chain. Any of these means this build
+  /// (<c>"Failed to resolve message type..."</c>), or a <see cref="MessageRepresentationRefusedException"/> (no local type
+  /// that represents the message can hold it, #3373), anywhere in the chain. Any of these means this build
   /// cannot handle the row safely: completing it would delete it and write deduplication (#938, #3207).
   /// </summary>
   /// <param name="ex">The exception the deserializer raised, possibly wrapped.</param>
@@ -890,7 +891,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs</tests>
   internal static bool IsPayloadRefusal(Exception ex) {
     for (Exception? current = ex; current is not null; current = current.InnerException) {
-      if (current is System.Text.Json.JsonException or NotSupportedException) {
+      if (current is System.Text.Json.JsonException or NotSupportedException or MessageRepresentationRefusedException) {
         return true;
       }
       if (current is InvalidOperationException ioe
@@ -919,6 +920,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
   private static bool _carriesMalformedJson(Exception ex) {
     for (Exception? current = ex; current is not null; current = current.InnerException) {
+      if (current is MessageRepresentationRefusedException) {
+        return false; // The payload is the sender's and sound. The type it doesn't fit is this build's.
+      }
       if (current is System.Text.Json.JsonException) {
         return true;
       }

@@ -20,6 +20,7 @@ public partial class ProtectedPayloadEntryPointGuardTests {
     "src/Whizbang.Core/Dispatcher.cs",
     "src/Whizbang.Core/Messaging/EnvelopeSerializer.cs",
     "src/Whizbang.Core/Messaging/JsonLifecycleMessageDeserializer.cs",
+    "src/Whizbang.Core/Messaging/RepresentedMessageReader.cs",
     "src/Whizbang.Data.EFCore.Postgres/EFCoreEventStore.cs",
     "src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.cs",
     "src/Whizbang.Data.Dapper.Postgres/EventEnvelopeJsonbAdapter.cs",

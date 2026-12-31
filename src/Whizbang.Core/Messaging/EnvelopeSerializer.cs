@@ -144,11 +144,15 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
     var jsonElement = jsonEnvelope.Payload;
 
     // AOT-safe type resolution (zero reflection)
-    var jsonTypeInfo = StoredTypeResolver.TypeInfoOf(messageTypeName, _jsonOptions())
-      ?? throw new InvalidOperationException(
-        $"Failed to resolve message type '{messageTypeName}'. " +
-        "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."
-      );
+    var jsonTypeInfo = StoredTypeResolver.TypeInfoOf(messageTypeName, _jsonOptions());
+    if (jsonTypeInfo is null) {
+      // Another service's message: read as the local type that represents it, when there is one (#3373).
+      return RepresentedMessageReader.Read(messageTypeName, jsonElement, _jsonOptions(), _protectedPayloads)
+        ?? throw new InvalidOperationException(
+          $"Failed to resolve message type '{messageTypeName}'. " +
+          "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."
+        );
+    }
 
     using var keys = _protectedPayloads.EnterForRead(jsonTypeInfo.Type, jsonElement);
     var message = jsonElement.Deserialize(jsonTypeInfo)

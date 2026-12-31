@@ -209,6 +209,19 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
   }
 
   [Test]
+  public async Task AMessageNoLocalTypeCanHold_IsARefusal_ThatALaterBuildMayReadAsync() {
+    // #3373: never completed, which would delete it. The type that represents it is this service's own, so a build with a
+    // better one reads the message, even when what refused it was a value of another type.
+    var missing = new MessageRepresentationRefusedException("Sales.Cart", ["Mine requires Coupon"]);
+    var mismatched = new MessageRepresentationRefusedException("Sales.Cart", ["Mine can't hold it"], new System.Text.Json.JsonException("bad"));
+
+    foreach (var refusal in new Exception[] { missing, mismatched, new InvalidOperationException("outer", mismatched) }) {
+      await Assert.That(InboxDispatchWorker.IsPayloadRefusal(refusal)).IsTrue();
+      await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(refusal)).IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
+    }
+  }
+
+  [Test]
   public async Task Dispatch_UnregisteredMessageType_DeadLettersWithBody_AndNeverCompletesAsync() {
     // #3207 reproduction: when JsonLifecycleMessageDeserializer cannot resolve work.MessageType,
     // InboxDispatchWorker must dead-letter (never complete EventStored, never write deduplication).
