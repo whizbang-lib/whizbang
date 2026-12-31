@@ -144,9 +144,12 @@ public class WhizbangWriteContractLocks : Task {
     foreach (var entry in entries) {
       Log.LogMessage(MessageImportance.High, "Whizbang: " + (entry.Kind == "Add" ? "locked " : "updated ") + entry.Label);
     }
-    Log.LogMessage(MessageImportance.High, entries.Count == 0
-      ? "Whizbang: every message is locked as it is, so there was nothing to lock."
-      : "Whizbang: commit " + Directory + " with the change.");
+    if (entries.Count > 0) {
+      Log.LogMessage(MessageImportance.High, "Whizbang: commit " + Directory + " with the change.");
+    } else if (System.IO.Directory.Exists(Directory)) {
+      // A solution's other projects declare no messages, and have nothing to say.
+      Log.LogMessage(MessageImportance.High, "Whizbang: every message is locked as it is, so there was nothing to lock.");
+    }
   }
 
   private static void MakeFolder(string folder, List<string> made) {

@@ -42,9 +42,11 @@ internal sealed class MemberVersions {
   /// Each version these attributes make, with the reason given: the first with the member, and the first without it or its
   /// name. An attribute that makes both has one reason, which is about the later one: it was rewritten when that was made.
   /// </summary>
-  public IEnumerable<(int Version, string? Reason, bool IsItsOwn)> Makes => _ranges.SelectMany(static r => r.Through == int.MaxValue
-    ? new[] { (r.From, r.Reason, true) }
-    : [(r.From, r.Reason, false), (r.Through + 1, r.Reason, true)]).Where(static m => m.Item1 > 1);
+  public IEnumerable<(int Version, string? Reason, bool IsItsOwn)> Makes => _ranges.SelectMany(_madeBy).Where(static m => m.Version > 1);
+
+  private static IEnumerable<(int Version, string? Reason, bool IsItsOwn)> _madeBy(Range range) => range.Through == int.MaxValue
+    ? [(range.From, range.Reason, true)]
+    : [(range.From, range.Reason, false), (range.Through + 1, range.Reason, true)];
 
   /// <summary>Reads the attributes on <paramref name="property"/>, or on the constructor parameter it comes from.</summary>
   public static MemberVersions Read(INamedTypeSymbol owner, IPropertySymbol property) {
