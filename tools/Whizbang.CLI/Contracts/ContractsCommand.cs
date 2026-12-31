@@ -14,8 +14,10 @@ internal sealed record BuildResult(bool Succeeded, IReadOnlyList<string> Lines);
 /// <param name="BuildAsync">Runs <c>dotnet build</c> with these arguments.</param>
 /// <param name="AskAsync">Asks a question and returns the answer, or null when there is no terminal to ask at.</param>
 /// <param name="Folder">The folder relative paths start from.</param>
+/// <param name="CheckReleasedAsync">Checks the released locks around a folder, given the shared branch and an earlier commit, when named.</param>
 internal sealed record ContractsEnvironment(
-  Func<IReadOnlyList<string>, CancellationToken, Task<BuildResult>> BuildAsync, Func<string, Task<string?>>? AskAsync, string Folder);
+  Func<IReadOnlyList<string>, CancellationToken, Task<BuildResult>> BuildAsync, Func<string, Task<string?>>? AskAsync, string Folder,
+  Func<string, string?, string?, CancellationToken, Task<IReadOnlyList<string>>> CheckReleasedAsync);
 
 /// <summary>
 /// <c>whizbang contracts</c>: locks a project's messages, and says how its messages and their locks stand. Every lock comes

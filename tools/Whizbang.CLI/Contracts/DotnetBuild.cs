@@ -15,7 +15,8 @@ internal static class DotnetBuild {
       Console.Write(question);
       return Task.FromResult(Console.ReadLine());
     },
-    Directory.GetCurrentDirectory());
+    Directory.GetCurrentDirectory(),
+    ReleasedContracts.CheckAsync);
 
   /// <summary>Builds with <paramref name="arguments"/>, the project first.</summary>
   public static async Task<BuildResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken) {

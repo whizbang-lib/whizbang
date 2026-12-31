@@ -47,6 +47,25 @@ public class ContractLockCliTests {
   }
 
   [Test]
+  public async Task Verify_RefusesAReleasedVersionRewrittenWithItsCodeAsync() {
+    // C8: everything agrees in the project, so only the shared branch shows what happened.
+    using var project = await ContractLockProject.CreateAsync(MESSAGES);
+    await project.InitializeGitAsync();
+    await project.RunCliAsync("lock --new");
+    await project.CommitAsync(push: true);
+    await Assert.That((await project.RunCliAsync("verify")).Exit).IsEqualTo(0);
+
+    await project.WriteAsync(MESSAGES.Replace("decimal Total", "double Total", StringComparison.Ordinal));
+    Directory.Delete(project.Locks, recursive: true);
+    await project.RunCliAsync("lock --new");
+    await Assert.That((await project.BuildAsync()).Built).IsTrue();
+
+    var verified = await project.RunCliAsync("verify");
+    await Assert.That(verified.Exit).IsEqualTo(1);
+    await Assert.That(verified.Output).Contains("version 1 of 'Shop.Cart' is released and was changed: 'Total' was decimal and is double");
+  }
+
+  [Test]
   public async Task WithoutATerminal_ItNamesBothFlags_AndWhenRefusedItSaysWhyAsync() {
     using var project = await ContractLockProject.CreateAsync(MESSAGES);
 

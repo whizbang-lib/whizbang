@@ -136,6 +136,44 @@ public class ContractsCommandTests {
   }
 
   [Test]
+  public async Task Verify_PassesOnlyWhenTheBuildAndTheReleasedLocksDoAsync() {
+    string[] lost = ["Shop.Cart/v1.json: version 1 of 'Shop.Cart' is released and is gone. Restore the file."];
+
+    var passes = await _runAsync(["verify"], [new(true, [])]);
+    await Assert.That(passes.Exit).IsEqualTo(ContractsCommand.EXIT_DONE);
+    await Assert.That(passes.Output).Contains("match their locks");
+    var unbuilt = await _runAsync(["verify"], [new(false, [CHANGED, CHANGED])]);
+    await Assert.That(unbuilt.Exit).IsEqualTo(ContractsCommand.EXIT_REFUSED);
+    await Assert.That(unbuilt.Error.Split("WHIZ210").Length).IsEqualTo(2);
+    // C8: code and lock were changed together, so the build has nothing to say.
+    var changed = await _runAsync(["verify"], [new(true, [])], released: lost);
+    await Assert.That(changed.Exit).IsEqualTo(ContractsCommand.EXIT_REFUSED);
+    await Assert.That(changed.Error.Trim()).IsEqualTo(lost[0]);
+    var both = await _runAsync(["verify"], [new(false, [CHANGED])], released: lost);
+    await Assert.That(both.Error).Contains("WHIZ210").And.Contains("is released and is gone").Because("one run says everything there is to fix");
+  }
+
+  [Test]
+  public async Task Verify_ChecksTheRepositoryTheProjectIsInAsync() {
+    var folder = Directory.CreateTempSubdirectory("whizbang-contracts-verify-").FullName;
+    try {
+      await File.WriteAllTextAsync(Path.Combine(folder, "App.csproj"), "<Project />");
+
+      await Assert.That((await _runAsync(["verify", "--project", "App.csproj", "--shared-branch", "release", "--since", "abc"], [new(true, [])], folder: folder)).Checked)
+        .IsEqualTo($"{folder} release abc");
+      await Assert.That((await _runAsync(["verify", "-p", folder], [new(true, [])])).Checked).IsEqualTo($"{folder}  ");
+    } finally {
+      Directory.Delete(folder, recursive: true);
+    }
+  }
+
+  [Test]
+  public async Task Since_IsOnlyForVerifyAsync() {
+    await Assert.That((await _runAsync(["lock", "--new", "--since", "abc"], [])).Error).Contains("--since");
+    await Assert.That((await _runAsync(["verify", "--new"], [])).Error).Contains("--new");
+  }
+
+  [Test]
   public async Task HelpAndWrongArguments_ExplainThemselvesAsync() {
     await Assert.That((await _runAsync(["--help"], [])).Output).Contains("whizbang contracts lock");
     await Assert.That((await _runAsync([], [])).Exit).IsEqualTo(ContractsCommand.EXIT_USAGE);
@@ -150,12 +188,13 @@ public class ContractsCommandTests {
     File.WriteAllText(path, text);
   }
 
-  private static async Task<(int Exit, string Output, string Error, List<string> Builds, List<string> Asked)> _runAsync(
-      string[] args, BuildResult[] results, string[]? answers = null, string folder = "/work") {
+  private static async Task<(int Exit, string Output, string Error, List<string> Builds, List<string> Asked, string Checked)> _runAsync(
+      string[] args, BuildResult[] results, string[]? answers = null, string folder = "/work", string[]? released = null) {
     await using var output = new StringWriter();
     await using var error = new StringWriter();
     var builds = new List<string>();
     var asked = new List<string>();
+    var checkedWith = "";
     Func<string, Task<string?>>? ask = answers is null ? null : question => {
       asked.Add(question);
       return Task.FromResult<string?>(answers[asked.Count - 1]);
@@ -163,7 +202,10 @@ public class ContractsCommandTests {
     var exit = await ContractsCommand.RunAsync(args, output, error, new ContractsEnvironment((arguments, _) => {
       builds.Add(string.Join(" ", arguments));
       return Task.FromResult(results[builds.Count - 1]);
-    }, ask, folder), CancellationToken.None);
-    return (exit, output.ToString(), error.ToString(), builds, asked);
+    }, ask, folder, (around, branch, since, _) => {
+      checkedWith = $"{around} {branch} {since}";
+      return Task.FromResult<IReadOnlyList<string>>(released ?? []);
+    }), CancellationToken.None);
+    return (exit, output.ToString(), error.ToString(), builds, asked, checkedWith);
   }
 }
