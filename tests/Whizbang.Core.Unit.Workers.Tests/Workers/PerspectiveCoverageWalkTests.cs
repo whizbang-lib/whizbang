@@ -119,6 +119,67 @@ public class PerspectiveCoverageWalkTests {
   }
 
   [Test]
+  public async Task AWalkWhoseBudgetIsSpent_EndsWithWhatItFound_AndWhereItStoppedAsync() {
+    // #3382: each page takes two minutes of a five-minute budget, so the third is the last one read.
+    var clock = new ArmedClock();
+    var coordinator = new ScriptedCoordinator(new([_gap(1)], _at(2)), new([], _at(3)), new([], _at(4)), new([_gap(5)], null)) {
+      OnRead = () => clock.Advance(TimeSpan.FromMinutes(2)),
+    };
+    await using var walk = new PerspectiveCoverageWalk(
+      coordinator, _limits() with { Budget = TimeSpan.FromMinutes(5) }, KIND, admission: null, clock);
+
+    var found = await walk.RunAsync(_settle, 10);
+
+    await Assert.That(found.Gaps).IsEquivalentTo([_gap(1)]).Because("what the walk found is kept");
+    await Assert.That((found.StoppedAt, found.Deferred, found.BudgetSpent, found.Queries)).IsEqualTo((_at(4), false, true, 3))
+      .Because("the store has more to read, so the next walk goes on from here; no server was too busy (#3382)");
+  }
+
+  [Test]
+  public async Task AWalkRefusedUntilItsBudgetIsSpent_EndsWhereItStarted_HavingReadNothingAsync() {
+    var clock = new ArmedClock();
+    var from = _at(7);
+    var coordinator = new ScriptedCoordinator(new([], null, Refused: true), new([], null)) {
+      OnRead = () => clock.Advance(TimeSpan.FromMinutes(6)),
+    };
+    // A wait of one tick rounds to none, so a walk that asks again does so without the test waiting.
+    var limits = new CoverageWalkLimits { TurnWait = TimeSpan.FromTicks(1), Budget = TimeSpan.FromMinutes(5) };
+    await using var walk = new PerspectiveCoverageWalk(coordinator, limits, KIND, admission: null, clock);
+
+    var found = await walk.RunAsync(_settle, 10, from: from);
+
+    await Assert.That((found.BudgetSpent, found.Queries, found.Gaps.Count)).IsEqualTo((true, 0, 0))
+      .Because("a walk that waits for another past its budget gives up its turn, as one that reads does (#3382)");
+    await Assert.That(ReferenceEquals(found.StoppedAt, from)).IsTrue();
+  }
+
+  [Test]
+  public async Task AWalkThatEndsTheStoreAsItsBudgetIsSpent_HasEndedTheStoreAsync() {
+    var clock = new ArmedClock();
+    var coordinator = new ScriptedCoordinator(new CoverageWalkPage([_gap(1)], null)) { OnRead = () => clock.Advance(TimeSpan.FromHours(1)) };
+    await using var walk = new PerspectiveCoverageWalk(
+      coordinator, _limits() with { Budget = TimeSpan.FromMinutes(5) }, KIND, admission: null, clock);
+
+    var found = await walk.RunAsync(_settle, 10);
+
+    await Assert.That((found.StoppedAt, found.BudgetSpent, found.Queries)).IsEqualTo(((CoverageWalkPosition?)null, false, 1))
+      .Because("nothing is left to go on with, however long it took");
+  }
+
+  [Test]
+  public async Task AWalkWithNoBudget_ReadsToTheEndOfTheStore_HoweverLongItTakesAsync() {
+    var clock = new ArmedClock();
+    var coordinator = new ScriptedCoordinator(new([], _at(2)), new([], _at(3)), new([], null)) {
+      OnRead = () => clock.Advance(TimeSpan.FromHours(1)),
+    };
+    await using var walk = new PerspectiveCoverageWalk(coordinator, _limits(), KIND, admission: null, clock);
+
+    var found = await walk.RunAsync(_settle, 10);
+
+    await Assert.That((found.StoppedAt, found.BudgetSpent, found.Queries)).IsEqualTo(((CoverageWalkPosition?)null, false, 3));
+  }
+
+  [Test]
   public async Task AWalk_RunsOnTheConnectionItsLeaseLends_AndOtherwiseLeavesThePinnedOneAsync() {
     await using var lent = new StubDbConnection();
     await using var pinned = new StubDbConnection();
@@ -158,6 +219,7 @@ public class PerspectiveCoverageWalkTests {
       MaxConcurrentCoverageWalks = 0,
       CoverageWalkQueriesPerTurn = 0,
       CoverageWalkTurnWait = TimeSpan.FromSeconds(3),
+      CoverageWalkBudgetPerAudit = TimeSpan.FromSeconds(9),
     })).IsEqualTo(new CoverageWalkLimits { StreamsPerQuery = 1, EventsPerQuery = 1, MaxConcurrent = 1, QueriesPerTurn = 1, TurnWait = TimeSpan.FromSeconds(3) });
     await Assert.That(() => CoverageWalkLimits.From(null!)).Throws<ArgumentNullException>();
   }
@@ -174,10 +236,12 @@ public class PerspectiveCoverageWalkTests {
   private sealed class ScriptedCoordinator(params CoverageWalkPage[] pages) : NoOpWorkCoordinator, IWorkCoordinator {
     public List<CoverageWalkQuery> Asked { get; } = [];
     public List<DbConnection?> Pinned { get; } = [];
+    public Action OnRead { get; init; } = static () => { };
 
     public Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
       Asked.Add(query);
       Pinned.Add(PinnedConnectionContext.Current);
+      OnRead();
       return Task.FromResult(pages[Asked.Count - 1]);
     }
   }

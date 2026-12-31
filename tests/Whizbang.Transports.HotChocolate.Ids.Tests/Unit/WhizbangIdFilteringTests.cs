@@ -74,7 +74,7 @@ public class WhizbangIdFilteringTests {
 
   private static async Task<IRequestExecutor> _executorAsync() =>
     await new ServiceCollection()
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<OrderRowQuery>()
       .AddWhizbangLenses()
       .BuildRequestExecutorAsync();

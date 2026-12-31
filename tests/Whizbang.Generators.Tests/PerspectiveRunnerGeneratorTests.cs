@@ -1396,6 +1396,43 @@ namespace TestNamespace {
 
   [Test]
   [RequiresAssemblyFiles()]
+  public async Task PerspectiveRunnerGenerator_MustExistAttribute_NullModelThrowsAtRuntimeAsync() {
+    const string source = """
+using Whizbang.Core;
+using Whizbang.Core.Perspectives;
+using System;
+
+namespace TestNamespace {
+  public record OrderShippedEvent : IEvent {
+    [StreamId]
+    public Guid OrderId { get; init; }
+  }
+
+  public record OrderModel {
+    [StreamId]
+    public Guid OrderId { get; init; }
+    public string Status { get; init; } = "";
+  }
+
+  public class OrderPerspective : IPerspectiveFor<OrderModel, OrderShippedEvent> {
+    [MustExist]
+    public OrderModel Apply(OrderModel currentData, OrderShippedEvent @event) {
+      return currentData with { Status = "Shipped" };
+    }
+  }
+}
+""";
+
+    var (_, output) = GeneratorTestHelper.RunGeneratorWithFullReferences(
+      new PerspectiveRunnerGenerator(), source, "MustExistRuntimeCheck");
+    var errors = output.GetDiagnostics()
+      .Where(static d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+      .ToArray();
+    await Assert.That(errors).IsEmpty();
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
   public async Task PerspectiveRunnerGenerator_NoMustExistAttribute_NoNullCheckGeneratedAsync() {
     // Arrange - No [MustExist] attributes at all
     const string source = @"
@@ -2332,8 +2369,11 @@ namespace TestNamespace {
     // Should resolve IReceptorInvoker from scoped service provider
     await Assert.That(runnerSource).Contains("GetService<global::Whizbang.Core.Messaging.IReceptorInvoker>()");
 
-    // Should invoke lifecycle via ReceptorInvoker with PostPerspectiveDetached stage
-    await Assert.That(runnerSource).Contains("receptorInvoker.InvokeAsync(envelope, LifecycleStage.PostPerspectiveDetached");
+    // Should start the PostPerspectiveDetached stage through the runner's one detached-stage method (#3336), which
+    // invokes it via ReceptorInvoker
+    await Assert.That(runnerSource).Contains("CurrentStage = LifecycleStage.PostPerspectiveDetached,");
+    await Assert.That(runnerSource).Contains("_startDetachedStage(state, [envelope], context);");
+    await Assert.That(runnerSource).Contains("receptorInvoker.InvokeAsync(envelope, context.CurrentStage, context, hostStopping)");
 
     // Should create a scope for lifecycle invocation
     await Assert.That(runnerSource).Contains("_scopeFactory.CreateAsyncScope()");

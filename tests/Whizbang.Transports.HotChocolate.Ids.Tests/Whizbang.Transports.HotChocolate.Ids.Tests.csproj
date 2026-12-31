@@ -38,4 +38,8 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="TUnit" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../GraphQLTestHost.cs" Link="GraphQLTestHost.cs" />
+  </ItemGroup>
 </Project>

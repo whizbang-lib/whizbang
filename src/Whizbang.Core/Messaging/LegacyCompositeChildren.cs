@@ -124,7 +124,7 @@ public sealed record LegacyCompositeChildCount(
 /// <docs>resilience/legacy-composite-children#identifying-them</docs>
 public sealed record LegacyCompositeChildReport {
   /// <summary>Per origin, tenant, type and state.</summary>
-  public IReadOnlyList<LegacyCompositeChildCount> Counts { get; init; } = [];
+  public IReadOnlyList<LegacyCompositeChildCount> Counts { get; init => field = value ?? []; } = [];
 
   /// <summary>True when a read stopped at <see cref="LegacyCompositeChildOptions.MaxRowsRead"/>: the counts are floors.</summary>
   public bool Truncated { get; init; }
@@ -133,7 +133,7 @@ public sealed record LegacyCompositeChildReport {
   /// #3267: the origins whose own read stopped at <see cref="LegacyCompositeChildOptions.MaxRowsRead"/>, each read to a bound
   /// of its own: their counts are floors, and every other origin's are complete.
   /// </summary>
-  public IReadOnlyList<Guid> TruncatedOrigins { get; init; } = [];
+  public IReadOnlyList<Guid> TruncatedOrigins { get; init => field = value ?? []; } = [];
 
   /// <summary>How many children are in <paramref name="state"/>, over every origin, tenant and type.</summary>
   /// <param name="state">The state.</param>
@@ -174,7 +174,7 @@ public sealed record LegacyDuplicateCleanupResult {
   public bool Capped { get; init; }
 
   /// <summary>For a report, per origin and outcome, how many duplicates (<c>marked</c>: would be excluded).</summary>
-  public IReadOnlyList<IntegrityExclusionOutcome> Outcomes { get; init; } = [];
+  public IReadOnlyList<IntegrityExclusionOutcome> Outcomes { get; init => field = value ?? []; } = [];
 }
 
 /// <summary>Identifying legacy composite children (<c>Whizbang:StreamIntegrity:LegacyCompositeChildren</c>, #3184).</summary>

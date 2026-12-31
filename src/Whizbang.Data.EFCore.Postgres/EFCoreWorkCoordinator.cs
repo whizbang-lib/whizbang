@@ -3722,6 +3722,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  public async Task<double?> RewriteTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+    (await RewriteTableWithResultAsync(tableName, cancellationToken).ConfigureAwait(false)).BloatRatio;
+
+  /// <inheritdoc />
   /// <remarks>
   /// VACUUM FULL cannot be parameterised and cannot run inside a transaction, so the table name is
   /// validated against the framework's own naming rule and quoted before interpolation, and the
@@ -3732,7 +3736,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// least-privilege application role cannot rewrite a table it does not own.
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TableRewriteUnderDataOnlyRoleTests.cs</tests>
-  public async Task<double?> RewriteTableAsync(string tableName, CancellationToken cancellationToken = default) {
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RewriteRegrowthFloorSqlTests.cs:ABlockingRewrite_HeldByAnOlderTransaction_KeepsItsRequest_AndTheNextBootFinishesItAsync</tests>
+  public async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) {
     TableMaintenanceSql.RequireFrameworkTable(tableName);
 
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
@@ -3746,18 +3751,20 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // have, and Postgres does not refuse them: it warns and skips the table. So when a schema-initialization
     // connection is configured, the role startup migrations use runs them; otherwise the application role
     // runs them only on a table it owns, and a table it does not own is reported, not rewritten (#1351).
+    long unremovable;
     if (_schemaInitConnectionString() is { } initConnectionString) {
       await using var initConnection = new Npgsql.NpgsqlConnection(initConnectionString);
       await initConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
-      await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(initConnection, qualified, cancellationToken).ConfigureAwait(false);
+      unremovable = await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(initConnection, qualified, cancellationToken).ConfigureAwait(false);
     } else if (await TableMaintenanceSql.NotOwnedReasonAsync(conn, qualified, tableName, cancellationToken).ConfigureAwait(false) is { } notOwned) {
       EFCoreWorkCoordinatorLog.TableNotRewritten(_log, tableName, notOwned);
-      return null;
+      return default;
     } else {
-      await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
+      unremovable = await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
     }
 
-    return await TableMaintenanceSql.MeasureRatioAsync(conn, tableName, _resolveSchema(typeof(OutboxRecord)), cancellationToken).ConfigureAwait(false);
+    var ratio = await TableMaintenanceSql.MeasureRatioAsync(conn, tableName, _resolveSchema(typeof(OutboxRecord)), cancellationToken).ConfigureAwait(false);
+    return new TableRewriteResult(ratio, unremovable);
   }
 
   /// <inheritdoc />
@@ -8748,7 +8755,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// Deserializes an orphaned event row from the event store into a MessageEnvelope with JsonElement payload.
   /// Falls back to JsonElement.Parse when the type resolver returns incompatible type info.
   /// </summary>
-  /// <docs>fundamentals/events/event-store-serialization</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   private MessageEnvelope<JsonElement> _deserializeEventEnvelope(OrphanedEventRow row) =>
     OrphanedLifecycleEventsSql.ToEnvelope(row.EventId, row.EventData, row.Scope, _jsonOptions,
       ex => EFCoreWorkCoordinatorLog.ReconcileScopeParseFailed(_logger ?? NullLogger<EFCoreWorkCoordinator<TDbContext>>.Instance, ex));

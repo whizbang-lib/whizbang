@@ -145,6 +145,56 @@ public class StreamLifecycleLedgerSqlTests : EFCoreTestBase {
       .Because("state is indexed, so changing it is not heap-only: the harness can tell the two apart");
   }
 
+  /// <summary>
+  /// #3383: the end-of-life pick's index holds the open streams by type and first append. An append writes neither, nor what
+  /// the index's predicate reads, so it stays heap-only: in the stream's hour, in a later one (the one append that moves the
+  /// bucket), and for a page of streams at once.
+  /// </summary>
+  [Test]
+  public async Task WithTheOpenStreamIndexBuilt_AnAppendIsStillHeapOnly_InTheHourAndInTheNextAsync() {
+    await OpenStreamIndex.BuildAsync(ConnectionString);
+    await using var conn = await _openAsync();
+    var streams = Enumerable.Range(0, 60).Select(_ => (Guid)TrackedGuid.New()).ToArray();
+    await _emitOutboxAsync(conn, _t0, [.. streams.Select(s => _event(s, EVENT_TYPE))]);
+
+    await using var tx = await conn.BeginTransactionAsync();
+    var (_, startUpdated, startHot) = await _ledgerTransactionCountsAsync(conn);
+    await _emitOutboxAsync(conn, _t0.AddMinutes(20), _event(streams[0], LATER_TYPE));
+    await _emitOutboxAsync(conn, _t0.AddHours(3), _event(streams[1], LATER_TYPE));
+    var (_, fewUpdated, fewHot) = await _ledgerTransactionCountsAsync(conn);
+    await _executeAsync(conn, "UPDATE wh_stream_lifecycle SET first_appended_at = first_appended_at - INTERVAL '1 day' WHERE stream_id = @s", ("s", streams[2]));
+    var (_, controlUpdated, controlHot) = await _ledgerTransactionCountsAsync(conn);
+    await tx.RollbackAsync();
+    await using var pageTx = await conn.BeginTransactionAsync();
+    var (_, pageStartUpdated, pageStartHot) = await _ledgerTransactionCountsAsync(conn);
+    await _emitOutboxAsync(conn, _t0.AddHours(5), [.. streams.Select(s => _event(s, LATER_TYPE))]);
+    var (_, pageUpdated, pageHot) = await _ledgerTransactionCountsAsync(conn);
+    await pageTx.RollbackAsync();
+
+    await Assert.That(await _scalarAsync(conn, $"SELECT count(*) FROM pg_index WHERE indexrelid = to_regclass('{OpenStreamIndex.NAME}') AND indisvalid")).IsEqualTo(1L)
+      .Because("precondition: the index is there");
+    await Assert.That((fewUpdated - startUpdated, fewHot - startHot)).IsEqualTo((2L, 2L));
+    await Assert.That((controlUpdated - fewUpdated, controlHot - fewHot)).IsEqualTo((1L, 0L))
+      .Because("the first append is in the index, so changing it is not heap-only: the harness can tell the two apart");
+    await Assert.That((pageUpdated - pageStartUpdated, pageHot - pageStartHot)).IsEqualTo((60L, 60L));
+  }
+
+  /// <summary>
+  /// #3383: the pick bounds a stream's newest append by its first, so no path may record a newest append before the first: an
+  /// append from a host whose clock is behind moves neither.
+  /// </summary>
+  [Test]
+  public async Task TheNewestAppend_IsNeverRecordedBeforeTheFirst_WhateverTheWritersClockAsync() {
+    await using var conn = await _openAsync();
+    var stream = (Guid)TrackedGuid.New();
+    await _emitOutboxAsync(conn, _t0.AddMinutes(30), _event(stream, EVENT_TYPE));
+    await _emitOutboxAsync(conn, _t0.AddHours(-5), _event(stream, LATER_TYPE));
+
+    await Assert.That(await _scalarAsync(conn,
+      "SELECT count(*) FROM wh_stream_lifecycle WHERE stream_id = @s AND last_version = 2 AND last_appended_bucket = date_trunc('hour', first_appended_at, 'UTC')", ("s", stream)))
+      .IsEqualTo(1L);
+  }
+
   [Test]
   public async Task OneBatchAppendingToEveryStreamOnItsPages_IsStillHeapOnlyAsync() {
     await using var conn = await _openAsync();

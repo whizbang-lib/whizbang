@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Startup;
 
@@ -24,8 +24,6 @@ namespace Whizbang.Core.Tests.Startup;
 /// <docs>operations/startup/startup-status#what-runs-in-each-stage</docs>
 [Category("Startup")]
 public partial class WorkerStartGateSourceGuardTests {
-  private static readonly string _repoRoot = _findRepoRoot();
-
   /// <summary>The hosted services that may name the schema-ready gate, and why.</summary>
   private static readonly Dictionary<string, string> _startupMachinery = new(StringComparer.Ordinal) {
     ["src/Whizbang.Data.Postgres/WhizbangDatabaseInitializerService.cs"] = "opens the gate at the end of Coordinate",
@@ -52,7 +50,7 @@ public partial class WorkerStartGateSourceGuardTests {
 
   [Test]
   public async Task NoHostedService_DecidesItsOwnStartOnTheSchemaReadyGate_ButTheStartupMachineryAsync() {
-    var hosted = await _hostedServiceFilesAsync();
+    var hosted = _hostedServiceFiles();
     var naming = new List<string>();
     foreach (var (path, code) in hosted) {
       if (_schemaReadyGate().IsMatch(code)) {
@@ -92,7 +90,7 @@ public partial class WorkerStartGateSourceGuardTests {
   /// </summary>
   [Test]
   public async Task NoSample_HostsAWorkerWithPlainAddHostedService_ButWithItsStartPointAsync() {
-    var samples = await _sourceFilesAsync("samples");
+    var samples = _sourceFiles("samples");
     var plain = samples.Where(f => _anyPlainHostedRegistration().IsMatch(f.Code)).Select(f => f.Path).ToList();
 
     await Assert.That(samples.Where(f => f.Code.Contains("AddWhizbangWorker<Worker>()", StringComparison.Ordinal))
@@ -112,10 +110,10 @@ public partial class WorkerStartGateSourceGuardTests {
   /// </summary>
   [Test]
   public async Task NoStagedFrameworkWorker_IsAlsoHostedWithPlainAddHostedServiceAsync() {
-    var library = await _sourceFilesAsync("src");
+    var library = _sourceFiles("src");
     var staged = _stagedWorkers(library);
     var plain = new List<(string Path, string Type)>();
-    foreach (var (path, code) in library.Concat(await _sourceFilesAsync("samples"))) {
+    foreach (var (path, code) in library.Concat(_sourceFiles("samples"))) {
       foreach (Match m in _plainHostedRegistration().Matches(code)) {
         var type = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
         plain.Add((path, _simpleName(type)));
@@ -148,9 +146,9 @@ public partial class WorkerStartGateSourceGuardTests {
   /// </summary>
   [Test]
   public async Task AHostedWorker_IsFoundThroughHostedWorkers_NotByTypeAmongTheWrappersAsync() {
-    var staged = _stagedWorkers(await _sourceFilesAsync("src"));
-    var samples = await _sourceFilesAsync("samples");
-    var tests = await _sourceFilesAsync("tests");
+    var staged = _stagedWorkers(_sourceFiles("src"));
+    var samples = _sourceFiles("samples");
+    var tests = _sourceFiles("tests");
 
     await Assert.That(tests.Where(f => f.Code.Contains("GetHostedWorker", StringComparison.Ordinal)).Select(f => f.Path))
       .Contains("tests/Whizbang.Testing.Component.Tests/Workers/HostedWorkersTests.cs")
@@ -186,33 +184,11 @@ public partial class WorkerStartGateSourceGuardTests {
   private static string _simpleName(string type) => type[(type.LastIndexOf('.') + 1)..];
 
   /// <summary>Every source file under <paramref name="root"/>, with its code, comment lines removed.</summary>
-  private static async Task<List<(string Path, string Code)>> _sourceFilesAsync(string root) {
-    var files = new List<(string, string)>();
-    foreach (var path in Directory.EnumerateFiles(Path.Combine(_repoRoot, root), "*.cs", SearchOption.AllDirectories)) {
-      var relative = Path.GetRelativePath(_repoRoot, path).Replace('\\', '/');
-      if (relative.Contains("/obj/", StringComparison.Ordinal) || relative.Contains("/bin/", StringComparison.Ordinal)
-          || relative.Contains("/.whizbang/", StringComparison.Ordinal)) {
-        continue;
-      }
-      var lines = await File.ReadAllLinesAsync(path);
-      files.Add((relative, string.Join('\n', lines.Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)))));
-    }
-    files.Sort((a, b) => string.CompareOrdinal(a.Item1, b.Item1));
-    return files;
-  }
+  private static List<(string Path, string Code)> _sourceFiles(string root) =>
+    [.. SourceTree.Repository.Read(root, "*.cs", path => !path.Contains("/.whizbang/", StringComparison.Ordinal))
+      .Select(f => (f.Path, string.Join('\n', f.Lines().Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)))))];
 
   /// <summary>Every source file in <c>src</c> that declares a hosted service, with its code, comments removed.</summary>
-  private static async Task<List<(string Path, string Code)>> _hostedServiceFilesAsync() =>
-    [.. (await _sourceFilesAsync("src")).Where(f => _hostedServiceDeclaration().IsMatch(f.Code))];
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (dir is not null) {
-      if (Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-        return dir;
-      }
-      dir = Path.GetDirectoryName(dir);
-    }
-    throw new InvalidOperationException("Could not locate whizbang repo root from AppContext.BaseDirectory");
-  }
+  private static List<(string Path, string Code)> _hostedServiceFiles() =>
+    [.. _sourceFiles("src").Where(f => _hostedServiceDeclaration().IsMatch(f.Code))];
 }

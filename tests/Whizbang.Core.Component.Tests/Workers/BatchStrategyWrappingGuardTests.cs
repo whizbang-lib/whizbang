@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Component.Tests.Workers;
 
@@ -22,15 +22,10 @@ public partial class BatchStrategyWrappingGuardTests {
 
   [Test]
   public async Task EveryBatchStrategyRegistration_HandsOutTheBoundedDecoratorAsync() {
-    var root = _findRepoRoot();
     var registrations = new List<(string Path, string Factory)>();
-    foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)) {
-      if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)) {
-        continue;
-      }
-      var code = await File.ReadAllTextAsync(file);
-      registrations.AddRange(_strategyRegistration().Matches(code)
-        .Select(m => (Path.GetRelativePath(root, file), m.Groups["factory"].Value)));
+    foreach (var file in SourceTree.Repository.Read("src", "*.cs")) {
+      registrations.AddRange(_strategyRegistration().Matches(file.Text)
+        .Select(m => (file.Path, m.Groups["factory"].Value)));
     }
 
     await Assert.That(registrations.Count).IsGreaterThanOrEqualTo(4)
@@ -46,29 +41,15 @@ public partial class BatchStrategyWrappingGuardTests {
 
   [Test]
   public async Task OnlyTheResolutionHelper_ResolvesABatchStrategyToAppendToAsync() {
-    var root = _findRepoRoot();
-    var resolving = new List<string>();
-    foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)) {
-      if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)) {
-        continue;
-      }
-      if (_strategyResolution().IsMatch(await File.ReadAllTextAsync(file))) {
-        resolving.Add(Path.GetRelativePath(root, file).Replace('\\', '/'));
-      }
-    }
+    var resolving = SourceTree.Repository.Read("src", "*.cs")
+      .Where(f => _strategyResolution().IsMatch(f.Text))
+      .Select(f => f.Path)
+      .ToList();
 
     await Assert.That(resolving).Contains("src/Whizbang.Core/Workers/BatchStrategyResolution.cs")
       .Because("the scan must find the helper itself, or it is not reading the source tree");
     await Assert.That(resolving.Where(p => p != "src/Whizbang.Core/Workers/BatchStrategyResolution.cs")).IsEmpty()
       .Because("resolve the strategy through BatchStrategyResolution, which bounds a directly registered one: "
         + string.Join(", ", resolving));
-  }
-
-  private static string _findRepoRoot() {
-    var dir = new DirectoryInfo(AppContext.BaseDirectory);
-    while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Whizbang.slnx"))) {
-      dir = dir.Parent;
-    }
-    return dir?.FullName ?? throw new InvalidOperationException("Whizbang.slnx not found above the test binary.");
   }
 }

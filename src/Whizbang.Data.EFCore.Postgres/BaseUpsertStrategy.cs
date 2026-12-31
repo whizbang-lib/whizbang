@@ -1220,7 +1220,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       CorrelationId = metadata.CorrelationId,
       CausationId = metadata.CausationId,
       CommitSequence = metadata.CommitSequence,
-      LifeId = metadata.LifeId
+      LifeId = metadata.LifeId,
+      EventsSinceSnapshot = metadata.EventsSinceSnapshot
     };
   }
 
@@ -1291,6 +1292,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     target.CorrelationId = source.CorrelationId;
     target.CausationId = source.CausationId;
     target.CommitSequence = source.CommitSequence;
+    target.LifeId = source.LifeId;
+    target.EventsSinceSnapshot = source.EventsSinceSnapshot;
   }
 
   /// <summary>

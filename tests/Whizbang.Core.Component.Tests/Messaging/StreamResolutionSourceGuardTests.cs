@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -59,7 +60,7 @@ public partial class StreamResolutionSourceGuardTests {
   /// <summary>Only the helper reads or writes the hop key; a second reader is how three copies came to drift.</summary>
   [Test]
   public async Task HopStreamKey_IsReadAndWrittenOnlyByTheHelperAsync() {
-    var sites = await _filesMatchingAsync(_hopKeyLiteral(), skipComments: true);
+    var sites = _filesMatching(_hopKeyLiteral(), skipComments: true);
 
     await Assert.That(sites).Contains(HELPER).Because("the scan must find the helper itself, or it is not reading the source tree");
     await Assert.That(sites).IsEquivalentTo([HELPER])
@@ -69,7 +70,7 @@ public partial class StreamResolutionSourceGuardTests {
   /// <summary>Every inbox-row builder is a parity row and takes the stream from the helper.</summary>
   [Test]
   public async Task InboxRowBuilders_AreTheParityTablesAndUseTheHelperAsync() {
-    var sites = await _filesMatchingAsync(_inboxRow(), skipComments: true);
+    var sites = _filesMatching(_inboxRow(), skipComments: true);
 
     await Assert.That(sites).IsEquivalentTo(_inboxBuilders)
       .Because("a new place that stores a received event needs a row in StreamResolutionParityTests and an entry here");
@@ -86,7 +87,7 @@ public partial class StreamResolutionSourceGuardTests {
   /// <summary>Every outbox-row builder is listed with how it decides the stream.</summary>
   [Test]
   public async Task OutboxRowBuilders_AreEachAccountedForAsync() {
-    var sites = await _filesMatchingAsync(_outboxRow(), skipComments: true);
+    var sites = _filesMatching(_outboxRow(), skipComments: true);
 
     await Assert.That(sites).Contains("src/Whizbang.Core/Dispatcher.cs").Because("the scan must find the dispatcher's outbox rows");
     await Assert.That(sites).IsEquivalentTo(_outboxBuilders.Keys)
@@ -94,22 +95,11 @@ public partial class StreamResolutionSourceGuardTests {
              + "to StreamResolutionParityTests when the receiver stores it");
   }
 
-  private static async Task<List<string>> _filesMatchingAsync(Regex pattern, bool skipComments) {
-    var hits = new List<string>();
-    foreach (var path in Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)) {
-      var relative = Path.GetRelativePath(_repoRoot, path).Replace('\\', '/');
-      if (relative.Contains("/obj/", StringComparison.Ordinal) || relative.Contains("/bin/", StringComparison.Ordinal)
-          || relative.Contains("/.whizbang/", StringComparison.Ordinal) || relative.Contains("/Templates/", StringComparison.Ordinal)) {
-        continue;
-      }
-      var lines = await File.ReadAllLinesAsync(path);
-      if (lines.Any(l => (!skipComments || !l.TrimStart().StartsWith("//", StringComparison.Ordinal)) && pattern.IsMatch(l))) {
-        hits.Add(relative);
-      }
-    }
-    hits.Sort(StringComparer.Ordinal);
-    return hits;
-  }
+  private static List<string> _filesMatching(Regex pattern, bool skipComments) =>
+    [.. SourceTree.Repository.Read("src", "*.cs",
+        path => !path.Contains("/.whizbang/", StringComparison.Ordinal) && !path.Contains("/Templates/", StringComparison.Ordinal))
+      .Where(f => f.Lines().Any(l => (!skipComments || !l.TrimStart().StartsWith("//", StringComparison.Ordinal)) && pattern.IsMatch(l)))
+      .Select(f => f.Path)];
 
   private static string _findRepoRoot() {
     var dir = AppContext.BaseDirectory;

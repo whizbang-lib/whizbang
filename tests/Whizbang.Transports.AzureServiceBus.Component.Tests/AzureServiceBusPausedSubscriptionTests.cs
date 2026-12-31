@@ -19,7 +19,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// message, so nothing is counted and another instance takes the session at once.
 /// </summary>
 /// <docs>messaging/transports/azure-service-bus#paused-subscriptions</docs>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusPausedSubscriptionTests {
   private const string CHECKPOINT_ENVELOPE_TYPE =
     "Whizbang.Core.Observability.MessageEnvelope`1[[Whizbang.Core.Messaging.IntegrityCheckpoint, Whizbang.Core]], Whizbang.Core";

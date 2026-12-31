@@ -26,7 +26,8 @@ namespace Whizbang.Core.Notifications;
 /// </para>
 /// <para>
 /// Only the stamper's own loop reads or writes it, and only one instance holds the stamper role, so it needs no
-/// synchronization of its own.
+/// synchronization of its own. The type history walks size their batches the same way (#3377), each walk of a type with
+/// a sizer of its own.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/commit-sequence#batch-size</docs>

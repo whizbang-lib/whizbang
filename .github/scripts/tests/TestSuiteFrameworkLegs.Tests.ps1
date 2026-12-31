@@ -15,7 +15,7 @@
 # (coverage-framework, WhizbangDevelopmentTargetFramework in Directory.Build.props), and only that framework's leg of
 # each suite collects and uploads coverage. The other legs still run every test and upload their TRX. Merging the
 # net10.0 legs' reports into the net11.0 ones mixed two compilations of every library method (state machines and
-# runtime async), and the whole-library gate read a line of the net11.0 build as never run (release PR #2450).
+# runtime async, which is off since #3384), and the whole-library gate read a line of the net11.0 build as never run (release PR #2450).
 
 BeforeDiscovery {
   $script:NoJq = -not (Get-Command -Name jq -ErrorAction SilentlyContinue)

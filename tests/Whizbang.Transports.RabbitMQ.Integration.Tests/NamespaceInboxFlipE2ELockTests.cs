@@ -212,7 +212,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       var result = await publish.PublishAsync(work, ct);
       await Assert.That(result.Success).IsTrue();
 
-      var received = await handlerAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      var received = await handlerAwaiter.WaitAsync(BrokerWaits.Signal, ct);
       await Assert.That(received).IsEqualTo(work.MessageId.ToString());
 
       // Zero broker operations for the non-handler: its queue never saw the message.
@@ -242,8 +242,8 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       var publish = _flipPublishStrategy(transport);
       await publish.PublishAsync(work, ct);
 
-      await Assert.That(await awaiterA.WaitAsync(TimeSpan.FromSeconds(15), ct)).IsEqualTo(work.MessageId.ToString());
-      await Assert.That(await awaiterB.WaitAsync(TimeSpan.FromSeconds(15), ct)).IsEqualTo(work.MessageId.ToString())
+      await Assert.That(await awaiterA.WaitAsync(BrokerWaits.Signal, ct)).IsEqualTo(work.MessageId.ToString());
+      await Assert.That(await awaiterB.WaitAsync(BrokerWaits.Signal, ct)).IsEqualTo(work.MessageId.ToString())
         .Because("legitimate multi-handler fan-out is preserved: every handling service receives");
     } finally {
       subscriptionA.Dispose();
@@ -324,7 +324,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
     await worker.StartAsync(ct);
 
     try {
-      await worker.SubscriptionsReady.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      await worker.SubscriptionsReady.WaitAsync(BrokerWaits.Signal, ct);
       var publish = _flipPublishStrategy(transport);
 
       // Mis-delivered FIRST: a ChargeCard envelope straight onto the ORDERS exchange.
@@ -337,7 +337,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       // message's fate is final.
       var sentinelWork = _commandWork(new WbTopo.Orders.Commands.PlaceOrder($"sentinel-{Guid.CreateVersion7():N}"));
       await publish.PublishAsync(sentinelWork, ct);
-      var stored = await inbox.WaitForInboxAsync(2, TimeSpan.FromSeconds(15));
+      var stored = await inbox.WaitForInboxAsync(2, BrokerWaits.Signal);
 
       await Assert.That(stored.Single(r => r.MessageId == misdelivered.MessageId).DiscardedOnReceive)
         .IsEqualTo(InboxReceiveDiscard.NO_LOCAL_CONSUMER)
@@ -526,10 +526,10 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       await Assert.That(commandResult.Success).IsTrue();
       await Assert.That(systemResult.Success).IsTrue();
 
-      await Assert.That(await commandAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct))
+      await Assert.That(await commandAwaiter.WaitAsync(BrokerWaits.Signal, ct))
         .IsEqualTo(commandWork.MessageId.ToString())
         .Because("under retirement a domain command rides its per-namespace inbox");
-      await Assert.That(await systemAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct))
+      await Assert.That(await systemAwaiter.WaitAsync(BrokerWaits.Signal, ct))
         .IsEqualTo(systemWork.MessageId.ToString())
         .Because("a framework-reserved system command broadcasts on inbox.whizbang — the sole carve-out");
 
@@ -625,7 +625,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
         basicProperties: replayProperties, body: Body, cancellationToken: ct);
       await dlqChannel.BasicAckAsync(DeliveryTag, multiple: false, ct);
 
-      await replayAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      await replayAwaiter.WaitAsync(BrokerWaits.Signal, ct);
 
       // Recovery republishes the dead-lettered body through the flipped exchange, so what comes
       // back is the ORIGINAL command, not a newly minted one -- an id change here would break

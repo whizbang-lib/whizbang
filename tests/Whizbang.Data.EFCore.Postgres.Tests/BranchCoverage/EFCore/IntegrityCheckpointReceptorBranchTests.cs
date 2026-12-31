@@ -78,6 +78,17 @@ public class IntegrityCheckpointReceptorBranchTests {
     await Assert.That(probe.CounterTotal(metrics.RepairsRequested.Instrument)).IsEqualTo(1);
   }
 
+  // Metrics are optional: a host that registered none still gets its repair requested.
+  [Test]
+  public async Task WithoutMetrics_StillSendsTheDirectedRepairAsync() {
+    var run = await _runConfirmedGapAsync(new Wiring { RegisterMetrics = false });
+
+    await Assert.That(run.Metrics).IsNull();
+    await Assert.That(run.Transport.Published.Count).IsEqualTo(1)
+      .Because("counting a repair is optional, sending it is not");
+    await Assert.That(run.Transport.Published[0].Destination.Address).IsEqualTo("origin.requests");
+  }
+
   [Test]
   public async Task RepairWithoutTransport_IsWithheldAndNamesTheTransportAsync() {
     var run = await _runConfirmedGapAsync(new Wiring { RegisterTransport = false });

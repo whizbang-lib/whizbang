@@ -136,6 +136,22 @@ public class OperatingStateResolutionServiceTests {
   }
 
   [Test]
+  public async Task Stopping_OnceTheRetryDelayHasPassed_MakesNoFurtherAttemptAsync() {
+    // A zero delay has already passed when the failure is reported, so the stop below lands between the delay and the
+    // next attempt: the service must see it there, not start another attempt on a host that is stopping.
+    var state = new ScriptedState(new InvalidOperationException("down"), null);
+    using var service = new OperatingStateResolutionService(state, null, null, TimeSpan.Zero, null);
+    using var hostStopping = new CancellationTokenSource();
+    service.AttemptFailed += _ => hostStopping.Cancel();
+
+    await service.StartAsync(hostStopping.Token);
+    await service.ExecuteTask!;
+
+    await Assert.That(state.Attempts).IsEqualTo(1);
+    await Assert.That(service.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
+  }
+
+  [Test]
   public async Task Stopping_WhileResolving_EndsQuietlyAsync() {
     var state = new ScriptedState(new OperationCanceledException());
     using var service = new OperatingStateResolutionService(state, null, null, TimeSpan.FromSeconds(5), null);

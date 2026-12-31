@@ -583,7 +583,9 @@ nothing on the thread (at most `MAX_WARM_PASSES`, then it fails naming a path th
 taken on a later call has run before the count; it fails a count during which a method was compiled on the measuring
 thread, and runs a requested collection between the warm passes and the count. Each
 failure names itself, so runtime work never reads as an allocation, and a real allocation is counted exactly (one
-`new object()` per call over 1,000 calls is 24,000 bytes on 64-bit, every run). For a call whose warm-up is more than
+`new object()` per call over 1,000 calls is 24,000 bytes on 64-bit, every run). When the counted calls did not all
+allocate the same, the test's output names the ones that differed and what the process did around each: read that line
+before guessing at a cause. For a call whose warm-up is more than
 a call of itself, warm it through the same delegate and use `ThreadAllocationMeter.Count`.
 
 To measure what a collection costs a call that allocates for other reasons too (a weakly held type name or namespace

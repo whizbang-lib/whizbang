@@ -244,7 +244,10 @@ public class ArchivedRunStreamSqlTests : EFCoreTestBase {
 
   // An instance declares its runs before anything is offered to a policy (#3359); this one has none.
   [Before(Test)]
-  public Task DeclareNoRunsAsync() => _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
+  public async Task DeclareNoRunsAsync() {
+    _ = await _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
+    await OpenStreamIndex.BuildAsync(ConnectionString);
+  }
 
   private PostgresStreamDispositionLedger _ledger() =>
     new(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));

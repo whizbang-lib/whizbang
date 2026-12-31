@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics.CodeAnalysis;
-using Azure.Messaging.ServiceBus;
+using ECommerce.Integration.TestUtilities.Fixtures;
 
 namespace ECommerce.Integration.Tests.Fixtures;
 
@@ -13,32 +13,19 @@ namespace ECommerce.Integration.Tests.Fixtures;
 /// Follows the same pattern as SharedInMemoryFixtureSource.
 /// </summary>
 public static class SharedServiceBusFixtureSource {
-  private static ServiceBusIntegrationFixture? _fixture;
-  private static readonly SemaphoreSlim _lock = new(1, 1);
+  private static readonly SharedFixture<ServiceBusIntegrationFixture> _shared = new(
+    static async cancellationToken => {
+      var (connectionString, sharedClient) = await SharedFixtureSource.GetSharedResourcesAsync(cancellationToken);
+      return new ServiceBusIntegrationFixture(connectionString, sharedClient, 0);
+    },
+    static (fixture, cancellationToken) => fixture.InitializeAsync(cancellationToken));
 
-  /// <summary>The shared fixture once it has been created, else <see langword="null"/>; never creates one.</summary>
-  public static ServiceBusIntegrationFixture? Current => Volatile.Read(ref _fixture);
+  /// <summary>The shared fixture once it has started, else <see langword="null"/>; never creates one.</summary>
+  public static ServiceBusIntegrationFixture? Current => _shared.Current;
 
   [RequiresUnreferencedCode("Test code - reflection allowed")]
   [RequiresDynamicCode("Test code - reflection allowed")]
-  public static async Task<ServiceBusIntegrationFixture> GetFixtureAsync() {
-    await _lock.WaitAsync();
-    try {
-      if (_fixture == null) {
-        var (connectionString, sharedClient) = await SharedFixtureSource.GetSharedResourcesAsync();
-        _fixture = new ServiceBusIntegrationFixture(connectionString, sharedClient, 0);
-        await _fixture.InitializeAsync();
-      }
-      return _fixture;
-    } finally {
-      _lock.Release();
-    }
-  }
+  public static Task<ServiceBusIntegrationFixture> GetFixtureAsync() => _shared.GetAsync();
 
-  public static async Task DisposeAsync() {
-    if (_fixture != null) {
-      await _fixture.DisposeAsync();
-      _fixture = null;
-    }
-  }
+  public static Task DisposeAsync() => _shared.DisposeAsync();
 }

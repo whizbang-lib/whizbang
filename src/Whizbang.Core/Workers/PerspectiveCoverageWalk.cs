@@ -24,6 +24,10 @@ namespace Whizbang.Core.Workers;
 /// disposed, so what the caller does with the gaps is admitted with it. A server too busy to admit the walk again after a
 /// wait ends it early, with the gaps found so far and the position to go on from.
 /// </para>
+/// <para>
+/// A walk with a <see cref="CoverageWalkLimits.Budget"/> ends the same way once it is spent (#3382), waits and admissions
+/// counted. It is checked after each statement, never before the first, so a walk that gets a turn always reads a page.
+/// </para>
 /// </remarks>
 /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs</tests>
@@ -55,7 +59,9 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
     _time = timeProvider ?? TimeProvider.System;
   }
 
-  /// <summary>Walks until <paramref name="maxGaps"/> gaps are found, the store ends, or the server is too busy.</summary>
+  /// <summary>
+  /// Walks until <paramref name="maxGaps"/> gaps are found, the store ends, the budget is spent, or the server is too busy.
+  /// </summary>
   /// <param name="settleWindow">Only events older than this count.</param>
   /// <param name="maxGaps">The most gaps returned; below one is read as one.</param>
   /// <param name="after">The gap to start after, or null to start from the beginning.</param>
@@ -67,30 +73,37 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
       CancellationToken cancellationToken = default) {
     var max = Math.Max(1, maxGaps);
     var gaps = new List<PerspectiveCoverageGap>();
-    if (_lease is null && !await _admitAsync(cancellationToken).ConfigureAwait(false)) {
+    var started = _time.GetTimestamp();
+    if (!await _admitAsync(cancellationToken).ConfigureAwait(false)) {
       return new CoverageWalkResult(gaps, from, Deferred: true);
     }
     var queries = 0;
+    var turn = 0;
     while (true) {
       cancellationToken.ThrowIfCancellationRequested();
       var page = await _readAsync(new CoverageWalkQuery(settleWindow, max - gaps.Count, after, from, _limits), cancellationToken)
         .ConfigureAwait(false);
       if (!page.Refused) {
+        queries++;
+        turn++;
         gaps.AddRange(page.Gaps);
         if (gaps.Count >= max || page.Next is null) {
-          return new CoverageWalkResult(gaps, StoppedAt: null, Deferred: false);
+          return new CoverageWalkResult(gaps, StoppedAt: null, Deferred: false) { Queries = queries };
         }
         from = page.Next;
-        if (++queries < _limits.QueriesPerTurn) {
-          continue;
-        }
+      }
+      if (_time.GetElapsedTime(started) >= _limits.Budget) {
+        return new CoverageWalkResult(gaps, from, Deferred: false) { BudgetSpent = true, Queries = queries };
+      }
+      if (!page.Refused && turn < _limits.QueriesPerTurn) {
+        continue;
       }
       // Its turn is over, or another walk of the service has the slot: give way, holding nothing, and ask again.
-      queries = 0;
+      turn = 0;
       await DisposeAsync().ConfigureAwait(false);
       await Task.Delay(_limits.TurnWait * (0.5 + Random.Shared.NextDouble()), _time, cancellationToken).ConfigureAwait(false);
       if (!await _admitAsync(cancellationToken).ConfigureAwait(false)) {
-        return new CoverageWalkResult(gaps, from, Deferred: true);
+        return new CoverageWalkResult(gaps, from, Deferred: true) { Queries = queries };
       }
     }
   }
@@ -103,7 +116,7 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
   }
 
   private async Task<bool> _admitAsync(CancellationToken cancellationToken) {
-    if (_admission is null) {
+    if (_admission is null || _lease is not null) {
       return true;
     }
     _lease = await _admission.TryAdmitAsync(_kind, cancellationToken).ConfigureAwait(false);
@@ -119,9 +132,18 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
 
 /// <summary>What a coverage walk found (#3349).</summary>
 /// <param name="Gaps">The gaps, ordered by stream then perspective.</param>
-/// <param name="StoppedAt">Where a deferred walk goes on from; null when it had not started, and for a walk that was not deferred.</param>
+/// <param name="StoppedAt">Where a walk that was deferred or spent its budget goes on from; null when it had not started, and
+/// for a walk that filled its report cap or reached the end of the store.</param>
 /// <param name="Deferred">True when the server was too busy for the walk to start or go on: the store was not read to its
 /// end, however few the gaps are.</param>
 /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs</tests>
-public sealed record CoverageWalkResult(IReadOnlyList<PerspectiveCoverageGap> Gaps, CoverageWalkPosition? StoppedAt, bool Deferred);
+public sealed record CoverageWalkResult(IReadOnlyList<PerspectiveCoverageGap> Gaps, CoverageWalkPosition? StoppedAt, bool Deferred) {
+  /// <summary>True when the walk ended because <see cref="CoverageWalkLimits.Budget"/> was spent (#3382): the store was not
+  /// read to its end, and <see cref="StoppedAt"/> is where the next walk goes on from.</summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  public bool BudgetSpent { get; init; }
+
+  /// <summary>The statements that read a page of the store; a refused one is not counted.</summary>
+  public int Queries { get; init; }
+}

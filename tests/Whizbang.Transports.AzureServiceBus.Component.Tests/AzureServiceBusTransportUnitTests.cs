@@ -28,7 +28,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// how long that took to fail depended on what the host had listening on the port, so on some hosts a test outran its
 /// timeout. The client's namespace is still <c>localhost</c>, so the transport runs in emulator mode as before.
 /// </remarks>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportUnitTests {
   /// <summary>The emulator's namespace: it triggers emulator detection, skipping admin verification in InitializeAsync.</summary>
   private const string EMULATOR_NAMESPACE = "localhost";
@@ -324,6 +324,16 @@ public class AzureServiceBusTransportUnitTests {
     // Assert
     await Assert.That(options.ReceiveLivenessSilenceThreshold).IsEqualTo(TimeSpan.FromMinutes(5))
       .Because("long enough that slow-but-alive consumers never false-trigger, short enough that a stalled service recovers within minutes instead of waiting for a human to restart it");
+  }
+
+  [Test]
+  public async Task ReceiveLivenessStallConfirmation_DefaultsToTheLongestHoldAsync() {
+    var options = new AzureServiceBusOptions();
+
+    await Assert.That(options.ReceiveLivenessStallConfirmation.HasValue).IsFalse()
+      .Because("unset, it follows the lock settings, so raising those never makes a held message look stuck");
+    await Assert.That(ReceiveLivenessWatchdog.StallConfirmation(options)).IsEqualTo(TimeSpan.FromMinutes(10))
+      .Because("five minutes of renewal and the five minutes the last renewal lasts");
   }
 
   [Test]

@@ -28,7 +28,7 @@ public interface ICentralTokenSource {
 /// </summary>
 internal sealed class CentralTokenExchange(IHttpClientFactory httpClients, TimeProvider timeProvider) : IDisposable {
   private readonly SemaphoreSlim _gate = new(1, 1);
-  private (string Token, DateTimeOffset RefreshAt)? _cached;
+  private CachedToken? _cached;
 
   internal async ValueTask<string> GetAsync(bool refresh, Func<CancellationToken, ValueTask<TokenRequest>> credential, CancellationToken cancellationToken) {
     if (!refresh && _fresh() is { } token) {
@@ -46,7 +46,7 @@ internal sealed class CentralTokenExchange(IHttpClientFactory httpClients, TimeP
       if (reply.Value is not { } response) {
         throw new CentralAccessDeniedException($"The central service refused this service's credential: {reply.Refusal}.");
       }
-      _cached = (response.AccessToken, timeProvider.GetUtcNow().AddSeconds(response.ExpiresIn * 0.8));
+      _cached = new CachedToken(response.AccessToken, timeProvider.GetUtcNow().AddSeconds(response.ExpiresIn * 0.8));
       return response.AccessToken;
     } finally {
       _gate.Release();
@@ -56,4 +56,7 @@ internal sealed class CentralTokenExchange(IHttpClientFactory httpClients, TimeP
   public void Dispose() => _gate.Dispose();
 
   private string? _fresh() => _cached is { } cached && timeProvider.GetUtcNow() < cached.RefreshAt ? cached.Token : null;
+
+  // One object, so a reader outside the gate never pairs one token with another's refresh time.
+  private sealed record CachedToken(string Token, DateTimeOffset RefreshAt);
 }

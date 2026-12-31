@@ -21,7 +21,7 @@ namespace Whizbang.Transports.AzureServiceBus.Integration.Tests;
 /// serve, and that is the half worth exercising for real — a peek that silently returned nothing
 /// would make every backlog look brand new, which is exactly the signal this exists to provide.
 /// <para>
-/// The two broker peeks use entities of their own, topic-backlog-peek-held and
+/// The two head peeks use entities of their own, topic-backlog-peek-held and
 /// topic-backlog-peek-empty, which no other class publishes to or consumes from, so each knows
 /// exactly what its head is. This class once peeked the shared topic-00 straight after a send;
 /// the emulator does not always show a just-sent message to a peek, and the check could not see a
@@ -195,6 +195,41 @@ public class AzureServiceBusBacklogPeekIntegrationTests(ServiceBusEmulatorFixtur
       .Because("the age is the transport clock's now minus the head message's enqueued time");
     await Assert.That(samples[0].OldestAge!.Value).IsLessThanOrEqualTo(TimeSpan.FromMinutes(42) + slack)
       .Because("the age is the transport clock's now minus the head message's enqueued time");
+  }
+
+  /// <summary>
+  /// What the receive-liveness watchdog relies on, checked against the broker (#3331): a peek works on a session-enabled
+  /// subscription without accepting a session, still finds a message another receiver holds, and the deferred message
+  /// the broker also returns is passed over.
+  /// </summary>
+  [Test]
+  public async Task OldestWaitingMessage_HeldBySessionReceiver_IsStillReportedAsync() {
+    const string topic = "topic-liveness-held";
+    const string subscription = "sub-liveness-session";
+    var transport = _transport(new DepthOnlyAdminClient(depth: 1));
+    var sessionId = Whizbang.Core.ValueObjects.TrackedGuid.New().Value.ToString("N");
+    var sender = _fixture.Client.CreateSender(topic);
+    await using (sender) {
+      await sender.SendMessageAsync(new ServiceBusMessage("first") { SessionId = sessionId });
+      await sender.SendMessageAsync(new ServiceBusMessage("second") { SessionId = sessionId });
+    }
+
+    // Accepting the session and receiving from it are the broker's own signals that the messages are there and held.
+    await using var other = await _fixture.Client.AcceptSessionAsync(topic, subscription, sessionId);
+    var first = await other.ReceiveMessageAsync(TimeSpan.FromSeconds(30));
+    var whileHeld = await transport.PeekOldestWaitingAsync(topic, subscription, first.SequenceNumber, CancellationToken.None);
+
+    var second = await other.ReceiveMessageAsync(TimeSpan.FromSeconds(30));
+    await other.DeferMessageAsync(first);
+    var whileDeferred = await transport.PeekOldestWaitingAsync(topic, subscription, first.SequenceNumber, CancellationToken.None);
+
+    await other.CompleteMessageAsync(await other.ReceiveDeferredMessageAsync(first.SequenceNumber));
+    await other.CompleteMessageAsync(second);
+
+    await Assert.That(whileHeld!.Value).IsEqualTo(first.SequenceNumber)
+      .Because("a message another receiver holds is still on the subscription, and a peek cannot show that it is held");
+    await Assert.That(whileDeferred!.Value).IsEqualTo(second.SequenceNumber)
+      .Because("no receiver is given a deferred message, so it is not one that is waiting");
   }
 
   [Test]

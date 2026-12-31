@@ -125,7 +125,7 @@ public class WhizbangIdFilterTranslationTests {
       .AddSingleton<CapturedSql>()
       .AddDbContext<IdFilterDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType<IdFilterQuery>()
       .AddWhizbangLenses();
     await using var provider = services.BuildServiceProvider();

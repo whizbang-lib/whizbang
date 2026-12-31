@@ -115,6 +115,25 @@ public class DapperPerspectiveRowVersionTests : PostgresTestBase {
   }
 
   /// <summary>
+  /// #3360: the apply read returns the events counted since the stream's newest snapshot, and null for a row that records
+  /// none, as one an earlier release wrote.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task ReadForApply_ReturnsTheEventsCountedSinceTheSnapshot_OrNullWhenTheRowRecordsNoneAsync(CancellationToken cancellationToken) {
+    var store = _store();
+    var (counted, earlier) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var metadata = _metadata(7);
+    metadata.EventsSinceSnapshot = 42;
+
+    await store.UpsertAsync(counted, _model("counted"), new PerspectiveScope(), false, metadata, cancellationToken);
+    await store.UpsertAsync(earlier, _model("earlier"), new PerspectiveScope(), false, _metadata(7), cancellationToken);
+
+    await Assert.That((await store.ReadForApplyAsync(counted, cancellationToken)).Metadata!.EventsSinceSnapshot).IsEqualTo(42);
+    await Assert.That((await store.ReadForApplyAsync(earlier, cancellationToken)).Metadata!.EventsSinceSnapshot).IsNull();
+  }
+
+  /// <summary>
   /// The apply read returns the row's stored scope, so the runner can merge a model's Always fields into
   /// it rather than replace it.
   /// </summary>

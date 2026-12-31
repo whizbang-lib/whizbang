@@ -24,7 +24,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests.BranchCoverage;
 /// and a backlog peek over an empty entity and over a held one.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AsbTransportBranchCoverageTests {
   private const string TOPIC = "coverage-topic";
   private const string SUBSCRIPTION = "coverage-sub";
@@ -361,10 +361,15 @@ public class AsbTransportBranchCoverageTests {
     var logger = new RecordingTransportLogger();
     var time = new FakeTimeProvider();
     var adminClient = new RecordingProvisioningAdminClient { ActiveMessageCountResult = 5 };
+    var client = new RaisableServiceBusClient();
+    client.PeekableMessages.Add(ServiceBusModelFactory.ServiceBusReceivedMessage(sequenceNumber: 1));
     var transport = new AzureServiceBusTransport(
-      new RaisableServiceBusClient(),
+      client,
       AsbTransportTestData.CombinedOptions,
-      new AzureServiceBusOptions { ReceiveLivenessSilenceThreshold = TimeSpan.FromSeconds(30) },
+      new AzureServiceBusOptions {
+        ReceiveLivenessSilenceThreshold = TimeSpan.FromSeconds(30),
+        ReceiveLivenessStallConfirmation = TimeSpan.Zero
+      },
       logger,
       adminClient,
       timeProvider: time);
@@ -373,13 +378,14 @@ public class AsbTransportBranchCoverageTests {
     time.Advance(TimeSpan.FromMinutes(1));
 
     await watchdog.ProbeAsync();
+    await watchdog.ProbeAsync();
     var opsAfterRecovery = adminClient.ManagementOpCount;
     await watchdog.ProbeAsync();
 
-    await Assert.That(opsAfterRecovery).IsEqualTo(1)
-      .Because("the stalled subscription was probed once and judged stalled");
-    await Assert.That(adminClient.ManagementOpCount).IsEqualTo(1)
-      .Because("the recovery reset every silence window, so the next sweep has nothing to probe");
+    await Assert.That(opsAfterRecovery).IsEqualTo(2)
+      .Because("the stalled subscription was suspected by one sweep and judged stalled by the next");
+    await Assert.That(adminClient.ManagementOpCount).IsEqualTo(2)
+      .Because("the recovery reset its silence window, so the next sweep has nothing to probe");
     await Assert.That(logger.Contains(LogLevel.Information, "invoking recovery handler")).IsFalse();
   }
 

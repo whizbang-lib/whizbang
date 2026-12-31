@@ -32,7 +32,7 @@ public class FieldPermissionTypeInterceptorTests {
       services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = scope });
     }
     services
-      .AddGraphQLServer()
+      .AddGraphQLServer().WithoutRequestTimeLimit()
       .AddWhizbangLenses()
       .AddQueryType<PatientQuery>()
       .AddType<EmployeeType>();

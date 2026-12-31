@@ -7,7 +7,7 @@ namespace Whizbang.Core.Workers;
 /// Callback invoked when work processing transitions from idle to active state.
 /// Fires when work appears after consecutive empty polls.
 /// </summary>
-/// <docs>operations/workers/processing-hooks</docs>
+/// <docs>operations/workers/perspective-worker#processing-hooks</docs>
 public delegate void WorkProcessingStartedHandler();
 
 /// <summary>
@@ -15,21 +15,21 @@ public delegate void WorkProcessingStartedHandler();
 /// Fires after a worker finishes a batch and finds no more pending work.
 /// Useful for integration tests to wait for event processing completion.
 /// </summary>
-/// <docs>operations/workers/processing-hooks</docs>
+/// <docs>operations/workers/perspective-worker#processing-hooks</docs>
 public delegate void WorkProcessingIdleHandler();
 
 /// <summary>
 /// Callback invoked after a message is successfully published to transport.
 /// Wired by <see cref="OutboxPublishWorker.OnOutboxMessagePublished"/>.
 /// </summary>
-/// <docs>operations/workers/outbox-publish-worker#processing-hooks</docs>
+/// <docs>messaging/outbox-pattern#processing-hooks</docs>
 public delegate void OutboxMessagePublishedHandler(OutboxMessagePublishedEvent e);
 
 /// <summary>
 /// Event data for <see cref="OutboxMessagePublishedHandler"/>.
 /// Carries all details about a successfully published outbox message.
 /// </summary>
-/// <docs>operations/workers/outbox-publish-worker#processing-hooks</docs>
+/// <docs>messaging/outbox-pattern#processing-hooks</docs>
 public sealed record OutboxMessagePublishedEvent {
   /// <summary>The unique ID of the published message.</summary>
   public required Guid MessageId { get; init; }

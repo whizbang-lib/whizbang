@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -74,14 +75,10 @@ public partial class IntegrityExclusionAdjustmentGuardTests {
     var allowed = new[] { MANIFEST, CHECKPOINT, "src/Whizbang.Core/Messaging/IntegrityDigestMath.cs" };
     var offenders = new List<string>();
     var scanned = 0;
-    foreach (var file in Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)) {
-      if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)) {
-        continue;
-      }
+    foreach (var file in SourceTree.Repository.Read("src", "*.cs")) {
       scanned++;
-      var relative = Path.GetRelativePath(_repoRoot, file).Replace(Path.DirectorySeparatorChar, '/');
-      if (!allowed.Contains(relative) && _comparison().IsMatch(await File.ReadAllTextAsync(file))) {
-        offenders.Add(relative);
+      if (!allowed.Contains(file.Path) && _comparison().IsMatch(file.Text)) {
+        offenders.Add(file.Path);
       }
     }
 
