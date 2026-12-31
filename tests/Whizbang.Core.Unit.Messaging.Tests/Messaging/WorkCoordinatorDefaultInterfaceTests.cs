@@ -323,6 +323,13 @@ public class WorkCoordinatorDefaultInterfaceTests {
   }
 
   [Test]
+  public async Task SettleEmptyRewindAsync_DefaultImplementation_SettlesNothingAsync() {
+    var settled = await _coordinator.SettleEmptyRewindAsync(new EmptyRewind(Guid.NewGuid(), "P", Guid.NewGuid(), [Guid.NewGuid()], Generation: 1));
+
+    await Assert.That(settled).IsFalse().Because("an engine that settles nothing leaves the rows for the next lease");
+  }
+
+  [Test]
   public async Task CompletePerspectiveEventsAsync_SimpleOverload_DelegatesToZeroResultDebugOverloadAsync() {
     Guid[] workItemIds = [(Guid)TrackedGuid.New()];
 

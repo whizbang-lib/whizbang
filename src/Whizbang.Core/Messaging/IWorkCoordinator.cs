@@ -1184,6 +1184,25 @@ public interface IWorkCoordinator {
     int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken = default) => Task.FromResult(default(FlaggedRewindCarry));
 
   /// <summary>
+  /// Finishes a flagged rewind whose replay found nothing to apply (#3464): in one transaction, clears the cursor's rewind
+  /// flag and completes the queued rows the rewind ran for. The row and the cursor's position are left as they are.
+  /// </summary>
+  /// <remarks>
+  /// Nothing is written, and false is returned, when the store holds something for the perspective after all: the cursor's
+  /// generation moved on (a writer asked for a rewind again while the replay ran), or an event at or after the trigger or a
+  /// queued row has a body and is of a type the perspective's association rows name. That is an event stored while the
+  /// replay ran, or, during a rolling deploy, one a newer instance reads and this one does not. The flag and the rows then
+  /// stay for the next lease.
+  /// </remarks>
+  /// <param name="rewind">The rewind, and the rows it ran for.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when the flag was cleared and the rows completed; false when nothing was written.</returns>
+  /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:SettleEmptyRewindAsync_DefaultImplementation_SettlesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.cs</tests>
+  Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+  /// <summary>
   /// Reclassifies a formerly-Sourced event type to Ephemeral across its stored history: stamps
   /// <c>EventFlags.Ephemeral</c> on the historical rows and offloads their inline bodies to
   /// <c>wh_event_body</c>, so the tier-1 reaper then reaps them consumption-gated. Pass the type's FULL
@@ -5830,6 +5849,17 @@ public record RewindCursorInfo(Guid StreamId, string PerspectiveName, Guid? Last
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
 public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 
+/// <summary>A flagged rewind whose replay found nothing to apply (#3464).</summary>
+/// <param name="StreamId">The stream that was replayed.</param>
+/// <param name="PerspectiveName">The perspective it was replayed for.</param>
+/// <param name="TriggerEventId">The event the cursor was flagged from.</param>
+/// <param name="EventWorkIds">The queued rows the rewind ran for.</param>
+/// <param name="Generation">The cursor generation the flag was read under; null when the reader does not track one.</param>
+/// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.cs</tests>
+public sealed record EmptyRewind(
+  Guid StreamId, string PerspectiveName, Guid TriggerEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation);
+
 /// <summary>
 /// An event where all perspectives completed but PostLifecycle was never fired.
 /// Returned by <see cref="IWorkCoordinator.GetOrphanedLifecycleEventsAsync"/> for replay.
@@ -7178,6 +7208,21 @@ public record PerspectiveCursorCompletion {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RewindDeletedArchiveTests.cs:ARewindFromTheStreamsStart_OfAStreamWhoseArchiveWasDeleted_IsRefused_AndNamesTheLateEventDroppedAsync</tests>
   [JsonIgnore]
   public Guid[] DroppedStragglers { get; init; } = [];
+
+  /// <summary>
+  /// Whether this run was a rewind that read the stream to its end and found no event to apply (#3464). Nothing was
+  /// written, <see cref="LastEventId"/> is empty and <see cref="Status"/> is <c>None</c>.
+  /// </summary>
+  /// <remarks>
+  /// It is not <c>Completed</c>, which says the events of the batch are applied: whether the request is finished is the
+  /// store's to say (<see cref="IWorkCoordinator.SettleEmptyRewindAsync"/>), since this instance may not register a type a
+  /// newer one reads. A rewind that did not run (a stream lock held elsewhere, a dropped late event) leaves it false.
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseReplayTests.EmptyReplay.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.EmptyReplay.cs</tests>
+  [JsonIgnore]
+  public bool NothingToReplay { get; init; }
 }
 
 /// <summary>
