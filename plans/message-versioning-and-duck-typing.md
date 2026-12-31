@@ -59,7 +59,7 @@ Examples of every approach: [message-contract-versioning-examples.md](message-co
 From a read-only sweep at `73956a5ff`; recheck before editing. There is no single lookup today.
 
 **Lookups to move behind the shared resolver**
-Done 2026-12-29: `StoredTypeResolver`, held by WHIZ617, which fails the library's build when the JSON registry's name lookups are used anywhere else. The first three below go through it. It takes names only; the message key and version join it in phase 2, with their first failing test. Left: the `$type` map, SQLite, typed `ReadAsync<T>`.
+Done 2026-12-29: `StoredTypeResolver`, held by WHIZ617, which fails the library's build when the JSON registry's name lookups are used anywhere else. The first three below go through it. It takes names only; the message key and version join it in phase 2, with their first failing test. The `$type` of a composite's children (`CompositeInboxFanout`) and typed `ReadAsync<T>` were done by 2026-12-31. Left: SQLite.
 - `JsonContextRegistry` name map: transports, inbox, outbox, offloaded bodies
 - `EventTypeMatchingHelper`: event store reads, tags, audit, integrity
 - `MultiPassMessageTypeBinder`: Service Bus only; RabbitMQ has no equivalent
@@ -142,7 +142,7 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
 - `[PinnedId]` still identifies each class; the key groups the versions of one message. `[RepresentsMessage]` stays for read-only types in other services.
 - **Reason:** a property on `[SchemaVersion]` and `[InVersions]`. Required for anything after version 1 by default, blank text refused, relaxed by an MSBuild property, and copied into the lock.
 - **Contract locks:** one committed file per message version, `.whizbang/contracts/<key>/v<n>.json`, holding the full nested shape and the reason. A released file never changes. The existing `pinned-type-ledger.json` stays as the index of pins, names and former names.
-- The shape covers nested types, JSON names, enum members, derived types, required members, stream id, protected members and declared defaults (a changed default changes what old events replay as).
+- The shape covers nested types, JSON names, enum members, derived types, required members, stream id, protected members and declared defaults (a changed default changes what old events replay as). It also covers each derived type's `$type` value. That value is the simple name, and `_assignPolymorphicDiscriminators` turns it into the full name as soon as a second derived type of the same base shares the simple name, so adding a type can make stored payloads of another one unreadable. The generated base throws on a value it doesn't know. The lock must refuse that change, and a test must prove it.
 - **Writing:** only an explicit lock writes these files. An ordinary build stops adding to the ledger.
 - **Two ways to lock, both required (decided 2026-12-29):** the build option `dotnet build -p:WhizbangLockContracts=new|update`, which comes with the generators package and needs no install, and the CLI, `whizbang contracts lock [--new|--update]`, with `status` and `verify`. The CLI runs the same build step, so both write identical files, and a test holds that. With neither flag the CLI asks when an unreleased version could be updated; without a terminal it fails and names the two flags. Build errors print both commands.
 - **Released** means the file is on the shared branch. A CI check compares with that branch and refuses a changed or removed released file.
