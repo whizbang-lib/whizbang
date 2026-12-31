@@ -71,7 +71,7 @@ public class MessageRepresentationGenerator : IIncrementalGenerator {
     foreach (var registration in registrations) {
       source.Append("    global::Whizbang.Core.Messaging.MessageRepresentations.Registered.Register(new(")
         .Append(_literal(registration.Message)).Append(", ").Append(registration.Version.ToString(CultureInfo.InvariantCulture))
-        .Append(", typeof(").Append(registration.Type).Append("), [").Append(string.Join(", ", registration.RequiredMembers.Select(_literal))).Append("]));\n");
+        .Append(", typeof(").Append(registration.Type).Append("), [").Append(string.Join(", ", registration.RequiredMembers.Select(_literal))).Append("], []));\n");
     }
     context.AddSource("MessageRepresentations.g.cs", source.Append("  }\n}\n").ToString());
   }

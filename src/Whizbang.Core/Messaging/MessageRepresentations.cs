@@ -12,8 +12,9 @@ namespace Whizbang.Core.Messaging;
 /// <param name="Version">The version the type reads, or 0 for any no other type claims.</param>
 /// <param name="Type">The local type.</param>
 /// <param name="RequiredMembers">The JSON names a payload has to hold to be read as it.</param>
+/// <param name="UnprotectedMembers">The JSON names of the members it doesn't protect, which can't take a value its sender sealed.</param>
 /// <docs>fundamentals/events/reading-a-message-as-your-own-type</docs>
-public sealed record MessageRepresentation(string Message, int Version, Type Type, IReadOnlyList<string> RequiredMembers);
+public sealed record MessageRepresentation(string Message, int Version, Type Type, IReadOnlyList<string> RequiredMembers, IReadOnlyList<string> UnprotectedMembers);
 
 /// <summary>
 /// The local types that stand for other services' messages (<c>[RepresentsMessage]</c>), registered by generated code when

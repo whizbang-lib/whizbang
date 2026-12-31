@@ -24,14 +24,15 @@ public class MessageRepresentationGeneratorTests {
           [JsonPropertyName("who")] public required string Customer { get; init; }
           public required string? Note { get; init; }
           public decimal Total { get; init; }
+          [Protected("personal")] public string? Email { get; init; }
         }
         [RepresentsMessage("Sales.\"Ship\"")] public record Ship : ICommand;
         """);
 
     await Assert.That(errors).IsEqualTo("");
-    await Assert.That(generated).Contains("""new("Sales.Cart", 1, typeof(global::TestApp.CartForShipping), ["CartId", "who"])""");
-    await Assert.That(generated).Contains("""new("Sales.Cart", 2, typeof(global::TestApp.CartForShipping), ["CartId", "who"])""");
-    await Assert.That(generated).Contains("""new("Sales.\"Ship\"", 0, typeof(global::TestApp.Ship), [])""");
+    await Assert.That(generated).Contains("""new("Sales.Cart", 1, typeof(global::TestApp.CartForShipping), ["CartId", "who"], ["CartId", "Note", "Total", "who"])""");
+    await Assert.That(generated).Contains("""new("Sales.Cart", 2, typeof(global::TestApp.CartForShipping), ["CartId", "who"], ["CartId", "Note", "Total", "who"])""");
+    await Assert.That(generated).Contains("""new("Sales.\"Ship\"", 0, typeof(global::TestApp.Ship), [], [])""");
     await Assert.That(generated).Contains("ModuleInitializer");
   }
 

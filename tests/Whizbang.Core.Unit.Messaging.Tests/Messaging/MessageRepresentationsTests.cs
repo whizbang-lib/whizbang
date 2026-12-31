@@ -88,7 +88,7 @@ public class MessageRepresentationsTests {
       && d.ImplementationType == typeof(MessageRepresentationsValidator))).IsEqualTo(1);
   }
 
-  private static MessageRepresentation _of(string message, int version, Type type) => new(message, version, type, []);
+  private static MessageRepresentation _of(string message, int version, Type type) => new(message, version, type, [], []);
 
   private static MessageRepresentations _table(params MessageRepresentation[] representations) {
     var table = new MessageRepresentations();

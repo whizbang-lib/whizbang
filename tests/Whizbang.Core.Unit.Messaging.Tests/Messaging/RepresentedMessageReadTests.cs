@@ -38,6 +38,13 @@ public sealed record CountedForShipping([property: StreamId] Guid Id) : IEvent {
   public required string Customer { get; init; }
 }
 
+/// <summary>Stands for a message whose sender protects the customer, which this type forgot to.</summary>
+[RepresentsMessage("Elsewhere.Sales.Sealed")]
+public sealed record CarelesslyDeclared([property: StreamId] Guid Id) : IEvent {
+  /// <summary>Takes any JSON, so a sealed value would pass for one.</summary>
+  public JsonElement? Customer { get; init; }
+}
+
 /// <summary>
 /// #3373: a stored or received message this service has no type for, read as the local type that represents it. The stored
 /// name and payload stay the sender's.
@@ -159,6 +166,18 @@ public class RepresentedMessageReadTests {
     var lookup = EventTypeMatchingHelper.BuildTypeLookup([typeof(CartForShipping), typeof(AnyCartForShipping)]);
 
     await Assert.That(EventTypeMatchingHelper.TryResolveType(lookup, STORED_NAME, out _)).IsFalse();
+  }
+
+  [Test]
+  public async Task AValueItsSenderSealed_IsNeverTakenForAPlainOneAsync() {
+    // The member could hold it, and whoever uses it would store or show ciphertext as if it were the customer.
+    const string name = "Elsewhere.Sales.Sealed, Elsewhere";
+    var sealedCustomer = $$"""{ "Id": "{{_id}}", "Customer": { "dek": "{{_id}}", "ver": 1, "alg": "A256GCM", "nonce": "AAAA", "ct": "AAAA" } }""";
+    object read(string payload) => new JsonLifecycleMessageDeserializer(_options).DeserializeFromJsonElement(_json(payload), name);
+
+    var refused = await Assert.That(() => read(sealedCustomer)).Throws<MessageRepresentationRefusedException>();
+    await Assert.That(refused!.Reasons.ToArray()).IsEquivalentTo(["CarelesslyDeclared (any version) doesn't protect Customer, which the message does"]);
+    await Assert.That(read($$"""{ "Id": "{{_id}}", "Customer": { "name": "Ann" } }""")).IsTypeOf<CarelesslyDeclared>();
   }
 
   // The answer for a payload that is JSON already and for one that is text, which have to be the same.
