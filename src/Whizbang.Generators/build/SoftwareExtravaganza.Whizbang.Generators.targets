@@ -29,6 +29,13 @@
   <ItemGroup Condition="'$(WhizbangContractLocks)' != 'false'">
     <AdditionalFiles Include="$(MSBuildProjectDirectory)/.whizbang/contracts/*/v*.json" />
   </ItemGroup>
+  <!-- The locks of other services' messages that this project reads as types of its own (#3373), so a type that can't read
+       its message fails the build (WHIZ233): copies kept in .whizbang/represented, and the files a WhizbangRepresentedContracts
+       item names, such as the sender's own in the same repository. -->
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildProjectDirectory)/.whizbang/represented/*/v*.json" />
+    <AdditionalFiles Include="@(WhizbangRepresentedContracts->'%(FullPath)')" />
+  </ItemGroup>
 
   <!-- Whizbang Message Registry and pinned-type ledger: read the JSON a generator embedded in the BUILT assembly.
 

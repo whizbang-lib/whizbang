@@ -251,7 +251,13 @@ public sealed record CartForShipping : IEvent {
 
 - Declare only the fields you need. Extra fields are ignored.
 - A message without one of your required fields is refused, and the refusal is logged and counted.
-- If the service also has the real `CartCreated`, the real type wins.
+- If the service also has the real `CartCreated`, the real type wins, and the build warns that yours is never read.
+- Leave `Version` out to read any version your type can.
+- To have the build check your type, keep a copy of the sender's lock in `.whizbang/represented/Domain.Events.CartCreated/v2.json`, or point at the sender's own file:
+
+```xml
+<WhizbangRepresentedContracts Include="../Sales/.whizbang/contracts/*/v*.json" />
+```
 - What is stored is always the sender's original name and payload.
 
 ## What the lock file looks like

@@ -186,9 +186,9 @@ Built in slices, each committed red, then green.
 - [ ] On the wire, waiting for the message key decision: key, version and hash on the envelope, definition id on event rows.
 
 ### Phase 3 progress
-Built like phase 2: each slice red, then green. Until a message carries its version and hash (phase 2's open part), a message is matched by its name, and its own fields decide which local type can read it.
-- [ ] `[RepresentsMessage("Ns.Message", Version = n)]`, and its build errors: used where it can't work, two types for one message and version, and a type that is never read because the real one is here. A type that represents a message is not a message of this project: it gets no contract and no lock.
-- [ ] The compatibility rules, checked at build time against the sender's lock when the project names it (`WhizbangRepresentedContracts`).
+Built like phase 2: each slice red, then green. ADO 22663 and the card are in progress since 2026-12-31. Until a message carries its version and hash (phase 2's open part), a message is matched by its name, and its own fields decide which local type can read it.
+- [x] `[RepresentsMessage("Ns.Message", Version = n)]`, and its build errors (`RepresentsMessageAnalyzer`, WHIZ230 to WHIZ232): used where it can't work, two types for one message and version, and a type that is never read because the real one is here. A type that represents a message is not a message of this project: it gets no contract and no lock.
+- [x] The compatibility rules (`ContractCompatibility`), checked at build time against the sender's lock when it is at hand (WHIZ233): a copy in `.whizbang/represented/<message>/v<n>.json`, or the sender's own file named with a `WhizbangRepresentedContracts` item. A number may be read as a wider one, a list as a set, a guid as a strong id; an enum or a base type has to know everything that can be sent; protection and the stream id have to be the same. Without the lock the build says nothing, because it knows nothing.
 - [ ] Generated registration of each representation, and a startup error when two assemblies represent one message and version.
 - [ ] Reading: `StoredTypeResolver` answers with the local type when no real one is registered, only where a message is read, and never changes the stored name.
 - [ ] The same compatibility rules at run time, with a metric and a log entry for each refusal.

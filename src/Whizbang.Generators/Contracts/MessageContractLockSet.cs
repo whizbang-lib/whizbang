@@ -20,13 +20,16 @@ public sealed record MessageContractLockSet(
   IReadOnlyList<MessageContractLock> Locks, IReadOnlyList<UnusableLock> Unusable, IReadOnlyDictionary<string, string> Folders) {
   /// <summary>Reads the lock files among <paramref name="files"/>.</summary>
   /// <param name="files">Paths and texts. A file that isn't a lock file is passed over.</param>
-  public static MessageContractLockSet Read(IEnumerable<KeyValuePair<string, string>> files) {
+  public static MessageContractLockSet Read(IEnumerable<KeyValuePair<string, string>> files) => Read(files, MessageContractPaths.IsLockPath);
+
+  /// <summary>Reads the lock files among <paramref name="files"/> that <paramref name="isWanted"/> picks by their paths.</summary>
+  internal static MessageContractLockSet Read(IEnumerable<KeyValuePair<string, string>> files, System.Func<string, bool> isWanted) {
     var locks = new List<MessageContractLock>();
     var unusable = new List<UnusableLock>();
     var folders = new Dictionary<string, string>(System.StringComparer.Ordinal);
     var seen = new HashSet<(string, int)>();
     // By path, so which of two duplicates is reported doesn't depend on the order the build lists them in.
-    foreach (var file in files.Where(static f => MessageContractPaths.IsLockPath(f.Key)).OrderBy(static f => f.Key, System.StringComparer.Ordinal)) {
+    foreach (var file in files.Where(f => isWanted(f.Key)).OrderBy(static f => f.Key, System.StringComparer.Ordinal)) {
       var read = MessageContractLock.Parse(file.Value, out var problem);
       if (read is not null) {
         problem = _problemOfPlace(file.Key, read, seen);

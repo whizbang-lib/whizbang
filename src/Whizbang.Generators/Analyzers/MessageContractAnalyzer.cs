@@ -29,6 +29,7 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
   private const string LOCKS_PROPERTY = "build_property.WhizbangContractLocks";
   private const string REASON_PROPERTY = "build_property.WhizbangRequireContractReason";
   private const string MODE_PROPERTY = "build_property.WhizbangLockContracts";
+  internal const string PROJECT_FOLDER_PROPERTY = "build_property.ProjectDir";
 
   /// <inheritdoc/>
   public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [
@@ -88,10 +89,10 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     var files = context.Options.AdditionalFiles
       .Select(file => new KeyValuePair<string, string>(file.Path, file.GetText(context.CancellationToken)?.ToString() ?? ""))
       .ToList();
-    var set = MessageContractLockSet.Read(files);
+    options.TryGetValue(PROJECT_FOLDER_PROPERTY, out var projectFolder);
+    var set = MessageContractLockSet.Read(files, path => MessageContractPaths.IsOwnLockPath(path, projectFolder));
     foreach (var unusable in set.Unusable) {
-      context.ReportDiagnostic(Diagnostic.Create(
-        DiagnosticDescriptors.MessageContractLockUnusable, Location.Create(unusable.Path, default, default), unusable.Path, _because(unusable.Problem)));
+      context.ReportDiagnostic(DiagnosticOf(unusable));
     }
     if (set.Unusable.Count > 0) {
       return; // What the other locks say can't be trusted without it.
@@ -132,6 +133,10 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     }
     return contracts;
   }
+
+  /// <summary>The error for a lock file that can't be used.</summary>
+  internal static Diagnostic DiagnosticOf(UnusableLock unusable) => Diagnostic.Create(
+    DiagnosticDescriptors.MessageContractLockUnusable, Location.Create(unusable.Path, default, default), unusable.Path, _because(unusable.Problem));
 
   private static ContractLockMode? _modeOf(string asked) => asked.ToUpperInvariant() switch {
     "NEW" => ContractLockMode.New,

@@ -30,6 +30,9 @@ public static class MessageContractPaths {
   private static readonly Regex _lockPath = new(
     @"(^|/)\.whizbang/contracts/[^/]+/v[1-9][0-9]*\.json$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
+  private static readonly Regex _representedPath = new(
+    @"(^|/)\.whizbang/represented/[^/]+/v[1-9][0-9]*\.json$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
   /// <summary>The folder for <paramref name="message"/>.</summary>
   /// <param name="message">The message's key.</param>
   /// <param name="taken">The folder each already locked message has, by its key.</param>
@@ -45,6 +48,18 @@ public static class MessageContractPaths {
     }
     return $"{(isTooLong ? folder[..LONGEST_FOLDER] : folder)}~{_markOf(message)}";
   }
+
+  /// <summary>Whether <paramref name="path"/> is a lock of the project in <paramref name="projectFolder"/>, or of any when that isn't known.</summary>
+  public static bool IsOwnLockPath(string path, string? projectFolder) =>
+    IsLockPath(path) && (projectFolder is null || projectFolder.Trim().Length == 0
+      || path.Replace('\\', '/').StartsWith(projectFolder.Trim().Replace('\\', '/').TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase));
+
+  /// <summary>
+  /// Whether <paramref name="path"/> is a lock of a message the project reads as a type of its own: a copy kept in
+  /// <c>.whizbang/represented</c>, or the sender's own file in another project.
+  /// </summary>
+  public static bool IsSendersLockPath(string path, string? projectFolder) =>
+    _representedPath.IsMatch(path.Replace('\\', '/')) || (IsLockPath(path) && !IsOwnLockPath(path, projectFolder));
 
   /// <summary>Whether <paramref name="path"/> is a message contract lock file.</summary>
   public static bool IsLockPath(string path) => _lockPath.IsMatch(path.Replace('\\', '/'));

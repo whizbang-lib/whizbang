@@ -279,6 +279,36 @@ public class ContractLockBuildTests {
   }
 
   [Test]
+  public async Task ATypeThatRepresentsAnotherServicesMessage_IsCheckedAgainstTheSendersLock_AndNeverLockedAsync() {
+    // #3373: with a copy of the lock, and with the sender's own file in another folder.
+    using var sales = await ContractLockProject.CreateAsync(CART);
+    await sales.BuildAsync("new");
+    var lockFile = Path.Combine(sales.Locks, "Shop.Cart", "v1.json");
+    const string reads = "[RepresentsMessage(\"Shop.Cart\")] public record Mine([property: StreamId] Guid Id, decimal Total) : IEvent;";
+    const string cannot = "[RepresentsMessage(\"Shop.Cart\")] public record Mine([property: StreamId] Guid Id, int Total) : IEvent;";
+    using var shipping = await ContractLockProject.CreateAsync(PAY + reads);
+    var copy = Path.Combine(shipping.Folder, ".whizbang", "represented", "Shop.Cart", "v1.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+    File.Copy(lockFile, copy);
+
+    var locking = await shipping.BuildAsync("new");
+    await Assert.That(locking.Built).IsTrue().Because(locking.Output);
+    await Assert.That(shipping.ReadLocks().Keys.ToArray()).IsEquivalentTo(["Shop.Pay/v1.json"]);
+
+    await shipping.WriteAsync(PAY + cannot);
+    var copied = await shipping.BuildAsync();
+    await Assert.That(copied.Built).IsFalse();
+    await Assert.That(copied.Output).Contains("WHIZ233").And.Contains("'Total' is int here, and the message has decimal");
+
+    File.Move(copy, copy + ".unused");
+    await Assert.That((await shipping.BuildAsync()).Built).IsTrue().Because("without a lock nothing is known about the message");
+    var project = Path.Combine(shipping.Folder, "App.csproj");
+    await File.WriteAllTextAsync(project, (await File.ReadAllTextAsync(project)).Replace(
+      "<ItemGroup>", $"<ItemGroup><WhizbangRepresentedContracts Include=\"{sales.Locks}/*/v*.json\" />", StringComparison.Ordinal));
+    await Assert.That((await shipping.BuildAsync()).Output).Contains("WHIZ233");
+  }
+
+  [Test]
   public async Task ALockWithoutAMode_AsksForOne_AndWritesNothingAsync() {
     // B5.
     using var project = await ContractLockProject.CreateAsync(CART);
