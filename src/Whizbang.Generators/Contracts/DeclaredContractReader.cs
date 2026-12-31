@@ -36,16 +36,17 @@ internal static class DeclaredContractReader {
     var named = anchor is null ? null : _anchorOf(anchor, formerNames);
     var first = FirstVersionOf(type);
     var made = members.SelectMany(static m => m.Makes)
-      .Append((Version: first, Reason: declared is null ? null : AttributeUtilities.GetStringValue(declared, "Reason")))
-      .Where(m => m.Version >= first).ToLookup(static m => m.Version, static m => m.Reason);
+      .Append((Version: first, Reason: declared is null ? null : AttributeUtilities.GetStringValue(declared, "Reason"), IsItsOwn: true))
+      .Where(m => m.Version >= first).ToLookup(static m => m.Version);
     var nameOf = members.ToDictionary<MemberVersions, ISymbol>(static m => m.Property, SymbolEqualityComparer.Default);
     for (var version = first; version <= CurrentVersionOf(type, members); version++) {
       var at = version;
       yield return new(
         self, key, named, version,
-        [.. made[version].OfType<string>().Distinct().OrderBy(static r => r, StringComparer.Ordinal)],
+        [.. made[version].Select(static m => m.Reason).OfType<string>().Distinct().OrderBy(static r => r, StringComparer.Ordinal)],
         MessageContractShapeReader.Read(type, _kindOf(type)!, compilation, property => nameOf[property].NameIn(at)),
-        made.Contains(version));
+        made.Contains(version),
+        made[version].All(static m => m.IsItsOwn));
     }
   }
 

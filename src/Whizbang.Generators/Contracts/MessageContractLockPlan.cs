@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Whizbang.Generators.Shared.Utilities;
 
 namespace Whizbang.Generators.Contracts;
 
@@ -57,7 +58,8 @@ public sealed record MessageContractLockPlan(IReadOnlyList<LockWrite> Writes, IR
       var version = contract.Contract.Version;
       var locked = set.Locks.FirstOrDefault(l => l.Message == contract.Message && l.Version == version);
       var current = new MessageContractLock(
-        contract.Message, version, contract.Contract.Self.Type, contract.Contract.Self.PinnedId, contract.Contract.Reasons, contract.Contract.Shape);
+        contract.Message, version, contract.Contract.Self.Type, contract.Contract.Self.PinnedId,
+        _reasonsOf(contract.Contract, locked), contract.Contract.Shape);
       if (_kindOf(mode, locked, current) is { } kind) {
         var folder = MessageContractPaths.FolderFor(contract.Message, folders);
         folders[contract.Message] = folder;
@@ -66,6 +68,10 @@ public sealed record MessageContractLockPlan(IReadOnlyList<LockWrite> Writes, IR
     }
     return new(writes, []);
   }
+
+  /// <summary>The reasons given for this version, or the ones in its lock when none were, or when they are about a later version now.</summary>
+  private static EquatableArray<string> _reasonsOf(DeclaredContract contract, MessageContractLock? locked) =>
+    locked is null || (contract.HasItsOwnReasons && contract.Reasons.Length > 0) ? contract.Reasons : locked.Reasons;
 
   /// <summary>
   /// Whether <paramref name="mode"/> is the answer to <paramref name="kind"/>. An update passes over versions not locked yet:

@@ -38,9 +38,13 @@ internal sealed class MemberVersions {
   /// <summary>Whether the member has the attribute at all.</summary>
   public bool IsGiven => _ranges.Count > 0 || Problem is not null;
 
-  /// <summary>Each version these attributes make, with the reason given: the first with the member, or the first without it.</summary>
-  public IEnumerable<(int Version, string? Reason)> Makes =>
-    _ranges.SelectMany(static r => new[] { (r.From, r.Reason), (r.Through == int.MaxValue ? 0 : r.Through + 1, r.Reason) }).Where(static m => m.Item1 > 1);
+  /// <summary>
+  /// Each version these attributes make, with the reason given: the first with the member, and the first without it or its
+  /// name. An attribute that makes both has one reason, which is about the later one: it was rewritten when that was made.
+  /// </summary>
+  public IEnumerable<(int Version, string? Reason, bool IsItsOwn)> Makes => _ranges.SelectMany(static r => r.Through == int.MaxValue
+    ? new[] { (r.From, r.Reason, true) }
+    : [(r.From, r.Reason, false), (r.Through + 1, r.Reason, true)]).Where(static m => m.Item1 > 1);
 
   /// <summary>Reads the attributes on <paramref name="property"/>, or on the constructor parameter it comes from.</summary>
   public static MemberVersions Read(INamedTypeSymbol owner, IPropertySymbol property) {

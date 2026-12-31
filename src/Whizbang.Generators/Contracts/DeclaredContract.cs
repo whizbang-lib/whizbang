@@ -22,6 +22,10 @@ public sealed record ContractAnchor(string Type, string? PinnedId, EquatableArra
 /// Whether something on the type makes this version. False for one its members only pass over on the way to a later one, which
 /// is then a lock to match when there is one, another type's version, or a version skipped.
 /// </param>
+/// <param name="HasItsOwnReasons">
+/// Whether the reasons were all given for this version. When not, one of them was rewritten for a later version, and the
+/// version's own is in its lock.
+/// </param>
 public sealed record DeclaredContract(
   ContractAnchor Self,
   string? Key,
@@ -29,4 +33,5 @@ public sealed record DeclaredContract(
   int Version,
   EquatableArray<string> Reasons,
   MessageContractShape Shape,
-  bool IsMade = true);
+  bool IsMade = true,
+  bool HasItsOwnReasons = true);
