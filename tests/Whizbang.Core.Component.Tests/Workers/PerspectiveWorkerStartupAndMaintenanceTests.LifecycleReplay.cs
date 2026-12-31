@@ -49,8 +49,8 @@ public partial class PerspectiveWorkerStartupAndMaintenanceTests {
     await Assert.That(coordinator.CountedSpans.Single())
       .IsEqualTo((coordinator.DatabaseTime.AddDays(-7), coordinator.DatabaseTime.AddHours(-24)))
       .Because("markers are kept seven days; before that a finished event has none either, and would be counted as lost");
-    var warning = log.Entries.Single(e => e.Level == LogLevel.Warning);
-    await Assert.That(warning.Message).Contains("42 event(s)").And.Contains("LifecycleReplay:Lookback");
+    var warning = log.Entries.Single(e => e.Level == LogLevel.Warning).Message;
+    await Assert.That(warning).Contains("42 event(s)").And.Contains("LifecycleReplay:Lookback");
   }
 
   /// <summary>With nothing outside the window and nothing to replay, a start says nothing about either.</summary>
