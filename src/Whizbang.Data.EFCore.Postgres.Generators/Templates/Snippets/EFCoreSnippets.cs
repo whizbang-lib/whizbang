@@ -229,8 +229,8 @@ __PHYSICAL_FIELD_CONFIGS__
 
     // Register the shared new-work signal as singleton: a strategy flush raises it, and ClaimWorker and
     // PerspectiveWorker wake on it instead of waiting for their next poll
-    if (!services.Any(sd => sd.ServiceType == typeof(global::Whizbang.Core.Messaging.IWorkChannelWriter))) {
-      services.AddSingleton<global::Whizbang.Core.Messaging.IWorkChannelWriter, global::Whizbang.Core.Messaging.WorkChannelWriter>();
+    if (!services.Any(sd => sd.ServiceType == typeof(global::Whizbang.Core.Messaging.INewWorkSignal))) {
+      services.AddSingleton<global::Whizbang.Core.Messaging.INewWorkSignal, global::Whizbang.Core.Messaging.NewWorkSignal>();
     }
 
     // Register singleton timer-based strategies (shared across scopes)
@@ -256,7 +256,7 @@ __PHYSICAL_FIELD_CONFIGS__
         tracingOptions: sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<global::Whizbang.Core.Tracing.TracingOptions>>(),
         metrics: sp.GetService<global::Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
         lifecycleMetrics: sp.GetService<global::Whizbang.Core.Observability.LifecycleMetrics>(),
-        workChannelWriter: sp.GetRequiredService<global::Whizbang.Core.Messaging.IWorkChannelWriter>(),
+        newWorkSignal: sp.GetRequiredService<global::Whizbang.Core.Messaging.INewWorkSignal>(),
         inboxChannelWriter: sp.GetRequiredService<global::Whizbang.Core.Messaging.IInboxChannelWriter>(),
         detachedWork: sp.GetRequiredService<global::Whizbang.Core.Messaging.DetachedLifecycleWork>(),
         // #2228: the deferred outbox channel every strategy drains at the start of its flush.
@@ -280,7 +280,7 @@ __PHYSICAL_FIELD_CONFIGS__
         tracingOptions: sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<global::Whizbang.Core.Tracing.TracingOptions>>(),
         metrics: sp.GetService<global::Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
         lifecycleMetrics: sp.GetService<global::Whizbang.Core.Observability.LifecycleMetrics>(),
-        workChannelWriter: sp.GetRequiredService<global::Whizbang.Core.Messaging.IWorkChannelWriter>(),
+        newWorkSignal: sp.GetRequiredService<global::Whizbang.Core.Messaging.INewWorkSignal>(),
         detachedWork: sp.GetRequiredService<global::Whizbang.Core.Messaging.DetachedLifecycleWork>(),
         // #2228: the deferred outbox channel every strategy drains at the start of its flush.
         deferredChannel: sp.GetRequiredService<global::Whizbang.Core.Messaging.IDeferredOutboxChannel>(),

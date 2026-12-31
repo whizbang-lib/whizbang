@@ -83,7 +83,7 @@ public class IdleActivityTouchHookBinderTests {
       notificationListener: listener,
       options: Options.Create(new ClaimWorkerOptions()),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),

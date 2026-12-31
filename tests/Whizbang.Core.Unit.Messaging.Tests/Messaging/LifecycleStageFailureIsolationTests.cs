@@ -325,7 +325,7 @@ public class LifecycleStageFailureIsolationTests {
       scopeFactory: provider.GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new FailingForDeserializer(),
       tracingOptions: new Whizbang.Testing.Options.StaticOptionsMonitor<Whizbang.Core.Tracing.TracingOptions>(new Whizbang.Core.Tracing.TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(),
       deferredChannel: new DeferredOutboxChannel());
     await using (strategy) {
@@ -354,7 +354,7 @@ public class LifecycleStageFailureIsolationTests {
       scopeFactory: provider.GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new FailingForDeserializer(),
       tracingOptions: new Whizbang.Testing.Options.StaticOptionsMonitor<Whizbang.Core.Tracing.TracingOptions>(new Whizbang.Core.Tracing.TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(), detachedWork: new DetachedLifecycleWork(),
+      newWorkSignal: new NewWorkSignal(), detachedWork: new DetachedLifecycleWork(),
       deferredChannel: new DeferredOutboxChannel());
     await using (strategy) {
       strategy.QueueOutboxMessage(failing);
@@ -473,7 +473,7 @@ public class LifecycleStageFailureIsolationTests {
       Logger: logger ?? new FakeLogger(),
       TracingOptions: null,
       LifecycleMetrics: null,
-      WorkChannelWriter: null,
+      NewWorkSignal: null,
       PendingAuditMessages: null);
 
   // ========================================

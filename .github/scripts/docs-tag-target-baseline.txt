@@ -152,8 +152,6 @@ operations/testing/receptor-firing-observer | no page
 operations/workers/claim-worker | no page
 operations/workers/concurrency-governor | no page
 operations/workers/processing-hooks | no page
-operations/workers/publisher-worker | no page
-operations/workers/publisher-worker#immediate-poll | no page
 operations/workers/stuck-rows | no page
 operations/workers/transport-consumer | no page
 perspectives/physical-fields | no page

@@ -402,8 +402,8 @@ public sealed class AspireIntegrationFixture : IAsyncDisposable {
     consumerOptions.Subscriptions.Add(new TopicSubscription(topicA, "sub-inventory-products"));
     builder.Services.AddSingleton(consumerOptions);
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Configure PerspectiveWorker with faster polling for integration tests
     builder.Services.Configure<PerspectiveWorkerOptions>(options => {
@@ -552,8 +552,8 @@ public sealed class AspireIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Configure PerspectiveWorker with faster polling for integration tests
     builder.Services.Configure<PerspectiveWorkerOptions>(options => {

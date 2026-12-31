@@ -53,7 +53,7 @@ public class RealCompositionValidationTests {
     // runs at startup by default, so every one of them was an application that would fail to boot.
     var driverSupplied = new[] {
       "IEventStore", "IWorkCoordinator", "IWorkCoordinatorStrategy",
-      "IPerspectiveSnapshotStore", "ITransport", "IWorkChannelWriter",
+      "IPerspectiveSnapshotStore", "ITransport", "INewWorkSignal",
     };
     var unexpected = distinct
       .Where(m => !driverSupplied.Any(d => m.StartsWith(d, StringComparison.Ordinal)))

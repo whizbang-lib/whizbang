@@ -94,7 +94,7 @@ public sealed class WorkerPipelineIdempotencyTests {
   /// registration AddWhizbangWorkers forgot.
   /// </summary>
   private static readonly string[] _transportSuppliedContracts = [
-    "IWorkChannelWriter",
+    "INewWorkSignal",
     "IInboxChannelWriter",
     "JsonSerializerOptions"
   ];

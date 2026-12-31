@@ -48,7 +48,7 @@ internal readonly record struct FlushContext(
   ILogger? Logger,
   IOptionsMonitor<TracingOptions>? TracingOptions,
   LifecycleMetrics? LifecycleMetrics,
-  IWorkChannelWriter? WorkChannelWriter,
+  INewWorkSignal? NewWorkSignal,
   OutboxMessage[]? PendingAuditMessages,
   bool SkipLifecycle = false,
   WorkCoordinatorMetrics? Metrics = null,
@@ -232,7 +232,7 @@ internal static partial class WorkCoordinatorFlushHelper {
       // an immediate poll. Without this, dispatch-then-immediately-read flows see a
       // sub-second perspective lag that reads as "no activity" in the UI.
       if (outboxToStore.Length > 0) {
-        ctx.WorkChannelWriter?.SignalNewWorkAvailable();
+        ctx.NewWorkSignal?.SignalNewWorkAvailable();
       }
       if (inboxMessages.Length > 0) {
         var inboxChannelWriter = scopedProvider?.GetService<IInboxChannelWriter>();

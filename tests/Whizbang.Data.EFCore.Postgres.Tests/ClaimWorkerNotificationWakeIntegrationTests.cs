@@ -121,7 +121,7 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
         PollingMaxIntervalMilliseconds = 60_000
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -272,7 +272,7 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
         PollingMaxIntervalMilliseconds = 60_000
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),

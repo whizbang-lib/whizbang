@@ -88,7 +88,7 @@ public class MessageDiscardPolicyCoverageTests {
   // ---------------------------------------------------------------------------------------------
 
   /// <summary>
-  /// If NoKnownConsumer stops mapping to Debug, an outbox-side "no consumer anywhere in the
+  /// If NoKnownConsumer stops mapping to Debug, a "no consumer anywhere in the
   /// system" signal — expected to be routine, exactly like NoLocalConsumer — starts logging loudly
   /// by default and reproduces the same log-volume-driven OOM this throttle exists to prevent.
   /// </summary>
@@ -97,7 +97,7 @@ public class MessageDiscardPolicyCoverageTests {
     var policy = _newPolicy(out var logger);
     var decision = new MessageDiscardDecision(ShouldDiscard: true, MessageDiscardReason.NoKnownConsumer, Detail: "no subscriber anywhere");
 
-    policy.RecordDiscard(MessageDiscardGate.Outbox, decision, "Test.Contracts.UnknownAnywhereEvent");
+    policy.RecordDiscard(MessageDiscardGate.Inbox, decision, "Test.Contracts.UnknownAnywhereEvent");
 
     await Assert.That(logger.Entries.Count).IsEqualTo(1);
     await Assert.That(logger.Entries[0].Level).IsEqualTo(LogLevel.Debug)
@@ -126,42 +126,8 @@ public class MessageDiscardPolicyCoverageTests {
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Gate -> OTel tag mapping: the Outbox arm and the unmapped-gate-value fallback.
+  // Gate -> OTel tag mapping: the unmapped-gate-value fallback.
   // ---------------------------------------------------------------------------------------------
-
-  /// <summary>
-  /// If the outbox arm of the gate-tag mapping regresses, an outbox-side discard mistags (or, if
-  /// the switch ever grows a throw, loses entirely) its OTel counter entry — the per-gate dashboard
-  /// breakdown (receive vs inbox vs outbox) silently stops accounting for outbox drops.
-  /// </summary>
-  [Test]
-  public async Task RecordDiscard_OutboxGate_TagsGateAsOutboxAsync() {
-    using var meter = new Meter($"Whizbang.Tests.MessageDiscardPolicyCoverageTests.Outbox.{Guid.NewGuid()}");
-    var policy = new MessageDiscardPolicy(registry: new TestRegistry(), logger: new RecordingLogger<MessageDiscardPolicy>(), meter: meter, routingOptions: Options.Create(new RoutingOptions()), markerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance), retired: global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), catalog: global::Whizbang.Core.NullMessageTypeCatalog.Instance);
-    var tagSnapshots = new List<IReadOnlyDictionary<string, object?>>();
-    using var listener = new MeterListener {
-      InstrumentPublished = (instrument, l) => {
-        if (instrument.Meter == meter && instrument.Name == "whizbang.message.skipped") { l.EnableMeasurementEvents(instrument); }
-      },
-    };
-    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
-      // Passive counter: every series reports at collection, the declared gate series at zero —
-      // only the series that counted this discard carries its tags.
-      if (value == 0) { return; }
-      var snapshot = new Dictionary<string, object?>(tags.Length);
-      foreach (var t in tags) { snapshot[t.Key] = t.Value; }
-      tagSnapshots.Add(snapshot);
-    });
-    listener.Start();
-    var decision = new MessageDiscardDecision(ShouldDiscard: true, MessageDiscardReason.NoLocalConsumer, Detail: null);
-
-    policy.RecordDiscard(MessageDiscardGate.Outbox, decision, "Test.Contracts.SomeOutboxType");
-    listener.RecordObservableInstruments();
-
-    await Assert.That(tagSnapshots.Count).IsEqualTo(1);
-    await Assert.That(tagSnapshots[0]["gate"]).IsEqualTo("outbox")
-      .Because("the outbox gate must tag its discard metric \"outbox\" so per-gate dashboards can isolate outbox drops");
-  }
 
   /// <summary>
   /// If an unmapped gate value ever throws instead of falling back to its numeric

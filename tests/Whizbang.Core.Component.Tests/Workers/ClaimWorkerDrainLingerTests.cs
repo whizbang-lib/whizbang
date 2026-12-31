@@ -100,7 +100,7 @@ public class ClaimWorkerDrainLingerTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(options),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),

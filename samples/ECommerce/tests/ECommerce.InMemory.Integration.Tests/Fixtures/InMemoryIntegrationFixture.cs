@@ -348,8 +348,8 @@ public sealed class InMemoryIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     builder.Services.AddSingleton<IPerspectiveCompletionStrategy, InstantCompletionStrategy>();
@@ -494,8 +494,8 @@ public sealed class InMemoryIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter: the strategies' new-work signal that wakes the claim loop
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     builder.Services.AddSingleton<IPerspectiveCompletionStrategy, InstantCompletionStrategy>();

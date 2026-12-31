@@ -20,7 +20,7 @@ namespace Whizbang.Core.Integration.Tests;
 
 /// <summary>
 /// Integration tests verifying that singleton strategies (Interval/Batch)
-/// correctly signal the WorkChannelWriter and route inbox work to the InboxChannelWriter
+/// correctly signal the NewWorkSignal and route inbox work to the InboxChannelWriter
 /// when resolved via the DI registration pattern used by the generator template.
 /// </summary>
 /// <docs>messaging/work-coordinator#channel-routing</docs>
@@ -30,7 +30,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
 
   [Test]
   public async Task IntervalStrategy_FlushWithOutboxWork_SignalsWorkAvailableAsync() {
-    // Arrange - Full DI container with real WorkChannelWriter
+    // Arrange - Full DI container with real NewWorkSignal
     var options = new WorkCoordinatorOptions {
       Strategy = WorkCoordinatorStrategy.Interval,
       IntervalMilliseconds = 60_000 // long interval, we flush manually
@@ -40,7 +40,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
     services.AddSingleton(options);
     services.AddSingleton<StoredOutboxLog>();
     services.AddSingleton<IServiceInstanceProvider, ChannelTestInstanceProvider>();
-    services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    services.AddSingleton<INewWorkSignal, NewWorkSignal>();
     services.AddSingleton<IInboxChannelWriter, InboxChannelWriter>();
     services.AddScoped<IWorkCoordinator, ChannelTestWorkCoordinator>();
 
@@ -49,7 +49,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
     await using var sp = services.BuildServiceProvider();
 
     var storedOutbox = sp.GetRequiredService<StoredOutboxLog>();
-    var writer = sp.GetRequiredService<IWorkChannelWriter>();
+    var writer = sp.GetRequiredService<INewWorkSignal>();
     var signalFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var storedWhenSignaled = -1;
     writer.OnNewWorkAvailable += () => {
@@ -99,7 +99,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
     services.AddSingleton(options);
     services.AddSingleton<StoredOutboxLog>();
     services.AddSingleton<IServiceInstanceProvider, ChannelTestInstanceProvider>();
-    services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    services.AddSingleton<INewWorkSignal, NewWorkSignal>();
     services.AddScoped<IWorkCoordinator, ChannelTestWorkCoordinator>();
 
     _addGeneratorStrategyRegistrations(services);
@@ -107,7 +107,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
     await using var sp = services.BuildServiceProvider();
 
     var storedOutbox = sp.GetRequiredService<StoredOutboxLog>();
-    var writer = sp.GetRequiredService<IWorkChannelWriter>();
+    var writer = sp.GetRequiredService<INewWorkSignal>();
     var signalFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var storedWhenSignaled = -1;
     writer.OnNewWorkAvailable += () => {
@@ -155,7 +155,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
         scopeFactory: scopeFactory,
         lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
         tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-        workChannelWriter: sp.GetRequiredService<IWorkChannelWriter>(),
+        newWorkSignal: sp.GetRequiredService<INewWorkSignal>(),
         inboxChannelWriter: sp.GetRequiredService<IInboxChannelWriter>(),
         detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel(),
         metrics: sp.GetService<WorkCoordinatorMetrics>(),
@@ -173,7 +173,7 @@ public class WorkCoordinatorStrategyChannelIntegrationTests {
         scopeFactory: scopeFactory,
         lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
         tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-        workChannelWriter: sp.GetRequiredService<IWorkChannelWriter>(),
+        newWorkSignal: sp.GetRequiredService<INewWorkSignal>(),
         detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel(),
         metrics: sp.GetService<WorkCoordinatorMetrics>(),
         lifecycleMetrics: sp.GetService<LifecycleMetrics>());

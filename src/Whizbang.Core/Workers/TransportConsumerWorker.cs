@@ -129,7 +129,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   // #3246: this service's own id, read once an owned event arrives under an origin, and kept once known.
   private readonly ReceivedOwnEventLocalId _localServiceId = new();
   private readonly TransportBatchOptions _transportBatchOptions;
-  private readonly IWorkChannelWriter _workChannelWriter;
+  private readonly INewWorkSignal _newWorkSignal;
   private readonly Dictionary<TransportDestination, SubscriptionState> _states = [];
   private CancellationTokenSource? _linkedCts;
   // Single source of truth for partition count across this service. Read from
@@ -177,7 +177,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     ILogger<TransportConsumerWorker> logger,
     IServiceInstanceProvider serviceInstanceProvider,
     Microsoft.Extensions.Options.IOptions<Routing.RoutingOptions> routingOptions,
-    IWorkChannelWriter workChannelWriter,
+    INewWorkSignal newWorkSignal,
     Microsoft.Extensions.Options.IOptions<ClaimWorkerOptions> claimWorkerOptions,
     IReceptorRegistryQuery receptorRegistry,
     IReceptorRegistry runtimeReceptorRegistry,
@@ -227,7 +227,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     _eventMarkerResolver = eventMarkerResolver;
     _runtimeReceptorRegistry = runtimeReceptorRegistry;
     _transportBatchOptions = transportBatchOptions ?? new TransportBatchOptions();
-    _workChannelWriter = workChannelWriter;
+    _newWorkSignal = newWorkSignal;
     _partitionCount = claimWorkerOptions.Value.PartitionCount;
     _instanceId = serviceInstanceProvider.InstanceId;
     _controlClass = controlClass.Value;
@@ -936,7 +936,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     // stored in another instance's partitions made none: a claim would find nothing, and on a quiet service those wakes
     // were most of its claims. The store rings a new stream's owner itself; the owner's pull source covers a lost ring.
     if (workForInstance is not 0) {
-      _workChannelWriter.SignalNewWorkAvailable();
+      _newWorkSignal.SignalNewWorkAvailable();
     }
 
     // Active-cleanup body-offload claims (MessageBodyOffloadOptions.ActiveCleanup=true).
