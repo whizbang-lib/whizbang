@@ -9,10 +9,16 @@ using Whizbang.Generators.Utilities;
 
 namespace Whizbang.Generators.Contracts;
 
-/// <summary>What one <c>[RepresentsMessage]</c> says: the message its type stands for, and the version, or 0 for any.</summary>
+/// <summary>What one <c>[RepresentsMessage]</c> says.</summary>
+/// <param name="Message">The full type name the message is sent as.</param>
+/// <param name="Assembly">The assembly it is sent from, blank when the attribute doesn't say.</param>
+/// <param name="Version">The version, or 0 for any.</param>
 /// <docs>fundamentals/events/reading-a-message-as-your-own-type</docs>
 /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
-internal sealed record Representation(string Message, int Version) {
+internal sealed record Representation(string Message, string Assembly, int Version) {
+  /// <summary>The name the message is sent, stored and subscribed to under.</summary>
+  public string SentAs => $"{Message}, {Assembly}";
+
   /// <summary>The attribute's metadata name.</summary>
   public const string ATTRIBUTE = "Whizbang.Core.Attributes.RepresentsMessageAttribute";
 
@@ -24,7 +30,13 @@ internal sealed record Representation(string Message, int Version) {
   /// <summary>Every message and version <paramref name="type"/> stands for.</summary>
   public static IReadOnlyList<Representation> Of(INamedTypeSymbol type) =>
     [.. _attributesOf(type).Select(static a =>
-      new Representation(a.ConstructorArguments.FirstOrDefault().Value as string ?? "", AttributeUtilities.GetIntValue(a, nameof(Version), 0)))];
+      _read(a.ConstructorArguments.FirstOrDefault().Value as string ?? "", AttributeUtilities.GetIntValue(a, nameof(Version), 0)))];
+
+  // Whatever follows the assembly, such as its version, is no part of the name a message is sent under.
+  private static Representation _read(string name, int version) {
+    var parts = name.Split(',');
+    return new(parts[0].Trim(), parts.Length > 1 ? parts[1].Trim() : "", version);
+  }
 
   /// <summary>Why <paramref name="type"/> can't stand for a message, or null when it can.</summary>
   public static string? ProblemOf(INamedTypeSymbol type, IReadOnlyList<Representation> represented) {
@@ -48,6 +60,9 @@ internal sealed record Representation(string Message, int Version) {
     }
     if (represented.Any(static r => string.IsNullOrWhiteSpace(r.Message))) {
       return "the name is blank.";
+    }
+    if (represented.FirstOrDefault(static r => r.Assembly.Length == 0) is { } unplaced) {
+      return $"'{unplaced.Message}' has no assembly. Use the name the message is sent under: \"{unplaced.Message}, Its.Assembly\".";
     }
     if (represented.Any(static r => r.Version < 0)) {
       return "versions count from 1 up.";

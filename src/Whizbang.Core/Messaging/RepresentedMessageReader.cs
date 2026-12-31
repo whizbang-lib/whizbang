@@ -66,7 +66,7 @@ internal static class RepresentedMessageReader {
         unreadable = e;
       }
     }
-    _refused.Add(1, new KeyValuePair<string, object?>("message", representations[0].Message));
+    _refused.Add(1, new KeyValuePair<string, object?>("message", representations[0].FullName));
     throw new MessageRepresentationRefusedException(storedName, reasons, unreadable);
   }
 

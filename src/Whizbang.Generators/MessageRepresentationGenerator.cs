@@ -44,7 +44,7 @@ public class MessageRepresentationGenerator : IIncrementalGenerator {
     }
     var required = _namesOf(type, JsonMemberRules.IsRequired);
     var unprotected = _namesOf(type, p => ProtectedDataResolver.AttributeOf(type, p, ProtectedDataResolver.PROTECTED_ATTRIBUTE) is null);
-    return [.. represented.Select(r => new Registration(r.Message, r.Version, TypeNameUtilities.FullyQualified(type), required, unprotected))];
+    return [.. represented.Select(r => new Registration(r.SentAs, r.Version, TypeNameUtilities.FullyQualified(type), required, unprotected))];
   }
 
   private static EquatableArray<string> _namesOf(INamedTypeSymbol type, Func<IPropertySymbol, bool> isWanted) =>

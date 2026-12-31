@@ -242,13 +242,14 @@ If two branches both add version 3 of one message, Git reports a conflict. Keep 
 **Designed.** For a service that doesn't reference the sender's assembly.
 
 ```csharp
-[RepresentsMessage("Domain.Events.CartCreated", Version = 2)]
+[RepresentsMessage("Domain.Events.CartCreated, Domain.Contracts", Version = 2)]
 public sealed record CartForShipping : IEvent {
   [StreamId] public required Guid CartId { get; init; }
   public string? CouponCode { get; init; }
 }
 ```
 
+- Name the message as it is sent: its full type name and its assembly. Without the assembly the build refuses it, because subscriptions and stored events are matched by the whole name. If the sender moved it to another assembly, repeat the attribute with each name.
 - Declare only the fields you need. Extra fields are ignored.
 - A message without one of your required fields is refused, and the refusal is logged and counted.
 - If the service also has the real `CartCreated`, the real type wins, and the build warns that yours is never read.

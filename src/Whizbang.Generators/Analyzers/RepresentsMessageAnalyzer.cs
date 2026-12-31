@@ -59,11 +59,16 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
         claims.AddRange(represented.Select(claim => (type, claim)));
       }
     }
-    foreach (var twice in claims.GroupBy(static c => c.Claim).Where(static g => g.Count() > 1)) {
-      foreach (var (type, claim) in twice) {
-        var other = twice.First(c => !SymbolEqualityComparer.Default.Equals(c.Type, type)).Type;
-        var version = claim.Version == 0 ? "any version" : $"version {_number(claim.Version)}";
-        context.ReportDiagnostic(_on(DiagnosticDescriptors.RepresentsMessageTwice, type, TypeNameUtilities.SimpleName(other), version, claim.Message));
+    // By full name: a message is read by it, whichever assembly sent it.
+    foreach (var claimed in claims.GroupBy(static c => (c.Claim.Message, c.Claim.Version))) {
+      var claimants = claimed.Select(static c => c.Type).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList();
+      if (claimants.Count == 1) {
+        continue;
+      }
+      var version = claimed.Key.Version == 0 ? "any version" : $"version {_number(claimed.Key.Version)}";
+      foreach (var type in claimants) {
+        var other = claimants.Find(t => !SymbolEqualityComparer.Default.Equals(t, type));
+        context.ReportDiagnostic(_on(DiagnosticDescriptors.RepresentsMessageTwice, type, TypeNameUtilities.SimpleName(other), version, claimed.Key.Message));
       }
     }
     _compare(context, claims);
@@ -87,8 +92,10 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
       context.ReportDiagnostic(MessageContractAnalyzer.DiagnosticOf(unusable));
     }
     var locksOf = set.Locks.ToLookup(static l => l.Message, StringComparer.Ordinal);
-    foreach (var (type, claim) in claims.Where(c => locksOf.Contains(c.Claim.Message))) {
-      if (_incompatibility(context.Compilation, type, claim, [.. locksOf[claim.Message].OrderBy(static l => l.Version)]) is { } problem) {
+    // A message can have a name of its own, which its locks are kept under and nobody sends it as.
+    var messageOf = set.Locks.GroupBy(static l => l.Type, StringComparer.Ordinal).ToDictionary(static g => g.Key, static g => g.First().Message, StringComparer.Ordinal);
+    foreach (var (type, claim) in claims.Where(c => messageOf.ContainsKey(c.Claim.Message))) {
+      if (_incompatibility(context.Compilation, type, claim, [.. locksOf[messageOf[claim.Message]].OrderBy(static l => l.Version)]) is { } problem) {
         context.ReportDiagnostic(_on(DiagnosticDescriptors.RepresentationIncompatible, type, claim.Message, problem));
       }
     }

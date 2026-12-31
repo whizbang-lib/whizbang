@@ -8,13 +8,16 @@ using System.Globalization;
 namespace Whizbang.Core.Messaging;
 
 /// <summary>A local type that stands for another service's message.</summary>
-/// <param name="Message">The message's key: its full type name, unless its sender gave it a name of its own.</param>
+/// <param name="Message">The name the message is sent and stored under, <c>Namespace.Type, Assembly</c>.</param>
 /// <param name="Version">The version the type reads, or 0 for any no other type claims.</param>
 /// <param name="Type">The local type.</param>
 /// <param name="RequiredMembers">The JSON names a payload has to hold to be read as it.</param>
 /// <param name="UnprotectedMembers">The JSON names of the members it doesn't protect, which can't take a value its sender sealed.</param>
 /// <docs>fundamentals/events/reading-a-message-as-your-own-type</docs>
-public sealed record MessageRepresentation(string Message, int Version, Type Type, IReadOnlyList<string> RequiredMembers, IReadOnlyList<string> UnprotectedMembers);
+public sealed record MessageRepresentation(string Message, int Version, Type Type, IReadOnlyList<string> RequiredMembers, IReadOnlyList<string> UnprotectedMembers) {
+  /// <summary>The message's full type name, which it is read by whichever assembly sent it.</summary>
+  public string FullName { get; } = MessageRepresentations.FullNameOf(Message);
+}
 
 /// <summary>
 /// The local types that stand for other services' messages (<c>[RepresentsMessage]</c>), registered by generated code when
@@ -37,16 +40,22 @@ public sealed class MessageRepresentations {
   public bool IsEmpty { get; private set; } = true;
 
   /// <summary>Every representation, one for each name a message is sent under.</summary>
-  public IReadOnlyList<MessageRepresentation> All => IsEmpty ? [] : [_all[0]];
+  public IReadOnlyList<MessageRepresentation> All {
+    get {
+      lock (_gate) {
+        return [.. _all];
+      }
+    }
+  }
 
   /// <summary>Two types for one message and version, each described; the host doesn't start while there are any.</summary>
   public IReadOnlyList<string> Conflicts {
     get {
       lock (_gate) {
-        return [.. _all.GroupBy(static r => (r.Message, r.Version)).Where(static same => same.Count() > 1)
-          .OrderBy(static same => same.Key.Message, StringComparer.Ordinal).ThenBy(static same => same.Key.Version)
-          .Select(static same => string.Join(" and ", same.Select(static r => $"'{TypeNameFormatter.Format(r.Type)}'"))
-            + $" represent {_named(same.Key.Version)} of message '{same.Key.Message}'. Keep one of them, or give them different versions.")];
+        return [.. _all.GroupBy(static r => (r.FullName, r.Version)).Where(static same => same.DistinctBy(static r => r.Type).Skip(1).Any())
+          .OrderBy(static same => same.Key.FullName, StringComparer.Ordinal).ThenBy(static same => same.Key.Version)
+          .Select(static same => string.Join(" and ", same.DistinctBy(static r => r.Type).Select(static r => $"'{TypeNameFormatter.Format(r.Type)}'"))
+            + $" represent {_named(same.Key.Version)} of message '{same.Key.FullName}'. Keep one of them, or give them different versions.")];
       }
     }
   }
@@ -75,15 +84,18 @@ public sealed class MessageRepresentations {
     if (IsEmpty || storedName.Length == 0) {
       return [];
     }
-    var name = EventTypeMatchingHelper.ExtractTypeFullName(EventTypeMatchingHelper.NormalizeTypeName(storedName));
-    return (Volatile.Read(ref _byMessage) ?? _freeze()).TryGetValue(name, out var found) ? found : [];
+    return (Volatile.Read(ref _byMessage) ?? _freeze()).TryGetValue(FullNameOf(storedName), out var found) ? found : [];
   }
+
+  internal static string FullNameOf(string storedName) =>
+    EventTypeMatchingHelper.ExtractTypeFullName(EventTypeMatchingHelper.NormalizeTypeName(storedName));
 
   // Rebuilt under the gate, so it holds every registration made before it; one made after it drops it again.
   private FrozenDictionary<string, MessageRepresentation[]> _freeze() {
     lock (_gate) {
-      var byMessage = _all.GroupBy(static r => r.Message, StringComparer.Ordinal)
-        .ToFrozenDictionary(static g => g.Key, static g => g.OrderByDescending(static r => r.Version).ToArray(), StringComparer.Ordinal);
+      var byMessage = _all.GroupBy(static r => r.FullName, StringComparer.Ordinal)
+        // One type for the same message from two assemblies is asked once.
+        .ToFrozenDictionary(static g => g.Key, static g => g.DistinctBy(static r => (r.Type, r.Version)).OrderByDescending(static r => r.Version).ToArray(), StringComparer.Ordinal);
       Volatile.Write(ref _byMessage, byMessage);
       return byMessage;
     }
