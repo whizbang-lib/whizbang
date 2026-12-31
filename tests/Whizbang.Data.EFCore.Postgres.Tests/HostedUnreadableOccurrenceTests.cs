@@ -124,7 +124,12 @@ public class HostedUnreadableOccurrenceTests {
     builder.Logging.ClearProviders();
     builder.Services.Configure<SchemaInitializationOptions>(o => o.NonBlockingSchemaInit = false);
     // Due at once instead of spread over the window that keeps a real pile from returning in one burst.
-    builder.Services.Configure<DeadLetterRecoveryOptions>(o => o.GenerationReplayStaggerMinutes = 0);
+    // Nor does the recovery wait for an idle service, which a service that has just started is not: it would look again
+    // ten minutes later. The first start of the later build schedules the replay either way.
+    builder.Services.Configure<DeadLetterRecoveryOptions>(o => {
+      o.GenerationReplayStaggerMinutes = 0;
+      o.WaitForIdle = false;
+    });
     // Without a publish strategy a host's outbox drain is disabled; this is what a transport package registers.
     builder.Services.AddDrainingInMemoryOutbox();
     _ = builder.Services.AddWhizbang()
