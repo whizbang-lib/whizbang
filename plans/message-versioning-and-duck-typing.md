@@ -2,7 +2,7 @@
 
 Examples of every approach: [message-contract-versioning-examples.md](message-contract-versioning-examples.md).
 
-**Status:** phase 0 done 2026-12-28 (findings below); 1a (#3389, PR #3390) waiting on its full suite; phase 1 in progress since 2026-12-29 on `feat/message-versioning` (rename faults first, then the shared resolver); phases 2 to 6 not started. Issues: #3370 (phase 0), #3389 (1a), #3371, #3372, #3373, #3374, #3375, #3376 (phase 6); #2837 is answered by phase 4.
+**Status:** phase 0 done 2026-12-28 (findings below); 1a (#3389, PR #3390) merged 2026-12-30; phase 1 in progress since 2026-12-29 on `feat/message-versioning` (rename faults first, then the shared resolver); phases 2 to 6 not started. Issues: #3370 (phase 0), #3389 (1a), #3371, #3372, #3373, #3374, #3375, #3376 (phase 6); #2837 is answered by phase 4.
 
 **Outcome that matters most:** services that share one Contracts assembly can each deploy only when their own logic changes. One service can change a message while older services keep running and still understand it.
 
