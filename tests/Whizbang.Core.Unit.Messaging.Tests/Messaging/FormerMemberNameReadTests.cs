@@ -1,0 +1,110 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Attributes;
+using Whizbang.Core.Serialization;
+
+namespace Whizbang.Core.Tests.Messaging;
+
+/// <summary>A renamed member of a positional record, which only its constructor sets.</summary>
+[SchemaVersion(3)]
+public sealed record BuyerRenamed(
+  [property: StreamId] Guid Id,
+  [property: InVersions(Through = 1, Name = "CustomerName", Reason = "A buyer may be no customer"),
+             InVersions(From = 2, Through = 2, Name = "Purchaser", Reason = "Said more plainly")] string Buyer,
+  [property: InVersions(Through = 2, Name = "Pieces", Reason = "Counted in units")] int Units) : IEvent;
+
+/// <summary>Renamed members that are set after construction, before it, and read under a JSON name of their own.</summary>
+[SchemaVersion(2)]
+public sealed class OrderRenamed : IEvent {
+  /// <summary>The stream.</summary>
+  [StreamId] public Guid Id { get; init; }
+  /// <summary>Keeps its initializer when neither name is there.</summary>
+  [InVersions(Through = 1, Name = "Remark", Reason = "Renamed")] public string Note { get; init; } = "none";
+  /// <summary>Set at construction, because it is required.</summary>
+  [InVersions(Through = 1, Name = "Customer", Reason = "Renamed")] public required string Buyer { get; init; }
+  /// <summary>Has a JSON name of its own.</summary>
+  [JsonPropertyName("limit"), InVersions(Through = 1, Name = "max", Reason = "Renamed")] public int Limit { get; set; } = 25;
+  /// <summary>Lines with a renamed member of their own.</summary>
+  public List<LineRenamed> Lines { get; init; } = [];
+}
+
+/// <summary>A type a message carries, renamed in the message's version.</summary>
+public sealed record LineRenamed {
+  /// <summary>The product.</summary>
+  [InVersions(Through = 1, Name = "Article", Reason = "Renamed")] public string Product { get; init; } = "";
+}
+
+/// <summary>Uses a former name again for something else, which only the message's version could tell apart.</summary>
+[SchemaVersion(3)]
+public sealed record NameUsedAgain : IEvent {
+  /// <summary>The stream.</summary>
+  [StreamId] public Guid Id { get; init; }
+  /// <summary>Was called Total.</summary>
+  [InVersions(Through = 1, Name = "Total", Reason = "Says which")] public decimal Net { get; init; }
+  /// <summary>Came later, under the name the other one had.</summary>
+  [InVersions(From = 3, Reason = "Tax included")] public decimal Total { get; init; }
+}
+
+/// <summary>
+/// #3375: a message written before a member was renamed holds it under the name it had. It is read into the renamed member;
+/// before, it was read as missing, and the member had its default.
+/// </summary>
+/// <docs>fundamentals/events/message-contract-versions</docs>
+/// <code-under-test>src/Whizbang.Generators/MessageJsonContextGenerator.cs</code-under-test>
+[Category("JsonSerialization")]
+[Category("MessageContracts")]
+public class FormerMemberNameReadTests {
+  private static readonly JsonSerializerOptions _options = JsonContextRegistry.CreateCombinedOptions();
+  private static readonly Guid _id = Guid.CreateVersion7();
+
+  private static T _read<T>(string members) =>
+    (T)JsonSerializer.Deserialize($$"""{ "Id": "{{_id}}"{{members}} }""", _options.GetTypeInfo(typeof(T)))!;
+
+  [Test]
+  [Arguments(""", "CustomerName": "Ann", "Pieces": 3""")]
+  [Arguments(""", "Purchaser": "Ann", "Pieces": 3""")]
+  [Arguments(""", "Buyer": "Ann", "Units": 3""")]
+  [Arguments(""", "CustomerName": "Ann", "Units": 3, "Buyer": "Ann", "Pieces": 3""")]
+  public async Task APositionalRecord_IsReadUnderEveryNameItsMembersHadAsync(string members) {
+    await Assert.That(_read<BuyerRenamed>(members)).IsEqualTo(new BuyerRenamed(_id, "Ann", 3));
+  }
+
+  [Test]
+  public async Task AMemberInitializedOrRequired_IsReadUnderItsFormerNameAsync() {
+    var old = _read<OrderRenamed>(""", "Remark": "ring twice", "Customer": "Ann", "max": 7, "Lines": [{ "Article": "Tea" }, { "Product": "Cup" }]""");
+
+    await Assert.That((old.Id, old.Note, old.Buyer, old.Limit)).IsEqualTo((_id, "ring twice", "Ann", 7));
+    await Assert.That(old.Lines.Select(static l => l.Product).ToArray()).IsEquivalentTo(["Tea", "Cup"]);
+  }
+
+  [Test]
+  public async Task UnderNeitherName_AMemberIsReadAsItAlwaysWasAsync() {
+    var empty = _read<OrderRenamed>("");
+
+    await Assert.That((empty.Note, empty.Limit)).IsEqualTo(("none", 25)).Because("a member the message lacks keeps its initializer");
+    await Assert.That(empty.Buyer).IsNull();
+    await Assert.That(_read<BuyerRenamed>("")).IsEqualTo(new BuyerRenamed(_id, null!, 0));
+  }
+
+  [Test]
+  public async Task AMessage_IsWrittenUnderItsOwnNamesOnlyAsync() {
+    var written = JsonSerializer.Serialize(_read<OrderRenamed>(""", "Remark": "x", "Customer": "Ann", "max": 7"""), _options.GetTypeInfo(typeof(OrderRenamed)));
+
+    using var document = JsonDocument.Parse(written);
+    await Assert.That(document.RootElement.EnumerateObject().Select(static m => m.Name).ToArray()).IsEquivalentTo(["Id", "Note", "Buyer", "limit", "Lines"]);
+  }
+
+  [Test]
+  public async Task AFormerNameThatIsAnotherMembersNow_BelongsToThatOneAsync() {
+    var read = _read<NameUsedAgain>(""", "Net": 1, "Total": 2""");
+
+    await Assert.That((read.Net, read.Total)).IsEqualTo((1m, 2m));
+    await Assert.That(_read<NameUsedAgain>(""", "Total": 2""").Net).IsEqualTo(0m).Because("without the message's version, the name says what it says today");
+  }
+}
