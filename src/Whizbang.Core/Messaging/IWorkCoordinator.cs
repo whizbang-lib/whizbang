@@ -1443,6 +1443,22 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
+  /// Makes a registered type <see cref="ConsumedTypeBackfillStatus.Pending"/> again, whatever its status, and clears the
+  /// backfills it already ended, so its history is asked for once more from the start. A type whose backfill was requested
+  /// at or after <paramref name="notRequestedSince"/> is left alone, so instances that start together ask once.
+  /// Default: no-op.
+  /// </summary>
+  /// <param name="eventType">The registered type name.</param>
+  /// <param name="notRequestedSince">The time a request must be older than.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#subscription-expansion</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:Requeue_MakesATypePendingAgain_UnlessItWasRequestedSinceAsync</tests>
+  Task RequeueConsumedTypeBackfillAsync(
+    string eventType,
+    DateTimeOffset notRequestedSince,
+    CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+  /// <summary>
   /// #2092: queues paced backfills, one per (owner, event type). Idempotent and multi-instance safe: a pair already
   /// queued, running or ended keeps its row. Default: no-op (engines without the backfill table do not backfill).
   /// </summary>

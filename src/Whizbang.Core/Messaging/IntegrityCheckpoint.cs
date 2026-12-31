@@ -348,6 +348,12 @@ public sealed record ConsumedTypeRegistration {
 
   /// <summary>The expansion's backfill lifecycle position.</summary>
   public required ConsumedTypeBackfillStatus Status { get; init; }
+
+  /// <summary>When the name was registered; null when the store does not say.</summary>
+  public DateTimeOffset? FirstSeenAt { get; init; }
+
+  /// <summary>When its backfill was last requested; null when it never was, or the store does not say.</summary>
+  public DateTimeOffset? BackfillRequestedAt { get; init; }
 }
 
 /// <summary>

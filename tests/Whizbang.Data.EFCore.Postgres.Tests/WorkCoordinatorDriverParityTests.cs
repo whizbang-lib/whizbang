@@ -155,6 +155,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.RecordIntegrityDomainClaimsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.RecordSubscriptionBackfillAnswerAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.RegisterConsumedTypesAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.RequeueConsumedTypeBackfillAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.SelectRedeliveryEventsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.TryClaimIntegrityAuditCycleAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.VerifyDigestEpochsAsync)] = INTEGRITY,

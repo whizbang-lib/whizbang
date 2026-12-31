@@ -9,6 +9,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Routing;
+using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -33,6 +34,52 @@ public class ConsumedMessageTypesTests {
     await Assert.That(names).IsEquivalentTo(["MyApp.Alpha, MyApp", "MyApp.Zeta, MyApp"],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("only events are audited, each once, in a deterministic order");
+  }
+
+  /// <summary>
+  /// Events are stored under the name they were sent with, so the audit asks about a renamed event under every name it
+  /// had. Asking for the current name alone left the older events unaudited, and forgot the repairs still open for them.
+  /// </summary>
+  [Test]
+  public async Task EventTypeNames_ARenamedEvent_IsListedUnderItsFormerNamesToo_AndEachIsKeptAsync() {
+    var current = TypeNameFormatter.Format(typeof(RenamedConsumedEvent));
+    var assembly = current[(current.IndexOf(',', StringComparison.Ordinal) + 1)..].Trim();
+    JsonContextRegistry.RegisterTypeName(
+      "Legacy.Sales.OrderShipped, " + assembly, typeof(RenamedConsumedEvent), JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+    var services = new ServiceCollection();
+    var registry = new FixedRegistry(new ConsumedMessageInfo(current, IsEvent: true), new ConsumedMessageInfo(CONSUMED, IsEvent: true));
+    services.AddSingleton<IConsumerRegistry>(new FormerNameAwareRegistry(registry));
+    services.AddSingleton<IMessageTypeCatalog>(new FixedCatalog(
+      new MessageTypeCatalogEntry(typeof(RenamedConsumedEvent), TypeNameFormatter.GetFullName(current), "event", null) {
+        FormerNames = ["Legacy.Sales.OrderShipped"],
+      },
+      new MessageTypeCatalogEntry(typeof(RenamedUnconsumedEvent), nameof(RenamedUnconsumedEvent), "event", null) {
+        FormerNames = ["Legacy.Stock.ItemCounted"],
+      }));
+    await using var provider = services.BuildServiceProvider();
+
+    var names = ConsumedMessageTypes.EventTypeNames(provider);
+
+    await Assert.That(names).IsEquivalentTo([CONSUMED, "Legacy.Sales.OrderShipped, " + assembly, current],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("deduplicated and in ordinal order, and a renamed event nothing here consumes adds nothing");
+    var keeps = ConsumedMessageTypes.Keeps(provider);
+    await Assert.That(names.Where(name => !keeps(name))).IsEmpty()
+      .Because("a name the audit asks about and the receive gate refuses would have its repairs discarded on receipt");
+  }
+
+  private sealed record RenamedConsumedEvent : IEvent;
+  private sealed record RenamedUnconsumedEvent : IEvent;
+
+  private sealed class FixedCatalog(params MessageTypeCatalogEntry[] entries) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => entries;
+  }
+
+  // Answers for a former name as the generated registry's adapter does.
+  private sealed class FormerNameAwareRegistry(FixedRegistry inner) : IConsumerRegistry {
+    public bool HasAnyConsumer(string messageType) =>
+      inner.HasAnyConsumer(messageType) || (StoredTypeResolver.TryGetCurrentName(messageType, out var name) && inner.HasAnyConsumer(name));
+    public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => inner.GetConsumedMessages();
   }
 
   [Test]

@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.EntityFrameworkCore;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -51,5 +52,33 @@ public class ConsumedTypeRegistryTests : EFCoreTestBase {
     await Assert.That(afterRequest["Contracts.TypeC"]).IsEqualTo(ConsumedTypeBackfillStatus.Requested);
     await Assert.That(afterRequest["Contracts.TypeA"]).IsEqualTo(ConsumedTypeBackfillStatus.Baseline)
       .Because("Baseline rows never backfill — only Pending transitions to Requested.");
+  }
+
+  /// <summary>
+  /// A name asked for again goes back to Pending, and a backfill it already finished is cleared so the next one runs from
+  /// the start; one asked for since the given time is left alone, so two instances starting together ask once.
+  /// </summary>
+  [Test]
+  public async Task Requeue_MakesATypePendingAgain_UnlessItWasRequestedSinceAsync() {
+    await using var ctx = CreateDbContext();
+    var coordinator = _coordinator(ctx);
+    await coordinator.RegisterConsumedTypesAsync(["Legacy.TypeA"], asBaseline: true);
+    await coordinator.EnqueueSubscriptionBackfillsAsync([new SubscriptionBackfillSeed(Guid.Empty, string.Empty, "Legacy.TypeA, Legacy")]);
+    await ctx.Database.ExecuteSqlRawAsync("UPDATE wh_subscription_backfills SET completed_at = NOW()");
+    var seen = (await coordinator.GetConsumedTypeRegistrationsAsync()).Single();
+
+    await coordinator.RequeueConsumedTypeBackfillAsync("Legacy.TypeA", seen.FirstSeenAt!.Value.AddDays(1));
+    var requeued = (await coordinator.GetConsumedTypeRegistrationsAsync()).Single();
+    var leftover = await coordinator.GetSubscriptionBackfillsAsync();
+    await coordinator.MarkConsumedTypeBackfillRequestedAsync(["Legacy.TypeA"]);
+    var requested = (await coordinator.GetConsumedTypeRegistrationsAsync()).Single();
+    await coordinator.RequeueConsumedTypeBackfillAsync("Legacy.TypeA", seen.FirstSeenAt.Value);
+    var again = (await coordinator.GetConsumedTypeRegistrationsAsync()).Single();
+
+    await Assert.That(seen.BackfillRequestedAt).IsNull();
+    await Assert.That(requeued.Status).IsEqualTo(ConsumedTypeBackfillStatus.Pending);
+    await Assert.That(leftover).IsEmpty();
+    await Assert.That(requested.BackfillRequestedAt).IsNotNull();
+    await Assert.That(again.Status).IsEqualTo(ConsumedTypeBackfillStatus.Requested);
   }
 }

@@ -170,6 +170,70 @@ public class SubscriptionExpansionWorkerTests {
       .Because("an operator sees the post-upgrade backfill on the backfill metric");
   }
 
+  // ── a renamed event is one type under several names ──
+
+  private const string FORMER_WIRE_TYPE = "Legacy.Sales.ExpandedEvent, Legacy.Sales";
+  private const string FORMER_TYPE = "Legacy.Sales.ExpandedEvent";
+  private static readonly DateTimeOffset _firstRelease = new(2026, 10, 1, 12, 0, 0, TimeSpan.Zero);
+  private static readonly DateTimeOffset _laterRelease = _firstRelease.AddDays(30);
+
+  private static SubscriptionExpansionWorker _renamedWorker(RegistryCoordinator coordinator) =>
+    _buildWorker(coordinator, new CaptureTransport(), new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped },
+      catalog: new RenamedCatalog());
+
+  [Test]
+  public async Task ARename_IsNotAnExpansion_AndBackfillsNothingAsync() {
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry[FORMER_TYPE] = ConsumedTypeBackfillStatus.Baseline;
+
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Registry[_expandedType]).IsEqualTo(ConsumedTypeBackfillStatus.Baseline)
+      .Because("this service has consumed the event all along, under the name it had");
+    await Assert.That(coordinator.Seeds).IsEmpty();
+  }
+
+  [Test]
+  public async Task AFormerNameNeverAskedFor_IsBackfilled_WhenOnlyTheCurrentNameIsRegisteredAsync() {
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry[_expandedType] = ConsumedTypeBackfillStatus.Baseline;
+
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Seeds).IsEquivalentTo([new SubscriptionBackfillSeed(Guid.Empty, string.Empty, FORMER_WIRE_TYPE)])
+      .Because("history stored under the former name was never asked for, and an origin matches the stored name");
+  }
+
+  [Test]
+  public async Task ANewlyConsumedRenamedEvent_IsBackfilledUnderEveryNameAsync() {
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry["Contracts.PriorType"] = ConsumedTypeBackfillStatus.Baseline;
+
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Seeds.Select(s => s.EventType)).IsEquivalentTo([_expandedWireType, FORMER_WIRE_TYPE]);
+  }
+
+  /// <summary>
+  /// A release before this one took the new name for a new type, and its receive gate dropped events still sent under the
+  /// former one. The audit's seal may have moved past them, so the former name is asked for once more, and only once.
+  /// </summary>
+  [Test]
+  public async Task ARenameAnEarlierReleaseTookForANewType_BackfillsTheFormerName_OnceAsync() {
+    var coordinator = new RegistryCoordinator { Clock = _laterRelease.AddDays(1) };
+    coordinator.Registry[FORMER_TYPE] = ConsumedTypeBackfillStatus.Baseline;
+    coordinator.FirstSeen[FORMER_TYPE] = _firstRelease;
+    coordinator.Registry[_expandedType] = ConsumedTypeBackfillStatus.Requested;
+    coordinator.FirstSeen[_expandedType] = _laterRelease;
+
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+    var first = coordinator.Seeds.ToList();
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(first).IsEquivalentTo([new SubscriptionBackfillSeed(Guid.Empty, string.Empty, FORMER_WIRE_TYPE)]);
+    await Assert.That(coordinator.Seeds).Count().IsEqualTo(1).Because("the next start finds it asked for since the rename");
+  }
+
   // ── helpers / fakes ─────────────────────────────────────────────────────
 
   private const string RECEPTOR_ONLY_WIRE_TYPE = "Contracts.ReceptorOnlyEvent, Contracts";
@@ -177,8 +241,11 @@ public class SubscriptionExpansionWorkerTests {
   private static SubscriptionExpansionWorker _buildWorker(
       RegistryCoordinator coordinator, CaptureTransport? transport, StreamIntegrityOptions? options = null,
       IEventTypeProvider? perspectives = null, ConsumedMessageInfo[]? consumed = null,
-      StreamIntegrityMetrics? metrics = null) {
+      StreamIntegrityMetrics? metrics = null, IMessageTypeCatalog? catalog = null) {
     var services = new ServiceCollection();
+    if (catalog is not null) {
+      services.AddSingleton(catalog);
+    }
     if (metrics is not null) {
       services.AddSingleton(metrics);
     }
@@ -209,6 +276,12 @@ public class SubscriptionExpansionWorkerTests {
     public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => consumed;
   }
 
+  /// <summary>The expanded event, renamed since some of its history was stored.</summary>
+  private sealed class RenamedCatalog : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() =>
+      [new MessageTypeCatalogEntry(typeof(ExpandedEvent), _expandedType, "event", null) { FormerNames = [FORMER_WIRE_TYPE] }];
+  }
+
   /// <summary>The perspective event types: the perspectives fold the expanded event.</summary>
   private sealed class TypeProvider : IEventTypeProvider {
     public IReadOnlyList<Type> GetEventTypes() => [typeof(ExpandedEvent)];
@@ -231,6 +304,16 @@ public class SubscriptionExpansionWorkerTests {
   private sealed class RegistryCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
     public Dictionary<string, ConsumedTypeBackfillStatus> Registry { get; } = [];
     public List<SubscriptionBackfillSeed> Seeds { get; } = [];
+    public Dictionary<string, DateTimeOffset> FirstSeen { get; } = [];
+    public Dictionary<string, DateTimeOffset> RequestedAt { get; } = [];
+    public DateTimeOffset Clock { get; init; } = _firstRelease;
+
+    public Task RequeueConsumedTypeBackfillAsync(string eventType, DateTimeOffset notRequestedSince, CancellationToken cancellationToken = default) {
+      if (!RequestedAt.TryGetValue(eventType, out var asked) || asked < notRequestedSince) {
+        Registry[eventType] = ConsumedTypeBackfillStatus.Pending;
+      }
+      return Task.CompletedTask;
+    }
 
     public Task EnqueueSubscriptionBackfillsAsync(IReadOnlyList<SubscriptionBackfillSeed> seeds, CancellationToken cancellationToken = default) {
       Seeds.AddRange(seeds);
@@ -245,11 +328,17 @@ public class SubscriptionExpansionWorkerTests {
         ? Task.FromException<IReadOnlyList<ConsumedTypeRegistration>>(
             new InvalidOperationException("registry unavailable"))
         : Task.FromResult<IReadOnlyList<ConsumedTypeRegistration>>(
-            [.. Registry.Select(kv => new ConsumedTypeRegistration { EventType = kv.Key, Status = kv.Value })]);
+            [.. Registry.Select(kv => new ConsumedTypeRegistration {
+              EventType = kv.Key, Status = kv.Value,
+              FirstSeenAt = FirstSeen.TryGetValue(kv.Key, out var seen) ? seen : null,
+              BackfillRequestedAt = RequestedAt.TryGetValue(kv.Key, out var asked) ? asked : null,
+            })]);
 
     public Task RegisterConsumedTypesAsync(IReadOnlyList<string> eventTypes, bool asBaseline, CancellationToken cancellationToken = default) {
       foreach (var type in eventTypes) {
-        Registry.TryAdd(type, asBaseline ? ConsumedTypeBackfillStatus.Baseline : ConsumedTypeBackfillStatus.Pending);
+        if (Registry.TryAdd(type, asBaseline ? ConsumedTypeBackfillStatus.Baseline : ConsumedTypeBackfillStatus.Pending)) {
+          FirstSeen[type] = Clock;
+        }
       }
       return Task.CompletedTask;
     }
@@ -258,6 +347,7 @@ public class SubscriptionExpansionWorkerTests {
       foreach (var type in eventTypes) {
         if (Registry.TryGetValue(type, out var status) && status == ConsumedTypeBackfillStatus.Pending) {
           Registry[type] = ConsumedTypeBackfillStatus.Requested;
+          RequestedAt[type] = Clock;
         }
       }
       return Task.CompletedTask;
