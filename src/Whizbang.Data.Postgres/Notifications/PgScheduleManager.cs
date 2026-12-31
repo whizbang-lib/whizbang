@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
+using Whizbang.Core;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Temporal;
@@ -21,7 +22,7 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine</docs>
 #pragma warning disable S107 // DI-injection constructor: every parameter is a registered service or an optional seam, and a parameter object would only move the list (same reasoning as Dispatcher)
-public sealed class PgScheduleManager(
+public sealed partial class PgScheduleManager(
   IOptions<WhizbangNotificationOptions> options,
   IConfiguration configuration,
   IServiceInstanceProvider instanceProvider,
@@ -29,7 +30,9 @@ public sealed class PgScheduleManager(
   IOptions<TemporalOptions> temporalOptions,
   ILogger<PgScheduleManager> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  ICoordinationDataSource? notificationDataSource = null) : IScheduleManager {
+  ICoordinationDataSource? notificationDataSource = null,
+  IEphemeralModeResolver? ephemeralModeResolver = null,
+  IMessageTypeCatalog? messageTypes = null) : IScheduleManager {
 #pragma warning restore S107
   private const short STATUS_ACTIVE = 0;
   private const short STATUS_PAUSED = 1;
@@ -39,6 +42,10 @@ public sealed class PgScheduleManager(
   private readonly IConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
   private readonly INotificationConnectionStringFallback? _connectionStringFallback = connectionStringFallback;
   private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
+  // #3282: whether a schedule's event type is ephemeral. AddWhizbang registers it; without one no type is known to be.
+  private readonly IEphemeralModeResolver? _ephemeralModeResolver = ephemeralModeResolver;
+  // #3282: the pinned ids of event types, and the names they have now.
+  private readonly ScheduledTypeNames _typeNames = new(messageTypes);
   private readonly ILogger<PgScheduleManager> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
   private readonly IServiceInstanceProvider _instanceProvider = instanceProvider ?? throw new ArgumentNullException(nameof(instanceProvider));
   private readonly int _partitionCount = (claimWorkerOptions?.Value ?? new ClaimWorkerOptions()).PartitionCount;
@@ -61,24 +68,30 @@ public sealed class PgScheduleManager(
     if (definition.Kind == RecurrenceKind.Cron && string.IsNullOrWhiteSpace(definition.Cron)) {
       throw new ArgumentException("Cron recurrence requires ScheduleDefinition.Cron.", nameof(definition));
     }
+    if (definition.RunRetention <= TimeSpan.Zero) {
+      throw new ArgumentException("ScheduleDefinition.RunRetention must be positive; leave it unset for the service's.", nameof(definition));
+    }
 
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException("No database connection available to create a schedule.");
     await using var cmd = conn.CreateWhizbangCommand();
     cmd.CommandText = @"
-      SELECT o_schedule_id, o_next_fire_at, o_was_created FROM wh_create_schedule(
+      SELECT o_schedule_id, o_next_fire_at, o_was_created, o_kept_permanent FROM wh_create_schedule(
         p_schedule_id => @id, p_schedule_key => @key, p_stream_id => @stream, p_partition_number => @part,
         p_recurrence_kind => @kind, p_interval_ms => @interval, p_cron => @cron, p_timezone => @tz,
         p_start_at => @start, p_until_at => @until, p_max_occurrences => @maxocc,
         p_misfire_policy => @misfire, p_delivery_guarantee => @delivery,
         p_event_type => @etype, p_event_data => @edata, p_scope => @scope,
         p_catch_up_lookback_ms => @lookback,
-        p_authority_principal_id => @authority, p_authority_claims => @claims)";
+        p_authority_principal_id => @authority, p_authority_claims => @claims,
+        p_partition_count => @partitions, p_skip_while_pending => @skip, p_run_retention_ms => @retention,
+        p_event_flags => @flags, p_ephemeral_ttl_seconds => @ttl, p_event_type_pinned_id => @pinned)";
+    var (flags, ttlSeconds) = ScheduledEventMode.Of(definition, _ephemeralModeResolver);
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) {
       Value = definition.ScheduleId ?? TrackedGuid.New().Value
     });
     cmd.Parameters.Add(new NpgsqlParameter("key", NpgsqlDbType.Text) { Value = (object?)definition.Key ?? DBNull.Value });
     cmd.Parameters.Add(new NpgsqlParameter("stream", NpgsqlDbType.Uuid) { Value = definition.StreamId });
-    cmd.Parameters.Add(new NpgsqlParameter("part", NpgsqlDbType.Integer) { Value = definition.PartitionNumber });
+    cmd.Parameters.Add(new NpgsqlParameter("part", NpgsqlDbType.Integer) { Value = (object?)definition.PartitionNumber ?? DBNull.Value });
     cmd.Parameters.Add(new NpgsqlParameter("kind", NpgsqlDbType.Smallint) { Value = (short)definition.Kind });
     cmd.Parameters.Add(new NpgsqlParameter("interval", NpgsqlDbType.Bigint) {
       Value = _millisecondsOrNull(definition.Interval)
@@ -100,15 +113,29 @@ public sealed class PgScheduleManager(
     cmd.Parameters.Add(new NpgsqlParameter("claims", NpgsqlDbType.Jsonb) {
       Value = (object?)definition.AuthorityClaimsJson ?? DBNull.Value
     });
+    // The count the claim computes partitions with; its presence also tells the function this is not an earlier release.
+    cmd.Parameters.Add(new NpgsqlParameter("partitions", NpgsqlDbType.Integer) { Value = _partitionCount });
+    cmd.Parameters.Add(new NpgsqlParameter("skip", NpgsqlDbType.Boolean) { Value = definition.SkipWhilePending });
+    cmd.Parameters.Add(new NpgsqlParameter("retention", NpgsqlDbType.Bigint) { Value = _millisecondsOrNull(definition.RunRetention) });
+    cmd.Parameters.Add(new NpgsqlParameter(nameof(flags), NpgsqlDbType.Integer) { Value = (int)flags });
+    cmd.Parameters.Add(new NpgsqlParameter("ttl", NpgsqlDbType.Integer) { Value = (object?)ttlSeconds ?? DBNull.Value });
+    cmd.Parameters.Add(new NpgsqlParameter("pinned", NpgsqlDbType.Uuid) {
+      Value = (object?)_typeNames.PinnedIdOf(definition.EventType) ?? DBNull.Value
+    });
 
     Guid scheduleId;
     DateTimeOffset nextFire;
     bool wasCreated;
+    bool keptPermanent;
     await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
       _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
       scheduleId = reader.GetGuid(0);
       nextFire = new DateTimeOffset(DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc), TimeSpan.Zero);
       wasCreated = reader.GetBoolean(2);
+      keptPermanent = reader.GetBoolean(3);
+    }
+    if (keptPermanent) {
+      LogKeptPermanent(_logger, definition.Key ?? scheduleId.ToString(), definition.EventType, definition.StreamId);
     }
     // #720: the arm-on-mutation doorbell was queued inside the call's transaction; ring it after the commit.
     await DoorbellRinger.RingAsync(conn, DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken).ConfigureAwait(false);
@@ -140,19 +167,39 @@ public sealed class PgScheduleManager(
   }
 
   /// <inheritdoc />
+  public async Task<IReadOnlyList<ScheduleSummary>> FindByEventTypeAsync(Guid pinnedId, CancellationToken cancellationToken = default) {
+    // No connection is no answer: an empty one would tell the caller the type has no schedules.
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false)
+      ?? throw new InvalidOperationException("No database connection available to find schedules.");
+    await using var cmd = conn.CreateWhizbangCommand();
+    cmd.CommandText = @"
+      SELECT schedule_id, schedule_key, status FROM wh_schedules
+      WHERE event_type_pinned_id = @pinned ORDER BY schedule_key, schedule_id";
+    cmd.Parameters.Add(new NpgsqlParameter("pinned", NpgsqlDbType.Uuid) { Value = pinnedId });
+    var found = new List<ScheduleSummary>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      var key = await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(1);
+      found.Add(new ScheduleSummary(reader.GetGuid(0), key, (ScheduleStatus)reader.GetInt16(2)));
+    }
+    return found;
+  }
+
+  /// <inheritdoc />
   public async Task<Guid?> TriggerNowAsync(Guid scheduleId, CancellationToken cancellationToken = default) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     if (conn is null) {
       return null;
     }
     await using var cmd = conn.CreateWhizbangCommand();
-    cmd.CommandText = "SELECT o_triggered, o_occurrence_id FROM wh_trigger_schedule_now(@id, @i, @lease, @pc)";
+    cmd.CommandText = "SELECT o_triggered, o_occurrence_id FROM wh_trigger_schedule_now(@id, @i, @lease, @pc, @names)";
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) { Value = scheduleId });
     cmd.Parameters.Add(new NpgsqlParameter("i", NpgsqlDbType.Uuid) { Value = _instanceProvider.InstanceId });
     cmd.Parameters.Add(new NpgsqlParameter("lease", NpgsqlDbType.TimestampTz) {
       Value = DateTimeOffset.UtcNow.AddSeconds(_leaseSeconds)
     });
     cmd.Parameters.Add(new NpgsqlParameter("pc", NpgsqlDbType.Integer) { Value = _partitionCount });
+    cmd.Parameters.Add(new NpgsqlParameter("names", NpgsqlDbType.Jsonb) { Value = (object?)_typeNames.CurrentNamesJson ?? DBNull.Value });
 
     Guid occurrenceId;
     await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
@@ -176,6 +223,9 @@ public sealed class PgScheduleManager(
     if (update.Kind == RecurrenceKind.Cron && string.IsNullOrWhiteSpace(update.Cron)) {
       throw new ArgumentException("Cron recurrence requires ScheduleUpdate.Cron.", nameof(update));
     }
+    if (update.RunRetention <= TimeSpan.Zero) {
+      throw new ArgumentException("ScheduleUpdate.RunRetention must be positive; leave it unset to keep the schedule's.", nameof(update));
+    }
 
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     if (conn is null) {
@@ -185,7 +235,7 @@ public sealed class PgScheduleManager(
     cmd.CommandText = @"
       SELECT o_updated, o_next_fire_at, o_version FROM wh_update_schedule(
         @id, @ver, @kind, @interval, @cron, @tz, @start, @until, @maxocc, @misfire, @delivery, @edata, @scope,
-        @lookback)";
+        @lookback, p_skip_while_pending => @skip, p_run_retention_ms => @retention)";
     cmd.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Uuid) { Value = scheduleId });
     cmd.Parameters.Add(new NpgsqlParameter("ver", NpgsqlDbType.Bigint) { Value = (object?)expectedVersion ?? DBNull.Value });
     cmd.Parameters.Add(new NpgsqlParameter("kind", NpgsqlDbType.Smallint) { Value = (short)update.Kind });
@@ -204,6 +254,8 @@ public sealed class PgScheduleManager(
     cmd.Parameters.Add(new NpgsqlParameter("lookback", NpgsqlDbType.Bigint) {
       Value = _millisecondsOrNull(update.CatchUpLookback)
     });
+    cmd.Parameters.Add(new NpgsqlParameter("skip", NpgsqlDbType.Boolean) { Value = (object?)update.SkipWhilePending ?? DBNull.Value });
+    cmd.Parameters.Add(new NpgsqlParameter("retention", NpgsqlDbType.Bigint) { Value = _millisecondsOrNull(update.RunRetention) });
 
     DateTimeOffset nextFire;
     long version;
@@ -258,8 +310,12 @@ public sealed class PgScheduleManager(
 
   /// <summary>
   /// A span as the whole-millisecond bigint the schedule functions take, or SQL NULL when it is not
-  /// set. Interval and catch-up lookback both travel this way, on create and on update alike.
+  /// set. Interval, catch-up lookback and run retention travel this way, on create and on update alike.
   /// </summary>
   private static object _millisecondsOrNull(TimeSpan? span) =>
     span is { } value ? (long)value.TotalMilliseconds : DBNull.Value;
+
+  [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
+    Message = "Schedule '{Schedule}' asks for ephemeral occurrences of {EventType}, but its stream {StreamId} already holds permanent events, which refuses them (WHIZ133). It keeps firing permanent occurrences; register it with a new StreamId to make them ephemeral")]
+  private static partial void LogKeptPermanent(ILogger logger, string schedule, string eventType, Guid streamId);
 }

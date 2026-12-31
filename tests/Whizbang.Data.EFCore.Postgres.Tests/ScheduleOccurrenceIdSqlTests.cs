@@ -398,11 +398,13 @@ public class ScheduleOccurrenceIdSqlTests : EFCoreTestBase {
       INSERT INTO wh_schedules
         (schedule_id, stream_id, partition_number, recurrence_kind, interval_ms, timezone,
          next_fire_at, occurrence_count, status, event_type, event_data, misfire_policy, catch_up_lookback_ms)
-      VALUES (@id, @stream, 0, 1, @interval, 'UTC', @next, @occ, 0, 'Whizbang.Tests.ScheduleOccurrence', '{}'::jsonb,
+      VALUES (@id, @stream, 0, 1, @interval, 'UTC', @next, @occ, 0, @type, '{}'::jsonb,
               @misfire, @lookback)
       """;
     cmd.Parameters.AddWithValue("id", scheduleId);
     cmd.Parameters.AddWithValue("stream", streamId);
+    // A type this build reads: an occurrence it cannot read is dead-lettered or fails, never published (#3285).
+    cmd.Parameters.AddWithValue("type", TypeNameFormatter.Format(typeof(ScheduledIntegritySweep)));
     cmd.Parameters.AddWithValue("interval", INTERVAL_MS);
     cmd.Parameters.Add(new NpgsqlParameter("next", NpgsqlDbType.TimestampTz) { Value = nextFireAt });
     cmd.Parameters.AddWithValue("occ", occurrenceCount);
@@ -483,6 +485,13 @@ public class ScheduleOccurrenceIdSqlTests : EFCoreTestBase {
     return new DateTimeOffset(DateTime.SpecifyKind(firedAt, DateTimeKind.Utc), TimeSpan.Zero);
   }
 
+  /// <summary>The invoker of a service that has no receptor of what these tests fire.</summary>
+  private sealed class NoReceptors : IReceptorInvoker {
+    public ValueTask InvokeAsync(
+        IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) =>
+      ValueTask.CompletedTask;
+  }
+
   private (ServiceProvider Provider, System.Text.Json.JsonSerializerOptions JsonOptions) _createService() {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -501,6 +510,8 @@ public class ScheduleOccurrenceIdSqlTests : EFCoreTestBase {
     services.AddWhizbangLifecycleMessageDeserializer();
     services.AddWhizbangMessageSecurity();
     services.AddSingleton<IScopeContextAccessor, ScopeContextAccessor>();
+    // An occurrence is received by the drain itself, so a service with no invoker is one it cannot be delivered to (#3285).
+    services.AddScoped<IReceptorInvoker>(static _ => new NoReceptors());
 
     return (services.BuildServiceProvider(), jsonOptions);
   }

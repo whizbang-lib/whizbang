@@ -1,0 +1,19 @@
+{
+  "source": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/acct1",
+  "subject": "/blobServices/default/containers/uploads/blobs/invoices/2026/b.pdf",
+  "type": "Microsoft.Storage.BlobDeleted",
+  "time": "2026-12-20T09:31:00.0000000Z",
+  "id": "9aeb0fdf-c01e-0131-0922-9eb549000000",
+  "data": {
+    "api": "DeleteBlob",
+    "requestId": "9aeb0fdf-c01e-0131-0922-9eb549000000",
+    "contentType": "text/plain",
+    "blobType": "BlockBlob",
+    "url": "https://acct1.blob.core.windows.net/uploads/invoices/2026/b.pdf",
+    "sequencer": "0000000000000281000000000002F5CB",
+    "storageDiagnostics": {
+      "batchId": "f3ff09f7-2b06-4e4b-a6e1-7a6f2a3c1d00"
+    }
+  },
+  "specversion": "1.0"
+}

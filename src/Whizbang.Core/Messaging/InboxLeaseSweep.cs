@@ -14,6 +14,27 @@ public enum InboxHoldState {
 
   /// <summary>Dispatched; its completion waits in the batched commit channel.</summary>
   CommitPending = 2,
+
+  /// <summary>Its attempt failed; the failure waits to be stored (#3421). Its lease is not renewed.</summary>
+  FailurePending = 3,
+}
+
+/// <summary>What a drain may do with a row it fetched, given what this process did with the row meanwhile (#3421).</summary>
+/// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterOpenFetchTests.cs</tests>
+public enum InboxFetchedRow {
+  /// <summary>Nothing here holds it: it is dispatched.</summary>
+  New = 0,
+
+  /// <summary>It is held here, or was done with after the fetch began, so the copy is passed over.</summary>
+  Held = 1,
+
+  /// <summary>
+  /// Its attempt failed, and the failure waits to be stored or was stored after the fetch began. The copy is passed over,
+  /// and so are the rows the fetch returned behind it on its stream. Once the failure is stored, the store itself holds
+  /// back the rows of its kind until its retry (#3346).
+  /// </summary>
+  Failed = 2,
 }
 
 /// <summary>

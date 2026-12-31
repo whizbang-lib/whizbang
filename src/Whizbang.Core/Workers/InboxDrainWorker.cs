@@ -350,6 +350,7 @@ public sealed partial class InboxDrainWorker(
       var deferred = new TurnedAwayRows();
       var capByStream = new Dictionary<Guid, int>(streamIds.Count);
       var collected = new List<InboxBatchRow>();
+      using var fetch = new OpenFetch(_inboxChannelWriter);
       foreach (var group in plan) {
         if (ct.IsCancellationRequested) {
           break;
@@ -403,7 +404,17 @@ public sealed partial class InboxDrainWorker(
           var hadAnyNew = false;
           var full = false;
           foreach (var row in rows) {
-            if (!seen.Add(row.MessageId) || _inboxChannelWriter.IsInFlight(row.MessageId)) {
+            if (!seen.Add(row.MessageId)) {
+              continue;
+            }
+            var standing = fetch.Examine(row.MessageId);
+            if (standing == InboxFetchedRow.Failed) {
+              // #3421: the rest of the stream is passed over, as the fetch does once the failure is stored (#3346); the rows
+              // stay leased, and a later claim offers them.
+              full = true;
+              break;
+            }
+            if (standing == InboxFetchedRow.Held) {
               continue;
             }
             InboxWork work;
@@ -459,6 +470,20 @@ public sealed partial class InboxDrainWorker(
     }
   }
 
+  /// <summary>
+  /// A fetch under way (#3421), from before the store is asked until its rows are examined: a row this process finished with
+  /// in between comes back as if it were still to be done. Disposed however the fetch ends.
+  /// </summary>
+  private readonly struct OpenFetch(IInboxChannelWriter rows) : IDisposable {
+    private readonly long _mark = rows.BeginFetch();
+
+    /// <summary>What may be done with a row the fetch returned.</summary>
+    public InboxFetchedRow Examine(Guid messageId) => rows.Examine(messageId, _mark);
+
+    /// <inheritdoc />
+    public void Dispose() => rows.EndFetch(_mark);
+  }
+
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Per-stream drain loop coordinates fetch + sort + serialize + dispatch + completion enqueue; the loop's invariants depend on the branches staying inline (skip-empty short-circuit, FIFO ordering guarantee, scope lifetime).")]
   private async Task _drainStreamInnerAsync(Guid streamId, TurnedAwayRows deferred, CancellationToken ct) {
     using var scope = _scopeFactory.CreateScope();
@@ -477,6 +502,7 @@ public sealed partial class InboxDrainWorker(
     while (!ct.IsCancellationRequested) {
       fetchCount++;
       var singleCap = _effectivePerStream();
+      using var fetch = new OpenFetch(_inboxChannelWriter);
       var rowsRaw = await coordinator.FetchInboxBatchStoredAsync(
         [streamId], _instanceProvider.InstanceId, singleCap, _byteBudget(), _partitionCount(scope.ServiceProvider), ct);
       ReportChurnForTest(rowsRaw);
@@ -500,7 +526,16 @@ public sealed partial class InboxDrainWorker(
         // A row this process already holds is not new (#1788): claim_work re-offers every stream whose rows this
         // instance holds on every poll, and the fetch returns every leased unprocessed row, so without this check a
         // row waiting in a dispatch queue is copied into it again.
-        if (!seen.Add(row.MessageId) || _inboxChannelWriter.IsInFlight(row.MessageId)) {
+        if (!seen.Add(row.MessageId)) {
+          continue;
+        }
+        var standing = fetch.Examine(row.MessageId);
+        if (standing == InboxFetchedRow.Failed) {
+          // #3421: as in the batched pass.
+          full = true;
+          break;
+        }
+        if (standing == InboxFetchedRow.Held) {
           continue;
         }
         newRows++;

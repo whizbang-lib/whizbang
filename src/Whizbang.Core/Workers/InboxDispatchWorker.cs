@@ -450,6 +450,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   internal static string DescribeLapse(InboxHoldState state) => state switch {
     InboxHoldState.Queued => "it was never dispatched and is handed back without charging an attempt",
     InboxHoldState.Dispatching => "its handler is still running and its lease will lapse",
+    InboxHoldState.FailurePending => "its failure has not been stored, so it is let go and can be offered again at once, on the same attempt",
     _ => "its commit has not landed and its lease will lapse",
   };
 
@@ -471,8 +472,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       throw;
     } catch (Exception ex) {
       LogDispatchError(_logger, work.MessageId, ex);
-      _inboxChannelWriter.RemoveInFlight(work.MessageId);
-      await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+      await _failAttemptAsync(new MessageFailure {
         MessageId = work.MessageId,
         CompletedStatus = work.Status,
         Error = ex.Message,
@@ -482,6 +482,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       _inboxChannelWriter.EndDispatch(work.MessageId);
     }
   }
+
+  /// <summary>Hands on the failure that ends this attempt, keeping the row held until it is stored (#3421).</summary>
+  private ValueTask _failAttemptAsync(MessageFailure failure, CancellationToken ct) => InboxFailureHold.EnqueueAsync(
+    _inboxChannelWriter, failure.MessageId, () => _failureChannel.EnqueueAsync(WorkCategory.Inbox, failure, ct));
 
   /// <summary>Hands a completion to the batched commit channel, keeping the row held until the commit lands (#1788).</summary>
   /// <remarks>The row's parsed payload is dropped from the cache once the completion is handed on (#1793).</remarks>
@@ -731,9 +735,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       }
       if (secOutcome == SecurityContextEstablishmentOutcome.TimedOut) {
         LogInboxSecurityContextTimedOut(_logger, work.MessageId, secTimeoutSeconds);
-        await SecurityContextHelper.EnqueueSecurityContextTimeoutFailureAsync(
-          _failureChannel, WorkCategory.Inbox, work.MessageId,
-          work.Status, secTimeoutSeconds, ct);
+        await InboxFailureHold.EnqueueAsync(_inboxChannelWriter, work.MessageId,
+          () => SecurityContextHelper.EnqueueSecurityContextTimeoutFailureAsync(
+            _failureChannel, WorkCategory.Inbox, work.MessageId, work.Status, secTimeoutSeconds, ct));
         return;
       }
       LogDiagSecurityEstablished(_logger, work.MessageId);
@@ -807,28 +811,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         return;
       }
 
-      IReadOnlyList<OutboxMessage>? refusalOutbox = null;
-      if (!stateOnly) {
-        refusalOutbox = await InvokeInboxLifecycleStageAsync(
-          work, typedEnvelope, receptorInvoker, LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline,
-          "PreInbox", ct);
-        LogDiagPreInboxReturned(_logger, work.MessageId);
-      }
-
-      // Mark inbox completion via handler-commit channel — InboxHandlerWorker batches these and
-      // calls commit_handler_batch. A refusal at the inline PreInbox stage (#2653) completes the row the same way, and its
-      // refusal event rides this completion's outbox messages: no write of its own.
-      var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored,
-        newOutboxMessages: refusalOutbox is { Count: > 0 } ? refusalOutbox : null);
-      await _enqueueCommitAsync(commitRequest, ct);
-      LogDiagCommitEnqueued(_logger, work.MessageId, commitRequest.InboxCompletion.Status);
-
-      // PostInbox lands AFTER event storage.
-      if (!stateOnly) {
-        await InvokeInboxLifecycleStageAsync(
-          work, typedEnvelope, receptorInvoker, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline,
-          "PostInbox", ct);
-        LogDiagPostInboxReturned(_logger, work.MessageId);
+      if (!stateOnly && typedEnvelope?.DispatchContext.CompletesAfterHandling == true && receptorInvoker is not null) {
+        await _handleThenCompleteAsync(work, typedEnvelope, receptorInvoker, scope.ServiceProvider.GetService<LifecycleStageTracker>(), ct);
+      } else {
+        await _completeThenHandleAsync(work, typedEnvelope, receptorInvoker, stateOnly, ct);
       }
 
       // For events nothing in this service applies later, fire PostAllPerspectives + PostLifecycle here
@@ -844,6 +830,74 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       }
     });
   }
+
+  /// <summary>
+  /// The ordinary order: the PreInbox stage, the row's completion, then the PostInbox stage, where the message's handlers run.
+  /// </summary>
+  private async Task _completeThenHandleAsync(
+      InboxWork work, IMessageEnvelope? typedEnvelope, IReceptorInvoker? receptorInvoker, bool stateOnly, CancellationToken ct) {
+    IReadOnlyList<OutboxMessage>? refusalOutbox = null;
+    if (!stateOnly) {
+      refusalOutbox = await InvokeInboxLifecycleStageAsync(
+        work, typedEnvelope, receptorInvoker, LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline,
+        "PreInbox", ct);
+      LogDiagPreInboxReturned(_logger, work.MessageId);
+    }
+
+    // Mark inbox completion via handler-commit channel: InboxHandlerWorker batches these and
+    // calls commit_handler_batch. A refusal at the inline PreInbox stage (#2653) completes the row the same way, and its
+    // refusal event rides this completion's outbox messages: no write of its own.
+    var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored,
+      newOutboxMessages: refusalOutbox is { Count: > 0 } ? refusalOutbox : null);
+    await _enqueueCommitAsync(commitRequest, ct);
+    LogDiagCommitEnqueued(_logger, work.MessageId, commitRequest.InboxCompletion.Status);
+
+    // PostInbox lands AFTER event storage.
+    if (!stateOnly) {
+      await InvokeInboxLifecycleStageAsync(
+        work, typedEnvelope, receptorInvoker, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline,
+        "PostInbox", ct);
+      LogDiagPostInboxReturned(_logger, work.MessageId);
+    }
+  }
+
+  /// <summary>
+  /// The order of a message that names it (<see cref="MessageDispatchContext.CompletesAfterHandling"/>, #3241): every inbox
+  /// stage in turn, the detached ones awaited too, since a receptor with no <c>[FireAt]</c> runs there, and the row's
+  /// completion only after them. A failure propagates, so the attempt is recorded and the row retried, then dead-lettered at
+  /// its bound; an instance that stops in the middle leaves a row another instance claims. The stage that failed gives up
+  /// its claim in <paramref name="claims"/>, or the retry would pass over it as already run and complete the row unhandled
+  /// (#3364); a stage that succeeded keeps its own, and is not run again on this instance.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#completed-after-handling</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerCompletesAfterHandlingTests.cs</tests>
+  private async Task _handleThenCompleteAsync(
+      InboxWork work, IMessageEnvelope typedEnvelope, IReceptorInvoker receptorInvoker, LifecycleStageTracker? claims, CancellationToken ct) {
+    var context = new LifecycleExecutionContext {
+      CurrentStage = LifecycleStage.PreInboxDetached,
+      EventId = null,
+      StreamId = null,
+      LastProcessedEventId = null,
+      MessageSource = MessageSource.Inbox,
+      AttemptNumber = work.Attempts,
+    };
+    foreach (var stage in _handlingStages) {
+      context = context with { CurrentStage = stage };
+      try {
+        await receptorInvoker.InvokeAsync(typedEnvelope, stage, context, ct);
+      } catch {
+        claims?.Release(work.MessageId, stage);
+        throw;
+      }
+    }
+    await _enqueueCommitAsync(_buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored), ct);
+    LogDiagCommitEnqueued(_logger, work.MessageId, (int)MessageProcessingStatus.EventStored);
+    // ImmediateDetached is never part of the inbox unit of work (#1393): after the handlers, in its own scope.
+    DetachedWork.Track(_runImmediateDetachedAsync(typedEnvelope, context, work.MessageId, detachedCt: null));
+  }
+
+  private static readonly LifecycleStage[] _handlingStages =
+    [LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline];
 
   /// <summary>
   /// Slice 15: deserialize the message payload once per dispatch (or hit the cache on
@@ -983,7 +1037,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       }
     }
 
-    await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+    await _failAttemptAsync(new MessageFailure {
       MessageId = work.MessageId,
       CompletedStatus = work.Status,
       Error = errorText,
@@ -1033,7 +1087,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       await _deadLetterOrFailAsync(work, reason, detail, cause: null, ct);
       return;
     }
-    await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+    await _failAttemptAsync(new MessageFailure {
       MessageId = work.MessageId,
       CompletedStatus = work.Status,
       Error = detail,
@@ -1352,7 +1406,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// in the batched commit channel (#740). A failed commit leaves the row unprocessed, counts the failure, records
   /// it against the row through the failure channel (so the retry is backed off, the next claim counts the attempt,
   /// and the row is dead-lettered past <see cref="InboxDispatchWorkerOptions.MaxInboxAttempts"/>, #1983), and
-  /// releases the in-flight entry so the re-offer is not filtered; the deterministic child ids make the re-expansion
+  /// releases the in-flight entry once that failure is stored, so the re-offer is not filtered; the deterministic child ids make the re-expansion
   /// a repeat at the key. Without a coordinator in the dispatch scope the batched channel is used as before, with a
   /// warning naming the cost. Returns true only when the commit landed here, so work that must follow a landed
   /// expansion can tell it did.
@@ -1369,22 +1423,25 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     }
     try {
       await coordinator.CommitHandlerResultAsync(request, ct).ConfigureAwait(false);
+      _releaseTerminal(request.HandlerId);
       return true;
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       _compositeMetrics?.CommitFailures.Add(1);
       LogCompositeCommitFailed(_logger, request.HandlerId, childCount, ex);
       // #1983: recorded against the row, so its retry is backed off and released, the next claim counts the attempt,
       // and the attempt bound dead-letters it. Unrecorded, the row stayed leased and was re-offered every poll.
-      await _failureChannel.EnqueueAsync(WorkCategory.Inbox, new MessageFailure {
+      _deserializeCache?.Remove(request.HandlerId);
+      await _failAttemptAsync(new MessageFailure {
         MessageId = request.HandlerId,
         CompletedStatus = MessageProcessingStatus.None,
         Error = ex.Message,
         Reason = MessageFailureReason.Unknown,
       }, ct).ConfigureAwait(false);
       return false;
-    } finally {
-      // Committed: the row is gone and its in-flight entry with it. Failed: the row must be re-offered.
+    } catch (OperationCanceledException) {
+      // Stopped before the commit answered: the row is neither gone nor failed, and is offered again.
       _releaseTerminal(request.HandlerId);
+      throw;
     }
   }
 

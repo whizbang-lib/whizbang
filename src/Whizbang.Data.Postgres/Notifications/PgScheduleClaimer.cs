@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
+using Whizbang.Core;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Temporal;
@@ -31,7 +32,8 @@ public sealed partial class PgScheduleClaimer(
   IOptions<TemporalOptions> temporalOptions,
   ILogger<PgScheduleClaimer> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  ICoordinationDataSource? notificationDataSource = null) : IScheduleClaimer {
+  ICoordinationDataSource? notificationDataSource = null,
+  IMessageTypeCatalog? messageTypes = null) : IScheduleClaimer {
 #pragma warning restore S107
   // #2575: the claim's ownership rule (SchedulePredicate), built once.
   private static readonly string _nextFireSql = @"
@@ -48,6 +50,8 @@ public sealed partial class PgScheduleClaimer(
   private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
   private readonly int _partitionCount = (claimWorkerOptions?.Value ?? new ClaimWorkerOptions()).PartitionCount;
   private readonly int _leaseSeconds = (temporalOptions?.Value ?? new TemporalOptions()).LeaseDurationSeconds;
+  // #3282: the names this release has for the event types that were renamed.
+  private readonly ScheduledTypeNames _typeNames = new(messageTypes);
   private readonly ILogger<PgScheduleClaimer> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
   /// <inheritdoc />
@@ -67,13 +71,15 @@ public sealed partial class PgScheduleClaimer(
     // publish lease for the spawned occurrences.
     cmd.CommandText = @"
       SELECT count(*)::int FROM wh_claim_due_schedules(
-        p_instance_id => @i, p_lease_expiry => @lease, p_partition_count => @pc, p_limit => @limit)";
+        p_instance_id => @i, p_lease_expiry => @lease, p_partition_count => @pc, p_limit => @limit,
+        p_current_type_names => @names)";
     cmd.Parameters.Add(new NpgsqlParameter("i", NpgsqlDbType.Uuid) { Value = _instanceProvider.InstanceId });
     cmd.Parameters.Add(new NpgsqlParameter("lease", NpgsqlDbType.TimestampTz) {
       Value = DateTimeOffset.UtcNow.AddSeconds(_leaseSeconds)
     });
     cmd.Parameters.Add(new NpgsqlParameter("pc", NpgsqlDbType.Integer) { Value = _partitionCount });
     cmd.Parameters.Add(new NpgsqlParameter(nameof(limit), NpgsqlDbType.Integer) { Value = limit });
+    cmd.Parameters.Add(new NpgsqlParameter("names", NpgsqlDbType.Jsonb) { Value = (object?)_typeNames.CurrentNamesJson ?? DBNull.Value });
     var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     // count(*) always yields one non-null row.
     var claimed = Convert.ToInt32(result, CultureInfo.InvariantCulture);

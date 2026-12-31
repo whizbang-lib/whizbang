@@ -7,6 +7,7 @@ using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central.Client.Tests;
 

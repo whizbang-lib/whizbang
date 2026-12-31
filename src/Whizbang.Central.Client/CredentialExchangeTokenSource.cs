@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Cryptography;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central.Client;
 

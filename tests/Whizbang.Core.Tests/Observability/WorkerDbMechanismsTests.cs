@@ -59,6 +59,8 @@ public class WorkerDbMechanismsTests {
     [typeof(Whizbang.Core.Fingerprint.TypeDefinitionReconcilerHostedService)] = DbMechanism.TypeRegistry,
     [typeof(Whizbang.Core.MultiStream.MultiStreamCommandWorker)] = DbMechanism.MultiStream,
     [typeof(Whizbang.Core.Configuration.StartupSettingsReportService)] = DbMechanism.Startup,
+    [typeof(Whizbang.Core.StorageChanges.StorageChangeWorker)] = DbMechanism.StorageChanges,
+    [typeof(Whizbang.Core.StorageChanges.StorageChangePollScheduler)] = DbMechanism.StorageChanges,
   };
 
   [Test]

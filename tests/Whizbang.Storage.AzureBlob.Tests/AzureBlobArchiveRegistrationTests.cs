@@ -81,7 +81,9 @@ public class AzureBlobArchiveRegistrationTests {
     await using var control = driverOnly.BuildServiceProvider();
     await using var scope = provider.CreateAsyncScope();
 
-    var steps = scope.ServiceProvider.GetServices<IMaintenanceStep>().ToList();
+    // #3241: the package also registers storage change events, whose reader lock brings the named locks' own maintenance
+    // step; the archive's step is the one this test is about.
+    var steps = scope.ServiceProvider.GetServices<IMaintenanceStep>().Where(s => s is not Whizbang.Core.Locks.LockMaintenanceStep).ToList();
 
     await Assert.That(steps).Count().IsEqualTo(1);
     await Assert.That(steps[0]).IsTypeOf<ArchiveObjectDeletionStep>();

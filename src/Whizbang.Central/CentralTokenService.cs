@@ -3,6 +3,7 @@
 
 using System.Security.Cryptography;
 using Whizbang.Central.Client;
+using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Central;

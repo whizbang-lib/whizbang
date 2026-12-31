@@ -152,7 +152,7 @@ despite the name, a unit project),
 
 `samples/CustomerFanOut/`: `CustomerFanOut.Sample.Tests` (the fan-out sample through the public API).
 
-### Component (19)
+### Component (20)
 
 | Project | Purpose |
 |---------|---------|
@@ -170,6 +170,7 @@ despite the name, a unit project),
 | `Whizbang.Partitioning.Component.Tests` | Tests of the partition router, moved out of `Whizbang.Partitioning.Tests`: the router class runs a concurrency check on several threads, so it is Component; the partition assigner's unit tests stay in `Whizbang.Partitioning.Tests` |
 | `Whizbang.Sagas.Component.Tests` | Component tests of sagas that run watchdog delivery and routing through real hosted workers, moved out of `Whizbang.Sagas.Tests` |
 | `Whizbang.Sequencing.Component.Tests` | Tests of the in-memory sequence provider, formerly the Unit project `Whizbang.Sequencing.Tests`: its one test class checks thread safety with concurrent callers, so the class, and with it the whole project, is Component |
+| `Whizbang.Storage.AzureBlob.Component.Tests` | Component tests of the Azure Blob package that start a real host (the webhook source refused at start), moved out of `Whizbang.Storage.AzureBlob.Tests` |
 | `Whizbang.Testing.Component.Tests` | Component tests of the testing library (awaiters, harnesses and in-memory transports on real threads and hosted workers, and trace assertions that read and write baseline snapshot files), moved out of `Whizbang.Testing.Tests` |
 | `Whizbang.Transports.AzureServiceBus.Component.Tests` | Component tests of the Azure Service Bus transport (real receive loops, batch pipelines, throttles and liveness watchdogs against in-process client doubles), moved out of `Whizbang.Transports.AzureServiceBus.Tests` |
 | `Whizbang.Transports.Component.Tests` | Component tests of the transport abstractions (in-process transport, transport manager and dispatcher bridge on real subscriptions and threads), moved out of `Whizbang.Transports.Tests` |

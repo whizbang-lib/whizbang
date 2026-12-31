@@ -4,6 +4,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using Whizbang.Central.Client;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central;
 

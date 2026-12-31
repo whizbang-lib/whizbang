@@ -426,8 +426,8 @@ public partial class OutboxDrainWorkerCoverageTests {
   [Test]
   public async Task WithNoGateRegistered_OrTheHostsOwn_AnOccurrenceProceedsAsync() {
     var completion = new CompletionChannel();
-    // Services put together by hand, with no gate; and a host's services, whose default gate proceeds.
-    await using var bare = new ServiceCollection().BuildServiceProvider();
+    // Services put together by hand, with a receptor invoker and no gate; and a host's services, whose default gate proceeds.
+    await using var bare = new ServiceCollection().AddSingleton<IReceptorInvoker>(new CapturingReceptorInvoker()).BuildServiceProvider();
     await using var hosted = _servicesWith(new CapturingReceptorInvoker());
     var onBare = _buildDirectCallWorker(new FailureChannel(), completion, new PublishStrategy(), deserializer: new PassthroughDeserializer(), sp: bare);
     var onHosted = _buildDirectCallWorker(new FailureChannel(), completion, new PublishStrategy(), deserializer: new PassthroughDeserializer(), sp: hosted);

@@ -456,7 +456,12 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<Whizbang.Core.Perspectives.IApplyBatchStrategy, Whizbang.Core.Perspectives.FlushEveryBatchStrategy>();
     services.TryAddSingleton<OutboxCompletionFlushWorker>();
     services.TryAddSingleton<PerspectiveCompletionFlushWorker>();
-    services.TryAddSingleton<FailureFlushWorker>();
+    services.TryAddSingleton(static sp => new FailureFlushWorker(
+      sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<IOptions<FailureFlushWorkerOptions>>(),
+      sp.GetRequiredService<ILogger<FailureFlushWorker>>(), sp.GetRequiredService<IPinnedConnectionPool>(), sp.GetService<TimeProvider>()) {
+      // #3421: a failed inbox row is held until its failure lands.
+      InboxRows = sp.GetService<IInboxChannelWriter>(),
+    });
     services.TryAddSingleton<LeaseRenewalWorker>();
     services.TryAddSingleton<InboxHandlerWorker>();
     services.TryAddSingleton<MaintenanceWorker>();

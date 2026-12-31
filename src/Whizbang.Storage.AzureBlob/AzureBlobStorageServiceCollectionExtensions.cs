@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using Azure.Core;
+using Azure.Messaging.ServiceBus;
+using Azure.Storage.Blobs.ChangeFeed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -11,6 +13,8 @@ using Microsoft.Extensions.Options;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Offloads;
+using Whizbang.Core.OperatingMode;
+using Whizbang.Core.StorageChanges;
 
 namespace Whizbang.Storage.AzureBlob;
 
@@ -58,6 +62,17 @@ public static class AzureBlobStorageServiceCollectionExtensions {
       var options = sp.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value;
       return new StorageFeatureActivation(StorageFeatureActivation.OFFLOAD, options.Offloads?.ProviderName ?? string.Empty, options.OffloadReason);
     });
+
+    // #3241: the account's storage change source, built once a watch is configured: the change feed, or the one
+    // Whizbang:Storage:AzureBlob:Changes names.
+    services.AddWhizbangStorageChangeSource(_changes);
+    // The webhook source's own: how it checks a caller's token (Event Grid waits 30 seconds for an answer), and that its
+    // endpoint is mapped.
+    services.AddHttpClient(EntraTokenAuthentication.HTTP_CLIENT, static client => client.Timeout = TimeSpan.FromSeconds(10)).AsWhizbangInfrastructure();
+    services.TryAddSingleton(static sp => new EntraTokenAuthentication(
+      sp.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value.Changes!.Webhook, sp.GetRequiredService<IHttpClientFactory>(),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System, sp.GetRequiredService<ILogger<EntraTokenAuthentication>>()));
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, AzureBlobWebhookEndpointCheck>());
 
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, AzureBlobStorageStartupNotices>());
     return services;
@@ -119,6 +134,43 @@ public static class AzureBlobStorageServiceCollectionExtensions {
     return new ArchiveObjectStoreSelection(store, options.ArchiveReason) { Replicas = replicas };
   }
 
+  // The change feed, or the storage change source Whizbang:Storage:AzureBlob:Changes names, on its account; none, with the
+  // reason, when there is no account or the source is None.
+  private static StorageChangeSourceSelection _changes(IServiceProvider services) {
+    var options = services.GetRequiredService<IOptions<AzureBlobStorageOptions>>().Value;
+    if (options.Changes is not { } changes) {
+      return new StorageChangeSourceSelection(null, options.ChangesReason);
+    }
+    var account = AzureBlobStorageConfiguration.CreateServiceClient(
+      changes.ServiceUri, changes.ConnectionString, services.GetService<TokenCredential>(), "storage change source");
+    if (changes.Source == AzureBlobChangeSource.ChangeFeed) {
+      return new StorageChangeSourceSelection(
+        new AzureBlobChangeFeedSource(account.GetChangeFeedClient(new BlobChangeFeedClientOptions()), account.AccountName, changes, services.GetService<TimeProvider>()),
+        options.ChangesReason);
+    }
+    if (changes.Source == AzureBlobChangeSource.EventGridWebhook) {
+      return new StorageChangeSourceSelection(
+        new AzureBlobEventGridWebhookSource(account.AccountName, changes, _callers(services, changes.Webhook),
+          services.GetRequiredService<ILogger<AzureBlobEventGridWebhookSource>>()),
+        options.ChangesReason);
+    }
+    var client = services.GetService<ServiceBusClient>() ?? throw new InvalidOperationException(
+      $"{AzureBlobStorageOptions.CHANGES_SECTION}:Source is {nameof(AzureBlobChangeSource.EventGrid)}, which reads the Event Grid "
+      + "subscription's Service Bus queue with the Azure Service Bus transport's client, and no ServiceBusClient is registered. "
+      + "Reference Whizbang.Transports.AzureServiceBus and register the transport.");
+    return new StorageChangeSourceSelection(
+      new AzureBlobEventGridSource(client.CreateReceiver(changes.QueueName), account.AccountName, changes,
+        services.GetService<ILogger<AzureBlobEventGridSource>>()),
+      options.ChangesReason);
+  }
+
+  // Who may post to the webhook source: the shared secret when one is set, and Event Grid's Microsoft Entra token otherwise
+  // (the options refuse to start with both, or neither).
+  private static IAzureBlobWebhookAuthentication _callers(IServiceProvider services, AzureBlobWebhookOptions options) =>
+    options.SharedSecret is { } secret
+      ? new SharedSecretAuthentication(secret, options.PreviousSharedSecret)
+      : services.GetRequiredService<EntraTokenAuthentication>();
+
   // The store a claim's provider name resolves to: the one Whizbang:Storage:AzureBlob:Offloads configures, or one of the
   // earlier package's named stores; any other name resolves to nothing, so stores registered by name in code are found
   // first and a name nobody registered still reads as missing.
@@ -166,6 +218,9 @@ public static class AzureBlobStorageServiceCollectionExtensions {
   // Refuses, when the host starts, settings the stores cannot run with, set in configuration or in code.
   private sealed class RefuseWhatTheStoresCannotRun : IValidateOptions<AzureBlobStorageOptions> {
     public ValidateOptionsResult Validate(string? name, AzureBlobStorageOptions options) {
+      if (options.Changes?.Refusal() is { } changes) {
+        return ValidateOptionsResult.Fail(changes);
+      }
       if (options.Archive is not { } archive) {
         return ValidateOptionsResult.Success;
       }

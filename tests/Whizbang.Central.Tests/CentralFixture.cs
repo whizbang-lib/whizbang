@@ -9,6 +9,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using Whizbang.Central.Client;
 using Whizbang.Core.Offloads;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central.Tests;
 

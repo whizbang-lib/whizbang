@@ -48,7 +48,8 @@ internal sealed class InboxDispatchUnitHarness {
       FakeTimeProvider? time = null,
       ILifecycleMessageDeserializer? deserializer = null,
       DeadLetterLoggingOptions? deadLetterLogging = null,
-      bool withoutClaimOptions = false) {
+      bool withoutClaimOptions = false,
+      IFailureChannel? failures = null) {
     Time = time ?? new FakeTimeProvider(Start);
     Inbox = inbox ?? new FakeInboxChannelWriter();
     var instance = new FakeInstanceProvider();
@@ -60,7 +61,7 @@ internal sealed class InboxDispatchUnitHarness {
       instanceProvider: instance,
       inboxChannelWriter: Inbox,
       handlerCommitChannel: Commits,
-      failureChannel: Failures,
+      failureChannel: failures ?? Failures,
       options: Options.Create(options ?? new InboxDispatchWorkerOptions { MaxInboxAttempts = 10 }),
       coordinatorOptions: Options.Create(new WorkCoordinatorOptions()),
       logger: new RecordingLogger(Logs),

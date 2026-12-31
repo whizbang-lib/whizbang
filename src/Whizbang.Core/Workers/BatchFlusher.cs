@@ -60,6 +60,10 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
   /// </summary>
   public ChannelWriter<T> Writer => _writer;
 
+  /// <summary>Called with the items that will never be flushed: a batch dropped after its last attempt, and what a stop leaves behind.</summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/BatchFlusherGivenUpTests.cs</tests>
+  internal Action<IReadOnlyList<T>>? OnGivenUp { get; init; }
+
   /// <summary>Enqueues one item and counts it toward <see cref="Pending"/> until it is flushed or given up.</summary>
   /// <remarks>An item the channel refuses (a stopped flusher, or a write canceled while the channel is full) is not counted.</remarks>
   public ValueTask EnqueueAsync(T item, CancellationToken cancellationToken = default) {
@@ -155,12 +159,13 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
 
   /// <summary>Gives up whatever is still in the channel once the loop will read no more: it will never be flushed.</summary>
   private void _abandonQueued() {
-    var abandoned = 0;
-    while (_channel.Reader.TryRead(out _)) {
-      abandoned++;
+    var abandoned = new List<T>();
+    while (_channel.Reader.TryRead(out var item)) {
+      abandoned.Add(item);
     }
-    if (abandoned > 0) {
-      _release(abandoned);
+    if (abandoned.Count > 0) {
+      OnGivenUp?.Invoke(abandoned);
+      _release(abandoned.Count);
     }
   }
 
@@ -274,6 +279,7 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
           await _flushWithRetryAsync(batch, ct);
         } catch (OperationCanceledException) {
           // Shutdown gave up on this batch past the drain bound: it will not land.
+          OnGivenUp?.Invoke(batch);
           _release(batch.Count);
           break;
         }
@@ -353,6 +359,7 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
         if (attempts >= maxAttempts) {
           ItemsDropped += batch.Count;
           LogBatchDropped(_logger, batch.Count, attempts, ex);
+          OnGivenUp?.Invoke(batch);
           return;
         }
         var backoffMs = Math.Min(

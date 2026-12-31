@@ -332,7 +332,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     }
   }
 
-  private sealed class Harness {
+  internal sealed class Harness {
     public CapturingCommitChannel Commits { get; } = new();
     public CapturingFailureChannel Failures { get; } = new();
     public CapturingDeadLetterStore DeadLetters { get; } = new();
@@ -340,7 +340,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     public InboxDispatchWorker Worker { get; }
 
     public Harness(IReceptorInvoker invoker, IDeadLetterStore? deadLetters = null, Whizbang.Core.OperatingMode.OperatingModeLocks? locks = null,
-        Whizbang.Core.Locks.NamedLocks? namedLocks = null) {
+        Whizbang.Core.Locks.NamedLocks? namedLocks = null, LifecycleStageTracker? claims = null) {
       var services = new ServiceCollection();
       services.AddSingleton(invoker);
       if (locks is not null) {
@@ -348,6 +348,9 @@ public class InboxDispatchWorkerReceptorDenialTests {
       }
       if (namedLocks is not null) {
         services.AddSingleton(namedLocks);
+      }
+      if (claims is not null) {
+        services.AddSingleton(claims);
       }
       var sp = services.BuildServiceProvider();
       Worker = new InboxDispatchWorker(
@@ -380,7 +383,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     public ServiceInstanceInfo ToInfo() => new() { InstanceId = InstanceId, ServiceName = ServiceName, HostName = HostName, ProcessId = ProcessId };
   }
 
-  private sealed class ReleasingInboxChannelWriter : IInboxChannelWriter {
+  internal sealed class ReleasingInboxChannelWriter : IInboxChannelWriter {
     private readonly Channel<InboxWork> _channel = Channel.CreateUnbounded<InboxWork>();
     public ConcurrentQueue<Guid> Released { get; } = new();
     public ChannelReader<InboxWork> Reader => _channel.Reader;
@@ -394,7 +397,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     public void SignalNewInboxWorkAvailable() => OnNewInboxWorkAvailable?.Invoke();
   }
 
-  private sealed class CapturingCommitChannel : IInboxHandlerCommitChannel {
+  internal sealed class CapturingCommitChannel : IInboxHandlerCommitChannel {
     public ConcurrentQueue<HandlerCommitRequest> All { get; } = new();
     public ValueTask EnqueueAsync(HandlerCommitRequest request, CancellationToken cancellationToken = default) {
       All.Enqueue(request);
@@ -402,7 +405,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     }
   }
 
-  private sealed class CapturingFailureChannel : IFailureChannel {
+  internal sealed class CapturingFailureChannel : IFailureChannel {
     public ConcurrentQueue<MessageFailure> All { get; } = new();
     public ValueTask EnqueueAsync(WorkCategory category, MessageFailure failure, CancellationToken cancellationToken = default) {
       All.Enqueue(failure);
@@ -410,7 +413,7 @@ public class InboxDispatchWorkerReceptorDenialTests {
     }
   }
 
-  private sealed class CapturingDeadLetterStore : IDeadLetterStore {
+  internal sealed class CapturingDeadLetterStore : IDeadLetterStore {
     public ConcurrentQueue<(string SourceTable, Guid SourceId, MessageFailureReason Reason, string? ErrorText)> Moves { get; } = new();
     public Task<Guid?> MoveAsync(Guid deadLetterId, string sourceTable, Guid sourceId,
         MessageFailureReason failureReason, string? errorText, Guid instanceId, string generation, CancellationToken ct = default) {

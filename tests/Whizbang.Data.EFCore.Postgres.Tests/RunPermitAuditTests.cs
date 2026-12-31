@@ -48,6 +48,8 @@ public sealed class RunPermitAuditTests {
     "RebuildBackgroundWorker",
     // Records this instance's protected stored forms and queues the rebuild a change needs (#3186).
     "PerspectiveProtectedFormsWorker",
+    // Receives from the storage change sources that push (#3241).
+    "StorageChangeWorker",
     // Registered by the host itself rather than the library; it obeys the container's permit by default all the same.
     "ServiceBusConsumerWorker",
   };
@@ -106,8 +108,10 @@ public sealed class RunPermitAuditTests {
     "UnobservedExceptionDiagnosticsWarmUp", "PerspectiveRowRetentionConfigurator", "ArchivedStreamRowsConfigurator",
     "CapabilityVerdictEnforcer", "MultiStreamCommandReceptorRegistrar", "IntegrityCheckpointReceptorRegistrar",
     "IntegrityManifestReceptorRegistrar", "OriginPositionReceptorRegistrar", "RebuildCommandReceptorRegistrar",
-    "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar", "ScheduledSubjectErasureReceptorRegistrar", "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "SagaAbandonDeclarationCheck",
+    "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar", "ScheduledSubjectErasureReceptorRegistrar", "ScheduledIntegritySweepReceptorRegistrar", "StorageChangePollDueReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "SagaAbandonDeclarationCheck",
     "DefaultBackupTickRegistrar", "IdleActivityTouchHookBinder", "IntegritySweepScheduler",
+    // Keeps the schedules of the polled storage change sources (#3241); ScheduleWorker, which obeys the permit, fires them.
+    "StorageChangePollScheduler",
     // Registers the offloaded-body key re-wrap receptor (#2792) and returns; the command it handles reaches it through
     // the inbox pipeline or a local dispatch, so it holds no work of its own for a stand-down, pause or stop to reach.
     "OffloadedBodyKeyRewrapReceptorRegistrar",

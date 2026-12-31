@@ -23,7 +23,10 @@ namespace Whizbang.Core.Component.Tests.Configuration;
 public partial class StartupSettingsReportServiceTests {
   private const string SECRET = "hunter2-Zq9";
 
-  [GeneratedRegex(@"(?i)(password|pwd|sharedaccesskey|accountkey|secret|token|apikey)\s*=\s*[^;\s\]]|://[^/\s:@]+:[^/\s@]+@|sig=")]
+  private static readonly string _base64Secret = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(SECRET));
+
+  // A credential's name followed by any value but the redaction marker, whole: the marker with anything more is a value.
+  [GeneratedRegex(@"(?i)(password|pwd|sharedaccesskey|accountkey|secret|token|apikey)\s*=\s*(?!(?-i:\[redacted\])(?:[;\s]|$))[^;\s\]]|://[^/\s:@]+:[^/\s@]+@|sig=")]
   private static partial Regex _knownSecretPattern();
 
   private static ServiceProvider _provider(IReadOnlyDictionary<string, string?> settings, params IDerivedSettingSource[] derived) {
@@ -98,26 +101,49 @@ public partial class StartupSettingsReportServiceTests {
     await Assert.That(records[0].Message).IsEqualTo("The startup settings report is off (Whizbang:Startup:LogSettings = false)");
   }
 
+  /// <summary>
+  /// Every credential the library reads, set to a value that carries a secret in each common shape: a connection string
+  /// for a setting that holds one, and for any other an opaque secret, plain and in base64, whose padding is an equals sign.
+  /// </summary>
   [Test]
-  public async Task NoKnownSecretPattern_ReachesTheLogAsync() {
-    // Every credential the library reads, set to a value that carries a secret in each common shape.
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task NoKnownSecretPattern_ReachesTheLogAsync(bool base64) {
+    var opaque = base64 ? _base64Secret : SECRET;
     var settings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
     foreach (var key in KnownConfigurationKeys.Library.Keys.Where(k => StartupSettingsReport.IsSensitive(k, KnownConfigurationKeys.Sensitive))) {
-      settings[key.Replace("*", "main", StringComparison.Ordinal)] = $"Host=db;Database=app;Password={SECRET};SharedAccessKey={SECRET};AccountKey={SECRET}";
+      settings[key.Replace("*", "main", StringComparison.Ordinal)] = _holdsAConnectionString(key)
+        ? $"Host=db;Database=app;Password={SECRET};SharedAccessKey={SECRET};AccountKey={SECRET}"
+        : opaque;
     }
     settings["ConnectionStrings:uri"] = $"amqp://user:{SECRET}@broker:5672/";
     settings["ConnectionStrings:blob"] = $"https://acct.blob.core.windows.net/c?sv=1&sig={SECRET}";
-    settings["Whizbang:BodyOffload:Cipher:KeyEncryptionKey"] = SECRET;
     await using var provider = _provider(settings);
 
     await _report(provider).StartAsync(CancellationToken.None);
 
     var log = string.Join("\n", _records(provider).Select(r => r.Message));
+    await Assert.That(log).DoesNotContain(SECRET);
+    await Assert.That(log).DoesNotContain(_base64Secret);
+    await Assert.That(_knownSecretPattern().IsMatch(log)).IsFalse().Because(_knownSecretPattern().Match(log).Value);
     await Assert.That(settings.Count).IsGreaterThan(6);
     await Assert.That(log).Contains("Database=app;" + SensitiveString.REDACTED).Because("the credentials were configured and reported");
-    await Assert.That(log).DoesNotContain(SECRET);
-    await Assert.That(_knownSecretPattern().IsMatch(log)).IsFalse().Because(_knownSecretPattern().Match(log).Value);
+    await Assert.That(log).Contains("SharedSecret=" + SensitiveString.REDACTED + " ").Because("an opaque secret is redacted whole");
   }
+
+  private static bool _holdsAConnectionString(string key) =>
+    key.StartsWith("ConnectionStrings:", StringComparison.OrdinalIgnoreCase) || key.EndsWith("ConnectionString", StringComparison.OrdinalIgnoreCase);
+
+  /// <summary>The pattern the report is checked with accepts the redaction marker after a credential's name, and nothing else.</summary>
+  [Test]
+  [Arguments("Webhook:SharedSecret=[redacted] (configured: x)", false)]
+  [Arguments("Webhook:SharedSecret=[redacted]", false)]
+  [Arguments("Webhook:SharedSecret=[redacted]" + SECRET, true)]
+  [Arguments("Webhook:SharedSecret=[" + SECRET, true)]
+  [Arguments("Webhook:SharedSecret=" + SECRET, true)]
+  [Arguments("Password = " + SECRET, true)]
+  public async Task TheKnownSecretPattern_AcceptsOnlyTheRedactionMarkerAsync(string line, bool isSecret) =>
+    await Assert.That(_knownSecretPattern().IsMatch(line)).IsEqualTo(isSecret);
 
   [Test]
   public async Task Stopping_DoesNothingAsync() {

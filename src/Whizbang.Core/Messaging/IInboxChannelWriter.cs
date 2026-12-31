@@ -46,6 +46,53 @@ public interface IInboxChannelWriter {
   /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
   void MarkCommitPending(Guid messageId) { }
 
+  /// <summary>
+  /// Records that the row's attempt failed and its failure was handed on to be stored, so it stays held until the failure
+  /// lands (<see cref="ReleaseLandedFailure"/>) and no drain dispatches it again on that attempt (#3421). A row whose
+  /// failure never lands is let go by <see cref="SweepLeases"/>, without a renewal: nobody is handling it. It is still
+  /// leased then, so it can be offered again at once, on the same attempt.
+  /// </summary>
+  /// <param name="messageId">The row.</param>
+  /// <returns>Whether the row is held; false for a row that is not, and from a writer that does not track rows.</returns>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterFailurePendingTests.cs</tests>
+  bool HoldUntilFailureLands(Guid messageId) => false;
+
+  /// <summary>
+  /// Lets go of a row <see cref="HoldUntilFailureLands"/> held, once its failure was stored or is known never to be. A row
+  /// held for any other reason, such as its next attempt, is left alone.
+  /// </summary>
+  /// <param name="messageId">The row.</param>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterFailurePendingTests.cs</tests>
+  void ReleaseLandedFailure(Guid messageId) { }
+
+  /// <summary>
+  /// Marks the start of a fetch of leased rows (#3421). What the fetch returns is how the store stood while it ran, so a
+  /// row this process finished with meanwhile comes back as if it were still to be done; <see cref="Examine"/> tells.
+  /// </summary>
+  /// <returns>The mark, to examine the fetched rows with and to end with <see cref="EndFetch"/>.</returns>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterOpenFetchTests.cs</tests>
+  long BeginFetch() => 0;
+
+  /// <summary>Ends a fetch, however it went: what it needed remembered is forgotten.</summary>
+  /// <param name="mark">What <see cref="BeginFetch"/> returned.</param>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterOpenFetchTests.cs</tests>
+  void EndFetch(long mark) { }
+
+  /// <summary>
+  /// What may be done with a row fetched under <paramref name="mark"/>. One passed over is not lost: it is leased or due in
+  /// the store still, or done with, and a later claim offers what is left to do.
+  /// </summary>
+  /// <param name="messageId">The row.</param>
+  /// <param name="mark">What <see cref="BeginFetch"/> returned before the fetch.</param>
+  /// <returns>What may be done with it.</returns>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterOpenFetchTests.cs</tests>
+  InboxFetchedRow Examine(Guid messageId, long mark) => IsInFlight(messageId) ? InboxFetchedRow.Held : InboxFetchedRow.New;
+
   /// <summary>Ends the row's dispatch: it stops being held unless its commit is pending (#1788).</summary>
   /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
   void EndDispatch(Guid messageId) { }

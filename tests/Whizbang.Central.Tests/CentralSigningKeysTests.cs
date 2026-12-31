@@ -7,6 +7,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Central.Client;
+using Whizbang.Core.Security;
 
 namespace Whizbang.Central.Tests;
 

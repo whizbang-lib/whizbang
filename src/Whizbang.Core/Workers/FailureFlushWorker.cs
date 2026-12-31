@@ -39,8 +39,18 @@ public sealed partial class FailureFlushWorker : BackgroundService, IFailureChan
     _logger = logger;
     _pinnedPool = pinnedPool;
     // Started when the host starts this worker, at Accept commands (#1636): nothing is flushed before then.
-    _flusher = new BatchFlusher<CategorizedFailure>(_flushBatchAsync, _options.Flusher, _logger, timeProvider, started: false);
+    _flusher = new BatchFlusher<CategorizedFailure>(_flushBatchAsync, _options.Flusher, _logger, timeProvider, started: false) {
+      OnGivenUp = _letGo,
+    };
   }
+
+  /// <summary>
+  /// The inbox rows this process holds: one whose attempt failed is held until its failure lands here (#3421). Null for a
+  /// host that holds none.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#held-rows</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/FailureFlushWorkerHeldRowsTests.cs</tests>
+  internal IInboxChannelWriter? InboxRows { get; init; }
 
   /// <inheritdoc />
   public ValueTask EnqueueAsync(WorkCategory category, MessageFailure failure, CancellationToken cancellationToken = default)
@@ -83,6 +93,7 @@ public sealed partial class FailureFlushWorker : BackgroundService, IFailureChan
 
   private async Task _flushBatchAsync(IReadOnlyList<CategorizedFailure> batch, CancellationToken ct) {
     if (!_options.Enabled) {
+      _letGo(batch);
       return;
     }
     await using var pin = await _pinnedPool.TryPinForAsync(typeof(FailureFlushWorker), ct);
@@ -92,6 +103,20 @@ public sealed partial class FailureFlushWorker : BackgroundService, IFailureChan
     foreach (var group in batch.GroupBy(b => b.Category)) {
       var failures = group.Select(g => g.Failure).ToArray();
       await coordinator.ReportFailuresAsync(group.Key, failures, ct);
+    }
+    _letGo(batch);
+  }
+
+  /// <summary>
+  /// Stops holding the inbox rows of failures that were stored, or that never will be. A flush that throws lets go of
+  /// none: the flusher tries it again, and gives the batch up here once it stops trying.
+  /// </summary>
+  private void _letGo(IReadOnlyList<CategorizedFailure> batch) {
+    if (InboxRows is not { } rows) {
+      return;
+    }
+    foreach (var failure in batch.Where(static f => f.Category == WorkCategory.Inbox)) {
+      rows.ReleaseLandedFailure(failure.Failure.MessageId);
     }
   }
 
