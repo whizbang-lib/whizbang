@@ -127,12 +127,13 @@ Red then green for every behavior, analyzers, build option, CLI and CI check inc
      - `ConvergenceRenamedEventTests`: one former-name event missing above the seal and one below, for a rename in place and one to another namespace.
      - A checkpoint rides the topic of a renamed event's type; its buckets keep the stored name.
    - `RenamedMessageDeliveryTests`: a command and an event sent under their former names to their former addresses reach the renamed consumer through a real RabbitMQ broker.
+   - Proven 2026-12-31 at `1e4625002`: 2,462 integrity and convergence tests on Postgres pass, with 105 RabbitMQ, 105 component, 290 messaging and 54 independent-deploy tests. With the fixes taken out, the convergence pair (both renames), the consumed-type requeue, the RabbitMQ pair and the checkpoint topic each fail.
    - Integrity, later:
      - Later, not a condition of this PR: the rule fingerprint carries a former name with its current type's rules (a living type's own rules win; decide for a name also in `RetiredEventTypes`).
    - Open until the message carries its pin or key (phases 2 and 5): a new name sent to a build from before the rename.
    - Fixed: a Dapper replay threw on an event stored under a former name, so none of its stream could be read.
    - Kept on exact names: legacy child ids and integrity digests, which depend on the stored name.
-   - Not a rename fault: the SQLite event store, which its code describes as for testing only. Its polymorphic read looks for the envelope's old long field names, so it skips every event the store writes today; `DapperSqliteEventStorePolymorphicTests` documents that. It also stores no type name, so versions and former names can't be resolved there. Undecided: fix it with the shared resolver, or have it refuse polymorphic reads instead of returning nothing.
+   - Not a rename fault: the SQLite event store, which its code describes as for testing only. Its polymorphic read looks for the envelope's old long field names, so it skips every event the store writes today; `DapperSqliteEventStorePolymorphicTests` documents that. It also stores no type name, so versions and former names can't be resolved there. Undecided: fix it with the shared resolver, or have it refuse polymorphic reads instead of returning nothing. Recommended: refuse. Fixing it means storing the type and then carrying versions and upcasters on SQLite in every later phase.
 
 ## Message keys, contract locks and reasons (2026-12-29)
 
