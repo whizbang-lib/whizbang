@@ -119,6 +119,37 @@ public class RabbitMQPublisherConfirmIntegrationTests {
       .Throws<InvalidOperationException>();
   }
 
+  /// <summary>
+  /// Pins a decision (#3369): a message the broker refuses arrives after later ones of its stream. They were sent with it
+  /// and are stored, and holding them back until it is confirmed would cost a round trip per message. Every message arrives
+  /// once: only the refused one is sent again. Before publisher confirms it was recorded as sent and lost.
+  /// </summary>
+  [Test]
+  public async Task RefusedMessageOfAStream_ArrivesAfterLaterOnesOnItsRetry_NoneLostNoneTwiceAsync(CancellationToken cancellationToken) {
+    await using var broker = await _connectAsync(cancellationToken);
+    await broker.QueueAsync("stream", cancellationToken);
+    await broker.QueueAsync("full", cancellationToken, new Dictionary<string, object?> {
+      ["x-max-length"] = 0,
+      ["x-overflow"] = "reject-publish",
+    });
+    var stream = Guid.CreateVersion7();
+    List<BulkPublishItem> items = [.. _items("stream", "full", "stream", "stream").Select(item => item with { StreamId = stream })];
+
+    var first = await broker.Transport.PublishBatchAsync(items, _to("any"), cancellationToken);
+    // The broker takes the refused message from here on, into the stream's own queue.
+    await broker.Admin.QueueBindAsync("stream", EXCHANGE, "full", cancellationToken: cancellationToken);
+    await broker.Admin.QueueUnbindAsync("full", EXCHANGE, "full", cancellationToken: cancellationToken);
+    // What the outbox does next: it sends again what was reported as failed, and nothing else.
+    var failed = first.Where(r => !r.Success).Select(r => r.MessageId).ToHashSet();
+    var retry = await broker.Transport.PublishBatchAsync([.. items.Where(i => failed.Contains(i.MessageId))], _to("any"), cancellationToken);
+
+    await Assert.That(first.Select(r => r.Success).SequenceEqual([true, false, true, true])).IsTrue();
+    await Assert.That(retry.Single().Success).IsTrue();
+    List<BulkPublishItem> arrival = [items[0], items[2], items[3], items[1]];
+    await Assert.That((await _storedAsync(broker, "stream", cancellationToken))
+      .SequenceEqual(arrival.Select(i => i.MessageId.ToString()))).IsTrue();
+  }
+
   [Test]
   public async Task ConnectionLostWithPublishesInFlight_FailsThemAsync(CancellationToken cancellationToken) {
     await using var broker = await _connectAsync(cancellationToken, interruptible: true);
