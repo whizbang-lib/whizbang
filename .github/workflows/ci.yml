@@ -1907,6 +1907,33 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: pwsh -NoProfile -File .github/scripts/Test-DcoSignoff.ps1 -Base "$BASE_SHA" -Head "$HEAD_SHA"
 
+  message-contracts:
+    name: Gate · Message contracts
+    # Whizbang's own messages reach services on other versions of it, so a message contract lock that was released is
+    # never changed or removed (#3372). Every build compares the messages with their locks; a lock changed together with
+    # its message still builds, and only this sees it. Seconds, unless a lock of the base changed: then it builds the CLI.
+    # The rules live in tools/Whizbang.CLI/Contracts and .github/scripts/Test-MessageContracts.ps1, tested by script-tests.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # The full history: what was released is read from the shared branch and from where this change began.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup .NET
+        uses: ./.github/actions/setup-dotnet-retry
+        with:
+          dotnet-version: '11.0.x'
+      - name: Released message contracts are unchanged
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '0' }}
+          SHARED_BRANCH: ${{ github.base_ref || github.event.merge_group.base_ref || github.ref_name }}
+        run: pwsh -NoProfile -File .github/scripts/Test-MessageContracts.ps1 -Base "$BASE_SHA" -SharedBranch "${SHARED_BRANCH#refs/heads/}"
+
   linked-issue:
     name: Gate · Linked issue
     # Every pull request closes an issue in this repository (Fixes #N) that was opened before it and that a
@@ -2164,7 +2191,7 @@ jobs:
     # Requiring only this check also means suites can be renamed or sharded without a ruleset change.
     # noop-rebuild is in the needs so its failure fails the gate (#3302); skipped on a pull request into develop, it
     # runs in the merge queue.
-    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, native-aot, native-aot-graphql, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks, noop-rebuild]
+    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, native-aot, native-aot-graphql, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, message-contracts, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks, noop-rebuild]
     if: always()
     runs-on: ubuntu-latest
     # Covers the wait for a yielded-to run's gate (90 minutes at most, usually minutes: Quality has

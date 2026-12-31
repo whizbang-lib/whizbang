@@ -210,6 +210,26 @@ public class ReleasedContractsTests {
   }
 
   [Test]
+  public async Task AShallowCloneThatReachesWhereTheBranchBegan_IsEnoughAsync() {
+    // What is missing is older than everything compared.
+    using var repository = await Repository.WithReleasedCartAsync();
+    await repository.CommitAsync();
+    await repository.GitAsync("push --quiet origin main");
+    await repository.GitAsync("switch --quiet --create topic");
+    repository.Delete(CART_1);
+    await repository.CommitAsync();
+    await repository.CommitAsync();
+    await repository.GitAsync("push --quiet origin topic");
+
+    var enough = await repository.CloneAsync("--depth 3 --no-single-branch --branch topic");
+    await Assert.That(string.Join("; ", await ReleasedContracts.CheckAsync(enough, null, null, CancellationToken.None)))
+      .IsEqualTo($"{CART_1}: version 1 of 'Shop.Cart' is released and is gone. Restore the file.");
+    Directory.Delete(enough, recursive: true);
+    var tooLittle = await repository.CloneAsync("--depth 2 --no-single-branch --branch topic");
+    await Assert.That(string.Join("; ", await ReleasedContracts.CheckAsync(tooLittle, null, null, CancellationToken.None))).Contains("fetch-depth: 0");
+  }
+
+  [Test]
   public async Task WithoutASharedBranch_ItFailsAndSaysWhyAsync() {
     // C10.
     using var repository = await Repository.WithReleasedCartAsync();
