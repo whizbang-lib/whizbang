@@ -115,18 +115,19 @@ internal static partial class UnwrittenDefaultIndexes {
         return null;
       }
     }
+    string? notYet = null;
     var before = await TableMaintenanceSql.BoundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
     try {
       await using var guard = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
       guard.CommandText = $"ALTER TABLE {qualified} ADD COLUMN {GUARD_COLUMN} INT; ALTER TABLE {qualified} DROP COLUMN {GUARD_COLUMN}";
       await guard.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-      return null;
     } catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable) {
-      return "it has a column default PostgreSQL never wrote into its older rows, and the brief exclusive lock that makes it safe to squeeze "
+      notYet = "it has a column default PostgreSQL never wrote into its older rows, and the brief exclusive lock that makes it safe to squeeze "
         + $"was not free within {PgSqueezeTableRewriter.LOCK_TIMEOUT_KEY} ({lockTimeout:c}); it is tried again on a later cycle (#3442)";
     } finally {
       await TableMaintenanceSql.RestoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
     }
+    return notYet;
   }
 
   /// <summary>Why the framework no longer squeezes the table, or null when it may (<c>wh_squeeze_stops</c>).</summary>

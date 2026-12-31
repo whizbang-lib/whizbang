@@ -17,7 +17,7 @@ namespace Whizbang.Core.Health;
 /// </remarks>
 /// <param name="metrics">The maintenance metrics holding the latest reading.</param>
 /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/DamagedIndexHealthSourceTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DamagedIndexRepairStepTests.cs:WhatIsLeft_IsMeasuredByIndexAndTable_UntilTheReadingIsWithdrawnAsync</tests>
 public sealed class DamagedIndexHealthSource(MaintenanceMetrics metrics) : IWhizbangHealthSource {
   private readonly MaintenanceMetrics _metrics = ArgumentGuard.NotNull(metrics);
 
