@@ -162,7 +162,9 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
   /// </summary>
   [Test]
   [Timeout(30000)]
-  public async Task DrainMode_RowNoRepresentingTypeCanHold_IsFailedAsThisBuildsGapAsync(CancellationToken cancellationToken) {
+  [Arguments(PERSPECTIVE)]
+  [Arguments(CollectiveRouting.SINK_PERSPECTIVE_NAME)]
+  public async Task DrainMode_RowNoRepresentingTypeCanHold_IsFailedAsThisBuildsGapAsync(string queuedFor, CancellationToken cancellationToken) {
     var streamId = Guid.CreateVersion7();
     var goodEvent = Guid.CreateVersion7();
     var refusedEvent = Guid.CreateVersion7();
@@ -170,7 +172,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     const string sent = "Elsewhere.Drain.Refused, Elsewhere.Contracts";
     var coordinator = new DrainWorkCoordinator();
     coordinator.EnqueueStreamEvents([
-      _raw(streamId, goodEvent, Guid.CreateVersion7()), _raw(streamId, refusedEvent, refusedWork) with { EventType = sent }]);
+      _raw(streamId, goodEvent, Guid.CreateVersion7()), _raw(streamId, refusedEvent, refusedWork, perspectiveName: queuedFor) with { EventType = sent }]);
     var eventStore = new DrainEventStore {
       ThrowForEventIds = [refusedEvent],
       Failure = static () => new MessageRepresentationRefusedException(sent, ["CartForShipping (any version) is missing Customer"]),

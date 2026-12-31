@@ -940,6 +940,9 @@ public sealed class EFCoreEventStore<TDbContext>(
       MessageEnvelope<IEvent>? envelope;
       try {
         envelope = _tryBuildEnvelopeFromStreamEvent(raw, typeMap);
+      } catch (MessageRepresentationRefusedException) {
+        // Left out, it would look like an event another local type reads, which the drain completes (#3374).
+        throw;
       } catch (Exception ex) {
         // A stored event failed to deserialize — corrupt data, a schema/type mismatch, or a
         // polymorphic payload whose "$type" was reordered out of first position by jsonb (see

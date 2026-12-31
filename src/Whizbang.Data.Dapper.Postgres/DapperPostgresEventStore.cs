@@ -563,6 +563,7 @@ public partial class DapperPostgresEventStore(
   /// Decodes stored rows the way this store's polymorphic read does (#1738): the archive seam decodes archived rows with
   /// it, so an archived event comes back exactly as the hot read returns it. A row of a type the reader does not fold is
   /// skipped, as the drain skips it; a row that cannot be read is logged and skipped, so one bad row never fails the batch.
+  /// One every type that represents it refuses is thrown: skipped, it would look like one another local type reads (#3374).
   /// </summary>
   /// <param name="streamEvents">The stored rows.</param>
   /// <param name="eventTypes">The event types the reader folds.</param>
@@ -597,7 +598,7 @@ public partial class DapperPostgresEventStore(
         // 576 (#2551): the event's stream position, which the drain applies the stream in, never its id.
         envelope.LocalStreamVersion = raw.Version;
         results.Add(envelope);
-      } catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException) {
+      } catch (Exception ex) when (ex is (JsonException or InvalidOperationException or FormatException) and not MessageRepresentationRefusedException) {
         LogStoredRowUnreadable(logger, ex, raw.EventId, raw.EventType);
       }
     }
