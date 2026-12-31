@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Whizbang.Core.Observability;
@@ -22,7 +23,17 @@ namespace Whizbang.Core.Transports;
 public readonly record struct TransportMessage(
   IMessageEnvelope Envelope,
   string? EnvelopeType
-);
+) {
+  /// <summary>
+  /// The payload exactly as its sender wrote it, when the transport read <see cref="Envelope"/> into its typed form
+  /// (<see cref="ReceivedEnvelopeReader.TryReadTyped"/> returns both). The consumer stores this, so a field the sender's
+  /// build has and this one does not is kept (#3389). Null when nothing was read from bytes, or when the envelope
+  /// already holds its payload as received.
+  /// </summary>
+  /// <docs>messaging/transports/transports#transport-message</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:Message_WithAFieldThisBuildDoesNotHave_IsStoredAsSentAsync</tests>
+  public JsonElement? ReceivedPayload { get; init; }
+}
 
 /// <summary>
 /// Defines a transport abstraction for sending and receiving messages.

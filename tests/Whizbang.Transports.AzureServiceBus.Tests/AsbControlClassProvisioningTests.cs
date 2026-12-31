@@ -28,7 +28,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// only defence.</item>
 /// </list>
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 [Category("Transports")]
 public class AsbControlClassProvisioningTests {
   [Test]

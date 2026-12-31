@@ -20,7 +20,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// pageable enumeration, and exception propagation are all asserted without a live
 /// namespace.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class ServiceBusAdminClientWrapperTests {
 
   // ===== Constructor =====

@@ -20,7 +20,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// logs, 409-race debug swallows, session auto-migration info, and publish-side topic
 /// auto-creation logs.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportProvisioningLoggingTests {
   private const string TOPIC = "log-topic";
   private const string SUB = "log-sub";

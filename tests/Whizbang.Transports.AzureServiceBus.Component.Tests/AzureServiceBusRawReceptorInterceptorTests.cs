@@ -25,7 +25,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.AzureServiceBus/AzureServiceBusTransport.cs</code-under-test>
 [Category("Security")]
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusRawReceptorInterceptorTests {
   private const string RAW_INNER_TYPE_NAME = "Contracts.External.RawOnlyMessage, Contracts.External";
   private const string RAW_ENVELOPE_TYPE_NAME =

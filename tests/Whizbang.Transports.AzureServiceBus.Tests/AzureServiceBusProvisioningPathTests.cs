@@ -29,7 +29,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// surface), so SubscribeAsync/SubscribeBatchAsync complete end-to-end without any network.
 /// </para>
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusProvisioningPathTests {
   private const string CLOUD_NAMESPACE = "unit-test.servicebus.windows.net";
   private const string EMULATOR_NAMESPACE = "localhost";

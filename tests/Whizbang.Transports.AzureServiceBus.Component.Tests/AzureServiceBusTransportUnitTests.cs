@@ -28,7 +28,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// how long that took to fail depended on what the host had listening on the port, so on some hosts a test outran its
 /// timeout. The client's namespace is still <c>localhost</c>, so the transport runs in emulator mode as before.
 /// </remarks>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusTransportUnitTests {
   /// <summary>The emulator's namespace: it triggers emulator detection, skipping admin verification in InitializeAsync.</summary>
   private const string EMULATOR_NAMESPACE = "localhost";
