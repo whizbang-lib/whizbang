@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Events.System.MultiStreamCommandCompleted",
+  "version": 1,
+  "type": "Whizbang.Core.Events.System.MultiStreamCommandCompleted",
+  "pinnedId": "31f2fa19-a55f-40bc-a6cc-314c2a2d0dc3",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CommandType", "type": "string" },
+    { "name": "Failed", "type": "int" },
+    { "name": "StreamCount", "type": "int" },
+    { "name": "StreamId", "type": "guid", "streamId": true },
+    { "name": "Succeeded", "type": "int" }
+  ],
+  "types": [],
+  "hash": "183194559324e341640b61ddb07ffaa32ce6735a831f185e1d5bdb0b9a034b88"
+}

@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Events.System.MigrationItemCompleted",
+  "version": 1,
+  "type": "Whizbang.Core.Events.System.MigrationItemCompleted",
+  "pinnedId": "e93fe788-bc47-482b-b88c-d7cefe7e278d",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Duration", "type": "timespan" },
+    { "name": "MigrationKey", "type": "string" },
+    { "name": "Status", "type": "{Whizbang.Core.Events.System.MigrationStatus}" },
+    { "name": "StatusDescription", "type": "string" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Events.System.MigrationStatus",
+      "kind": "enum",
+      "members": [
+        "Applied=1",
+        "Failed=-1",
+        "MigratingInBackground=4",
+        "Skipped=3",
+        "Updated=2"
+      ]
+    }
+  ],
+  "hash": "d77c795cce75141a7356aea06c078e1ddcc47c9bb3616ea74d23f25e18d7364b"
+}

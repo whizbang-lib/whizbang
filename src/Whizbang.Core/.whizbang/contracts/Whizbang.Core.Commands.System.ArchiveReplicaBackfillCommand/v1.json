@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.ArchiveReplicaBackfillCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.ArchiveReplicaBackfillCommand",
+  "pinnedId": "5d0c8a52-1b47-4e2f-9a63-7c2e81f4b0d9",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Action", "type": "{Whizbang.Core.Commands.System.ArchiveReplicaBackfillAction}" },
+    { "name": "Container", "type": "string", "nullable": true },
+    { "name": "Endpoint", "type": "string", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Commands.System.ArchiveReplicaBackfillAction",
+      "kind": "enum",
+      "members": [
+        "Pause=1",
+        "Start=0"
+      ]
+    }
+  ],
+  "hash": "2fd55cf404ca074c2948a46b531311cc3639b3a7d6dd360bfae5707bb41b8e7e"
+}

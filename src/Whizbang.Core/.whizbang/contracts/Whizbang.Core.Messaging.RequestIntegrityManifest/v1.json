@@ -1,0 +1,82 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.RequestIntegrityManifest",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.RequestIntegrityManifest",
+  "pinnedId": "c9f4b1e7-2a6d-4c38-9b05-7e1f8d3a6c92",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "AlignsToEpochs", "type": "bool" },
+    { "name": "AuditPositionsWalked", "type": "long", "nullable": true },
+    { "name": "ConsumerSealedThrough", "type": "long", "nullable": true },
+    { "name": "CountsArchivedHistory", "type": "bool" },
+    { "name": "EventNamespaces", "type": "list<string>", "nullable": true },
+    { "name": "EventTypes", "type": "list<string>", "nullable": true },
+    { "name": "KnownOriginGeneration", "type": "long", "nullable": true },
+    { "name": "Level", "type": "{Whizbang.Core.Messaging.ManifestLevel}" },
+    { "name": "MaxDigests", "type": "int", "nullable": true },
+    { "name": "NarrowingUntil", "type": "long", "nullable": true },
+    { "name": "Recheck", "type": "bool" },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "RequesterService", "type": "string", "required": true },
+    { "name": "RequesterServiceId", "type": "guid", "nullable": true },
+    { "name": "ResumeAfterStreamId", "type": "guid", "nullable": true },
+    { "name": "RuleFingerprint", "type": "{Whizbang.Core.Messaging.RuleFingerprint}", "nullable": true },
+    { "name": "SinceSequence", "type": "long" },
+    { "name": "StreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "StreamStartQuestions", "type": "list<guid>", "nullable": true },
+    { "name": "Topic", "type": "string", "required": true },
+    { "name": "TraceParent", "type": "string", "nullable": true },
+    { "name": "UntilSequence", "type": "long", "nullable": true },
+    { "name": "UseRecompute", "type": "bool" },
+    { "name": "WholeStreams", "type": "bool" },
+    { "name": "WindowNumber", "type": "int" },
+    { "name": "WindowWidthHint", "type": "long", "nullable": true },
+    { "name": "Windowed", "type": "bool" },
+    { "name": "WrittenHereCandidates", "type": "list<guid>", "nullable": true },
+    { "name": "WrittenHereStreams", "type": "list<guid>", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Messaging.ManifestLevel",
+      "kind": "enum",
+      "members": [
+        "Streams=0",
+        "Types=1"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.RuleFingerprint",
+      "kind": "object",
+      "fields": [
+        { "name": "EligibilitySqlVersion", "type": "int", "required": true },
+        { "name": "Fingerprint", "type": "string", "required": true },
+        { "name": "Forms", "type": "list<{Whizbang.Core.Messaging.RuleHashForm}>", "default": "[]" },
+        { "name": "MaxEligibilitySqlVersion", "type": "int", "nullable": true },
+        { "name": "MaxSemanticsVersion", "type": "int", "nullable": true },
+        { "name": "MinEligibilitySqlVersion", "type": "int", "nullable": true },
+        { "name": "MinSemanticsVersion", "type": "int", "nullable": true },
+        { "name": "SemanticsVersion", "type": "int", "required": true },
+        { "name": "Types", "type": "list<{Whizbang.Core.Messaging.TypeRuleHash}>", "default": "[]" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.RuleHashForm",
+      "kind": "object",
+      "fields": [
+        { "name": "Hashes", "type": "list<string>", "default": "[]" },
+        { "name": "SemanticsVersion", "type": "int", "required": true }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.TypeRuleHash",
+      "kind": "object",
+      "fields": [
+        { "name": "Hash", "type": "string", "required": true },
+        { "name": "Type", "type": "string", "required": true }
+      ]
+    }
+  ],
+  "hash": "6065f7a44646b68afe70fe411453a1707e66499c7ed43a99862b05a6315229d5"
+}

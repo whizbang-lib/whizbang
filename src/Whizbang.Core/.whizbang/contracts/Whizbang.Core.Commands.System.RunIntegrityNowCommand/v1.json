@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.RunIntegrityNowCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.RunIntegrityNowCommand",
+  "pinnedId": "6f1a9d37-0b4c-4e2e-8d71-c3b5a0e94f28",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Check", "type": "string" },
+    { "name": "OriginServiceId", "type": "guid", "nullable": true },
+    { "name": "Reason", "type": "string", "nullable": true },
+    { "name": "ReportBack", "type": "bool" },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "RequestedBy", "type": "string", "nullable": true }
+  ],
+  "types": [],
+  "hash": "d6edfbd8ae74823db670564a05fb782ae4129fb33d8f0f8abdc794f7916deb80"
+}

@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Archival.ScheduledPrefixTruncate",
+  "version": 1,
+  "type": "Whizbang.Core.Archival.ScheduledPrefixTruncate",
+  "pinnedId": "b6f3c2a1-7d84-4e59-9c0b-2a1f8e6d3b70",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Archive", "type": "bool" },
+    { "name": "StreamId", "type": "guid" },
+    { "name": "ThroughVersion", "type": "long" }
+  ],
+  "types": [],
+  "hash": "9c33cb0e2f25cef23c69c9e6409ef91d234a369cd453da781c7c88ea9b960e43"
+}

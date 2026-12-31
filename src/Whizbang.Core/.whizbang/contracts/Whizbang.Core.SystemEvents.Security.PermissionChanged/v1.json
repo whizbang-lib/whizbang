@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.SystemEvents.Security.PermissionChanged",
+  "version": 1,
+  "type": "Whizbang.Core.SystemEvents.Security.PermissionChanged",
+  "pinnedId": "b7deb3af-385c-4167-be12-d525100f17bd",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "ChangeType", "type": "{Whizbang.Core.SystemEvents.Security.PermissionChangeType}", "required": true },
+    { "name": "ChangedBy", "type": "string", "required": true },
+    { "name": "Id", "type": "guid", "default": "TrackedGuid . New ( )", "streamId": true },
+    { "name": "PermissionsAdded", "type": "set<{Whizbang.Core.Security.Permission}>", "nullable": true },
+    { "name": "PermissionsRemoved", "type": "set<{Whizbang.Core.Security.Permission}>", "nullable": true },
+    { "name": "RolesAdded", "type": "set<string>", "nullable": true },
+    { "name": "RolesRemoved", "type": "set<string>", "nullable": true },
+    { "name": "TenantId", "type": "string", "required": true },
+    { "name": "Timestamp", "type": "datetimeoffset", "required": true },
+    { "name": "UserId", "type": "string", "required": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Security.Permission",
+      "kind": "object",
+      "fields": [
+        { "name": "Value", "type": "string" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.SystemEvents.Security.PermissionChangeType",
+      "kind": "enum",
+      "members": [
+        "FullReassignment=4",
+        "PermissionsAdded=2",
+        "PermissionsRemoved=3",
+        "RolesAdded=0",
+        "RolesRemoved=1"
+      ]
+    }
+  ],
+  "hash": "20c0f89cb1e59e23fbcc00757f0bb70ad98208137b3864fb40f2a25eea37ed10"
+}

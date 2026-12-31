@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.RequestOriginPositions",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.RequestOriginPositions",
+  "pinnedId": "12b2fde7-d290-4f8a-9e0a-c41133a047c9",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "EventIds", "type": "list<guid>", "required": true },
+    { "name": "HeldPositions", "type": "list<{Whizbang.Core.Messaging.HeldPosition}>", "nullable": true },
+    { "name": "HeldUnderAskedPrefixes", "type": "list<{Whizbang.Core.Messaging.HeldEvent}>", "nullable": true },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "RequesterService", "type": "string", "required": true },
+    { "name": "Topic", "type": "string", "required": true },
+    { "name": "TypeRenderings", "type": "list<string>", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Messaging.HeldEvent",
+      "kind": "object",
+      "fields": [
+        { "name": "EventId", "type": "guid" },
+        { "name": "EventType", "type": "string" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.HeldPosition",
+      "kind": "object",
+      "fields": [
+        { "name": "CommitSequence", "type": "long" },
+        { "name": "EventId", "type": "guid" },
+        { "name": "StreamId", "type": "guid" }
+      ]
+    }
+  ],
+  "hash": "9d8991da6bee6abf5fd33e5399b5b593404bbf74c00fad03043f4c3a7a63632c"
+}

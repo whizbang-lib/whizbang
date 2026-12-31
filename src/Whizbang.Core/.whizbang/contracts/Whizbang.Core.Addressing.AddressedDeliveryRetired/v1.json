@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Addressing.AddressedDeliveryRetired",
+  "version": 1,
+  "type": "Whizbang.Core.Addressing.AddressedDeliveryRetired",
+  "pinnedId": "eab42269-a21f-465c-a22c-e4fba6d4e657",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "ProtocolMax", "type": "int" },
+    { "name": "ProtocolMin", "type": "int" },
+    { "name": "Recipient", "type": "string", "nullable": true },
+    { "name": "RetirementId", "type": "guid", "required": true },
+    { "name": "Sender", "type": "string", "required": true },
+    { "name": "ServiceName", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true }
+  ],
+  "types": [],
+  "hash": "89988f87d52936c5fe4d4e23f2b9ffb2defb8cbf31a23791d9375af0c09f13f3"
+}

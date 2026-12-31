@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.RebuildPerspectiveCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.RebuildPerspectiveCommand",
+  "pinnedId": "69430ea4-edbe-4a5f-890d-cd25cfe66766",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "ArchivedData", "type": "{Whizbang.Core.Perspectives.RebuildArchivedData}" },
+    { "name": "ExcludeStreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "FromEventId", "type": "long", "nullable": true },
+    { "name": "IncludeStreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "Mode", "type": "{Whizbang.Core.Perspectives.RebuildMode}" },
+    { "name": "PerspectiveNames", "type": "list<string>", "nullable": true },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "RequestedBy", "type": "string", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildArchivedData",
+      "kind": "enum",
+      "members": [
+        "IncludeAll=2",
+        "IncludeWhileLive=1",
+        "Skip=0"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildMode",
+      "kind": "enum",
+      "members": [
+        "BlueGreen=0",
+        "CoverageCatchUp=3",
+        "InPlace=1",
+        "SelectedStreams=2"
+      ]
+    }
+  ],
+  "hash": "ea529ecc1604af867a4a82aabfbaeae4dae0162907f62392181a40a72e3f0736"
+}

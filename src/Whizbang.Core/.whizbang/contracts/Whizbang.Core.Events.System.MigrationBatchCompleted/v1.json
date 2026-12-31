@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Events.System.MigrationBatchCompleted",
+  "version": 1,
+  "type": "Whizbang.Core.Events.System.MigrationBatchCompleted",
+  "pinnedId": "ee969fd8-45c3-48cf-ae1e-44ff5987efce",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Applied", "type": "int" },
+    { "name": "Failed", "type": "int" },
+    { "name": "LibraryVersion", "type": "string" },
+    { "name": "Results", "type": "list<{Whizbang.Core.Events.System.MigrationBatchItemResult}>" },
+    { "name": "Skipped", "type": "int" },
+    { "name": "StreamId", "type": "guid", "streamId": true },
+    { "name": "TotalDuration", "type": "timespan" },
+    { "name": "Updated", "type": "int" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Events.System.MigrationBatchItemResult",
+      "kind": "object",
+      "fields": [
+        { "name": "MigrationKey", "type": "string" },
+        { "name": "Status", "type": "{Whizbang.Core.Events.System.MigrationStatus}" },
+        { "name": "StatusDescription", "type": "string" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Events.System.MigrationStatus",
+      "kind": "enum",
+      "members": [
+        "Applied=1",
+        "Failed=-1",
+        "MigratingInBackground=4",
+        "Skipped=3",
+        "Updated=2"
+      ]
+    }
+  ],
+  "hash": "27cb4dc7d5bcfb6543650ad795ee5d67ed796a44cbe758f64348c147dc013c35"
+}

@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaAbandonDeadlineEvent",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaAbandonDeadlineEvent",
+  "pinnedId": "e84b1bfc-4e54-4728-90e3-10bfd34e9c13",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "AbandonAfter", "type": "timespan" },
+    { "name": "CausationId", "type": "guid", "nullable": true },
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "EntityId", "type": "guid" },
+    { "name": "InitiatedAt", "type": "datetimeoffset" },
+    { "name": "MessageId", "type": "guid", "default": "TrackedGuid . New ( )" },
+    { "name": "OccurredAt", "type": "datetimeoffset", "default": "DateTimeOffset . UtcNow" },
+    { "name": "OperationName", "type": "string", "nullable": true },
+    { "name": "SagaName", "type": "string", "default": "\"\"" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "bd8e08d6c4bfe4c8cc37f005b72251346ac53ec736fe8dc76f371fb46396c1ff"
+}

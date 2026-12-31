@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Perspectives.RedecidedCollectiveEvent",
+  "version": 1,
+  "type": "Whizbang.Core.Perspectives.RedecidedCollectiveEvent",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "AbsenceId", "type": "long", "nullable": true },
+    { "name": "AnchorCommitSequence", "type": "long", "nullable": true },
+    { "name": "AnchorEventId", "type": "guid", "nullable": true },
+    { "name": "ApplyId", "type": "long" },
+    { "name": "ClosesAbsence", "type": "bool" },
+    { "name": "Collective", "type": "{Whizbang.Core.Messaging.ICollectiveEvent}" },
+    { "name": "CollectiveEventId", "type": "guid" },
+    { "name": "Deferred", "type": "bool" },
+    { "name": "EntryKey", "type": "string" },
+    { "name": "LeftOut", "type": "bool" },
+    { "name": "LifeId", "type": "guid", "nullable": true },
+    { "name": "Reached", "type": "bool", "nullable": true },
+    { "name": "SoftDeletedRows", "type": "{Whizbang.Core.Perspectives.SoftDeletedRowTreatment}", "default": "1" },
+    { "name": "WasReached", "type": "bool" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Messaging.ICollectiveEvent",
+      "kind": "object"
+    },
+    {
+      "name": "Whizbang.Core.Perspectives.SoftDeletedRowTreatment",
+      "kind": "enum",
+      "members": [
+        "Apply=1",
+        "Defer=2",
+        "Inherit=0",
+        "Skip=3"
+      ]
+    }
+  ],
+  "hash": "9e9695fc4641d6f9ab918b74975ea737c63ca44ea4052294e21954cb288712fe"
+}

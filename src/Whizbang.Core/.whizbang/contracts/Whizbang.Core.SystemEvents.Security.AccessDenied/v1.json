@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.SystemEvents.Security.AccessDenied",
+  "version": 1,
+  "type": "Whizbang.Core.SystemEvents.Security.AccessDenied",
+  "pinnedId": "cbc33f2c-db1d-4554-8090-db41875e280f",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CallerPermissions", "type": "set<{Whizbang.Core.Security.Permission}>", "required": true },
+    { "name": "CallerRoles", "type": "set<string>", "required": true },
+    { "name": "Id", "type": "guid", "default": "TrackedGuid . New ( )", "streamId": true },
+    { "name": "Reason", "type": "{Whizbang.Core.SystemEvents.Security.AccessDenialReason}", "required": true },
+    { "name": "RequiredPermission", "type": "{Whizbang.Core.Security.Permission}", "required": true },
+    { "name": "ResourceId", "type": "string", "nullable": true },
+    { "name": "ResourceType", "type": "string", "required": true },
+    { "name": "Scope", "type": "{Whizbang.Core.Lenses.PerspectiveScope}", "required": true },
+    { "name": "Timestamp", "type": "datetimeoffset", "required": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Lenses.PerspectiveScope",
+      "kind": "object",
+      "fields": [
+        { "name": "ap", "type": "list<string>", "default": "[]" },
+        { "name": "c", "type": "string", "nullable": true, "ignored": "WhenWritingNull" },
+        { "name": "dec", "type": "bool", "ignored": "WhenWritingDefault" },
+        { "name": "ex", "type": "list<{Whizbang.Core.Lenses.ScopeExtension}>", "default": "[]" },
+        { "name": "o", "type": "string", "nullable": true, "ignored": "WhenWritingNull" },
+        { "name": "sys", "type": "bool", "ignored": "WhenWritingDefault" },
+        { "name": "t", "type": "string", "nullable": true, "ignored": "WhenWritingNull" },
+        { "name": "u", "type": "string", "nullable": true, "ignored": "WhenWritingNull" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Lenses.ScopeExtension",
+      "kind": "object",
+      "fields": [
+        { "name": "k", "type": "string", "default": "\"\"" },
+        { "name": "v", "type": "string", "nullable": true, "ignored": "WhenWritingNull" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Security.Permission",
+      "kind": "object",
+      "fields": [
+        { "name": "Value", "type": "string" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.SystemEvents.Security.AccessDenialReason",
+      "kind": "enum",
+      "members": [
+        "InsufficientPermission=0",
+        "InsufficientRole=1",
+        "PolicyRejected=3",
+        "ScopeViolation=2"
+      ]
+    }
+  ],
+  "hash": "50ddf576e27901f9b9438bd9eca4bfda2ea4839b98b5a5d9bec1e9c32edcf01f"
+}

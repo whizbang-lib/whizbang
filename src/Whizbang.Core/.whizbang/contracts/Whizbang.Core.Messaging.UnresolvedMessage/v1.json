@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.UnresolvedMessage",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.UnresolvedMessage",
+  "kind": "message",
+  "reasons": [],
+  "fields": [],
+  "types": [],
+  "hash": "f7e2ce90b8af97dc5b5f6ca6bf57aacdba67ef6021176e9e9bfaab087a7d1657"
+}

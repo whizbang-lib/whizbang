@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Locks.LockExpired",
+  "version": 1,
+  "type": "Whizbang.Core.Locks.LockExpired",
+  "pinnedId": "6a1d9e37-0c5b-4f82-a4e6-3b7d1c9f2e58",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Key", "type": "string", "required": true },
+    { "name": "LockName", "type": "string", "required": true },
+    { "name": "OperationId", "type": "guid", "nullable": true },
+    { "name": "ScopeKey", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "Token", "type": "long", "required": true }
+  ],
+  "types": [],
+  "hash": "812949e2ff21d8c1e9af072de59364eaa909ef7d8299b7012e91d8739a6b8087"
+}

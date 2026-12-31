@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.CancelPerspectiveRebuildCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.CancelPerspectiveRebuildCommand",
+  "pinnedId": "5b8636e8-5c28-4520-8013-bf1e95b7f783",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "PerspectiveName", "type": "string" }
+  ],
+  "types": [],
+  "hash": "b770a5467fd867b014513943203a257a18e904b00546dd72449f2d28491a771c"
+}

@@ -1,0 +1,154 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.IntegrityManifest",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.IntegrityManifest",
+  "pinnedId": "e2b7d9f4-6c15-4a83-b270-9d4e1c8f5a36",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "AnswerDigestCount", "type": "int", "nullable": true },
+    { "name": "AnswerId", "type": "guid", "nullable": true },
+    { "name": "AuditPositionsWalked", "type": "long", "nullable": true },
+    { "name": "ChunkCount", "type": "int" },
+    { "name": "ChunkIndex", "type": "int", "nullable": true },
+    { "name": "ComputedThrough", "type": "long", "nullable": true },
+    { "name": "CountsArchivedHistory", "type": "bool" },
+    { "name": "CutFloors", "type": "list<{Whizbang.Core.Messaging.StreamCutFloor}>", "nullable": true },
+    { "name": "Digests", "type": "list<{Whizbang.Core.Messaging.StreamDigest}>", "default": "[]" },
+    { "name": "EpochSealedEnd", "type": "long", "nullable": true },
+    { "name": "EpochWidth", "type": "long", "nullable": true },
+    { "name": "HistoryMovedReason", "type": "string", "nullable": true },
+    { "name": "Level", "type": "{Whizbang.Core.Messaging.ManifestLevel}" },
+    { "name": "ManifestStreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "NarrowingUntil", "type": "long", "nullable": true },
+    { "name": "NothingSettledAbove", "type": "bool" },
+    { "name": "OriginGeneration", "type": "long", "nullable": true },
+    { "name": "OriginOwnEventIds", "type": "list<guid>", "nullable": true },
+    { "name": "OriginServiceId", "type": "guid", "required": true },
+    { "name": "OriginServiceName", "type": "string", "required": true },
+    { "name": "PageAfterStreamId", "type": "guid", "nullable": true },
+    { "name": "PairHalted", "type": "bool" },
+    { "name": "ReceivedFromRequester", "type": "list<guid>", "nullable": true },
+    { "name": "Recheck", "type": "bool" },
+    { "name": "Recomputed", "type": "bool" },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "RequestedEventTypes", "type": "list<string>", "nullable": true },
+    { "name": "RequestedStreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "RequesterLaneDigests", "type": "list<{Whizbang.Core.Messaging.StreamDigest}>", "nullable": true },
+    { "name": "ResumeAfterStreamId", "type": "guid", "nullable": true },
+    { "name": "RewriteScope", "type": "{Whizbang.Core.Messaging.IntegrityRewriteScope}", "nullable": true },
+    { "name": "RewrittenFrom", "type": "long", "nullable": true },
+    { "name": "RewrittenSinceGeneration", "type": "long", "nullable": true },
+    { "name": "RuleFingerprint", "type": "{Whizbang.Core.Messaging.RuleFingerprint}", "nullable": true },
+    { "name": "SettledBefore", "type": "datetimeoffset", "nullable": true },
+    { "name": "Shortened", "type": "bool" },
+    { "name": "SinceSequence", "type": "long", "nullable": true },
+    { "name": "StreamStarts", "type": "list<{Whizbang.Core.Messaging.StreamStartAnswer}>", "nullable": true },
+    { "name": "TraceParent", "type": "string", "nullable": true },
+    { "name": "UncomparableStreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "WindowCapped", "type": "bool" },
+    { "name": "WindowNumber", "type": "int" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Messaging.IntegrityRewriteRange",
+      "kind": "object",
+      "fields": [
+        { "name": "EventType", "type": "string", "nullable": true },
+        { "name": "From", "type": "long" },
+        { "name": "Until", "type": "long", "nullable": true }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.IntegrityRewriteScope",
+      "kind": "object",
+      "fields": [
+        { "name": "Ranges", "type": "list<{Whizbang.Core.Messaging.IntegrityRewriteRange}>", "nullable": true },
+        { "name": "Types", "type": "list<{Whizbang.Core.Messaging.IntegrityTypeRewrite}>", "default": "[]" },
+        { "name": "UnscopedFrom", "type": "long", "nullable": true }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.IntegrityTypeRewrite",
+      "kind": "object",
+      "fields": [
+        { "name": "EventType", "type": "string" },
+        { "name": "RewrittenFrom", "type": "long" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.ManifestLevel",
+      "kind": "enum",
+      "members": [
+        "Streams=0",
+        "Types=1"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.RuleFingerprint",
+      "kind": "object",
+      "fields": [
+        { "name": "EligibilitySqlVersion", "type": "int", "required": true },
+        { "name": "Fingerprint", "type": "string", "required": true },
+        { "name": "Forms", "type": "list<{Whizbang.Core.Messaging.RuleHashForm}>", "default": "[]" },
+        { "name": "MaxEligibilitySqlVersion", "type": "int", "nullable": true },
+        { "name": "MaxSemanticsVersion", "type": "int", "nullable": true },
+        { "name": "MinEligibilitySqlVersion", "type": "int", "nullable": true },
+        { "name": "MinSemanticsVersion", "type": "int", "nullable": true },
+        { "name": "SemanticsVersion", "type": "int", "required": true },
+        { "name": "Types", "type": "list<{Whizbang.Core.Messaging.TypeRuleHash}>", "default": "[]" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.RuleHashForm",
+      "kind": "object",
+      "fields": [
+        { "name": "Hashes", "type": "list<string>", "default": "[]" },
+        { "name": "SemanticsVersion", "type": "int", "required": true }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.StreamCutFloor",
+      "kind": "object",
+      "fields": [
+        { "name": "BelowSequence", "type": "long", "nullable": true },
+        { "name": "StreamId", "type": "guid" },
+        { "name": "ThroughVersion", "type": "long" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.StreamDigest",
+      "kind": "object",
+      "fields": [
+        { "name": "DigestHi", "type": "long", "required": true },
+        { "name": "DigestLo", "type": "long", "required": true },
+        { "name": "EventCount", "type": "int", "required": true },
+        { "name": "EventType", "type": "string", "required": true },
+        { "name": "IdHi", "type": "long", "nullable": true },
+        { "name": "IdLo", "type": "long", "nullable": true },
+        { "name": "StreamId", "type": "guid", "required": true },
+        { "name": "TenantScope", "type": "string", "nullable": true },
+        { "name": "UpdatedAt", "type": "datetimeoffset", "nullable": true }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.StreamStartAnswer",
+      "kind": "object",
+      "fields": [
+        { "name": "CutThrough", "type": "long", "nullable": true },
+        { "name": "HeldFrom", "type": "long", "nullable": true },
+        { "name": "StreamId", "type": "guid" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.TypeRuleHash",
+      "kind": "object",
+      "fields": [
+        { "name": "Hash", "type": "string", "required": true },
+        { "name": "Type", "type": "string", "required": true }
+      ]
+    }
+  ],
+  "hash": "ed16619d23c389edf016c3618ed3554336490fb0b18e6439e0e7ac0357711ca7"
+}

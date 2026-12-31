@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaCompletionWatchdogTickEvent",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaCompletionWatchdogTickEvent",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CausationId", "type": "guid", "nullable": true },
+    { "name": "ConsecutiveStallCount", "type": "int" },
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "EntityId", "type": "guid" },
+    { "name": "LastObservedAt", "type": "datetimeoffset", "nullable": true },
+    { "name": "LastObservedCompleted", "type": "int" },
+    { "name": "LastObservedFailed", "type": "int" },
+    { "name": "MessageId", "type": "guid", "default": "TrackedGuid . New ( )" },
+    { "name": "OccurredAt", "type": "datetimeoffset", "default": "DateTimeOffset . UtcNow" },
+    { "name": "OperationName", "type": "string", "nullable": true },
+    { "name": "RescheduleCount", "type": "int" },
+    { "name": "SagaName", "type": "string", "default": "\"\"" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "7ce5050325503ea7ce6078683bb0cdc9b087dc2308f460cc08a72dcc8f6cd862"
+}

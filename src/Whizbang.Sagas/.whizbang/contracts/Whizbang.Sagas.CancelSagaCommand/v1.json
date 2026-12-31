@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.CancelSagaCommand",
+  "version": 1,
+  "type": "Whizbang.Sagas.CancelSagaCommand",
+  "pinnedId": "41d93ba4-84c1-42b9-a103-4c117eca8a3f",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "EntityId", "type": "guid" },
+    { "name": "Reason", "type": "string" },
+    { "name": "SagaId", "type": "guid" },
+    { "name": "SagaName", "type": "string" }
+  ],
+  "types": [],
+  "hash": "0d4a7986d60e4e3543f82223f0fbe0483a7b71484f53515d7e07cfa6a9a41f2a"
+}

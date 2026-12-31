@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Minting.CoalescedEventsComposite",
+  "version": 1,
+  "type": "Whizbang.Core.Minting.CoalescedEventsComposite",
+  "pinnedId": "4cdff50e-b094-4bb8-b6ef-acc86ce2469e",
+  "kind": "message",
+  "reasons": [],
+  "fields": [
+    { "name": "Atomicity", "type": "{Whizbang.Core.Minting.FanoutAtomicity}" },
+    { "name": "FanoutMode", "type": "{Whizbang.Core.Minting.FanoutMode}" },
+    { "name": "Inner", "type": "list<any message>", "default": "[]" },
+    { "name": "InnerCommitSequences", "type": "list<long?>", "nullable": true },
+    { "name": "InnerDerivationFingerprints", "type": "list<int?>", "nullable": true },
+    { "name": "InnerEventIds", "type": "list<guid>", "default": "[]" },
+    { "name": "InnerPayloads", "type": "list<json>", "default": "[]" },
+    { "name": "InnerStreamIds", "type": "list<guid>", "default": "[]" },
+    { "name": "InnerStreamVersions", "type": "list<long?>", "nullable": true },
+    { "name": "InnerTypeNames", "type": "list<string>", "default": "[]" },
+    { "name": "MaxInnerEventsAllowed", "type": "int", "default": "10000" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Minting.FanoutAtomicity",
+      "kind": "enum",
+      "members": [
+        "Atomic=1",
+        "Independent=0"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Minting.FanoutMode",
+      "kind": "enum",
+      "members": [
+        "Auto=0",
+        "Manual=1"
+      ]
+    }
+  ],
+  "hash": "709ce31e69d0287270078b2e50a63593ec4cad5783e74fe04077ad666bc69780"
+}

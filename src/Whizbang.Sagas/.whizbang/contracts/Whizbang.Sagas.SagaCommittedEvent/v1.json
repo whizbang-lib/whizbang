@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaCommittedEvent",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaCommittedEvent",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CausationId", "type": "guid", "nullable": true },
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "EntityId", "type": "guid" },
+    { "name": "FinalStatus", "type": "{Whizbang.Sagas.SagaStatus}", "nullable": true },
+    { "name": "MessageId", "type": "guid", "default": "TrackedGuid . New ( )" },
+    { "name": "OccurredAt", "type": "datetimeoffset", "default": "DateTimeOffset . UtcNow" },
+    { "name": "OperationName", "type": "string", "nullable": true },
+    { "name": "Reason", "type": "string", "nullable": true },
+    { "name": "SagaName", "type": "string", "default": "\"\"" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Sagas.SagaStatus",
+      "kind": "enum",
+      "members": [
+        "Abandoned=6",
+        "Canceled=7",
+        "Completed=2",
+        "CompletedWithFailures=3",
+        "Failed=4",
+        "Pending=0",
+        "Reset=5",
+        "Running=1",
+        "Stalled=8"
+      ]
+    }
+  ],
+  "hash": "5d19f13529318a3698bbddf630907cc72fae6d7721b83bc8910898ff3fba9017"
+}

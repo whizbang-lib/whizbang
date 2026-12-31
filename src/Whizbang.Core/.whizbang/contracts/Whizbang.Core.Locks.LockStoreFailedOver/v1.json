@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Locks.LockStoreFailedOver",
+  "version": 1,
+  "type": "Whizbang.Core.Locks.LockStoreFailedOver",
+  "pinnedId": "c7a2e5f9-1d36-4b80-8e4f-2a9c6b1d7e30",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Epoch", "type": "string", "required": true },
+    { "name": "Key", "type": "string", "required": true },
+    { "name": "LockName", "type": "string", "required": true },
+    { "name": "ScopeKey", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "SuspectTokens", "type": "list<long>", "required": true }
+  ],
+  "types": [],
+  "hash": "96873a8a54882332e1b12f1a4e36f06e3188d99dee079a90bcf583007c1eacc6"
+}

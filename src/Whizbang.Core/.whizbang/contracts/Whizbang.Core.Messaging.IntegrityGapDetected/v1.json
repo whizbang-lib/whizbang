@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.IntegrityGapDetected",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.IntegrityGapDetected",
+  "pinnedId": "a1e6d8c2-3f7b-4a95-8d21-6e4c9b0f7a38",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "ActualCount", "type": "int", "required": true },
+    { "name": "AutoRepairRequested", "type": "bool" },
+    { "name": "EventType", "type": "string", "required": true },
+    { "name": "ExpectedCount", "type": "int", "required": true },
+    { "name": "FromCommitSequence", "type": "long", "required": true },
+    { "name": "OriginServiceId", "type": "guid", "required": true },
+    { "name": "OriginServiceName", "type": "string", "required": true },
+    { "name": "ReportStreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "TenantScope", "type": "string", "nullable": true },
+    { "name": "ToCommitSequence", "type": "long", "required": true }
+  ],
+  "types": [],
+  "hash": "ce485ae44912052ae024fb90040db7839c1d9faa9d5c9c00a102e6ef83bc5ddc"
+}

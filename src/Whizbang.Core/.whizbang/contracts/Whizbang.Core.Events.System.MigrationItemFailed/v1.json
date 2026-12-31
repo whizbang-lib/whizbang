@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Events.System.MigrationItemFailed",
+  "version": 1,
+  "type": "Whizbang.Core.Events.System.MigrationItemFailed",
+  "pinnedId": "5d40437d-2955-493a-89ba-462bcf11fded",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Duration", "type": "timespan" },
+    { "name": "Error", "type": "string" },
+    { "name": "FailureReason", "type": "{Whizbang.Core.Events.System.MigrationFailureReason}" },
+    { "name": "MigrationKey", "type": "string" },
+    { "name": "Status", "type": "{Whizbang.Core.Events.System.MigrationStatus}" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Events.System.MigrationFailureReason",
+      "kind": "enum",
+      "members": [
+        "ColumnTypeMismatch=3",
+        "DataCopyFailed=4",
+        "SqlError=1",
+        "SwapFailed=5",
+        "Timeout=2",
+        "Unknown=0"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Events.System.MigrationStatus",
+      "kind": "enum",
+      "members": [
+        "Applied=1",
+        "Failed=-1",
+        "MigratingInBackground=4",
+        "Skipped=3",
+        "Updated=2"
+      ]
+    }
+  ],
+  "hash": "9ce09e1e912454e30b1086c0a76a17a2ecdb7dd4a0f068e665d503c91960b93d"
+}

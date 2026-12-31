@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaContinuationRequestedEvent",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaContinuationRequestedEvent",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CausationId", "type": "guid", "nullable": true },
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "EntityId", "type": "guid" },
+    { "name": "MessageId", "type": "guid", "default": "TrackedGuid . New ( )" },
+    { "name": "OccurredAt", "type": "datetimeoffset", "default": "DateTimeOffset . UtcNow" },
+    { "name": "OperationName", "type": "string", "nullable": true },
+    { "name": "ParentFinalStatus", "type": "{Whizbang.Sagas.SagaStatus}" },
+    { "name": "ParentSagaId", "type": "guid" },
+    { "name": "ParentSagaName", "type": "string", "default": "\"\"" },
+    { "name": "SagaName", "type": "string", "default": "\"\"" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Sagas.SagaStatus",
+      "kind": "enum",
+      "members": [
+        "Abandoned=6",
+        "Canceled=7",
+        "Completed=2",
+        "CompletedWithFailures=3",
+        "Failed=4",
+        "Pending=0",
+        "Reset=5",
+        "Running=1",
+        "Stalled=8"
+      ]
+    }
+  ],
+  "hash": "a5bd8998877fab1563b6971db3a8641ff809b9bcfd6fd206a3c545142c61a550"
+}

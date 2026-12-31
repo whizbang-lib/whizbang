@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.DiagnosticsCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.DiagnosticsCommand",
+  "pinnedId": "48bd69ed-628a-4a04-b9fc-5fa6ecd13899",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "Type", "type": "{Whizbang.Core.Commands.System.DiagnosticType}" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Commands.System.DiagnosticType",
+      "kind": "enum",
+      "members": [
+        "Full=4",
+        "HealthCheck=0",
+        "PerspectiveStatus=3",
+        "PipelineStatus=2",
+        "ResourceMetrics=1"
+      ]
+    }
+  ],
+  "hash": "8d84196e5c2e95aace392c5a19d353c5cd2a892c8f76d9c13b91d855685d1be9"
+}

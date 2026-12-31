@@ -139,7 +139,7 @@ internal static partial class ContractsCommand {
       string project, Options options, TextWriter output, TextWriter error, ContractsEnvironment environment, CancellationToken cancellationToken) {
     var path = Path.GetFullPath(project, environment.Folder);
     var folder = File.Exists(path) ? Path.GetDirectoryName(path)! : path;
-    var build = await environment.BuildAsync([project], cancellationToken);
+    var build = options.NoBuild ? new BuildResult(true, []) : await environment.BuildAsync([project], cancellationToken);
     var released = await environment.CheckReleasedAsync(folder, options.SharedBranch, options.Since, cancellationToken);
     if (!build.Succeeded) {
       await _errorsAsync(error, build);
@@ -150,7 +150,7 @@ internal static partial class ContractsCommand {
     if (!build.Succeeded || released.Count > 0) {
       return EXIT_REFUSED;
     }
-    await _lineAsync(output, "All messages match their locks, and every released lock is as it was.");
+    await _lineAsync(output, options.NoBuild ? "Every released lock is as it was." : "All messages match their locks, and every released lock is as it was.");
     return EXIT_DONE;
   }
 
@@ -172,11 +172,11 @@ internal static partial class ContractsCommand {
 
   private static Task _lineAsync(TextWriter to, string line) => to.WriteLineAsync(line.AsMemory(), CancellationToken.None);
 
-  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool Help);
+  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool NoBuild, bool Help);
 
   private static Options? _parse(string[] args, out string? usageError) {
     usageError = null;
-    var options = new Options(args.FirstOrDefault() ?? "", null, null, null, null, Help: args.Any(static a => a is "--help" or "-h"));
+    var options = new Options(args.FirstOrDefault() ?? "", null, null, null, null, NoBuild: false, Help: args.Any(static a => a is "--help" or "-h"));
     if (options.Help) {
       return options;
     }
@@ -197,6 +197,9 @@ internal static partial class ContractsCommand {
       var mode = arg[2..];
       usageError = options.Mode is null || options.Mode == mode ? null : "--new and --update can't be combined.";
       return options with { Mode = mode };
+    }
+    if (options.Command == "verify" && arg == "--no-build") {
+      return options with { NoBuild = true };
     }
     var isKnown = arg is "--project" or "-p"
       || (arg == "--shared-branch" && options.Command is "lock" or "verify")
@@ -241,6 +244,8 @@ internal static partial class ContractsCommand {
       --shared-branch <name>   The branch a version is released by reaching (default: the remote's default branch)
       --since <commit>         verify only: also compare with this commit. On a push to the shared branch, give the commit
                                it was at before (github.event.before), which shows what a forced push removed
+      --no-build               verify only: compare with the shared branch and nothing else, after a build that has
+                               already checked the messages
       --help, -h               Show this help
 
     Exit codes:

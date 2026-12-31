@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Addressing.AddressedDeliveryHello",
+  "version": 1,
+  "type": "Whizbang.Core.Addressing.AddressedDeliveryHello",
+  "pinnedId": "6a28799e-253e-48af-9b00-24c3b9494164",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Generation", "type": "long" },
+    { "name": "Held", "type": "list<{Whizbang.Core.Addressing.HeldKeepSetHash}>", "default": "[]" },
+    { "name": "IntegrityLevel", "type": "int" },
+    { "name": "KeepSetHash", "type": "string", "required": true },
+    { "name": "ProtocolMax", "type": "int" },
+    { "name": "ProtocolMin", "type": "int" },
+    { "name": "Recipient", "type": "string", "nullable": true },
+    { "name": "Sender", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Addressing.HeldKeepSetHash",
+      "kind": "object",
+      "fields": [
+        { "name": "Hash", "type": "string" },
+        { "name": "Service", "type": "string" }
+      ]
+    }
+  ],
+  "hash": "e49ebe78164dd559f9249a6748817e0664643a0a8c4c0562dbcf6d521098f6e8"
+}

@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.SystemEvents.EventAudited",
+  "version": 1,
+  "type": "Whizbang.Core.SystemEvents.EventAudited",
+  "pinnedId": "a917ce3a-52ce-4c20-92de-99ab649c2ebe",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "ActivityDescription", "type": "string", "nullable": true },
+    { "name": "ActivityName", "type": "string", "nullable": true },
+    { "name": "AuditLevel", "type": "{Whizbang.Core.Audit.AuditLevel}" },
+    { "name": "AuditReason", "type": "string", "nullable": true },
+    { "name": "CausationId", "type": "string", "nullable": true },
+    { "name": "CorrelationId", "type": "string", "nullable": true },
+    { "name": "Id", "type": "guid", "required": true, "streamId": true },
+    { "name": "OriginalBody", "type": "json", "nullable": true, "ignored": "WhenWritingNull" },
+    { "name": "OriginalEventId", "type": "guid" },
+    { "name": "OriginalEventType", "type": "string", "required": true },
+    { "name": "OriginalStreamId", "type": "string", "required": true },
+    { "name": "OriginalStreamPosition", "type": "long", "required": true },
+    { "name": "Scope", "type": "map<string, string?>", "nullable": true },
+    { "name": "TenantId", "type": "string", "nullable": true },
+    { "name": "Timestamp", "type": "datetimeoffset", "required": true },
+    { "name": "UserId", "type": "string", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Audit.AuditLevel",
+      "kind": "enum",
+      "members": [
+        "Critical=2",
+        "Info=0",
+        "Warning=1"
+      ]
+    }
+  ],
+  "hash": "def3b54c0832cae109b93418c02fe0c726993ed98f0a6ec635ce0d86b6664314"
+}

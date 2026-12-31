@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaEventBase",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaEventBase",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CausationId", "type": "guid", "nullable": true },
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "MessageId", "type": "guid", "default": "TrackedGuid . New ( )" },
+    { "name": "OccurredAt", "type": "datetimeoffset", "default": "DateTimeOffset . UtcNow" },
+    { "name": "OperationName", "type": "string", "nullable": true }
+  ],
+  "types": [],
+  "hash": "da1b10b3c63791839ad14834a14c7e8623434f7798e197d179001e5c4829b6f6"
+}

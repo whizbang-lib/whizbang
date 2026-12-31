@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Perspectives.FanOutCollectiveEvent",
+  "version": 1,
+  "type": "Whizbang.Core.Perspectives.FanOutCollectiveEvent",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Event", "type": "any event" }
+  ],
+  "types": [],
+  "hash": "1b360968f2683ed5ed95a53fe0b7c088ea5b156b292ae27af1c5b456deb7a233"
+}

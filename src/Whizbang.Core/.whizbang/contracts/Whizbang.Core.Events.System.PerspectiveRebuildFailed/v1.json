@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Events.System.PerspectiveRebuildFailed",
+  "version": 1,
+  "type": "Whizbang.Core.Events.System.PerspectiveRebuildFailed",
+  "pinnedId": "65600841-5460-4feb-879f-b6b527331184",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Duration", "type": "timespan" },
+    { "name": "Error", "type": "string" },
+    { "name": "Mode", "type": "{Whizbang.Core.Perspectives.RebuildMode}" },
+    { "name": "Origin", "type": "{Whizbang.Core.Perspectives.RebuildOrigin}", "nullable": true },
+    { "name": "PerspectiveName", "type": "string" },
+    { "name": "StreamId", "type": "guid", "streamId": true },
+    { "name": "StreamsProcessedBeforeFailure", "type": "int" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildArchivedData",
+      "kind": "enum",
+      "members": [
+        "IncludeAll=2",
+        "IncludeWhileLive=1",
+        "Skip=0"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildMode",
+      "kind": "enum",
+      "members": [
+        "BlueGreen=0",
+        "CoverageCatchUp=3",
+        "InPlace=1",
+        "SelectedStreams=2"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildOrigin",
+      "kind": "object",
+      "fields": [
+        { "name": "ArchivedData", "type": "{Whizbang.Core.Perspectives.RebuildArchivedData}" },
+        { "name": "RequestId", "type": "guid", "nullable": true },
+        { "name": "RequestedBy", "type": "string", "nullable": true },
+        { "name": "Trigger", "type": "{Whizbang.Core.Perspectives.RebuildTrigger}" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildTrigger",
+      "kind": "enum",
+      "members": [
+        "Erasure=5",
+        "Migration=2",
+        "Requested=1",
+        "StartupScan=3",
+        "TableRewrite=4",
+        "Unknown=0"
+      ]
+    }
+  ],
+  "hash": "dd23b563f436bd806b41d01c2e30f462cf7bd12ec0dda3b9efb2372878396ab1"
+}

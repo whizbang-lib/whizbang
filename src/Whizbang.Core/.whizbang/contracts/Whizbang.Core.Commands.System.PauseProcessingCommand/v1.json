@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.PauseProcessingCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.PauseProcessingCommand",
+  "pinnedId": "7475daa0-8b26-40fe-af25-215ac42e2526",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "DurationSeconds", "type": "int", "nullable": true },
+    { "name": "Reason", "type": "string", "nullable": true }
+  ],
+  "types": [],
+  "hash": "bf3c9792eacb170889b747e1f00452db44ce645a9e3ab19280d50898a47d18bf"
+}

@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.ResumeProcessingCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.ResumeProcessingCommand",
+  "pinnedId": "c50126f7-aa4f-4cb8-b46f-36f589e0c36b",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Reason", "type": "string", "nullable": true }
+  ],
+  "types": [],
+  "hash": "954319ad5a619ba478c51c11a02a529c13aa2e8857833f572ed8657c62b22cb3"
+}

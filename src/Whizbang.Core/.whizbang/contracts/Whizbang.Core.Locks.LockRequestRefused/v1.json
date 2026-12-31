@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Locks.LockRequestRefused",
+  "version": 1,
+  "type": "Whizbang.Core.Locks.LockRequestRefused",
+  "pinnedId": "b2f6c0d8-3e41-4a79-8c5d-1e9a7f2b6d40",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Blockers", "type": "list<guid>", "default": "[]" },
+    { "name": "Code", "type": "string", "required": true },
+    { "name": "Key", "type": "string", "required": true },
+    { "name": "LockName", "type": "string", "required": true },
+    { "name": "MessageId", "type": "guid", "nullable": true },
+    { "name": "OnContention", "type": "{Whizbang.Core.Locks.LockContention}", "required": true },
+    { "name": "OperationId", "type": "guid", "nullable": true },
+    { "name": "Reason", "type": "string", "required": true },
+    { "name": "ScopeKey", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Locks.LockContention",
+      "kind": "enum",
+      "members": [
+        "Reject=1",
+        "Unspecified=0",
+        "Wait=2"
+      ]
+    }
+  ],
+  "hash": "23182f0c6da869ff716129db927e4ca81e42f1b0316cf6ed5cba34a5d1e0739b"
+}

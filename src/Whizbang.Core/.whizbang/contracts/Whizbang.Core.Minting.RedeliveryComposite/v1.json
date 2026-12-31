@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Minting.RedeliveryComposite",
+  "version": 1,
+  "type": "Whizbang.Core.Minting.RedeliveryComposite",
+  "pinnedId": "b3d9f2a1-6c47-4e0d-9a58-1f2e3c4d5b6a",
+  "kind": "message",
+  "reasons": [],
+  "fields": [
+    { "name": "AnswerBundleCount", "type": "int", "nullable": true },
+    { "name": "AnswerBundleIndex", "type": "int" },
+    { "name": "AnswerContinues", "type": "bool" },
+    { "name": "AnswerId", "type": "guid", "nullable": true },
+    { "name": "AnswerMoreRemains", "type": "bool" },
+    { "name": "AnsweredByWriter", "type": "bool" },
+    { "name": "AnsweredFromCommitSequence", "type": "long", "nullable": true },
+    { "name": "AnsweredPartialStreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "AnsweredToCommitSequence", "type": "long", "nullable": true },
+    { "name": "AnswersWholeType", "type": "bool" },
+    { "name": "AnswersWindow", "type": "bool" },
+    { "name": "Atomicity", "type": "{Whizbang.Core.Minting.FanoutAtomicity}" },
+    { "name": "FanoutMode", "type": "{Whizbang.Core.Minting.FanoutMode}" },
+    { "name": "Inner", "type": "list<any message>", "default": "[]" },
+    { "name": "InnerCommitSequences", "type": "list<long?>", "nullable": true },
+    { "name": "InnerDerivationFingerprints", "type": "list<int?>", "nullable": true },
+    { "name": "InnerEventIds", "type": "list<guid>", "default": "[]" },
+    { "name": "InnerPayloads", "type": "list<json>", "default": "[]" },
+    { "name": "InnerStreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "InnerStreamVersions", "type": "list<long?>", "nullable": true },
+    { "name": "InnerTypeNames", "type": "list<string>", "default": "[]" },
+    { "name": "MaxInnerEventsAllowed", "type": "int", "default": "10000" },
+    { "name": "NotServedEventTypes", "type": "list<string>", "nullable": true },
+    { "name": "OperatorRequested", "type": "bool" },
+    { "name": "OriginServiceId", "type": "guid" },
+    { "name": "PurgedStreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "StreamId", "type": "guid", "streamId": true },
+    { "name": "TraceParent", "type": "string", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Minting.FanoutAtomicity",
+      "kind": "enum",
+      "members": [
+        "Atomic=1",
+        "Independent=0"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Minting.FanoutMode",
+      "kind": "enum",
+      "members": [
+        "Auto=0",
+        "Manual=1"
+      ]
+    }
+  ],
+  "hash": "f73605aae76a913eae423c9ff30aad474cbb51e932bc592c68f0f96cc7dab6ef"
+}

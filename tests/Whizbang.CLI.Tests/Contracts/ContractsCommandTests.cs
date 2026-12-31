@@ -174,7 +174,7 @@ public class ContractsCommandTests {
 
     await Assert.That(run.Builds.Count).IsEqualTo(0);
     await Assert.That(run.Exit).IsEqualTo(ContractsCommand.EXIT_REFUSED);
-    await Assert.That((await _runAsync(["verify", "--no-build"], [])).Output).Contains("every released lock is as it was");
+    await Assert.That((await _runAsync(["verify", "--no-build"], [])).Output).Contains("Every released lock is as it was");
     await Assert.That((await _runAsync(["status", "--no-build"], [])).Error).Contains("--no-build");
   }
 

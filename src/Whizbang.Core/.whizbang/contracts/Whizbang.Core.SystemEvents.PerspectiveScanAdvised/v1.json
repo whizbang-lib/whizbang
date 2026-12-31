@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.SystemEvents.PerspectiveScanAdvised",
+  "version": 1,
+  "type": "Whizbang.Core.SystemEvents.PerspectiveScanAdvised",
+  "pinnedId": "0769ce19-f5dc-4bbf-9bb2-c0867d25d940",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "DearestFilterMeanMilliseconds", "type": "double", "nullable": true },
+    { "name": "Id", "type": "guid", "default": "TrackedGuid . New ( )", "streamId": true },
+    { "name": "IndexScans", "type": "long", "required": true },
+    { "name": "MeasuredFilters", "type": "list<string>", "default": "[]" },
+    { "name": "RowsThreshold", "type": "long", "required": true },
+    { "name": "SequentialRowsRead", "type": "long", "required": true },
+    { "name": "SequentialScans", "type": "long", "required": true },
+    { "name": "TableName", "type": "string", "required": true },
+    { "name": "TableSizeBytes", "type": "long", "required": true }
+  ],
+  "types": [],
+  "hash": "674cd6ab2d30ccc26e53c621c588ee8ac0397e324a672b3c77fa98c4311cd703"
+}

@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange",
+  "version": 1,
+  "type": "Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange",
+  "pinnedId": "6f1d3a52-8c47-4e09-b2d1-7a5e9c0f3b84",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Actor", "type": "string" },
+    { "name": "ExpiresAt", "type": "datetimeoffset", "nullable": true },
+    { "name": "FleetSequence", "type": "long" },
+    { "name": "Reason", "type": "string" },
+    { "name": "RequestId", "type": "guid" },
+    { "name": "Scope", "type": "{Whizbang.Core.OperatingMode.Fleet.OperatingModeScope}" },
+    { "name": "TargetMode", "type": "string" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.OperatingMode.Fleet.OperatingModeScope",
+      "kind": "object",
+      "fields": [
+        { "name": "Services", "type": "list<string>", "nullable": true }
+      ]
+    }
+  ],
+  "hash": "161a8651bd9b2076339ef8ebc561721f8c788386a2506ec824a2fcb570f9a285"
+}
