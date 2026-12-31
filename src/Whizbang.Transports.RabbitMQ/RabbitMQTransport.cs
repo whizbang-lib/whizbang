@@ -149,6 +149,20 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   }
 
   /// <summary>
+  /// Waits until the broker has confirmed <paramref name="publish"/> (#3369). A channel closed under it can mean that the
+  /// exchange is gone, so its cached declaration is forgotten and the retry declares it, or verifies it, again.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:ChannelClosedUnderAPublish_TheNextPublishDeclaresTheExchangeAgainAsync</tests>
+  private async Task _untilConfirmedAsync(Task publish, PublisherConfirmWait confirms, string exchangeName) {
+    try {
+      await confirms.UntilConfirmedAsync(publish);
+    } catch (OperationInterruptedException) {
+      _declaredExchanges.TryRemove(exchangeName, out _);
+      throw;
+    }
+  }
+
+  /// <summary>
   /// Verifies a CONSUMER-provisioned exchange exists (per-namespace command inbox / system
   /// broadcast inbox — the <c>RequireProvisionedEntity</c> destination marker, topology arc
   /// phase 6) WITHOUT creating it: an active declare would create a bindingless exchange and
@@ -186,6 +200,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     TransportCapabilities.PublishSubscribe |
     TransportCapabilities.Reliable |
     TransportCapabilities.BulkPublish |
+    TransportCapabilities.MultiStreamBatch |
     (_options.EnableSingleActiveConsumer ? TransportCapabilities.Ordered : TransportCapabilities.None);
   // Note: Ordered only when SAC is enabled - RabbitMQ doesn't guarantee ordering in multi-consumer scenarios
 
@@ -330,15 +345,17 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
         }
       }
 
-      // Publish message to exchange
-      await channel.BasicPublishAsync(
+      // Publish message to exchange; it is sent once the broker confirms it.
+      using var confirms = new PublisherConfirmWait(_options.PublishConfirmTimeout, _timeProvider, cancellationToken);
+      var publish = channel.BasicPublishAsync(
         exchange: exchangeName,
         routingKey: routingKey,
         mandatory: false,
         basicProperties: properties,
         body: body,
-        cancellationToken: cancellationToken
+        cancellationToken: confirms.Token
       );
+      await _untilConfirmedAsync(publish.AsTask(), confirms, exchangeName);
 
       if (_logger?.IsEnabled(LogLevel.Debug) == true) {
         var messageId = envelope.MessageId;
@@ -405,36 +422,26 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     }
 
     try {
-      using var pooledChannel = await _channelPool.RentAsync(cancellationToken);
-      var channel = pooledChannel.Channel;
-
-      // Declare exchange (cached — only first call per exchange hits the broker; marked
-      // destinations were already verified passively above and sit in the same cache)
-      if (!requiresProvisionedEntity) {
-        await _ensureExchangeDeclaredAsync(channel, exchangeName, cancellationToken);
-      }
-
-      // Pipeline publishes: issue all calls on the channel sequentially without awaiting each,
-      // then await completions in a second pass. RabbitMQ channels are not thread-safe, so
-      // issuance stays single-threaded; only the broker-confirm round-trips overlap.
-      var pendingPublishes = new List<(BulkPublishItem Item, Task PublishTask)>(items.Count);
-      foreach (var item in items) {
-        var publishTask = _publishSingleBatchItemAsync(channel, item, destination, exchangeName, cancellationToken);
-        pendingPublishes.Add((item, publishTask));
-      }
-
-      foreach (var (item, publishTask) in pendingPublishes) {
-        try {
-          await publishTask;
-          results.Add(new BulkPublishItemResult { MessageId = item.MessageId, Success = true });
-        } catch (Exception ex) when (ex is not OperationCanceledException) {
-          results.Add(new BulkPublishItemResult {
-            MessageId = item.MessageId,
-            Success = false,
-            Error = $"{TypeNameFormatter.ForLog(ex.GetType())}: {ex.Message}",
-            Reason = TransportFailureClassifier.Classify(ex),
-          });
+      Exception?[] failures;
+      using (var pooledChannel = await _channelPool.RentAsync(cancellationToken)) {
+        // Declare exchange (cached — only first call per exchange hits the broker; marked
+        // destinations were already verified passively above and sit in the same cache)
+        if (!requiresProvisionedEntity) {
+          await _ensureExchangeDeclaredAsync(pooledChannel.Channel, exchangeName, cancellationToken);
         }
+        failures = await _publishPipelinedAsync(pooledChannel.Channel, items, destination, cancellationToken);
+      }
+      await _publishAloneWhatAClosedChannelLeftAsync(items, failures, destination, requiresProvisionedEntity, cancellationToken);
+
+      for (var i = 0; i < items.Count; i++) {
+        results.Add(failures[i] is not { } failure
+          ? new BulkPublishItemResult { MessageId = items[i].MessageId, Success = true }
+          : new BulkPublishItemResult {
+            MessageId = items[i].MessageId,
+            Success = false,
+            Error = $"{TypeNameFormatter.ForLog(failure.GetType())}: {failure.Message}",
+            Reason = TransportFailureClassifier.Classify(failure),
+          });
       }
     } catch (AlreadyClosedException ex) {
       _failRemainingItems(items, results, $"AlreadyClosedException: {ex.Message}", TransportFailureClassifier.Classify(ex));
@@ -446,14 +453,78 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   }
 
   /// <summary>
+  /// Sends every item on the channel without waiting for any, then waits for each to be confirmed; null for a confirmed
+  /// item, its failure otherwise. RabbitMQ channels are not thread-safe, so issuance stays single-threaded; only the
+  /// broker-confirm round-trips overlap.
+  /// </summary>
+  private async Task<Exception?[]> _publishPipelinedAsync(
+      IChannel channel, IReadOnlyList<BulkPublishItem> items, TransportDestination destination, CancellationToken cancellationToken) {
+    using var confirms = new PublisherConfirmWait(_options.PublishConfirmTimeout, _timeProvider, cancellationToken);
+    var publishes = new Task[items.Count];
+    for (var i = 0; i < publishes.Length; i++) {
+      publishes[i] = _publishSingleBatchItemAsync(channel, items[i], destination, confirms);
+    }
+    var failures = new Exception?[publishes.Length];
+    try {
+      for (var i = 0; i < publishes.Length; i++) {
+        try {
+          await _untilConfirmedAsync(publishes[i], confirms, destination.Address);
+        } catch (Exception ex) when (ex is not OperationCanceledException) {
+          failures[i] = ex;
+        }
+      }
+      return failures;
+    } finally {
+      // A canceled call leaves the loop early: no publish may still use the channel once it is back in the pool.
+      await Task.WhenAll(publishes).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+  }
+
+  /// <summary>
+  /// The broker refuses some messages (a malformed header, one over its size limit) by closing the channel, and does not say
+  /// which. Every unconfirmed item of the batch then fails with it, those of other streams included, and would again on each
+  /// retry. So each is sent again by itself, in order: the one at fault fails alone (#3369). One the broker had stored
+  /// without confirming is stored twice, as a retry from the outbox would do. It stops when the connection is gone or the
+  /// broker is silent, since every further item would fail the same way.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:PublishBatchAsync_AnItemThatClosesTheChannel_FailsAloneAsync</tests>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Integration.Tests/RabbitMQPublisherConfirmIntegrationTests.cs:PublishBatchAsync_AMessageTheBrokerClosesTheChannelFor_FailsAloneAsync</tests>
+  private async Task _publishAloneWhatAClosedChannelLeftAsync(
+      IReadOnlyList<BulkPublishItem> items, Exception?[] failures, TransportDestination destination, bool requiresProvisionedEntity,
+      CancellationToken cancellationToken) {
+    if (items.Count == 1) {
+      return; // it was sent by itself already
+    }
+    for (var i = 0; i < failures.Length && _connection.IsOpen; i++) {
+      if (failures[i] is not OperationInterruptedException) {
+        continue;
+      }
+      try {
+        if (requiresProvisionedEntity) {
+          await _ensureRequiredExchangeExistsAsync(destination.Address, cancellationToken);
+        }
+        using var pooledChannel = await _channelPool.RentAsync(cancellationToken);
+        if (!requiresProvisionedEntity) {
+          await _ensureExchangeDeclaredAsync(pooledChannel.Channel, destination.Address, cancellationToken);
+        }
+        failures[i] = (await _publishPipelinedAsync(pooledChannel.Channel, [items[i]], destination, cancellationToken))[0];
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        failures[i] = ex;
+      }
+      if (failures[i] is TimeoutException) {
+        return;
+      }
+    }
+  }
+
+  /// <summary>
   /// Publishes a single item within a batch, serializing and setting message properties.
   /// </summary>
   private async Task _publishSingleBatchItemAsync(
     IChannel channel,
     BulkPublishItem item,
     TransportDestination destination,
-    string exchangeName,
-    CancellationToken cancellationToken
+    PublisherConfirmWait confirms
   ) {
     var routingKey = item.RoutingKey ?? destination.RoutingKey ?? "#";
     var envelope = item.Envelope;
@@ -513,13 +584,14 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     }
 
     await channel.BasicPublishAsync(
-      exchange: exchangeName,
+      exchange: destination.Address,
       routingKey: routingKey,
       mandatory: false,
       basicProperties: properties,
       body: body,
-      cancellationToken: cancellationToken
+      cancellationToken: confirms.Token
     );
+    confirms.Heard();
   }
 
   /// <summary>

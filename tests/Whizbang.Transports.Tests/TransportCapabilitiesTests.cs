@@ -100,6 +100,14 @@ public class TransportCapabilitiesTests {
     await Assert.That(all.HasFlag(TransportCapabilities.Ordered)).IsTrue();
     await Assert.That(all.HasFlag(TransportCapabilities.ExactlyOnce)).IsTrue();
     await Assert.That(all.HasFlag(TransportCapabilities.BulkPublish)).IsTrue();
+    await Assert.That(all.HasFlag(TransportCapabilities.MultiStreamBatch)).IsTrue();
+  }
+
+  [Test]
+  public async Task TransportCapabilities_HasMultiStreamBatchAsync() {
+    var capability = TransportCapabilities.MultiStreamBatch;
+
+    await Assert.That((int)capability).IsEqualTo(1 << 7);
   }
 
   [Test]

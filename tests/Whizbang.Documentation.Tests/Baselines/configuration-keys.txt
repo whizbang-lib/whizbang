@@ -816,6 +816,7 @@ Whizbang:Transports:RabbitMQ:MaxRetryDelay
 Whizbang:Transports:RabbitMQ:MessageProcessing
 Whizbang:Transports:RabbitMQ:MessageProcessing:MaxConcurrentMessages
 Whizbang:Transports:RabbitMQ:PrefetchCount
+Whizbang:Transports:RabbitMQ:PublishConfirmTimeout
 Whizbang:Transports:RabbitMQ:RetryIndefinitely
 Whizbang:Transports:RabbitMQ:SubscriptionResilience
 Whizbang:Transports:RabbitMQ:SubscriptionResilience:AllowPartialSubscriptions
