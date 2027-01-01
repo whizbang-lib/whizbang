@@ -285,6 +285,30 @@ public class DispatcherCompositePublishFanoutTests {
       .Because("a constituent carries one id from mint to every store: the producer's stored id is the id each receiver stores.");
   }
 
+  // #3501: a constituent is caused by its composite on both sides. The producer's stored child names the composite's
+  // id as its causation id, as the child every receiver expands does; it used to name the composite's own cause.
+  [Test]
+  public async Task OwnedComposite_StoredConstituents_AreCausedByTheComposite_AsEveryReceiversAreAsync() {
+    var strategy = new CapturingStrategy();
+    var dispatcher = _build(ownTestNamespace: true, strategy);
+    var composite = new OwnedComposite {
+      StreamId = (Guid)TrackedGuid.New(),
+      Inner = [new InnerEvt("a"), new InnerEvt("b")],
+    };
+
+    await dispatcher.PublishAsync(composite);
+
+    var wireRow = strategy.Rows.Single(r => r.MessageType.Contains(nameof(OwnedComposite), StringComparison.Ordinal));
+    var received = CompositeInboxFanout.TryExpand(composite, wireRow.Envelope, dispatcher.Services);
+    var producerCauses = dispatcher.LocalEventStores.Where(c => c.Message is InnerEvt)
+      .Select(c => CascadeContext.ResolveHopFirstIdentity(c.Source).Causation?.Value).ToList();
+    var receiverCauses = received.Children.Select(c => c.Envelope.Hops[0].CausationId?.Value).ToList();
+    await Assert.That(producerCauses).IsEquivalentTo(new Guid?[] { wireRow.MessageId, wireRow.MessageId }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each stored constituent is caused by the composite it was expanded from");
+    await Assert.That(producerCauses).IsEquivalentTo(receiverCauses, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the producer and every receiver store a constituent with the same cause");
+  }
+
   // #2266: a receiver that expands the bundle form of the composite reads each child's type off the wire. A publisher on
   // another build of the contract assembly writes another version there; the stored ids must still agree.
   [Test]

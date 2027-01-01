@@ -829,7 +829,9 @@ public abstract partial class Dispatcher(
   /// Cascades what a receptor returned when the generated publisher ran it, as a local invoke cascades
   /// its receptor's result (#1410 follow-up). Called by generated code on the publish and cascade paths.
   /// A cascade passes its source envelope, which anchors the result's ids to the cascaded message; a
-  /// publish has none, so the handled message gets an envelope of its own here.
+  /// publish has none, so the handled message gets an envelope of its own here. That envelope continues the
+  /// lineage of the handled message's local run: the flow's correlation id, and the id the handled message is
+  /// known by as the cause of what was returned (#3501).
   /// </summary>
   /// <param name="result">What the receptor returned; null cascades nothing.</param>
   /// <param name="message">The message the receptor handled.</param>
@@ -843,10 +845,59 @@ public abstract partial class Dispatcher(
     if (result is null) {
       return;
     }
-    var envelope = sourceEnvelope ?? _createEnvelope(message, MessageContext.Create(_cascadeContextFactory.NewRoot()),
+    await _cascadeEventsFromResultAsync(result, messageType, sourceEnvelope ?? _createLocalResultEnvelope(message),
+      cancellationToken: cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// The lineage of the message a local run is handling, for what its receptors return when the run hands them no
+  /// envelope: the flow's correlation id, and the id the handled message is known by (its copy's, or the one its
+  /// registered envelope carries), null when it has neither.
+  /// </summary>
+  private sealed record LocalRunLineage(CorrelationId Correlation, MessageId? HandledAs);
+
+  /// <summary>
+  /// The local run the current flow is inside (#3501). Set by the run's own async method, so it ends with that
+  /// method and a nested run's value never reaches the run around it.
+  /// </summary>
+  private readonly AsyncLocal<LocalRunLineage?> _localRun = new();
+
+  /// <summary>
+  /// The lineage of a local run: the correlation id of the envelope the run registered, or of the envelope that
+  /// caused it when there is no registry, and the id the handled message is known by. Null when neither envelope
+  /// carries a correlation id: a run with no cause, which starts a root as before.
+  /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCascadeCausationTests.cs:LocalChain_ThreeLevels_CorrelationIsTheRoots_AndEachCausationIsTheDirectParentAsync</tests>
+  private static LocalRunLineage? _localRunOf(MessageEnvelope<object>? registered, IMessageEnvelope? sourceEnvelope, MessageId? copyId) =>
+    ((IMessageEnvelope?)registered ?? sourceEnvelope)?.GetCorrelationId() is { } correlation
+      ? new LocalRunLineage(correlation, registered?.MessageId ?? copyId)
+      : null;
+
+  /// <summary>
+  /// The source envelope for what a local run's receptor returned when the run was handed none. It continues the
+  /// lineage of the run it is inside (<see cref="_localRun"/>): the flow's correlation id, and the id the handled
+  /// message is known by as the cause of what was returned. It keeps an id of its own, which the ids of what was
+  /// returned derive from, as before. Outside a run with a lineage it starts a root.
+  /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCascadeCausationTests.cs:LocalChain_ThreeLevels_CorrelationIsTheRoots_AndEachCausationIsTheDirectParentAsync</tests>
+  private MessageEnvelope<object> _createLocalResultEnvelope(object message) {
+    var run = _localRun.Value;
+    var envelope = _createEnvelope(message, MessageContext.Create(_localResultCascade(run)),
       new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
       nameof(CascadeLocalResultAsync), string.Empty, 0);
-    await _cascadeEventsFromResultAsync(result, messageType, envelope, cancellationToken: cancellationToken).ConfigureAwait(false);
+    envelope.StoredMessageId = run?.HandledAs;
+    return envelope;
+  }
+
+  /// <summary>
+  /// The cascade context of a local result's envelope: the run's correlation id and the handled message as the
+  /// cause, or a root outside a run. A handled message known by no id is named by a minted one, as a root's is.
+  /// </summary>
+  private CascadeContext _localResultCascade(LocalRunLineage? run) {
+    var root = _cascadeContextFactory.NewRoot();
+    return run is null ? root : root with { CorrelationId = run.Correlation, CausationId = run.HandledAs ?? root.CausationId };
   }
 
   private Dispatch.DispatchModes? _lookupReceptorDefaultRouting(Type messageType) {
@@ -1170,13 +1221,16 @@ public abstract partial class Dispatcher(
   /// observes the outbox copy's write, so that task never goes unobserved, then surfaces.
   /// </summary>
   private async Task _runPublishReceptorsAsync<TEvent>(ReceptorPublisher<TEvent> publisher, TEvent eventData, Type eventType,
-      Task outboxTask, MessageId? copyId, CancellationToken cancellationToken) {
+      Task outboxTask, MessageId? copyId, IMessageEnvelope? establishingEnvelope, CancellationToken cancellationToken) {
     // Both PublishAsync overloads refuse a null event before they get here
     object message = eventData!;
     // What the handlers emit is queued after this event's copy (#1410 follow-up). Scoped to this method's
     // flow: an async method's AsyncLocal writes do not reach its caller
     _causeCopyWrite.Value = outboxTask;
-    var registered = _registerLocalRunEnvelope(message, sourceEnvelope: null, stampMessage: copyId is null, copyId);
+    // Registered with the lineage the copy was stamped with, so what a local receptor returns stays in the
+    // flow the published event belongs to (#3501)
+    var registered = _registerLocalRunEnvelope(message, establishingEnvelope, stampMessage: copyId is null, copyId);
+    _localRun.Value = _localRunOf(registered, establishingEnvelope, copyId);
     try {
       await _expandIfOwnedCompositeAsync(message, eventType, copyId).ConfigureAwait(false);
       await publisher(eventData);
@@ -1805,6 +1859,8 @@ public abstract partial class Dispatcher(
       // event then sorts after its cause when both are stored in one write (#1464)
       var envelope = _createSendEnvelope(message, context, new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
         callerMemberName, callerFilePath, callerLineNumber);
+      // What the handler returns is caused by the message as it is stored (#3501)
+      envelope.StoredMessageId = storedId;
       if (options is not null) {
         _stampExplicitPriority(envelope, options.Priority);
       }
@@ -3435,7 +3491,7 @@ public abstract partial class Dispatcher(
   ///   <item>Local: Invoke in-process receptors only via GetUntypedReceptorPublisher</item>
   ///   <item>Outbox: Write to outbox for cross-service delivery via _cascadeToOutboxAsync</item>
   ///   <item>Both: Both local dispatch AND outbox write</item>
-  ///   <item>Default (unwrapped): Outbox only (system default)</item>
+  ///   <item>Default (unwrapped): Both, local dispatch and outbox write (system default)</item>
   /// </list>
   /// </para>
   /// </remarks>
@@ -3977,6 +4033,13 @@ public abstract partial class Dispatcher(
   private async Task _runCascadeHandlersAsync(IMessage message, Type messageType, IMessageEnvelope? localEnvelope,
       IMessageEnvelope? sourceEnvelope, MessageId? copyId, CancellationToken cancellationToken) {
     var registered = _registerLocalRunEnvelope(message, sourceEnvelope, stampMessage: copyId is null, copyId);
+    // What this message's receptors return is caused by this message, under the id it is known by, and stays
+    // in its flow (#3501): the wrapper they are handed says so, and so does the run for those handed none
+    var run = _localRunOf(registered, sourceEnvelope, copyId);
+    _localRun.Value = run;
+    if (localEnvelope is CascadeEnvelopeWrapper cascaded) {
+      cascaded.CascadedMessageId = run?.HandledAs;
+    }
     try {
       await _expandIfOwnedCompositeAsync(message, messageType, copyId).ConfigureAwait(false);
       if (GetUntypedReceptorPublisher(messageType) is { } publisher) {
@@ -4398,7 +4461,7 @@ public abstract partial class Dispatcher(
       if (decision.Local == LocalRun.Now) {
         // CancellationToken.None: this PublishAsync overload takes no token, and the local
         // receptor invocation is likewise uncancellable — explicit opt-out, not an oversight.
-        await _runPublishReceptorsAsync(publisher, eventData, eventType, outboxTask, _writesCopy(in decision) ? messageId : null, CancellationToken.None);
+        await _runPublishReceptorsAsync(publisher, eventData, eventType, outboxTask, _writesCopy(in decision) ? messageId : null, establishingEnvelope, CancellationToken.None);
       }
 
       await outboxTask;
@@ -4510,7 +4573,7 @@ public abstract partial class Dispatcher(
       // watchdog re-arm several ticks within milliseconds. The policy decides it (LocalRun.AtScheduledTime).
       var outboxTask = _publishCopyAsync(eventData, eventType, messageId, establishingEnvelope, options, decision);
       if (decision.Local == LocalRun.Now) {
-        await _runPublishReceptorsAsync(GetReceptorPublisher(eventData, eventType), eventData, eventType, outboxTask, _writesCopy(in decision) ? messageId : null, options.CancellationToken);
+        await _runPublishReceptorsAsync(GetReceptorPublisher(eventData, eventType), eventData, eventType, outboxTask, _writesCopy(in decision) ? messageId : null, establishingEnvelope, options.CancellationToken);
       }
 
       await outboxTask;

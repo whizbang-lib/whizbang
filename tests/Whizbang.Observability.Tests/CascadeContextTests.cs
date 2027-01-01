@@ -72,9 +72,11 @@ public class CascadeContextTests {
     // Act
     var (correlation, causation) = CascadeContext.ResolveCascadeIdentity(sourceEnvelope);
 
-    // Assert — the parent's correlation and causation flow onto the emitted hop.
+    // Assert: the parent's correlation flows onto the emitted hop, and the parent's id is its causation;
+    // the parent's own causation (sourceCausation) names the grandparent.
     await Assert.That(correlation).IsEqualTo(sourceCorrelation);
-    await Assert.That(causation).IsEqualTo(sourceCausation);
+    await Assert.That(causation).IsEqualTo(sourceEnvelope.MessageId);
+    await Assert.That(causation).IsNotEqualTo(sourceCausation);
   }
 
   [Test]
@@ -130,11 +132,63 @@ public class CascadeContextTests {
       // Assert — the source HOP wins over the different ambient (hop-first).
       await Assert.That(correlation).IsEqualTo(hopCorrelation)
         .Because("Hop-first: the source hop's correlation must win over a different present ambient (survives detached/worker boundaries).");
-      await Assert.That(causation).IsEqualTo(hopCausation)
-        .Because("Hop-first: causation comes from the source hop, not ambient.");
+      await Assert.That(causation).IsEqualTo(sourceEnvelope.MessageId)
+        .Because("Hop-first: the child is caused by the source message, so its causation is that message's id, not ambient's and not the source's own causation (its parent, C).");
+      await Assert.That(causation).IsNotEqualTo(hopCausation);
     } finally {
       ScopeContextAccessor.CurrentInitiatingContext = null;
     }
+  }
+
+  [Test]
+  [NotInParallel("AmbientInitiatingContext")]
+  public async Task ResolveHopFirstIdentity_EnvelopeCapturedFromAmbient_KeepsTheEstablishingMessageAsCausationAsync() {
+    // Arrange: the shape the dispatcher synthesizes at a publish site, where the envelope's id and its hop's
+    // causation are both the establishing message's id.
+    ScopeContextAccessor.CurrentInitiatingContext = null;
+    var establishing = MessageId.New();
+    var correlation = CorrelationId.New();
+    var captured = new MessageEnvelope<string> {
+      MessageId = establishing,
+      Payload = "captured",
+      Hops = [
+        new MessageHop {
+          Type = HopType.Current, ServiceInstance = ServiceInstanceInfo.Unknown, Timestamp = DateTimeOffset.UtcNow,
+          CorrelationId = correlation, CausationId = establishing
+        }
+      ],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
+    };
+
+    var (resolvedCorrelation, resolvedCausation) = CascadeContext.ResolveHopFirstIdentity(captured);
+
+    await Assert.That(resolvedCorrelation).IsEqualTo(correlation);
+    await Assert.That(resolvedCausation).IsEqualTo(establishing);
+  }
+
+  [Test]
+  [NotInParallel("AmbientInitiatingContext")]
+  public async Task ResolveHopFirstIdentity_SourceWithNoIdOfItsOwn_FallsBackToItsCausationAsync() {
+    // Arrange: a source envelope with an empty id names nothing; its own cause is the nearest known ancestor.
+    ScopeContextAccessor.CurrentInitiatingContext = null;
+    var hopCausation = MessageId.New();
+    var correlation = CorrelationId.New();
+    var anonymous = new MessageEnvelope<string> {
+      MessageId = default,
+      Payload = "anonymous",
+      Hops = [
+        new MessageHop {
+          Type = HopType.Current, ServiceInstance = ServiceInstanceInfo.Unknown, Timestamp = DateTimeOffset.UtcNow,
+          CorrelationId = correlation, CausationId = hopCausation
+        }
+      ],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
+    };
+
+    var (resolvedCorrelation, resolvedCausation) = CascadeContext.ResolveHopFirstIdentity(anonymous);
+
+    await Assert.That(resolvedCorrelation).IsEqualTo(correlation);
+    await Assert.That(resolvedCausation).IsEqualTo(hopCausation);
   }
 
   [Test]
