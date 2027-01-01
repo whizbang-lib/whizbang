@@ -74,6 +74,28 @@ public class ConsumerDirectorySqlTests : EFCoreTestBase {
     await Assert.That(again.Generation).IsEqualTo(1);
   }
 
+  /// <summary>
+  /// #3375: an instance on a library that can't say which versions it reads is there beside one that can. Only the database
+  /// knows, so it says version 1 for it, until the last such instance is gone and the dwell has passed.
+  /// </summary>
+  [Test]
+  public async Task Build_WithAnInstanceThatCanNotSayItsVersions_SaysTheFirstForItAsync(CancellationToken cancellationToken) {
+    var store = _store();
+    var old = await _liveInstanceAsync("orders", cancellationToken);
+    var deployed = await _liveInstanceAsync("orders", cancellationToken);
+    await store.RegisterInstanceKeepSetAsync(new InstanceKeepSet(old, "orders", KeepSet.Create(["Shop.Cart, X"], []), 1), cancellationToken);
+    await store.RegisterInstanceKeepSetAsync(new InstanceKeepSet(deployed, "orders", KeepSet.Create(["Shop.Cart, X", "Shop.Cart@3", "my@key@12"], []), 2), cancellationToken);
+
+    var rolling = await store.BuildServiceKeepSetAsync("orders", _dwell, cancellationToken);
+    await _execAsync("DELETE FROM wh_service_instances WHERE instance_id = @old", cancellationToken, (nameof(old), old));
+    await _execAsync("UPDATE wh_keep_set_members SET last_kept_at = last_kept_at - interval '16 minutes' WHERE name LIKE '%@1'", cancellationToken);
+    var deployedEverywhere = await store.BuildServiceKeepSetAsync("orders", _dwell, cancellationToken);
+
+    await Assert.That(rolling.KeepSet.Types).IsEquivalentTo(["Shop.Cart, X", "Shop.Cart@1", "Shop.Cart@3", "my@key@1", "my@key@12"]);
+    await Assert.That(deployedEverywhere.KeepSet.Types).IsEquivalentTo(["Shop.Cart, X", "Shop.Cart@3", "my@key@12"]);
+    await Assert.That(deployedEverywhere.Changed).IsTrue().Because("the other services have to hear that it caught up");
+  }
+
   [Test]
   public async Task Build_TypeLeavesOnlyAfterDwell_OnTheDatabaseClockAsync(CancellationToken cancellationToken) {
     var store = _store();
