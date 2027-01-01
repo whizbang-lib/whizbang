@@ -185,6 +185,36 @@ public class EFCoreEventStoreTests : EFCoreTestBase {
     await Assert.That(lastSequence).IsEqualTo(-1);
   }
 
+  /// <summary>
+  /// #2837: a rewind tells the store up to which version it judged the stream. The stream's last version counts an event not
+  /// stamped yet, and the replay reads it too, so none is passed over as judged.
+  /// </summary>
+  [Test]
+  public async Task AnUnstampedEvent_CountsInTheLastVersion_AndIsReadByAReplayAsync() {
+    await using var context = CreateDbContext();
+    var eventStore = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var streamId = Guid.CreateVersion7();
+    var ids = new List<MessageId>();
+    for (var i = 0; i < 3; i++) {
+      ids.Add(MessageId.New());
+      await eventStore.AppendAsync(streamId, new MessageEnvelope<OrderCreatedEvent> {
+        MessageId = ids[i],
+        Payload = new OrderCreatedEvent { OrderId = streamId, CustomerName = $"Customer {i}" },
+        Hops = [],
+        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      });
+    }
+    await context.Database.ExecuteSqlRawAsync("UPDATE wh_event_store SET commit_sequence = NULL WHERE event_id = {0}", ids[2].Value);
+
+    var read = new List<MessageId>();
+    await foreach (var envelope in eventStore.ReadPolymorphicAsync(streamId, null, [typeof(OrderCreatedEvent)])) {
+      read.Add(envelope.MessageId);
+    }
+
+    await Assert.That(read).IsEquivalentTo(ids);
+    await Assert.That(await eventStore.GetLastSequenceAsync(streamId)).IsEqualTo(3L);
+  }
+
   [Test]
   public async Task GetLastSequenceAsync_WithExistingEvents_ReturnsHighestSequenceAsync() {
     // Arrange
