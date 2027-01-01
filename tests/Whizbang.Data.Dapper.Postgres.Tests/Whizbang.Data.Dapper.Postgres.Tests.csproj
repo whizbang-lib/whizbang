@@ -45,6 +45,8 @@
   <ItemGroup>
     <!-- The closed-run reclaim's scenarios (#2695), shared with the EF Core driver's tests so both engines run the same ones. -->
     <Compile Include="../Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimScenarios.cs" Link="Shared/Sagas/ClosedRunReclaimScenarios.cs" />
+    <!-- What keeps pg_squeeze from leaving blank index entries (#3442), shared with the EF Core driver's tests. -->
+    <Compile Include="../Whizbang.Data.EFCore.Postgres.Tests/Squeeze/SqueezeScenarios.cs" Link="Shared/Squeeze/SqueezeScenarios.cs" />
   </ItemGroup>
 
   <ItemGroup>

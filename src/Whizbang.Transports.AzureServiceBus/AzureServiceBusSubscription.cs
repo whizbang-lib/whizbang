@@ -63,7 +63,7 @@ public sealed class AzureServiceBusSubscription : ISubscription {
   /// are not disconnects. This event is raised, at most once, when the processor hits a failure it will not get past
   /// by retrying: the topic or subscription is not found or is disabled, the identity is not authorized, or the
   /// processor was disposed underneath this subscription. It is also raised when the receive-liveness watchdog finds
-  /// that the processor has silently stopped receiving while messages wait. The caller replaces the subscription, which provisions a
+  /// that a waiting message is not received and no error says why. The caller replaces the subscription, which provisions a
   /// deleted entity again when provisioning is on.
   /// </para>
   /// <para>
@@ -172,6 +172,10 @@ public sealed class AzureServiceBusSubscription : ISubscription {
     _logger.LogInformation("Paused Service Bus subscription: its processor stops taking sessions and messages until it is resumed");
     return Task.CompletedTask;
   }
+
+  /// <summary>The receive slots this subscription has in use, or null when it always has room for a message (#3462).</summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:SessionSubscription_EverySlotHeld_CountsTheStallFromTheSlotThatFreesAsync</tests>
+  internal ReceiveSlotTracker? Slots { get; init; }
 
   /// <summary>Called when the subscription is paused: the transport takes it off the receive-liveness watch (#2406).</summary>
   internal Action? Paused { get; set; }

@@ -297,7 +297,12 @@ public enum RebuildTrigger {
   /// The erasure cascade (#2980): a subject's keys were destroyed, and the streams that name the subject are rebuilt so a
   /// projection that holds a protected member in plaintext reads it as redacted.
   /// </summary>
-  Erasure = 5
+  Erasure = 5,
+  /// <summary>
+  /// The maintenance cycle found two rows of one record, stored because a table rewrite had left blank entries in the
+  /// table's index, and rebuilt the stream so that one can go (#3442).
+  /// </summary>
+  IndexRepair = 6
 }
 
 /// <summary>

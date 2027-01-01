@@ -340,6 +340,9 @@ public class ServiceCollectionExtensionsTests {
       ("ReceiveLivenessProbeInterval", "00:00:30"),
       ("ReceiveLivenessSilenceThreshold", "00:10:00"),
       ("ReceiveLivenessStallConfirmation", "00:25:00"),
+      ("ReceiveLivenessBusyCheckInterval", "00:12:00"),
+      ("ReceiveLivenessMaxRecoveryDelay", "03:00:00"),
+      ("ReceiveLivenessRecoverySpread", "00:04:00"),
       ("InitialRetryAttempts", "3"),
       ("InitialRetryDelay", "00:00:02"),
       ("MaxRetryDelay", "00:01:00"),
@@ -374,6 +377,9 @@ public class ServiceCollectionExtensionsTests {
     await Assert.That(options.ReceiveLivenessProbeInterval).IsEqualTo(TimeSpan.FromSeconds(30));
     await Assert.That(options.ReceiveLivenessSilenceThreshold).IsEqualTo(TimeSpan.FromMinutes(10));
     await Assert.That(options.ReceiveLivenessStallConfirmation).IsEqualTo(TimeSpan.FromMinutes(25));
+    await Assert.That(options.ReceiveLivenessBusyCheckInterval).IsEqualTo(TimeSpan.FromMinutes(12));
+    await Assert.That(options.ReceiveLivenessMaxRecoveryDelay).IsEqualTo(TimeSpan.FromHours(3));
+    await Assert.That(options.ReceiveLivenessRecoverySpread).IsEqualTo(TimeSpan.FromMinutes(4));
     await Assert.That(options.InitialRetryAttempts).IsEqualTo(3);
     await Assert.That(options.InitialRetryDelay).IsEqualTo(TimeSpan.FromSeconds(2));
     await Assert.That(options.MaxRetryDelay).IsEqualTo(TimeSpan.FromMinutes(1));

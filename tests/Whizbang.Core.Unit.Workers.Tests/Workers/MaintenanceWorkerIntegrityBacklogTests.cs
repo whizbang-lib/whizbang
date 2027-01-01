@@ -320,12 +320,17 @@ public class MaintenanceWorkerIntegrityBacklogTests {
     var (worker, _) = _build(new BacklogCoordinator(), permit: permit, maintenance: maintenance);
     var taken = new DateTimeOffset(2026, 11, 1, 12, 0, 0, TimeSpan.Zero);
     maintenance.UpdateStreamDispositionBacklog(new StreamDispositionBacklog(new PendingRows(9, false), taken), taken);
+    maintenance.UpdateDamagedIndexes([new DamagedIndex("wh_x", "wh_x_key") { BlankEntries = 4 }]);
 
     await worker.RunMaintenanceOnceAsync(CancellationToken.None);
     var held = ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, WAITING);
+    var damaged = ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, "whizbang.maintenance.damaged_index.blank_entries");
     await permit.ChangeAsync(RunState.Paused, CancellationToken.None);
     await worker.RunMaintenanceOnceAsync(CancellationToken.None);
 
+    await Assert.That(damaged.Single().Value).IsEqualTo(4L);
+    await Assert.That(ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, "whizbang.maintenance.damaged_index.blank_entries"))
+      .IsEmpty().Because("#3442: the damaged indexes are the holder's to report too");
     await Assert.That(held.Single().Value).IsEqualTo(9L).Because("the holder keeps the last run's count until the next run");
     await Assert.That(ProbeMeterReader.ReadSeries(maintenance.RowsAffected.Meter, WAITING)).IsEmpty();
   }
