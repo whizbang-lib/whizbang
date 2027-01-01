@@ -6,6 +6,8 @@
 BeforeAll {
   . (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'Test-CiResult.ps1') -Needs '{}' -EventName x
 
+  $script:QueueGates = @('linked-issue', 'pipeline-owner', 'pr-type', 'license-headers')
+
   # A run where every job the gate looks at succeeded, with no reuse. Tests override from here.
   function Get-GreenNeed {
     $needs = @{}
@@ -17,6 +19,10 @@ BeforeAll {
     foreach ($job in @('release-pr', 'ff-validated', 'queue-validated', 'verify-rebuild', 'reupload-reports', 'queue-quality')) {
       $needs[$job] = @{ result = 'skipped'; outputs = @{} }
     }
+    # The small jobs the merge queue gives a second runner (#3487): each settled on its first one.
+    $needs['queue-prs'] = @{ result = 'success'; outputs = @{ numbers = '11 12' } }
+    foreach ($job in $QueueGates) { $needs[$job] = @{ result = 'success'; outputs = @{ verdict = 'success' } } }
+    foreach ($job in @('queue-prs-second', 'queue-gates-second')) { $needs[$job] = @{ result = 'skipped'; outputs = @{} } }
     return $needs
   }
 
@@ -388,5 +394,86 @@ Describe 'Test · <name>: required when the change reaches it, skipped as a pass
     $v = Get-CiVerdict -NeedsTable $n -EventName push -Ref 'refs/heads/release/v1.2.3'
     $v.Pass | Should -BeFalse
     $v.Problems | Should -Contain "$job is skipped, but the change reaches $hostName"
+  }
+}
+
+# A queue gate whose runner never reached GitHub gets a second runner, and the gate passes only on a verdict one of the
+# two reached (#3487): a pass is always a check that ran and passed, never a job that did not run one.
+Describe 'a merge queue gate that got a second runner' {
+  BeforeEach {
+    $script:n = Get-GreenNeed
+    Skip-Job $n @('quality')
+    $n['queue-quality'].result = 'success'
+  }
+
+  It 'passes when every gate settled on its first runner' {
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Problems | Should -BeNullOrEmpty
+  }
+
+  It 'passes when <gate> reached no verdict on its first runner (<first>) and passed on the second' -ForEach @(
+      foreach ($gate in @('linked-issue', 'pipeline-owner', 'pr-type', 'license-headers')) {
+        foreach ($first in @('failure', 'cancelled', 'success')) { @{ gate = $gate; first = $first } }
+      }) {
+    $n[$gate] = @{ result = $first; outputs = @{ verdict = 'skipped' } }
+    $n['queue-gates-second'] = @{ result = 'success'; outputs = @{ $gate = 'success' } }
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Problems | Should -BeNullOrEmpty
+  }
+
+  It 'fails when <gate> failed on its first runner, whatever the job and the second runner say' -ForEach @(
+      @{ gate = 'linked-issue' }, @{ gate = 'pipeline-owner' }, @{ gate = 'pr-type' }, @{ gate = 'license-headers' }) {
+    # continue-on-error can make a failed job's result read success; the verdict is the check's own.
+    $n[$gate] = @{ result = 'success'; outputs = @{ verdict = 'failure' } }
+    $n['queue-gates-second'] = @{ result = 'success'; outputs = @{ $gate = 'success' } }
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Problems | Should -Be @("$gate failed")
+  }
+
+  It 'fails when <gate> failed on the second runner' -ForEach @(
+      @{ gate = 'linked-issue' }, @{ gate = 'pipeline-owner' }, @{ gate = 'pr-type' }, @{ gate = 'license-headers' }) {
+    $n[$gate] = @{ result = 'failure'; outputs = @{} }
+    $n['queue-gates-second'] = @{ result = 'failure'; outputs = @{ $gate = 'failure' } }
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Problems | Should -Contain "$gate failed"
+  }
+
+  It 'fails when <gate> reached no verdict on either runner (second: <second>)' -ForEach @(
+      foreach ($gate in @('linked-issue', 'pipeline-owner', 'pr-type', 'license-headers')) {
+        foreach ($second in @('skipped', 'success')) { @{ gate = $gate; second = $second } }
+      }) {
+    $n[$gate] = @{ result = 'success'; outputs = @{} }
+    $n['queue-gates-second'] = @{ result = $second; outputs = @{ $gate = '' } }
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Problems | Should -Be @("$gate reached no verdict on either of its runners")
+  }
+
+  It 'fails when <gate> was skipped or is missing from the needs' -ForEach @(
+      @{ gate = 'linked-issue' }, @{ gate = 'pipeline-owner' }, @{ gate = 'pr-type' }, @{ gate = 'license-headers' }) {
+    $n[$gate] = @{ result = 'skipped'; outputs = @{} }
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Pass | Should -BeFalse
+    $n.Remove($gate)
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Pass | Should -BeFalse
+  }
+
+  It 'passes when the group was listed by the second runner' {
+    $n['queue-prs'] = @{ result = 'failure'; outputs = @{} }
+    $n['queue-prs-second'] = @{ result = 'success'; outputs = @{ numbers = '11' } }
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Problems | Should -BeNullOrEmpty
+  }
+
+  It 'fails when neither runner could list the group''s pull requests' {
+    $n['queue-prs'] = @{ result = 'success'; outputs = @{} }
+    (Get-CiVerdict -NeedsTable $n -EventName merge_group).Problems | Should -Be @('queue-prs named no pull request on either of its runners')
+  }
+
+  It 'fails a fast-forward run with a failed gate too' {
+    $n['ff-validated'] = @{ result = 'success'; outputs = @{ skip = 'true' } }
+    $n['pipeline-owner'].outputs.verdict = 'failure'
+    $v = Get-CiVerdict -NeedsTable $n -EventName merge_group
+    $v.Path | Should -Be 'fast-forward'
+    $v.Problems | Should -Be @('pipeline-owner failed')
+  }
+
+  It 'judges <gate> by its job''s result on a pull request, which has no second runner' -ForEach @(
+      @{ gate = 'linked-issue' }, @{ gate = 'pipeline-owner' }, @{ gate = 'pr-type' }, @{ gate = 'license-headers' }) {
+    $p = Get-GreenNeed
+    $p[$gate] = @{ result = 'failure'; outputs = @{} }
+    (Get-CiVerdict -NeedsTable $p -EventName pull_request -BaseRef develop).Problems | Should -Be @("$gate failure")
   }
 }

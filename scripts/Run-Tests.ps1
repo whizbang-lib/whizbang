@@ -621,6 +621,8 @@ if ($includeIntegrationTests -or $onlyIntegrationTests) {
     $sharedRabbitState = docker inspect --format="{{.State.Status}}" whizbang-test-rabbitmq 2>$null
     if (-not $sharedRabbitState) {
         # Container doesn't exist - create it
+        # The open files limit is the fixture's (SharedRabbitMqContainer.OPEN_FILES_LIMIT, #3458): with Docker's default a
+        # broker holding a few thousand queues cannot start again.
         if (-not $useAiOutput) {
             Write-Host "Starting shared RabbitMQ container..." -ForegroundColor Yellow
         }
@@ -629,6 +631,7 @@ if ($includeIntegrationTests -or $onlyIntegrationTests) {
             -e RABBITMQ_DEFAULT_PASS=guest `
             --publish 0:5672 `
             --publish 0:15672 `
+            --ulimit nofile=65536:65536 `
             --restart no `
             (Resolve-CiImage -Image 'rabbitmq:3.13-management-alpine') 2>&1 | Out-Null
         # Wait for RabbitMQ to be ready

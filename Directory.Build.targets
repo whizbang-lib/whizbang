@@ -264,6 +264,28 @@
     <Error Condition="'$(DebugType)' != 'embedded'"
            Text="$(MSBuildProjectName) is merged by ILRepack, so it must set DebugType to embedded (it is '$(DebugType)'): a separate symbol file puts ILRepack's per-run temp path into the assembly, and two builds of one commit then differ (#2484)." />
   </Target>
+  <!-- What ILRepack writes goes straight to the process's standard output. In a child MSBuild process that is a pipe the
+       parent build does not read, which holds 64 KB on Linux: a merge that fills it waits forever, and the build with it
+       (#3450). Each merge logs what it wrote and fails the build when that is more than its share, whichever process it ran
+       in. One process may run every merge of a build, so the limit times the number of merges stays below what the pipe holds
+       (IlRepackOutput.Tests.ps1). Called by each ILRepack.targets between the merge and the stamp that marks it done; the
+       merged assembly is deleted on a failure, so the next build compiles and merges again instead of merging it twice.
+       The log's path is absolute because a build with -mt runs projects on threads that share one current directory. -->
+  <PropertyGroup Condition="'$(ILRepackEnabled)' == 'true'">
+    <WhizbangMergeOutputLimit>4096</WhizbangMergeOutputLimit>
+    <WhizbangMergeLog Condition="'$(WhizbangMergeLog)' == ''">$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)$(TargetName).merged.log'))</WhizbangMergeLog>
+  </PropertyGroup>
+  <Target Name="WhizbangCheckMergeOutput">
+    <PropertyGroup>
+      <_WhizbangMergeOutput>$([System.IO.File]::ReadAllText('$(WhizbangMergeLog)').Length)</_WhizbangMergeOutput>
+    </PropertyGroup>
+    <ItemGroup>
+      <FileWrites Include="$(WhizbangMergeLog)" />
+    </ItemGroup>
+    <Delete Files="@(IntermediateAssembly)" Condition="$(_WhizbangMergeOutput) &gt; $(WhizbangMergeOutputLimit)" />
+    <Error Condition="$(_WhizbangMergeOutput) &gt; $(WhizbangMergeOutputLimit)"
+           Text="ILRepack wrote $(_WhizbangMergeOutput) characters to standard output merging $(MSBuildProjectName), more than $(WhizbangMergeOutputLimit). In a child MSBuild process enough of it blocks the build forever (#3450). Read $(WhizbangMergeLog) and remove the cause of what it repeats." />
+  </Target>
   <!--
     Dapper.AOT's generator and analyzer run only where a project asks for them (#3136). Whizbang.Data.Dapper.Postgres
     references Dapper.AOT for the library its generated code calls, with PrivateAssets="analyzers", which keeps the

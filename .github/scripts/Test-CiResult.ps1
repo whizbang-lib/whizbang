@@ -38,7 +38,12 @@
     .github/native-aot-paths.txt and native-aot-graphql from .github/native-aot-graphql-paths.txt. When it answers
     false the host is skipped and the skip counts as a pass, so an unrelated change is not blocked by it.
 
-    On every path, any failed or canceled job fails the gate. A push to a release branch must also have
+    In the merge queue the small gates (linked-issue, pipeline-owner, pr-type, license-headers) are judged by the
+    verdict their check reached, not by the job's result (#3487): one whose runner never reached GitHub is checked
+    again by queue-gates-second on another runner. Each needs a success from one of the two and a failure from
+    neither. The list of the group's pull requests likewise comes from queue-prs or queue-prs-second.
+
+    On every path, any other failed or canceled job fails the gate. A push to a release branch must also have
     built and packed, whatever path it took (#1208): that run is the one the stable publish promotes
     packages from and the release PR takes coverage from, so a release-branch run with no packages is a
     failure here rather than at publish time.
@@ -97,6 +102,10 @@ $script:NativeAotJobs = [ordered]@{
   'native-aot-graphql' = 'the native AOT GraphQL host'
 }
 
+# The queue's small gates with a second runner (#3487): each job's verdict output is the outcome of its check step, and
+# queue-gates-second has one output per gate. A job here continues on error in the queue, so its result says nothing.
+$script:SecondRunnerGates = @('linked-issue', 'pipeline-owner', 'pr-type', 'license-headers')
+
 # The gate job's name in the run a release PR yields to. Same workflow, so the same name.
 $script:GateJobName = "Gate $([char]0x00B7) CI result"   # the middle dot, kept ASCII-only in source
 
@@ -145,9 +154,24 @@ function Get-CiVerdict {
   )
   $problems = [System.Collections.Generic.List[string]]::new()
 
+  # Judged by their verdicts below, in the queue only.
+  $byVerdict = if ($EventName -eq 'merge_group') { @('queue-prs') + $script:SecondRunnerGates } else { @() }
   foreach ($job in ($NeedsTable.Keys | Sort-Object)) {
+    if ($job -in $byVerdict) { continue }
     $result = Get-NeedResult -Needs $NeedsTable -Job $job
     if ($result -in @('failure', 'cancelled')) { $problems.Add("$job $result") }
+  }
+
+  if ($EventName -eq 'merge_group') {
+    if (-not (Get-NeedOutput -Needs $NeedsTable -Job 'queue-prs' -Name 'numbers') -and
+        -not (Get-NeedOutput -Needs $NeedsTable -Job 'queue-prs-second' -Name 'numbers')) {
+      $problems.Add('queue-prs named no pull request on either of its runners')
+    }
+    foreach ($gate in $script:SecondRunnerGates) {
+      $verdicts = @((Get-NeedOutput -Needs $NeedsTable -Job $gate -Name 'verdict'), (Get-NeedOutput -Needs $NeedsTable -Job 'queue-gates-second' -Name $gate))
+      if ($verdicts -contains 'failure') { $problems.Add("$gate failed") }
+      elseif ($verdicts -notcontains 'success') { $problems.Add("$gate reached no verdict on either of its runners") }
+    }
   }
 
   $path = Get-CiPath -Needs $NeedsTable -EventName $EventName -BaseRef $BaseRef

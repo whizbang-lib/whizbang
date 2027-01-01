@@ -67,12 +67,20 @@ public static class SharedPostgresContainer {
 
   /// <summary>
   /// Attempts to initialize the shared PostgreSQL container.
-  /// Returns true if initialization succeeds, false if Docker or PostgreSQL is not available.
-  /// Unlike <see cref="InitializeAsync"/>, this method does not throw on infrastructure unavailability.
+  /// Returns true if initialization succeeds, false if Docker is not there. A container that does not become ready while
+  /// Docker is there is a failure, and is thrown as <see cref="InitializeAsync"/> throws it (#3458).
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>True if the container is ready; false if Docker/PostgreSQL is unavailable.</returns>
-  public static async Task<bool> TryInitializeAsync(CancellationToken cancellationToken = default) {
+  /// <returns>True if the container is ready; false if Docker is not there.</returns>
+  /// <exception cref="InvalidOperationException">Docker is there and the container did not become ready.</exception>
+  public static Task<bool> TryInitializeAsync(CancellationToken cancellationToken = default) =>
+    TryInitializeAsync(SharedRabbitMqContainer.IsDockerAvailableAsync, InitializeAsync, cancellationToken);
+
+  /// <summary>
+  /// <see cref="TryInitializeAsync(CancellationToken)"/> with how Docker is looked for and how the container is started.
+  /// </summary>
+  internal static async Task<bool> TryInitializeAsync(
+      Func<CancellationToken, Task<bool>> isDockerAvailable, Func<CancellationToken, Task> initialize, CancellationToken cancellationToken) {
     // Check BOTH flags. Without `_connectionString is not null`, this method can return
     // true after observing _initialized==true but a concurrent DisposeAsync() may have
     // already nulled _connectionString — leaving the caller to throw on the very next
@@ -82,31 +90,37 @@ public static class SharedPostgresContainer {
       return true;
     }
 
-    if (!await SharedRabbitMqContainer.IsDockerAvailableAsync(cancellationToken)) {
+    if (!await isDockerAvailable(cancellationToken)) {
       Console.WriteLine("[SharedPostgresContainer] Docker is not available - skipping container initialization");
       return false;
     }
 
-    try {
-      await InitializeAsync(cancellationToken);
-      return true;
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
-      Console.WriteLine($"[SharedPostgresContainer] Container initialization failed: {ex.Message}");
-      return false;
-    }
+    await initialize(cancellationToken);
+    return true;
   }
 
   /// <summary>
-  /// Initializes the shared PostgreSQL container, or skips the test if Docker/PostgreSQL is not available.
+  /// Initializes the shared PostgreSQL container, or skips the test where Docker is not there.
   /// Use this in <c>[Before(Test)]</c> methods for integration tests that require PostgreSQL.
-  /// Throws <see cref="SkipTestException"/> when infrastructure is unavailable, causing TUnit to
-  /// report the test as skipped rather than failed.
+  /// A skipped test proves nothing, so it skips only on a developer machine without Docker: on CI that fails, and so does
+  /// a container that does not become ready while Docker is there, everywhere (#3458).
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <exception cref="SkipTestException">Thrown when Docker or PostgreSQL is not available.</exception>
-  public static async Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) {
-    if (!await TryInitializeAsync(cancellationToken)) {
-      throw new SkipTestException("PostgreSQL container is not available (Docker may not be running)");
+  /// <exception cref="SkipTestException">Docker is not there, and this is not a CI run.</exception>
+  /// <exception cref="InvalidOperationException">Docker is not there on CI, or the container did not become ready.</exception>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedContainerReadinessTests.cs:InitializeOrSkip_DockerIsThereAndTheContainerNeverBecomesReady_FailsAndSaysWhyAsync</tests>
+  public static Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) =>
+    InitializeOrSkipAsync(SharedRabbitMqContainer.IsDockerAvailableAsync, InitializeAsync, SharedContainerRequirement.IsCi, cancellationToken);
+
+  /// <summary>
+  /// <see cref="InitializeOrSkipAsync(CancellationToken)"/> with how Docker is looked for, how the container is started and
+  /// whether this is a CI run.
+  /// </summary>
+  internal static async Task InitializeOrSkipAsync(
+      Func<CancellationToken, Task<bool>> isDockerAvailable, Func<CancellationToken, Task> initialize, bool isCi,
+      CancellationToken cancellationToken) {
+    if (!await TryInitializeAsync(isDockerAvailable, initialize, cancellationToken)) {
+      throw SharedContainerRequirement.DockerIsAbsent("PostgreSQL", isCi);
     }
   }
 
@@ -217,7 +231,7 @@ public static class SharedPostgresContainer {
         throw new InvalidOperationException(
           "Failed to initialize shared PostgreSQL container. " +
           $"Error: {ex.Message}. " +
-          "This is a fatal error - remaining tests will be skipped.",
+          "Every test that needs it fails.",
           ex
         );
       }
