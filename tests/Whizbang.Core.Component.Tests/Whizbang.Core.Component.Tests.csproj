@@ -21,6 +21,9 @@
          run the code their warm call compiled and nothing the runtime does when it promotes a method is counted
          against them (#2886, #2955). -->
     <TieredCompilation>false</TieredCompilation>
+    <!-- No collection runs in the background: while one does, the runtime's count of a thread's allocations drifts by a
+         few dozen bytes. ThreadAllocationMeter counts only with this off (#3428). -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
