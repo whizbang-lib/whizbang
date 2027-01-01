@@ -7568,11 +7568,28 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// A gap is a settled, durable, stamped event, a registered perspective association for its type, no cursor for that
   /// (stream, perspective) and no pending work item: the pipeline is not on it, and never was. Each page takes its own
-  /// connection and gives it back (#3349).
+  /// connection and gives it back (#3349). An eviction record an earlier release stored too low reads as a gap, so the
+  /// records behind the page's gaps are corrected first, and the page read again when one was (#3444). Each correction
+  /// takes a record for good, so the page is read at most once more per page's worth of them.
   /// </remarks>
-  public Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
+  public async Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(query);
-    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+    CoverageWalkPage page;
+    do {
+      page = await _readCoverageWalkPageOnceAsync(query, cancellationToken).ConfigureAwait(false);
+    } while (page.Gaps.Count > 0
+             && await _correctEvictionRecordsAsync(page.Gaps, query.SettleWindow, cancellationToken).ConfigureAwait(false) > 0);
+    return page;
+  }
+
+  /// <summary>Corrects the gaps' eviction records an earlier release stored too low (#3444); returns how many it corrected.</summary>
+  private Task<int> _correctEvictionRecordsAsync(
+      IReadOnlyList<PerspectiveCoverageGap> gaps, TimeSpan settleWindow, CancellationToken cancellationToken) =>
+    _withCoordinatorCommandAsync((cmd, schema) =>
+      PerspectiveEvictionSql.CorrectEarlierRecordsAsync(cmd, schema + ".", gaps, settleWindow, cancellationToken), cancellationToken);
+
+  private Task<CoverageWalkPage> _readCoverageWalkPageOnceAsync(CoverageWalkQuery query, CancellationToken cancellationToken) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
       // The empty uuid, the lowest version and the empty name order before every event and pair: a walk from the beginning.
       var from = query.From
         ?? new CoverageWalkPosition(query.After?.StreamId ?? Guid.Empty, null, query.After?.PerspectiveName ?? string.Empty, []);
@@ -7591,7 +7608,6 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held_through", from.Held.Select(h => h.FoldsThrough).ToArray()));
       return await _readCoverageWalkPageAsync(cmd, from, cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
-  }
 
   /// <summary>Runs one page of the coverage walk (#3087, #3349) and reads its rows, each a <see cref="PerspectiveCoverageGapSql.RowKind"/>.</summary>
   private static async Task<CoverageWalkPage> _readCoverageWalkPageAsync(
