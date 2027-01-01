@@ -184,6 +184,35 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
   [Test]
   public async Task AnEmptyRewind_IsSettledWithItsRow_AndNotTwiceUnderAnOldGenerationAsync() {
     var coordinator = _coordinator();
+    var queued = await _queuedEmptyRewindAsync();
+    var stream = queued.StreamId;
+    var generation = await _scalarAsync<long>("SELECT COALESCE(generation, 0) FROM wh_perspective_cursors WHERE stream_id = @stream", new { stream });
+    var rewind = queued with { Generation = generation - 1 };
+
+    var fenced = await coordinator.SettleEmptyRewindAsync(rewind);
+    var settled = await coordinator.SettleEmptyRewindAsync(rewind with { Generation = generation });
+
+    await Assert.That((fenced, settled)).IsEqualTo((false, true));
+    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @stream", new { stream })).IsEqualTo(0L);
+    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @stream AND (status & 32) = 0", new { stream }))
+      .IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task AnEmptyRewind_WithNoGeneration_IsNotFencedAsync() {
+    var rewind = await _queuedEmptyRewindAsync();
+    var stream = rewind.StreamId;
+
+    await Assert.That(await _coordinator().SettleEmptyRewindAsync(rewind)).IsTrue()
+      .Because("a reader that tracks no generation names none, and the store then compares none");
+
+    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @stream", new { stream })).IsEqualTo(0L);
+    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @stream AND (status & 32) = 0", new { stream }))
+      .IsEqualTo(1L);
+  }
+
+  /// <summary>A flagged cursor with its trigger queued and nothing for the perspective to replay, named with no generation.</summary>
+  private async Task<EmptyRewind> _queuedEmptyRewindAsync() {
     var stream = Guid.NewGuid();
     var eventId = Guid.NewGuid();
     var workId = Guid.NewGuid();
@@ -194,16 +223,7 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
       INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at)
       VALUES (@workId, @stream, @perspective, @eventId, 0, 1, 0, NOW())
       """, new { workId, stream, perspective = PERSPECTIVE, eventId });
-    var generation = await _scalarAsync<long>("SELECT COALESCE(generation, 0) FROM wh_perspective_cursors WHERE stream_id = @stream", new { stream });
-    var rewind = new EmptyRewind(stream, PERSPECTIVE, eventId, [workId], generation - 1);
-
-    var fenced = await coordinator.SettleEmptyRewindAsync(rewind);
-    var settled = await coordinator.SettleEmptyRewindAsync(rewind with { Generation = generation });
-
-    await Assert.That((fenced, settled)).IsEqualTo((false, true));
-    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @stream", new { stream })).IsEqualTo(0L);
-    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @stream AND (status & 32) = 0", new { stream }))
-      .IsEqualTo(1L);
+    return new EmptyRewind(stream, PERSPECTIVE, eventId, [workId], Generation: null);
   }
 
   [Test]
