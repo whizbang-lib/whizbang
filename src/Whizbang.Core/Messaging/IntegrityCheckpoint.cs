@@ -801,6 +801,19 @@ public sealed class StreamIntegrityOptions {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs</tests>
   public TimeSpan CoverageWalkBudgetPerAudit { get; set; } = DefaultCoverageWalkBudgetPerAudit;
 
+  /// <summary>
+  /// Phase L (#3496): how long after one full pass over the event store began the next is due (default 24 hours, more than
+  /// zero; host start fails otherwise). An audit reads the events since the last one, and a part of the store in
+  /// proportion to this period: with an audit an hour and a day, one twenty-fourth of it. The pass finds a gap opened by a
+  /// change no audit could see. A store too large for the period, within <see cref="CoverageWalkBudgetPerAudit"/> an audit,
+  /// takes longer, and the audit says so in the log and in a health fact. Why a day: <c>ai-docs/quiet-when-idle.md</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-full-coverage-pass</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageVerifierTests.cs:AFullPass_ReadsTheShareOfTheStoreThePeriodAsksForAsync</tests>
+  public TimeSpan CoverageFullPassPeriod { get; set; } = DefaultCoverageFullPassPeriod;
+
+  internal static readonly TimeSpan DefaultCoverageFullPassPeriod = TimeSpan.FromHours(24);
   internal static readonly TimeSpan DefaultCoverageWalkBudgetPerAudit = TimeSpan.FromMinutes(5);
   internal const int DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY = 500;
   internal const int DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY = 2000;

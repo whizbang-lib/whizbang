@@ -107,6 +107,8 @@ public partial class CoordinationSourceGuardTests {
     ["_role_backend_active"] = "whether a role holder's own long statement is still running: a lease extension, not a liveness verdict",
     ["wh_mark_role_duty_backend"] = "marks the backend running a role's statement: a lease extension, not a liveness verdict",
     ["stamp_pending_commit_sequences"] = "the visibility fence reads in-flight transaction ids; it judges no instance",
+    ["_wh_commit_sequence_holders"] = "the coverage mark's visibility fence: the transactions that drew a commit sequence and "
+      + "have not ended (#3496); it judges no instance",
     ["wh_refresh_stale_queue_statistics"] = "reads whether its own ANALYZE (SKIP_LOCKED) took the table's lock, to tell a skip from "
       + "a run (#2611); it judges no instance",
     ["_wh_only_autovacuum_blocks_analyze"] = "whether only autovacuum workers hold a lock that conflicts with ANALYZE, the one holder "

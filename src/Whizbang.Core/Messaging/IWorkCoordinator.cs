@@ -1746,6 +1746,15 @@ public interface IWorkCoordinator {
   }
 
   /// <summary>
+  /// What the coverage audit keeps in the service's database (#3496), or null for a store that keeps nothing: the audit then
+  /// walks the whole store, a part at a time.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-coverage-mark</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:CoverageVerification_WithoutProviderSupport_IsNullAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageVerificationSqlTests.cs</tests>
+  IPerspectiveCoverageVerification? CoverageVerification => null;
+
+  /// <summary>
   /// Claims the current integrity-audit cycle for the calling instance — the same
   /// first-instance-wins discipline the schema initializer (advisory lock) and the deep-prune
   /// watermark (settings CAS) already apply to their one-per-service work. True: this instance

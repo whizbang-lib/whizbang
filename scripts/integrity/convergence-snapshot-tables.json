@@ -194,7 +194,7 @@
       "reason": "Perspective storage and its work: projections of events, not integrity state; a convergence run settles event stores and seals, not read models.",
       "prefixes": ["wh_per_"],
       "tables": [
-        "wh_perspective_applied", "wh_perspective_cursors", "wh_perspective_events", "wh_perspective_evictions", "wh_perspective_forms",
+        "wh_perspective_applied", "wh_perspective_coverage_listed", "wh_perspective_coverage_requests", "wh_perspective_coverage_state", "wh_perspective_cursors", "wh_perspective_events", "wh_perspective_evictions", "wh_perspective_forms",
         "wh_perspective_registry", "wh_perspective_row_hold", "wh_perspective_snapshots", "wh_apply_fold_watermarks", "wh_apply_paths",
         "wh_collective_apply_progress", "wh_collective_models", "wh_collective_stamps", "wh_collective_stamps_archive", "wh_collective_retention_losses", "wh_collective_absences",
         "wh_collective_recaptures", "wh_collective_recapture_applies", "wh_collective_handler_fingerprints", "wh_collective_legacy_settles", "wh_collective_ordering_heads", "wh_row_eviction_journal", "wh_physical_column_fills",

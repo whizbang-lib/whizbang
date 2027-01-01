@@ -5493,10 +5493,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
       var awaiting = await _countsPerOriginAsync(cmd,
         $"SELECT origin_service_id, awaiting FROM {BuildSchemaQualifiedName(schema, "wh_origin_positions_awaiting_operator")}()", cancellationToken)
         .ConfigureAwait(false);
+      var coverage = await EFCorePerspectiveCoverageVerification.ReadStatusAsync(cmd, schema, cancellationToken).ConfigureAwait(false);
       return new Whizbang.Core.Observability.IntegrityHealthReading {
         Reported = true,
         Pairs = pairs,
         ServiceFacts = serviceFacts,
+        Coverage = coverage,
         UnfilledOriginPositions = unfilled,
         OriginPositionsAwaitingOperator = awaiting,
       };
@@ -7592,7 +7594,13 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // The empty uuid, the lowest version and the empty name order before every event and pair: a walk from the beginning.
       var from = query.From
         ?? new CoverageWalkPosition(query.After?.StreamId ?? Guid.Empty, null, query.After?.PerspectiveName ?? string.Empty, []);
-      cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
+      cmd.CommandText = PerspectiveCoverageGapSql.Build(schema, verifying: query.JudgedThrough is not null, ofStreams: query.Streams is not null);
+      if (query.JudgedThrough is { } judgedThrough) {
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_judged_through", judgedThrough));
+      }
+      if (query.Streams is { } streams) {
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, streams.ToArray()));
+      }
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)query.SettleWindow.TotalSeconds} seconds"));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, query.MaxGaps));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_streams", query.Limits.StreamsPerQuery));
@@ -7613,8 +7621,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       System.Data.Common.DbCommand cmd, CoverageWalkPosition from, CancellationToken cancellationToken) {
     var gaps = new List<PerspectiveCoverageGap>();
     var held = new List<CoverageWalkHeldType>();
+    var waiting = new List<CoverageWaitingPair>();
     CoverageWalkPosition? next = null;
     var refused = false;
+    var eventsRead = 0;
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       switch ((PerspectiveCoverageGapSql.RowKind)reader.GetInt32(0)) {
@@ -7634,12 +7644,27 @@ public class EFCoreWorkCoordinator<TDbContext>(
         case PerspectiveCoverageGapSql.RowKind.Held:
           held.Add(new CoverageWalkHeldType(reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4)));
           break;
+        case PerspectiveCoverageGapSql.RowKind.Waiting:
+          waiting.Add(new CoverageWaitingPair(reader.GetGuid(1), reader.GetString(2)));
+          break;
+        case PerspectiveCoverageGapSql.RowKind.Read:
+          eventsRead = (int)reader.GetInt64(3);
+          break;
         default:
           refused = true;
           break;
       }
     }
-    return new CoverageWalkPage(gaps, next, refused);
+    return new CoverageWalkPage(gaps, next, refused) { Waiting = waiting, EventsRead = eventsRead };
+  }
+
+  /// <inheritdoc />
+  public IPerspectiveCoverageVerification? CoverageVerification => new EFCorePerspectiveCoverageVerification(new CoverageCommands(this));
+
+  /// <summary>#3496: runs the coverage verification's commands as every other integrity command of the coordinator runs.</summary>
+  private sealed class CoverageCommands(EFCoreWorkCoordinator<TDbContext> coordinator) : ICoverageCommands {
+    public Task<T> RunAsync<T>(Func<System.Data.Common.DbCommand, string, Task<T>> operation, CancellationToken cancellationToken) =>
+      coordinator._withCoordinatorCommandAsync(operation, cancellationToken);
   }
 
   /// <inheritdoc />

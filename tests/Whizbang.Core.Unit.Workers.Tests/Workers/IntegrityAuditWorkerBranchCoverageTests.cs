@@ -517,6 +517,8 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
 
   private sealed class AuditCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
     public List<PerspectiveCoverageGap> Gaps { get; init; } = [];
+    /// <summary>#3496: what the store keeps of the coverage audit; null for a store that keeps nothing.</summary>
+    public IPerspectiveCoverageVerification? CoverageVerification { get; init; }
     public int VerifyCalls { get; private set; }
     public int EpochVerifyCalls { get; private set; }
     public List<IReadOnlyList<string>> ForgetCalls { get; } = [];

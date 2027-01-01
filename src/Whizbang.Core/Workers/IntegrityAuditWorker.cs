@@ -254,20 +254,26 @@ public sealed partial class IntegrityAuditWorker(
   /// runs. Each page logs one line per perspective with a sample of its streams, and the lap's total is the health fact.
   /// </para>
   /// </remarks>
-  private async Task _auditCoverageAsync(
-      IServiceProvider services, IWorkCoordinator coordinator, IDispatcher dispatcher,
-      Observability.StreamIntegrityMetrics? metrics, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
+  private async Task _auditCoverageAsync(CoverageAudit audit, IDispatcher dispatcher, CancellationToken cancellationToken) {
+    var (services, coordinator, metrics, settle, maxGapReports, _) = audit;
     // Both the query and the report loop are bounded by MaxCoverageGapReportsPerAudit: a
     // systematically-uncovered perspective can surface thousands of gaps in one cycle, and an
     // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
     // next cycle resumes after this page, so the gaps past the cap are reached too.
     var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
     var startedAt = clock.GetUtcNow();
-    if (await _walkCoverageAsync(services, coordinator, settle, maxGapReports, cancellationToken).ConfigureAwait(false) is not { } walked) {
+    // #3496: a store that keeps what the audit verified gives it the open list to report from; any other is walked whole.
+    var kept = coordinator.CoverageVerification;
+    var walk = kept is null
+      ? _walkCoverageAsync(services, coordinator, settle, maxGapReports, cancellationToken)
+      : _verifyCoverageAsync(kept, audit, cancellationToken);
+    if (await walk.ConfigureAwait(false) is not { } walked) {
       return;
     }
-    _gapLedger.Walked(startedAt, walked.Queries);
-    metrics?.CoverageWalkQueries.Add(walked.Queries);
+    if (kept is null) {
+      _gapLedger.Walked(startedAt, walked.Queries);
+      metrics?.CoverageWalkQueries.Add(walked.Queries);
+    }
     var gaps = walked.Gaps;
     if (gaps.Count >= maxGapReports) {
       LogCoverageGapsCapped(_logger, maxGapReports);
@@ -290,7 +296,29 @@ public sealed partial class IntegrityAuditWorker(
     foreach (var due in plan.CatchUpsDue) {
       await _queueCatchUpAsync(rebuilds!, metrics, due, cancellationToken).ConfigureAwait(false);
     }
-    var decisions = plan.Decisions;
+    await _reportGapsAsync(audit, dispatcher, rebuilds, gaps, plan.Decisions, cancellationToken).ConfigureAwait(false);
+    _reportWithheld(metrics, gaps, plan.Decisions);
+    _logCoveragePage(plan.Lap, gaps, plan.Decisions);
+    if (kept is not null) {
+      return;   // its state is reported with the verification, and its laps are the full passes
+    }
+    _reportLap(metrics, plan.Lap, clock.GetUtcNow() - plan.Lap.StartedAt, walked);
+    if (plan.Lap.Record) {
+      await _recordCoverageFactsAsync(services, coordinator, plan.Lap.Streams, atLeast: !plan.Lap.Completed, overdueHours: null, cancellationToken)
+        .ConfigureAwait(false);
+    }
+  }
+
+  /// <summary>What one audit's coverage half runs with.</summary>
+  private sealed record CoverageAudit(
+    IServiceProvider Services, IWorkCoordinator Coordinator, Observability.StreamIntegrityMetrics? Metrics, TimeSpan Settle,
+    int MaxGapReports, bool FullPassNow);
+
+  /// <summary>Counts and publishes each gap of the page, and asks for the rebuild of those the plan gave one.</summary>
+  private static async Task _reportGapsAsync(
+      CoverageAudit audit, IDispatcher dispatcher, Perspectives.IPerspectiveRebuildRequestHandler? rebuilds,
+      IReadOnlyList<PerspectiveCoverageGap> gaps, IReadOnlyList<CoverageGapDecision> decisions, CancellationToken cancellationToken) {
+    var metrics = audit.Metrics;
     for (var i = 0; i < gaps.Count; i++) {
       var gap = gaps[i];
       var autoRebuild = decisions[i] == CoverageGapDecision.Rebuild;
@@ -311,12 +339,6 @@ public sealed partial class IntegrityAuditWorker(
         // a gap left to its perspective's bulk catch-up has a rebuild requested too, the catch-up's (#3294)
         AutoRebuildRequested = autoRebuild || decisions[i] == CoverageGapDecision.CatchingUp,
       }).ConfigureAwait(false);
-    }
-    _reportWithheld(metrics, gaps, decisions);
-    _logCoveragePage(plan.Lap, gaps, decisions);
-    _reportLap(metrics, plan.Lap, clock.GetUtcNow() - plan.Lap.StartedAt, walked);
-    if (plan.Lap.Record) {
-      await _recordCoverageGapStreamsAsync(services, coordinator, plan.Lap, cancellationToken).ConfigureAwait(false);
     }
   }
 
@@ -464,24 +486,29 @@ public sealed partial class IntegrityAuditWorker(
   }
 
   /// <summary>
-  /// #3164, #3294: records the streams the walk's lap found a gap in as the service's
+  /// #3164, #3294, #3496: records the streams with a coverage gap as the service's
   /// <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/> fact, for the health report: what the audit found, never a walk
-  /// of its own. A completed lap records its exact total (zero for a lap that found none), and a lap in progress records
-  /// what it found so far as a floor, with <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/> at 1. A
-  /// failed write is logged and costs the report one audit's count; the audit goes on.
+  /// of its own. While the store has not been read whole the count is a floor, and
+  /// <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/> says so beside a count above zero. A
+  /// store that keeps what it verified also records by how many hours its full pass is over its period. A failed write is
+  /// logged and costs the report one audit's count; the audit goes on.
   /// </summary>
-  private async Task _recordCoverageGapStreamsAsync(
-      IServiceProvider services, IWorkCoordinator coordinator, CoverageLap lap, CancellationToken cancellationToken) {
+  private async Task _recordCoverageFactsAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, long streams, bool atLeast, long? overdueHours, CancellationToken cancellationToken) {
     var at = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
     try {
-      await coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, lap.Streams, at,
+      await coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, streams, at,
         cancellationToken).ConfigureAwait(false);
       await coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS,
-        lap.Completed ? 0 : 1, at, cancellationToken).ConfigureAwait(false);
+        atLeast && streams > 0 ? 1 : 0, at, cancellationToken).ConfigureAwait(false);
+      if (overdueHours is { } hours) {
+        await coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, IntegrityHealthFacts.COVERAGE_FULL_PASS_OVERDUE_HOURS, hours, at,
+          cancellationToken).ConfigureAwait(false);
+      }
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
-      LogCoverageGapFactNotRecorded(_logger, lap.Streams, ex);
+      LogCoverageGapFactNotRecorded(_logger, streams, ex);
     }
   }
 
@@ -626,8 +653,10 @@ public sealed partial class IntegrityAuditWorker(
       // unbounded report loop flooded a live consumer's dispatcher at startup (crashloop). The
       // remainder re-audits next cycle as repairs shrink it.
       var maxGapReports = Math.Max(1, _options.MaxCoverageGapReportsPerAudit);
-      await _auditCoverageAsync(services, coordinator, dispatcher, metrics, settle, maxGapReports, cancellationToken)
-        .ConfigureAwait(false);
+      // #3496: an audit asked for now reads the whole store now; one asked for a single origin is about that origin.
+      await _auditCoverageAsync(
+        new CoverageAudit(services, coordinator, metrics, settle, maxGapReports, FullPassNow: onRequest is { OriginServiceId: null }),
+        dispatcher, cancellationToken).ConfigureAwait(false);
     }
   }
 

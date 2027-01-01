@@ -245,6 +245,50 @@ public class ConvergenceLocalRebuildTests {
     await Assert.That(await h.RowAsync(streams[0])).IsNotNull().Because("the event that arrived after the eviction is owed, and folded");
   }
 
+  /// <summary>
+  /// #3496: a store no audit can read whole within its time, and a maintainer that changes at every cycle: each audit reads
+  /// one stream, in a new process. Liveness: the gaps reach zero within one audit per stream of the store, and a few. The
+  /// position of the walk was held in memory, so each new maintainer started over at the first stream, and the gaps past it
+  /// were never found.
+  /// </summary>
+  [Test]
+  public async Task AStoreReadOneStreamAnAudit_ByANewMaintainerEachTime_ReachesNoGapAsync() {
+    await using var h = await CollectiveHarness.CreateAsync(_auditServices);
+    var streams = new List<Guid>();
+    for (var i = 0; i < 6; i++) {
+      streams.Add((await h.OpenCreditedAsync(i + 1m)).Account);
+    }
+    await h.ExecuteAsync("""
+      INSERT INTO wh_message_associations (message_type, normalized_message_type, association_type, target_name, service_name)
+      SELECT DISTINCT es.event_type, es.event_type, 'perspective', p.name, 'svc-local-rebuild'
+      FROM wh_event_store es CROSS JOIN (VALUES (@accounts), (@ledgers)) AS p(name)
+      ON CONFLICT DO NOTHING
+      """, ("accounts", CollectiveHarness.ACCOUNTS), ("ledgers", CollectiveHarness.LEDGERS));
+    var gaps = new List<long> { await _gapsAsync(h) };
+    var bound = 2 * streams.Count;
+
+    for (var cycle = 1; cycle <= bound; cycle++) {
+      var maintainer = new IntegrityAuditWorker(h.Services.GetRequiredService<IServiceScopeFactory>(),
+        Microsoft.Extensions.Options.Options.Create(new StreamIntegrityOptions {
+          RepairMode = IntegrityRepairMode.AutoRepairCapped,
+          AuditSettleWindowMinutes = 0,
+          MaxCoverageWalkStreamsPerQuery = 1,
+          CoverageWalkBudgetPerAudit = TimeSpan.FromTicks(1),   // spent by the first query of each part of the audit
+        }),
+        NullLogger<IntegrityAuditWorker>.Instance);
+      await h.ExecuteAsync("DELETE FROM wh_settings WHERE setting_key = 'integrity_audit_last_run'");
+      await maintainer.RunAuditOnceAsync(CancellationToken.None);
+      gaps.Add(await _gapsAsync(h));
+    }
+
+    await Assert.That(gaps[0]).IsEqualTo(2L * streams.Count).Because("precondition: neither of the host's perspectives folded a stream");
+    await Assert.That(gaps[^1]).IsEqualTo(0L)
+      .Because($"each maintainer goes on where the last one stopped; gaps after each cycle: [{string.Join(", ", gaps)}]");
+    foreach (var stream in streams) {
+      await Assert.That(await h.RowAsync(stream)).IsNotNull().Because($"{stream} is rebuilt into a live record");
+    }
+  }
+
   private const int CATCH_UP_THRESHOLD = 10;
   private const int CATCH_UP_BATCH = 16;
 
