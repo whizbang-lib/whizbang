@@ -74,9 +74,19 @@ internal static class RepresentedMessageReader {
     throw new MessageRepresentationRefusedException(storedName, reasons, unreadable);
   }
 
-  // In what order the types are asked.
+  // The type made for the version comes first, then the one for any, then the others, the newest first. Without a version
+  // (an older sender, or a message that never changed) it is the newest that can hold the payload, which is how it always was.
   private static IEnumerable<MessageRepresentation> _inOrder(IReadOnlyList<MessageRepresentation> representations, MessageContractStamp? contract) =>
-    contract?.Version == 0 ? [] : representations;
+    contract is null || representations.Count == 1
+      ? representations
+      : representations.OrderBy(r => _distanceOf(r.Version, contract.Version));
+
+  private static int _distanceOf(int represented, int written) {
+    if (represented == written) {
+      return 0;
+    }
+    return represented == 0 ? 1 : 2;
+  }
 
   /// <summary>Whether one of <paramref name="candidates"/> represents the message <paramref name="storedName"/> names.</summary>
   public static bool IsRepresentedAmong(Dictionary<string, Type> candidates, string storedName) {
