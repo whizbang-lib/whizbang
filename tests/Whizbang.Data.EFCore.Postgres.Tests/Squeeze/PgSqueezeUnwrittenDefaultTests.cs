@@ -8,6 +8,7 @@ using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Data.Postgres;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Squeeze;
 
@@ -49,10 +50,7 @@ public class PgSqueezeUnwrittenDefaultTests {
   /// <returns>A task that completes when the database is ready.</returns>
   [Before(Test)]
   public async Task CreateDatabaseAsync(CancellationToken cancellationToken) {
-    var name = $"squeeze_{Guid.NewGuid():N}";
-    _database = _server!.ConnectionString;
-    await _execAsync($"CREATE DATABASE {name}", cancellationToken);
-    _database = new NpgsqlConnectionStringBuilder(_server.ConnectionString) { Database = name }.ConnectionString;
+    _database = (await PerTestDatabaseFactory.CreateOnServerAsync(_server!.ConnectionString, "squeeze", cancellationToken)).ConnectionString;
     await _execAsync("CREATE EXTENSION pg_squeeze; CREATE EXTENSION amcheck", cancellationToken);
   }
 
