@@ -345,6 +345,18 @@ public class AzureServiceBusTransportUnitTests {
   }
 
   [Test]
+  public async Task ReceiveLivenessMaxRecoveryDelay_DefaultsToOneHourAsync() {
+    await Assert.That(new AzureServiceBusOptions().ReceiveLivenessMaxRecoveryDelay).IsEqualTo(TimeSpan.FromHours(1))
+      .Because("a recovery that keeps not helping must not go on interrupting a working subscription");
+  }
+
+  [Test]
+  public async Task ReceiveLivenessRecoverySpread_DefaultsToTwoMinutesAsync() {
+    await Assert.That(new AzureServiceBusOptions().ReceiveLivenessRecoverySpread).IsEqualTo(TimeSpan.FromMinutes(2))
+      .Because("two sweeps let one instance's recovery show before the next instance acts");
+  }
+
+  [Test]
   public async Task Capabilities_WithoutEnableSessions_ExcludesOrderedAsync() {
     // Arrange
     var options = new AzureServiceBusOptions { EnableSessions = false };

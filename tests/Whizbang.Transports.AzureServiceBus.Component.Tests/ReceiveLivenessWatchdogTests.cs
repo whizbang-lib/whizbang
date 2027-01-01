@@ -400,6 +400,258 @@ public class ReceiveLivenessWatchdogTests {
       .WithMessageContaining(nameof(AzureServiceBusOptions.ReceiveLivenessBusyCheckInterval));
   }
 
+  // ===== Waiting for a free slot is not being stuck (#3462) =====
+
+  /// <summary>
+  /// A deep backlog: every slot works, and the oldest message waits an hour for one. Nothing is recovered, the broker is
+  /// read no more often, and an operator is told once why the message waits.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_DeepBacklogWithEverySlotBusyForAnHour_DoesNotRecoverAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Slots.Hold("session-0");
+    fixture.Slots.Hold("session-1");
+    fixture.Watchdog.Track("topic-a", "sub-a", fixture.Slots);
+
+    await fixture.RunMinutesAsync(60, minute => {
+      // One session ends and the slot goes to the next one; the other session is delivered its next message.
+      fixture.Slots.Release($"session-{minute - 1}");
+      fixture.Slots.Hold($"session-{minute + 1}");
+      fixture.Slots.Hold($"session-{minute}");
+    });
+
+    await Assert.That(fixture.Recovered).IsEmpty()
+      .Because("an instance with no room to take a message cannot have failed to receive it");
+    await Assert.That(fixture.BacklogProbeCalls).IsEqualTo(12);
+    await Assert.That(fixture.Logger.Count(LogLevel.Information, "waiting for a slot")).IsEqualTo(1);
+  }
+
+  /// <summary>The same message, with a slot free the whole time, is stuck: nothing explains its wait.</summary>
+  [Test]
+  public async Task ProbeAsync_SameOldestMessageWithASlotFree_RecoversAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a", fixture.Slots);
+
+    await fixture.RunMinutesAsync(16, _ => fixture.Slots.Hold("session-0"));
+
+    await Assert.That(fixture.RecoveredAtMinute).IsEquivalentTo([15]);
+    await Assert.That(fixture.Logger.Count(LogLevel.Information, "waiting for a slot")).IsEqualTo(0);
+  }
+
+  /// <summary>The confirmation clock starts at the moment a slot frees, not when the message was first seen.</summary>
+  [Test]
+  public async Task ProbeAsync_SlotsFullThenFreed_CountsFromTheMomentTheyFreedAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a", fixture.Slots);
+
+    await fixture.RunMinutesAsync(50, minute => {
+      fixture.Slots.Hold("session-0");
+      if (minute < 32) {
+        fixture.Slots.Hold("session-1");
+      } else if (minute == 32) {
+        fixture.Slots.Release("session-1");
+      }
+    });
+
+    await Assert.That(fixture.RecoveredAtMinute).IsEquivalentTo([42])
+      .Because("a slot freed in minute 32, and the message was still not received ten minutes later");
+  }
+
+  /// <summary>
+  /// Handlers that hang on every slot do not hide the stall: a slot counts as busy only for as long as a receiver can hold
+  /// a message, so the clock runs from then on and the stall is reported and recovered.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_EverySlotHung_IsStillReportedAndRecoveredAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Slots.Hold("session-0");
+    fixture.Slots.Hold("session-1");
+    fixture.Watchdog.Track("topic-a", "sub-a", fixture.Slots);
+
+    for (var minute = 1; minute <= 20; minute++) {
+      fixture.Time.Advance(_interval);
+      await fixture.Watchdog.ProbeAsync();
+    }
+
+    await Assert.That(fixture.RecoveredAtMinute).IsEquivalentTo([20])
+      .Because("the longest hold explains ten minutes of waiting, and the confirmation time runs after it");
+    await Assert.That(fixture.Logger.Contains(LogLevel.Warning, "stall detected on topic-a/sub-a")).IsTrue();
+  }
+
+  /// <summary>A resumed subscription has the slots it had: its processor and the sessions it may hold are the same.</summary>
+  [Test]
+  public async Task Resume_KeepsTheSubscriptionsSlotsAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a", fixture.Slots);
+    fixture.Watchdog.Pause("topic-a", "sub-a");
+    fixture.Watchdog.Resume("topic-a", "sub-a");
+
+    await fixture.RunMinutesAsync(30, _ => {
+      fixture.Slots.Hold("session-0");
+      fixture.Slots.Hold("session-1");
+    });
+
+    await Assert.That(fixture.Recovered).IsEmpty();
+  }
+
+  // ===== A recovery that did not help (#3462) =====
+
+  /// <summary>
+  /// While the same message stays the oldest, each recovery waits twice as long as the one before, up to the cap, and
+  /// says that the last one did not help.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_RecoveryDoesNotHelp_WaitsTwiceAsLongBeforeEachFurtherOneAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    await fixture.RunMinutesAsync(215);
+
+    // Each wait is the busy check that finds the message again (5), then 10, 20, 40 and the cap of 60 minutes twice.
+    await Assert.That(string.Join(',', fixture.RecoveredAtMinute)).IsEqualTo("15,40,85,150,215");
+    await Assert.That(fixture.Logger.Count(LogLevel.Warning, "did not help")).IsEqualTo(4)
+      .Because("every recovery but the last has been found not to have helped");
+  }
+
+  /// <summary>A cap below the confirmation time never shortens it.</summary>
+  [Test]
+  public async Task ProbeAsync_MaxRecoveryDelayBelowTheConfirmationTime_KeepsTheConfirmationTimeAsync() {
+    var fixture = new WatchdogFixture(maxRecoveryDelay: TimeSpan.FromMinutes(1));
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    await fixture.RunMinutesAsync(30);
+
+    await Assert.That(string.Join(',', fixture.RecoveredAtMinute)).IsEqualTo("15,30");
+  }
+
+  /// <summary>The growing delay is about one message: once it is received, a later stall on it is a new one.</summary>
+  [Test]
+  public async Task ProbeAsync_MessageReceivedAfterARecovery_StartsOverAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    await fixture.RunMinutesAsync(30, minute => {
+      if (minute == 16) {
+        fixture.Watchdog.RecordActivity("topic-a", "sub-a", 100);
+      }
+    });
+
+    await Assert.That(string.Join(',', fixture.RecoveredAtMinute)).IsEqualTo("15,30");
+    await Assert.That(fixture.Logger.Count(LogLevel.Warning, "did not help")).IsEqualTo(0);
+  }
+
+  /// <summary>Another message stuck after a recovery is a new stall, and the recovery did help the first one.</summary>
+  [Test]
+  public async Task ProbeAsync_AnotherMessageSticksAfterARecovery_StartsOverAsync() {
+    var fixture = new WatchdogFixture();
+    var waiting = fixture.Broker("topic-a", "sub-a");
+    waiting.AddRange([100, 101]);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    await fixture.RunMinutesAsync(30, minute => {
+      if (minute == 16) {
+        waiting.RemoveAt(0);
+      }
+    });
+
+    await Assert.That(string.Join(',', fixture.RecoveredAtMinute)).IsEqualTo("15,30");
+    await Assert.That(fixture.Logger.Count(LogLevel.Warning, "did not help")).IsEqualTo(0);
+  }
+
+  /// <summary>A subscription found with nothing waiting has recovered, whatever waits on it later.</summary>
+  [Test]
+  public async Task ProbeAsync_NothingWaitsAfterARecovery_StartsOverAsync() {
+    var fixture = new WatchdogFixture();
+    var waiting = fixture.Broker("topic-a", "sub-a");
+    waiting.Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    await fixture.RunMinutesAsync(35, minute => {
+      if (minute == 16) {
+        waiting.Clear();
+      } else if (minute == 21) {
+        waiting.Add(100);
+      }
+    });
+
+    await Assert.That(string.Join(',', fixture.RecoveredAtMinute)).IsEqualTo("15,35");
+  }
+
+  // ===== Several instances on one subscription (#3462) =====
+
+  /// <summary>
+  /// Instances that share a subscription confirm the same stall, so each waits its own share of the spread longer: the
+  /// first recovery frees the message before the next instance acts.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_TwoInstancesConfirmTheSameStall_OnlyTheFirstRecoversAsync() {
+    var first = new WatchdogFixture(recoverySpread: TimeSpan.FromMinutes(2), recoveryDraw: 0);
+    var second = new WatchdogFixture(recoverySpread: TimeSpan.FromMinutes(2), recoveryDraw: 0.5);
+    first.Broker("topic-a", "sub-a").Add(100);
+    second.Broker("topic-a", "sub-a").Add(100);
+    first.OnRecover = () => {
+      first.Broker("topic-a", "sub-a").Clear();
+      second.Broker("topic-a", "sub-a").Clear();
+    };
+    first.Watchdog.Track("topic-a", "sub-a");
+    second.Watchdog.Track("topic-a", "sub-a");
+
+    for (var minute = 1; minute <= 30; minute++) {
+      // The second instance sweeps first, so only its share of the spread holds it back.
+      await second.RunMinutesAsync(1);
+      await first.RunMinutesAsync(1);
+    }
+
+    await Assert.That(first.RecoveredAtMinute).IsEquivalentTo([15]);
+    await Assert.That(second.Recovered).IsEmpty();
+  }
+
+  /// <summary>An instance whose share is half the spread recovers that much later.</summary>
+  [Test]
+  public async Task ProbeAsync_RecoverySpread_DelaysThisInstanceByItsShareAsync() {
+    var fixture = new WatchdogFixture(recoverySpread: TimeSpan.FromMinutes(2), recoveryDraw: 0.5);
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    await fixture.RunMinutesAsync(16);
+
+    await Assert.That(fixture.RecoveredAtMinute).IsEquivalentTo([16]);
+  }
+
+  /// <summary>With no longest hold to confirm by, neither the spread nor the doubling turns "never" into a time.</summary>
+  [Test]
+  public async Task ProbeAsync_UnlimitedConfirmation_NeverRecoversAsync() {
+    var fixture = new WatchdogFixture(confirmation: TimeSpan.MaxValue, recoverySpread: TimeSpan.FromMinutes(2), recoveryDraw: 0.5);
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    await fixture.RunMinutesAsync(120);
+
+    await Assert.That(fixture.Recovered).IsEmpty();
+  }
+
+  [Test]
+  public async Task Constructor_MaxRecoveryDelayNotPositive_ThrowsNamingTheOptionAsync() {
+    await Assert.That(() => new WatchdogFixture(maxRecoveryDelay: TimeSpan.Zero))
+      .Throws<ArgumentOutOfRangeException>()
+      .WithMessageContaining(nameof(AzureServiceBusOptions.ReceiveLivenessMaxRecoveryDelay));
+  }
+
+  [Test]
+  public async Task Constructor_RecoverySpreadNegative_ThrowsNamingTheOptionAsync() {
+    await Assert.That(() => new WatchdogFixture(recoverySpread: TimeSpan.FromSeconds(-1)))
+      .Throws<ArgumentOutOfRangeException>()
+      .WithMessageContaining(nameof(AzureServiceBusOptions.ReceiveLivenessRecoverySpread));
+  }
+
   // ===== The confirmation time =====
 
   /// <summary>
@@ -688,13 +940,17 @@ public class ReceiveLivenessWatchdogTests {
   private sealed class WatchdogFixture {
     private readonly Dictionary<(string, string), List<long>> _broker = [];
 
-    public WatchdogFixture(TimeSpan? silenceThreshold = null, TimeSpan? confirmation = null, TimeSpan? busyCheckInterval = null) {
+    public WatchdogFixture(TimeSpan? silenceThreshold = null, TimeSpan? confirmation = null, TimeSpan? busyCheckInterval = null,
+        int slots = 2, TimeSpan? maxRecoveryDelay = null, TimeSpan? recoverySpread = null, double recoveryDraw = 0) {
+      Slots = new ReceiveSlotTracker(slots, confirmation ?? _confirmation, Time);
       Watchdog = new ReceiveLivenessWatchdog(
         new AzureServiceBusOptions {
           ReceiveLivenessSilenceThreshold = silenceThreshold ?? _threshold,
           ReceiveLivenessProbeInterval = _interval,
           ReceiveLivenessStallConfirmation = confirmation ?? _confirmation,
-          ReceiveLivenessBusyCheckInterval = busyCheckInterval ?? _busyCheck
+          ReceiveLivenessBusyCheckInterval = busyCheckInterval ?? _busyCheck,
+          ReceiveLivenessMaxRecoveryDelay = maxRecoveryDelay ?? TimeSpan.FromHours(1),
+          ReceiveLivenessRecoverySpread = recoverySpread ?? TimeSpan.Zero
         },
         (topic, subscription, _) => {
           BacklogProbeCalls++;
@@ -709,11 +965,13 @@ public class ReceiveLivenessWatchdogTests {
         },
         (topic, subscription, _) => {
           Recovered.Add($"{topic}/{subscription}");
+          RecoveredAtMinute.Add((int)(Time.GetUtcNow() - Time.Start).TotalMinutes);
           OnRecover?.Invoke();
           return Task.CompletedTask;
         },
         Time,
-        Logger);
+        Logger,
+        recoveryDraw);
     }
 
     public FakeTimeProvider Time { get; } = new();
@@ -722,6 +980,22 @@ public class ReceiveLivenessWatchdogTests {
     public int BacklogProbeCalls { get; private set; }
     public List<long?> PeekedFrom { get; } = [];
     public List<string> Recovered { get; } = [];
+
+    /// <summary>The minute, from the fixture's start, each recovery ran at.</summary>
+    public List<int> RecoveredAtMinute { get; } = [];
+
+    /// <summary>The receive slots of this instance, for a subscription tracked with them.</summary>
+    public ReceiveSlotTracker Slots { get; }
+
+    /// <summary>A minute-by-minute run of a subscription that receives another message every minute.</summary>
+    public async Task RunMinutesAsync(int minutes, Action<int>? eachMinute = null) {
+      for (var i = 0; i < minutes; i++) {
+        Time.Advance(_interval);
+        eachMinute?.Invoke((int)(Time.GetUtcNow() - Time.Start).TotalMinutes);
+        Watchdog.RecordActivity("topic-a", "sub-a", 1_000_000);
+        await Watchdog.ProbeAsync();
+      }
+    }
     public long? CountOverride { get; init; }
     public string? FailingTopic { get; set; }
     public Action? OnPeek { get; set; }

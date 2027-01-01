@@ -58,6 +58,27 @@ public class AzureServiceBusTransportLivenessWiringTests {
     await Assert.That(transport.LivenessWatchdog).IsNull();
   }
 
+  /// <summary>A transport without a watchdog receives, tracks nothing and completes each message all the same.</summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task Receive_WithoutAWatchdog_HandlesAndCompletesTheMessageAsync(bool enableSessions) {
+    var (transport, client, _, _) = _createTransport(enableSessions, enableWatchdog: false);
+    await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, _destination(), new TransportBatchOptions { BatchSize = 1 });
+    var message = AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope());
+
+    if (enableSessions) {
+      var receiver = new RecordingTransportSessionReceiver();
+      await client.LastSessionProcessor!.RaiseSessionMessageAsync(AsbTransportTestData.SessionArgs(message, receiver));
+      await Assert.That(receiver.Completed).Count().IsEqualTo(1);
+    } else {
+      var receiver = new RecordingTransportReceiver();
+      await client.LastProcessor!.RaiseMessageAsync(AsbTransportTestData.MessageArgs(message, receiver));
+      await receiver.CompletedSignal.Task;
+      await Assert.That(receiver.Completed).Count().IsEqualTo(1);
+    }
+  }
+
   // ===== Receive paths record activity; silence past threshold recovers =====
 
   [Test]
@@ -220,6 +241,80 @@ public class AzureServiceBusTransportLivenessWiringTests {
     await transport.LivenessWatchdog.ProbeAsync();
     return recoveryCalls.Count;
   }
+
+  // ===== Waiting for a free slot is not being stuck (#3462) =====
+
+  /// <summary>
+  /// The sessions a processor holds, idle or working, are its slots in use: accepted by the initializing hook, kept by
+  /// each delivery, freed by the closing hook. The confirmation clock starts when one frees.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task SessionSubscription_EverySlotHeld_CountsTheStallFromTheSlotThatFreesAsync(bool adaptiveAcceptors) {
+    var (transport, client, time, recoveryCalls) = _createTransport(
+      enableSessions: true, adaptiveAcceptors: adaptiveAcceptors, slots: 2);
+    await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, _destination(), new TransportBatchOptions());
+    var processor = client.LastSessionProcessor!;
+    await processor.RaiseSessionInitializingAsync(_session("s1"));
+    await processor.RaiseSessionInitializingAsync(_session("s2"));
+    time.Advance(_pastThreshold);
+    await transport.LivenessWatchdog!.ProbeAsync();
+
+    // Nine minutes after they were accepted each session is delivered another message, so both slots are still at work.
+    time.Advance(TimeSpan.FromMinutes(3));
+    await processor.RaiseSessionMessageAsync(_delivery("s1"));
+    await processor.RaiseSessionMessageAsync(_delivery("s2"));
+    time.Advance(TimeSpan.FromMinutes(9));
+    await transport.LivenessWatchdog.ProbeAsync();
+    await Assert.That(recoveryCalls).IsEmpty()
+      .Because("the message waited twelve minutes, and both slots were in use for all of them");
+
+    await processor.RaiseSessionClosingAsync(_session("s1"));
+    time.Advance(_confirmation - TimeSpan.FromMinutes(1));
+    await transport.LivenessWatchdog.ProbeAsync();
+    await Assert.That(recoveryCalls).IsEmpty();
+
+    time.Advance(TimeSpan.FromMinutes(1));
+    await transport.LivenessWatchdog.ProbeAsync();
+    await Assert.That(recoveryCalls).Count().IsEqualTo(1)
+      .Because("with a slot free for the whole confirmation time nothing explains the wait");
+  }
+
+  /// <summary>Without sessions, a slot is a message whose handler is running.</summary>
+  [Test]
+  public async Task NonSessionSubscription_EveryCallInProgress_CountsTheStallFromTheCallThatEndsAsync() {
+    var (transport, client, time, recoveryCalls) = _createTransport(enableSessions: false, slots: 1);
+    var handling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    await transport.SubscribeAsync((_, _, _) => { handling.TrySetResult(); return release.Task; }, _destination());
+    time.Advance(_pastThreshold);
+    await transport.LivenessWatchdog!.ProbeAsync();
+    var delivery = client.LastProcessor!.RaiseMessageAsync(AsbTransportTestData.MessageArgs(
+      AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope(), sequenceNumber: 2),
+      new RecordingTransportReceiver()));
+    await handling.Task;
+
+    time.Advance(TimeSpan.FromMinutes(9));
+    release.SetResult();
+    await delivery;
+    time.Advance(TimeSpan.FromMinutes(9));
+    await transport.LivenessWatchdog.ProbeAsync();
+    await Assert.That(recoveryCalls).IsEmpty()
+      .Because("the only call ended nine minutes ago, so there has been room for nine minutes");
+
+    time.Advance(TimeSpan.FromMinutes(1));
+    await transport.LivenessWatchdog.ProbeAsync();
+    await Assert.That(recoveryCalls).Count().IsEqualTo(1);
+  }
+
+  private static ProcessSessionEventArgs _session(string id) =>
+    new(new RecordingTransportSessionReceiver { HeldSessionId = id }, CancellationToken.None);
+
+  private static ProcessSessionMessageEventArgs _delivery(string sessionId) =>
+    AsbTransportTestData.SessionArgs(
+      AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope(), sequenceNumber: 2),
+      new RecordingTransportSessionReceiver { HeldSessionId = sessionId });
 
   // ===== A paused subscription is not a stall (#2406) =====
 
@@ -426,7 +521,9 @@ public class AzureServiceBusTransportLivenessWiringTests {
   /// </summary>
   private static (AzureServiceBusTransport Transport, RaisableServiceBusClient Client, FakeTimeProvider Time, List<int> RecoveryCalls) _createTransport(
     bool enableSessions,
-    bool enableWatchdog = true) {
+    bool enableWatchdog = true,
+    bool adaptiveAcceptors = true,
+    int slots = 200) {
     var client = new RaisableServiceBusClient();
     client.PeekableMessages.Add(_message(1));
     var time = new FakeTimeProvider();
@@ -438,6 +535,11 @@ public class AzureServiceBusTransportLivenessWiringTests {
       EnableReceiveLivenessWatchdog = enableWatchdog,
       ReceiveLivenessSilenceThreshold = _threshold,
       ReceiveLivenessStallConfirmation = _confirmation,
+      ReceiveLivenessRecoverySpread = TimeSpan.Zero,
+      EnableAdaptiveAcceptors = adaptiveAcceptors,
+      AcceptorEvaluationInterval = TimeSpan.FromHours(24),
+      MaxConcurrentSessions = slots,
+      MaxConcurrentCalls = slots,
       // Park the periodic loop far beyond any Advance() in these tests: sweeps must
       // happen only through the explicit ProbeAsync calls so assertions are exact.
       ReceiveLivenessProbeInterval = TimeSpan.FromHours(24)

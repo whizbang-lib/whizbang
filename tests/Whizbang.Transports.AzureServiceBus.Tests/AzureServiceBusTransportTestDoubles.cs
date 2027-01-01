@@ -501,7 +501,10 @@ internal sealed class RecordingTransportSessionReceiver : ServiceBusSessionRecei
   public Exception? AbandonException { get; init; }
   public Exception? DeadLetterException { get; init; }
 
-  public override string SessionId => "unit-test-session";
+  /// <summary>The session this receiver holds.</summary>
+  public string HeldSessionId { get; init; } = "unit-test-session";
+
+  public override string SessionId => HeldSessionId;
 
   public override Task CompleteMessageAsync(
     ServiceBusReceivedMessage message, CancellationToken cancellationToken = default) {

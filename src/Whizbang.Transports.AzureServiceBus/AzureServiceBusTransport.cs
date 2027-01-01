@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
@@ -283,7 +284,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
           PeekOldestWaitingAsync,
           (topic, sub, _) => _recoverStalledSubscriptionAsync(topic, sub),
           _timeProvider,
-          _logger);
+          _logger,
+          Random.Shared.NextDouble());
       } else {
         _logger.LogInformation(
           "Receive-liveness watchdog disabled - no admin client available to distinguish idle from stalled subscriptions");
@@ -582,6 +584,10 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     subscription.Paused = () => LivenessWatchdog?.Pause(topicName, subscriptionName);
     subscription.Resumed = () => LivenessWatchdog?.Resume(topicName, subscriptionName);
   }
+
+  /// <summary>The slots of one subscription, each in use for no longer than a receiver can hold a message (#3462).</summary>
+  private ReceiveSlotTracker _newSlotTracker(int slots) =>
+    new(slots, ReceiveLivenessWatchdog.StallConfirmation(_options), _timeProvider);
 
   /// <summary>
   /// A delivery has arrived (#2406). One past the first is an Information line naming it, so a message whose earlier
@@ -1256,7 +1262,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
 
       _activeSubscriptionKeys.TryAdd((topicName, subscriptionName), 0);
       if (LivenessWatchdog is not null) {
-        LivenessWatchdog.Track(topicName, subscriptionName);
+        LivenessWatchdog.Track(topicName, subscriptionName, subscription.Slots);
         LivenessWatchdog.Start();
       }
 
@@ -1291,8 +1297,9 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   ) {
     // Assigned once the first processor exists; the handlers read it only when they run.
     AzureServiceBusSubscription subscription = null!;
-    (var sessionProcessor, subscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, processor => {
+    (var sessionProcessor, subscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, (processor, slots) => {
       processor.ProcessMessageAsync += args => {
+        slots.Hold(args.SessionId);
         LivenessWatchdog?.RecordActivity(topicName, subscriptionName, args.Message.SequenceNumber);
         _recordArrival(args.Message, destination, topicName, subscriptionName);
         return _handleSessionBatchMessageAsync(args, batchHandler, destination, subscription);
@@ -1329,8 +1336,11 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     string topicName,
     string subscriptionName,
     TransportDestination destination,
-    Action<ServiceBusSessionProcessor> attachHandlers
+    Action<ServiceBusSessionProcessor, ReceiveSlotTracker> attachHandlers
   ) {
+    // The sessions held, whichever processor of this subscription holds them: what tells the receive-liveness watchdog a
+    // message that waits for a slot from a stuck one (#3462).
+    var slots = _newSlotTracker(_options.MaxConcurrentSessions);
     var adaptive = _options.EnableAdaptiveAcceptors;
     AcceptorGovernorRegistration? registration = adaptive
       ? new AcceptorGovernorRegistration(
@@ -1364,6 +1374,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       // governor's demand signal: every accept/close is an occupancy observation, and may grow
       // the pool but never shrink it (issue #2654).
       processor.SessionInitializingAsync += args => {
+        slots.Hold(args.SessionId);
         OnSessionInitializing(destination, args.SessionId, DateTimeOffset.UtcNow);
         if (registration is not null) {
           registration.Governor.OnSessionInitializing();
@@ -1372,6 +1383,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         return Task.CompletedTask;
       };
       processor.SessionClosingAsync += args => {
+        slots.Release(args.SessionId);
         OnSessionClosing(destination, args.SessionId);
         if (registration is not null) {
           registration.Governor.OnSessionClosing();
@@ -1380,13 +1392,13 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         return Task.CompletedTask;
       };
 
-      attachHandlers(processor);
+      attachHandlers(processor, slots);
       return processor;
     }
 
     if (registration is null) {
       var standing = create(_options.MaxConcurrentSessions);
-      return (standing, new AzureServiceBusSubscription(standing, _logger));
+      return (standing, new AzureServiceBusSubscription(standing, _logger) { Slots = slots });
     }
 
     var initialConcurrency = registration.Governor.CurrentConcurrency;
@@ -1394,7 +1406,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     registration.CreateProcessor = create;
     registration.Bind(sessionProcessor, initialConcurrency);
     // Listed only once it names its subscription, so the sweep can always recycle what it finds.
-    registration.Subscription = new AzureServiceBusSubscription(sessionProcessor, _logger);
+    registration.Subscription = new AzureServiceBusSubscription(sessionProcessor, _logger) { Slots = slots };
     lock (_acceptorLock) {
       _acceptorGovernors.Add(registration);
     }
@@ -1748,7 +1760,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     var subscription = new AzureServiceBusSubscription(processor, _logger);
     _watchWhileActive(subscription, topicName, subscriptionName);
 
-    // Non-blocking: enqueue to collector, return immediately
+    // Non-blocking: enqueue to collector, return immediately. A call is free again at once, so this subscription always
+    // has room and has no slots to track (#3462).
     processor.ProcessMessageAsync += args => {
       LivenessWatchdog?.RecordActivity(topicName, subscriptionName, args.Message.SequenceNumber);
       _recordArrival(args.Message, destination, topicName, subscriptionName);
@@ -1916,8 +1929,9 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         // attached by the shared helper — both session subscribe paths go through it).
         // Assigned once the first processor exists; the handlers read it only when they run.
         AzureServiceBusSubscription sessionSubscription = null!;
-        (var sessionProcessor, sessionSubscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, processor => {
+        (var sessionProcessor, sessionSubscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, (processor, slots) => {
           processor.ProcessMessageAsync += async args => {
+            slots.Hold(args.SessionId);
             LivenessWatchdog?.RecordActivity(topicName, subscriptionName, args.Message.SequenceNumber);
             _recordArrival(args.Message, destination, topicName, subscriptionName);
             if (!sessionSubscription.IsActive) {
@@ -1957,7 +1971,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
           processorOptions
         );
 
-        subscription = new AzureServiceBusSubscription(processor, _logger);
+        var slots = _newSlotTracker(_options.MaxConcurrentCalls);
+        subscription = new AzureServiceBusSubscription(processor, _logger) { Slots = slots };
         _watchWhileActive(subscription, topicName, subscriptionName);
 
         processor.ProcessMessageAsync += async args => {
@@ -1969,7 +1984,13 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
             return;
           }
 
-          await _processReceivedMessageAsync(args, handler, destination);
+          var slot = args.Message.SequenceNumber.ToString(CultureInfo.InvariantCulture);
+          slots.Hold(slot);
+          try {
+            await _processReceivedMessageAsync(args, handler, destination);
+          } finally {
+            slots.Release(slot);
+          }
         };
 
         // CancellationToken.None is deliberate; see the batch session-processor attach site. The delegates hold the
@@ -1985,7 +2006,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
 
       _activeSubscriptionKeys.TryAdd((topicName, subscriptionName), 0);
       if (LivenessWatchdog is not null) {
-        LivenessWatchdog.Track(topicName, subscriptionName);
+        LivenessWatchdog.Track(topicName, subscriptionName, subscription.Slots);
         LivenessWatchdog.Start();
       }
 

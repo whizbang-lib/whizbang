@@ -173,6 +173,10 @@ public sealed class AzureServiceBusSubscription : ISubscription {
     return Task.CompletedTask;
   }
 
+  /// <summary>The receive slots this subscription has in use, or null when it always has room for a message (#3462).</summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:SessionSubscription_EverySlotHeld_CountsTheStallFromTheSlotThatFreesAsync</tests>
+  internal ReceiveSlotTracker? Slots { get; init; }
+
   /// <summary>Called when the subscription is paused: the transport takes it off the receive-liveness watch (#2406).</summary>
   internal Action? Paused { get; set; }
 
