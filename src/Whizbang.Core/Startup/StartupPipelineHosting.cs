@@ -24,6 +24,8 @@ public static class FrameworkStartupSteps {
   public const string ASSESS = "Assess";
   /// <summary>The migration step — schema initialization, ledger, version stamp.</summary>
   public const string MIGRATE = "Migrate";
+  /// <summary>The step that reads back the names other services gave this one's messages (#3375).</summary>
+  public const string LEARNED_NAMES = "LearnedMessageNames";
   /// <summary>The post-ready table-rewrite step — fleet-exclusive, deliberately unbounded.</summary>
   public const string REWRITE = "Rewrite";
 #pragma warning restore CA1707

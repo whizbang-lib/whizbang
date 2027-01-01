@@ -247,6 +247,31 @@ internal static class CoordinatorCatalogSql {
     return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
+  /// <summary>Keeps names other services gave messages of this one (<c>wh_keep_learned_message_names</c>, migration 2004, #3375).</summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  internal static async Task<int> KeepLearnedMessageNamesAsync(
+      DbCommand cmd, string prefix, IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT {prefix}wh_keep_learned_message_names(@names, @keys, @current_names)";
+    cmd.Parameters.Add(new NpgsqlParameter(nameof(names), NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = names.Select(static n => n.Name).ToArray() });
+    cmd.Parameters.Add(new NpgsqlParameter("keys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = names.Select(static n => n.Key).ToArray() });
+    cmd.Parameters.Add(new NpgsqlParameter("current_names", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = names.Select(static n => n.CurrentName).ToArray() });
+    return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The names <see cref="KeepLearnedMessageNamesAsync"/> kept, in order.</summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  internal static async Task<IReadOnlyList<LearnedMessageName>> LearnedMessageNamesAsync(DbCommand cmd, string prefix, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT name, message_key, current_name FROM {prefix}wh_learned_message_names ORDER BY name";
+    var names = new List<LearnedMessageName>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      names.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+    }
+    return names;
+  }
+
   /// <summary>The service id in <c>wh_service_config</c>, or <see cref="Guid.Empty"/> when there is none.</summary>
   internal static async Task<Guid> LocalServiceIdAsync(DbCommand cmd, string prefix, CancellationToken cancellationToken) {
     cmd.CommandText = $"SELECT service_id FROM {prefix}wh_service_config LIMIT 1";

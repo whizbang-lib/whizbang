@@ -244,6 +244,9 @@ public static class WorkerPipelineExtensions {
         sp.GetRequiredService<ILogger<Whizbang.Core.Startup.AssessStartupStep>>())));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, Whizbang.Core.Startup.MigrateStartupStep>(sp =>
       new Whizbang.Core.Startup.MigrateStartupStep(sp.GetRequiredService<ISchemaReadyGate>())));
+    // #3375: before anything reads a message, the names other services gave this one's messages.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, Whizbang.Core.Startup.LearnedMessageNamesStartupStep>(sp =>
+      new Whizbang.Core.Startup.LearnedMessageNamesStartupStep(sp.GetRequiredService<IServiceScopeFactory>())));
     // The post-ready table-rewrite step (increment 8): fleet-exclusive under the maintainer duty,
     // non-blocking with respect to Ready, deliberately unbounded. The runtime maintenance cycle
     // now only detects and records; this is where recorded rewrites actually run.

@@ -209,6 +209,16 @@ public partial class DapperWorkCoordinator {
     _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.SettleEmptyRewindAsync(cmd, prefix, rewind, cancellationToken), cancellationToken);
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:ALearnedName_IsKept_AndReadBackAsync</tests>
+  public Task KeepLearnedMessageNamesAsync(IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken = default) =>
+    _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.KeepLearnedMessageNamesAsync(cmd, prefix, names, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:ALearnedName_IsKept_AndReadBackAsync</tests>
+  public Task<IReadOnlyList<LearnedMessageName>> GetLearnedMessageNamesAsync(CancellationToken cancellationToken = default) =>
+    _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.LearnedMessageNamesAsync(cmd, prefix, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
   public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) =>
     _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.LocalServiceIdAsync(cmd, prefix, cancellationToken), cancellationToken);
 

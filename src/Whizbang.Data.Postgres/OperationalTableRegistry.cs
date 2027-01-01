@@ -197,6 +197,7 @@ public static class OperationalTableRegistry {
       "evidence: one row per vacated holding (who, when, why); kept for Whizbang:Locks:HistoryRetention (7 days) by the lock maintenance step's purge (#1390)"),
     _state("wh_lock_holdings",
       "one row per holding; an operating-mode holding lasts while its capability is held, and is released when it is not (#2714)"),
+    _state("wh_learned_message_names", "configuration: the names other services gave this one's messages (#3375)"),
     _state("wh_lock_store_epoch", "one row: the database timeline the lock store last saw, for failover detection (#1390)"),
     _state("wh_lock_waiters",
       "one row per waiter; a parked message waits until its key is handed off and is then returned to the inbox, never expiring (#2714)"),
