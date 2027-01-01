@@ -45,6 +45,7 @@
     <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractLock.cs" Link="Contracts\Generators\MessageContractLock.cs" />
     <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractLockReader.cs" Link="Contracts\Generators\MessageContractLockReader.cs" />
     <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractLockWriter.cs" Link="Contracts\Generators\MessageContractLockWriter.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractRemoval.cs" Link="Contracts\Generators\MessageContractRemoval.cs" />
     <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractShape.cs" Link="Contracts\Generators\MessageContractShape.cs" />
     <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractShapeText.cs" Link="Contracts\Generators\MessageContractShapeText.cs" />
     <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractDifferences.cs" Link="Contracts\Generators\MessageContractDifferences.cs" />

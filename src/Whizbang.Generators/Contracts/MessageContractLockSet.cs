@@ -32,7 +32,17 @@ public sealed record MessageContractLockSet(
     var folders = new Dictionary<string, string>(System.StringComparer.Ordinal);
     var seen = new HashSet<(string, int)>();
     // By path, so which of two duplicates is reported doesn't depend on the order the build lists them in.
-    foreach (var file in files.Where(f => isWanted(f.Key)).OrderBy(static f => f.Key, System.StringComparer.Ordinal)) {
+    var removed = new List<MessageContractRemoval>();
+    var all = files.ToList();
+    // A removal is wanted where the locks beside it are.
+    foreach (var file in all.Where(f => MessageContractPaths.IsRemovalPath(f.Key) && isWanted(f.Key[..^MessageContractRemoval.FILE.Length] + "v1.json"))) {
+      if (MessageContractRemoval.Parse(file.Value, out var problem) is { } removal) {
+        removed.Add(removal);
+      } else {
+        unusable.Add(new(file.Key, problem));
+      }
+    }
+    foreach (var file in all.Where(f => isWanted(f.Key)).OrderBy(static f => f.Key, System.StringComparer.Ordinal)) {
       var read = MessageContractLock.Parse(file.Value, out var problem);
       if (read is not null) {
         problem = _problemOfPlace(file.Key, read, seen);
@@ -44,7 +54,7 @@ public sealed record MessageContractLockSet(
         unusable.Add(new(file.Key, problem));
       }
     }
-    return new(locks, unusable, folders);
+    return new(locks, unusable, folders) { Removed = removed };
   }
 
   private static ContractLockProblem _problemOfPlace(string path, MessageContractLock read, HashSet<(string, int)> seen) {

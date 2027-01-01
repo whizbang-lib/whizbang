@@ -48,7 +48,6 @@ public static class MessageContractCheck {
   /// <param name="removed">The events recorded as removed.</param>
   public static IReadOnlyList<ContractFinding> Run(
       IReadOnlyList<IdentifiedContract> contracts, IReadOnlyList<MessageContractLock> locks, bool requireReason, IReadOnlyList<MessageContractRemoval> removed) {
-    _ = removed;
     if (locks.Count == 0) {
       return contracts.Count == 0
         ? []
@@ -58,7 +57,9 @@ public static class MessageContractCheck {
     var typesOf = contracts.ToLookup(static c => c.Message, StringComparer.Ordinal);
     return [
       .. contracts.SelectMany(c => _findingsOn(c, [.. locksOf[c.Message]], [.. typesOf[c.Message]], requireReason)),
-      .. locksOf.Select(l => _versionGone(l.OrderBy(static v => v.Version).Last(), typesOf[l.Key])).OfType<ContractFinding>(),
+      .. locksOf.Select(l => _versionGone(l.OrderBy(static v => v.Version).Last(), typesOf[l.Key], removed)).OfType<ContractFinding>(),
+      .. removed.Where(r => typesOf[r.Message].Any(t => t.Contract.Version > 0 && t.Contract.Version <= r.Version))
+        .Select(static r => new ContractFinding(ContractFindingKind.RemovedButThere, null, r.Message, r.Version, r.Reason)),
     ];
   }
 
@@ -101,8 +102,9 @@ public static class MessageContractCheck {
   }
 
   /// <summary>The finding for an event whose latest locked version no type reads, or null.</summary>
-  private static ContractFinding? _versionGone(MessageContractLock latest, IEnumerable<IdentifiedContract> types) =>
-    latest.Shape.Kind == "event" && types.All(t => t.Contract.Version > 0 && t.Contract.Version < latest.Version)
+  private static ContractFinding? _versionGone(
+      MessageContractLock latest, IEnumerable<IdentifiedContract> types, IReadOnlyList<MessageContractRemoval> removed) =>
+    latest.Shape.Kind == "event" && !removed.Any(r => r.Message == latest.Message && r.Version >= latest.Version) && types.All(t => t.Contract.Version > 0 && t.Contract.Version < latest.Version)
       ? new(ContractFindingKind.VersionGone, null, latest.Message, latest.Version, latest.Type)
       : null;
 

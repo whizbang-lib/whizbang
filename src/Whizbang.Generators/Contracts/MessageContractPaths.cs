@@ -57,6 +57,10 @@ public static class MessageContractPaths {
   /// <summary>Whether <paramref name="path"/> is a message contract lock file.</summary>
   public static bool IsLockPath(string path) => _isVersionFileIn("contracts", path);
 
+  /// <summary>Whether <paramref name="path"/> records that a message was removed (<see cref="MessageContractRemoval"/>).</summary>
+  public static bool IsRemovalPath(string path) =>
+    path.Replace('\\', '/').Split('/') is [.., ".whizbang", "contracts", { Length: > 0 }, MessageContractRemoval.FILE];
+
   // .whizbang/<kind>/<message>/v<n>.json, wherever the project is.
   private static bool _isVersionFileIn(string kind, string path) =>
     path.Replace('\\', '/').Split('/') is [.., ".whizbang", var folder, { Length: > 0 }, var file] && folder == kind && _isVersionFile(file);

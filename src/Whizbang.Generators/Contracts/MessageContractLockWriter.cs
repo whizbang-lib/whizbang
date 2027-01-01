@@ -39,6 +39,12 @@ internal static class MessageContractLockWriter {
     return _block(parts, "") + "\n";
   }
 
+  /// <summary>The text of <paramref name="removal"/>, ending in one newline.</summary>
+  public static string Write(MessageContractRemoval removal) => _block([
+    _part("format", _number(MessageContractLock.FORMAT)), _part("message", _text(removal.Message)),
+    _part("version", _number(removal.Version)), _part("reason", _text(removal.Reason)),
+  ], "") + "\n";
+
   private static string _field(ContractField field) {
     var parts = new List<string> { _part("name", _text(field.Name)), _part("type", _text(field.Type)) };
     _addWhen(parts, "required", field.Required);

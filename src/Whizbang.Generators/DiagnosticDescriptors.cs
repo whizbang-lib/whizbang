@@ -1167,7 +1167,7 @@ public static class DiagnosticDescriptors {
   public static readonly DiagnosticDescriptor MessageContractVersionGone = new(
       id: "WHIZ221",
       title: "Locked Event Has No Type",
-      messageFormat: "Version {1} of event '{2}' is locked as '{0}', and no type in this project is that version or a later one. Its stored events can't be read without one: restore the type.",
+      messageFormat: "Version {1} of event '{2}' is locked as '{0}', and no type in this project is that version or a later one. Its stored events can't be read without one: restore the type, or record that it was removed with 'whizbang contracts remove {2} --reason \"...\"'.",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
@@ -1300,6 +1300,22 @@ public static class DiagnosticDescriptors {
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
       description: "[FormerName] gives a member of a type messages carry a name it had before it was renamed. The name has to have been that member's alone. A message's own members use [InVersions].",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ236: Error: removed event has a type (#3375).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz236</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractRemovedButThere = new(
+      id: "WHIZ236",
+      title: "Removed Event Has a Type",
+      messageFormat: "Event '{0}' is recorded as removed ({1}), and a type in this project still is it. Delete the type, or take the record back with 'whizbang contracts restore {0}'.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A record that says an event was removed while its class is there would hide the class's later deletion.",
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 

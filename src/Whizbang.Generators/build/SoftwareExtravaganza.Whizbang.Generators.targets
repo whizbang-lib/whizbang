@@ -28,6 +28,7 @@
   <Import Project="$(MSBuildThisFileDirectory)SoftwareExtravaganza.Whizbang.Generators.ContractLocks.targets" />
   <ItemGroup Condition="'$(WhizbangContractLocks)' != 'false'">
     <AdditionalFiles Include="$(MSBuildProjectDirectory)/.whizbang/contracts/*/v*.json" />
+    <AdditionalFiles Include="$(MSBuildProjectDirectory)/.whizbang/contracts/*/removed.json" />
   </ItemGroup>
   <!-- The locks of other services' messages that this project reads as types of its own (#3373), so a type that can't read
        its message fails the build (WHIZ233): copies kept in .whizbang/represented, and the files a WhizbangRepresentedContracts

@@ -53,6 +53,7 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     DiagnosticDescriptors.InVersionsOutsideMessage,
     DiagnosticDescriptors.FormerNameUnreadable,
     DiagnosticDescriptors.FormerNameInvalid,
+    DiagnosticDescriptors.MessageContractRemovedButThere,
   ];
 
   /// <summary>The property of a WHIZ223 that carries the file: its kind, path and text, the last two in base64url.</summary>
@@ -182,9 +183,11 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
 
   private static Diagnostic _diagnosticOf(ContractFinding finding, Dictionary<string, INamedTypeSymbol> types) {
     if (finding.Contract is null) {
-      return finding.Kind == ContractFindingKind.NeverLocked
-        ? Diagnostic.Create(DiagnosticDescriptors.MessageContractsNeverLocked, Location.None, finding.Detail)
-        : Diagnostic.Create(DiagnosticDescriptors.MessageContractVersionGone, Location.None, finding.Detail, _number(finding.Version), finding.Message);
+      return finding.Kind switch {
+        ContractFindingKind.NeverLocked => Diagnostic.Create(DiagnosticDescriptors.MessageContractsNeverLocked, Location.None, finding.Detail),
+        ContractFindingKind.RemovedButThere => Diagnostic.Create(DiagnosticDescriptors.MessageContractRemovedButThere, Location.None, finding.Message, finding.Detail),
+        _ => Diagnostic.Create(DiagnosticDescriptors.MessageContractVersionGone, Location.None, finding.Detail, _number(finding.Version), finding.Message),
+      };
     }
     var type = types[finding.Contract.Self.Type];
     var rule = finding.Kind switch {

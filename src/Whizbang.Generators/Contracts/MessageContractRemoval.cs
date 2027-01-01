@@ -17,13 +17,11 @@ public sealed record MessageContractRemoval(string Message, int Version, string 
   public const string FILE = "removed.json";
 
   /// <summary>The file's text: the same bytes on every machine.</summary>
-  public string ToJson() => Message;
+  public string ToJson() => MessageContractLockWriter.Write(this);
 
   /// <summary>Reads the file, or says why it can't be used.</summary>
   /// <param name="text">The file's text.</param>
   /// <param name="problem">What is wrong with it, or <see cref="ContractLockProblem.None"/>.</param>
-  public static MessageContractRemoval? Parse(string text, out ContractLockProblem problem) {
-    problem = text.Length == 0 ? ContractLockProblem.Empty : ContractLockProblem.Malformed;
-    return null;
-  }
+  public static MessageContractRemoval? Parse(string text, out ContractLockProblem problem) =>
+    MessageContractLockReader.ReadRemoval(text, out problem);
 }

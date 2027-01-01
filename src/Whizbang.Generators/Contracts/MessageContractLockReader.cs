@@ -18,7 +18,14 @@ internal static class MessageContractLockReader {
   private static readonly string[] _conflictMarkers = ["<<<<<<< ", ">>>>>>> "];
 
   /// <summary>The lock in <paramref name="text"/>, or null with the <paramref name="problem"/>.</summary>
-  public static MessageContractLock? Read(string text, out ContractLockProblem problem) {
+  public static MessageContractLock? Read(string text, out ContractLockProblem problem) => _read(text, _lockIn, out problem);
+
+  /// <summary>The removal in <paramref name="text"/>, or null with the <paramref name="problem"/>.</summary>
+  public static MessageContractRemoval? ReadRemoval(string text, out ContractLockProblem problem) => _read(text, _removalIn, out problem);
+
+  private delegate T? Reading<out T>(JsonElement root, out ContractLockProblem problem) where T : class;
+
+  private static T? _read<T>(string text, Reading<T> read, out ContractLockProblem problem) where T : class {
     var content = text.TrimStart('\uFEFF');
     if (string.IsNullOrWhiteSpace(content)) {
       problem = ContractLockProblem.Empty;
@@ -31,19 +38,24 @@ internal static class MessageContractLockReader {
     }
     try {
       using var document = JsonDocument.Parse(content);
-      return _read(document.RootElement, out problem);
+      // The format is read before anything else, because nothing else is known about a newer one.
+      if (_number(document.RootElement, "format") > MessageContractLock.FORMAT) {
+        problem = ContractLockProblem.NewerFormat;
+        return null;
+      }
+      return read(document.RootElement, out problem);
     } catch (Exception e) when (e is JsonException or FormatException) {
       problem = ContractLockProblem.Malformed;
       return null;
     }
   }
 
-  private static MessageContractLock? _read(JsonElement root, out ContractLockProblem problem) {
-    // The format is read before anything else, because nothing else is known about a newer one.
-    if (_number(root, "format") > MessageContractLock.FORMAT) {
-      problem = ContractLockProblem.NewerFormat;
-      return null;
-    }
+  private static MessageContractRemoval _removalIn(JsonElement root, out ContractLockProblem problem) {
+    problem = ContractLockProblem.None;
+    return new(_text(root, "message"), _number(root, "version"), _text(root, "reason"));
+  }
+
+  private static MessageContractLock? _lockIn(JsonElement root, out ContractLockProblem problem) {
     var shape = new MessageContractShape(
       _text(root, "kind"),
       [.. _items(root, "fields").Select(_field)],
