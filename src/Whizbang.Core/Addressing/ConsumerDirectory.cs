@@ -179,6 +179,12 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
 
   /// <summary>Whether warm-up is over: the handshake timeout has passed since start, or every entry held at start (and
   /// still held) was heard since.</summary>
+  /// <summary>
+  /// Whether a service that reads what this one sends may be on an earlier version (#3375). True until the directory knows
+  /// every one of them.
+  /// </summary>
+  internal bool MayAReaderBeBehind => State == ConsumerDirectoryState.Cold;
+
   private bool _warmUpEnded(DateTimeOffset now) {
     lock (_gate) {
       var ended = now - _startedAt >= _options.HandshakeTimeout
