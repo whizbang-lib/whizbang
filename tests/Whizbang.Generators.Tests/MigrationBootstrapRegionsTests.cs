@@ -61,6 +61,7 @@ public class MigrationBootstrapRegionsTests {
     "568_StoredFormConversionsRecordWhatTheyApplied.sql", // the journals' content hash the same rewrite phase writes (#2553)
     "615_ALapseNeedsASuccessor.sql", // the successor check the vote judges a holder through: the migrator is won by that vote (#2593)
     "1396_DocumentKeysMoveToTheModelsKeys.sql", // the key move the same rewrite phase calls for an aligned model's documents (#3139)
+    "2005_AnInstanceSaysWhichMessageContractsItHas.sql", // the instance row's column for its message contracts: every instance-table column is Preflight's (#3375)
   ];
 
   /// <summary>The objects an election cannot happen without.</summary>

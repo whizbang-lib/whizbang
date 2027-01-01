@@ -37,6 +37,7 @@
       "kind": "enum",
       "members": [
         "Erasure=5",
+        "IndexRepair=6",
         "Migration=2",
         "Requested=1",
         "StartupScan=3",
@@ -45,5 +46,5 @@
       ]
     }
   ],
-  "hash": "8010a9d73380e37cd6b1bd14ee89fa88e95a6c63de187743f52a06050ed9e1a2"
+  "hash": "673bf16e73d9d81539f197406308fb5077adb43cc9b7438e9656fcc9ccbe52dc"
 }
