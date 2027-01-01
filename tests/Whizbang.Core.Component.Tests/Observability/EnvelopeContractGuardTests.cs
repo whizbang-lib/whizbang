@@ -37,7 +37,7 @@ public partial class EnvelopeContractGuardTests {
     ["src/Whizbang.Core/Workers/CoalesceShipWorker.cs"] = (1, "a new composite"),
     ["src/Whizbang.Core/Workers/PerspectiveWorker.cs"] = (1, "a fan-out, a new payload made of an event"),
     ["src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.cs"] = (1, "a bare message appended"),
-    ["src/Whizbang.Data.Dapper.Sqlite/DapperSqliteEventStore.cs"] = (2, "a store for tests that keeps no type name either"),
+    ["src/Whizbang.Data.Dapper.Sqlite/DapperSqliteEventStore.cs"] = (1, "a store for tests that keeps no type name either"),
     ["src/Whizbang.Data.EFCore.Postgres/EFCoreDirectAppendRowBuilder.cs"] = (1, "a bare message appended"),
     ["src/Whizbang.Data.Postgres/Collective/CollectiveReplayApplier.cs"] = (2, "new payloads made of an event, folded and never stored"),
     ["src/Whizbang.Data.Postgres/Collective/CollectiveReplayApplier.Redecision.cs"] = (1, "a new payload made of an event, folded and never stored"),
