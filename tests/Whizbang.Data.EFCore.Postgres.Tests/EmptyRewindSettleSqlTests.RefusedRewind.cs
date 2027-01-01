@@ -148,6 +148,40 @@ public partial class EmptyRewindSettleSqlTests {
       .IsTrue().Because("debug retention keeps completed rows");
   }
 
+  /// <summary>
+  /// A record that returned from an absence keeps its cursor flagged until its catch-up has run (#3028). Settling the rewind
+  /// that would have run it ends that request too: left pending, the next ordinary completion flagged the cursor again with
+  /// no trigger, a flag every rewind path passes over and a blocking startup waits on.
+  /// </summary>
+  [Test]
+  [Arguments(false, false)]
+  [Arguments(false, true)]
+  [Arguments(true, false)]
+  [Arguments(true, true)]
+  public async Task Settle_ACursorWithACatchUpPending_IsNotFlaggedAgainByTheNextCompletionAsync(bool refused, bool batchedCompletion) {
+    await using var conn = await _openAsync();
+    var stuck = await _stuckAsync(conn);
+    await _execAsync(conn, "UPDATE wh_perspective_cursors SET catch_up_pending = TRUE WHERE stream_id = $1", stuck.Stream);
+    var generation = await _generationAsync(conn, stuck.Stream);
+
+    await Assert.That(refused
+      ? await _settleRefusedAsync(conn, stuck.Stream, stuck.Trigger, [stuck.Work], generation)
+      : await _settleAsync(conn, stuck, generation)).IsTrue();
+    var next = await _eventAsync(conn, stuck.Stream, 2, READ_TYPE);
+    // The cursor's completion reaches the batched path before its row's, in a flush of its own.
+    await (batchedCompletion
+      ? _execAsync(conn, """
+        SELECT complete_perspective(
+          jsonb_build_array(jsonb_build_object('StreamId', $1, 'PerspectiveName', $2, 'LastEventId', $3, 'Status', 2, 'ProcessedEventIds', jsonb_build_array($3))),
+          ARRAY[]::UUID[], FALSE)
+        """, stuck.Stream, PERSPECTIVE, next)
+      : _execAsync(conn, "SELECT complete_perspective_cursor_work($1, $2, $3, jsonb_build_array($3), 2::smallint)", stuck.Stream, PERSPECTIVE, next));
+
+    var cursor = await _cursorAsync(conn, stuck.Stream);
+    await Assert.That((cursor.Status, cursor.Trigger, cursor.Position)).IsEqualTo((COMPLETED, (Guid?)null, next))
+      .Because("the settled rewind is not asked for again, and least of all from no event");
+  }
+
   private static async Task _assertStillAskedForAsync(NpgsqlConnection conn, Guid stream) {
     await Assert.That((await _cursorAsync(conn, stream)).Status).IsEqualTo(COMPLETED | REWIND_REQUIRED);
     await Assert.That(await _rowsAsync(conn, stream)).IsEqualTo(1L).Because("the row carries the rewind asked for since");
