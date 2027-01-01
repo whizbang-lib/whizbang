@@ -27,7 +27,13 @@ public enum VersionKind {
 /// null or <c>unknown</c> when nobody knows it.</param>
 /// <param name="InstanceId">The instance seen, or null for the migration ledger.</param>
 /// <docs>operations/startup/rolling-upgrades#cluster-wide-stand-down</docs>
-public sealed record VersionSighting(string? LibraryVersion, string? ApplicationVersion, Guid? InstanceId = null);
+public sealed record VersionSighting(string? LibraryVersion, string? ApplicationVersion, Guid? InstanceId = null) {
+  /// <summary>
+  /// One hash of every message contract the instance has (#3375, <see cref="Messaging.MessageContracts.FingerprintOf"/>), or null
+  /// when that isn't known: it has messages that aren't locked, or an earlier library release.
+  /// </summary>
+  public string? MessageContracts { get; init; }
+}
 
 /// <summary>A newer version the rule found, and where it was seen (#2022).</summary>
 /// <param name="Kind">Which version is newer.</param>
@@ -310,6 +316,24 @@ public static class UpgradeOrder {
       .Select(s => _newerThan(own, s))
       .OfType<NewerVersionFound>()
       .Aggregate((NewerVersionFound?)null, (best, found) => best is null || _outranks(found, best) ? found : best);
+  }
+
+  /// <summary>
+  /// Whether every newer version in <paramref name="seen"/> is only a newer number of the application (#3375): the same library,
+  /// and exactly the message contracts this instance has. Both then read and write each other's messages, so they can serve side
+  /// by side while one is replaced. False when either doesn't say what its contracts are; the version alone decides then.
+  /// </summary>
+  /// <param name="own">This instance's versions.</param>
+  /// <param name="seen">What was seen.</param>
+  /// <returns>True when nothing newer has other contracts; also when nothing is newer.</returns>
+  /// <docs>operations/startup/rolling-upgrades#the-same-message-contracts</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Versioning/UpgradeOrderTests.cs:ANewerApplicationWithTheSameMessageContracts_IsNoReasonToStandDownAsync</tests>
+  public static bool HaveTheSameMessageContracts(VersionSighting own, IEnumerable<VersionSighting> seen) {
+    ArgumentNullException.ThrowIfNull(own);
+    ArgumentNullException.ThrowIfNull(seen);
+    return seen.All(s => FindNewer(own, [s]) is null
+      || (own.MessageContracts is { Length: > 0 } mine && string.Equals(mine, s.MessageContracts, StringComparison.Ordinal)
+        && CompareLibrary(s.LibraryVersion, own.LibraryVersion) == 0));
   }
 
   /// <summary>

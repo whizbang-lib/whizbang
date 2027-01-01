@@ -66,7 +66,8 @@ public class FrameworkPackageGeneratorsTests {
       """;
 
   private static readonly string[] _expectedGenerators =
-    ["MessageJsonContextGenerator", "MessageTypeCatalogGenerator", "WhizbangIdGenerator", "MessageContractKeyGenerator"];
+    ["MessageJsonContextGenerator", "MessageTypeCatalogGenerator", "WhizbangIdGenerator", "MessageContractKeyGenerator",
+     "MessageContractFingerprintGenerator"];
 
   // The generators the framework-package build carries, as the generator set a package compiles with.
   private static IIncrementalGenerator[] _frameworkPackageGenerators() => [

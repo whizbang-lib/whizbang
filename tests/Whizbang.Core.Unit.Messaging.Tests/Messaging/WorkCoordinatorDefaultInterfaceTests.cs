@@ -329,6 +329,10 @@ public class WorkCoordinatorDefaultInterfaceTests {
   }
 
   [Test]
+  public async Task RecordMessageContractsAsync_DefaultImplementation_RecordsNothingAsync() =>
+    await Assert.That(await _coordinator.RecordMessageContractsAsync(Guid.NewGuid(), "hash")).IsFalse();
+
+  [Test]
   public async Task LearnedMessageNames_DefaultImplementation_KeepsNoneAsync() {
     await _coordinator.KeepLearnedMessageNamesAsync([new LearnedMessageName("New.Name, App", "key", "Old.Name, App")]);
 

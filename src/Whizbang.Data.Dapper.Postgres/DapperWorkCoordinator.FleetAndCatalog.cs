@@ -219,6 +219,11 @@ public partial class DapperWorkCoordinator {
     _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.LearnedMessageNamesAsync(cmd, prefix, cancellationToken), cancellationToken);
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AnInstancesMessageContracts_AreRecordedOnItsRowAsync</tests>
+  public Task<bool> RecordMessageContractsAsync(Guid instanceId, string? fingerprint, CancellationToken cancellationToken = default) =>
+    _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.RecordMessageContractsAsync(cmd, prefix, instanceId, fingerprint, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
   public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) =>
     _withGatedCommandAsync((cmd, prefix) => CoordinatorCatalogSql.LocalServiceIdAsync(cmd, prefix, cancellationToken), cancellationToken);
 

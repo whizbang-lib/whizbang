@@ -10,6 +10,7 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
@@ -54,9 +55,12 @@ public class UpgradeStandDownE2ETests : EFCoreTestBase {
   private static IApplicationVersionProvider _app(string? version) =>
     new ApplicationVersionProvider(ApplicationVersion.FromRecorded(version));
 
-  private EFCorePostgresStartupAssessor _assessor(Pod me, string library = "999.0.0", string? application = "1.0.0") {
+  private EFCorePostgresStartupAssessor _assessor(Pod me, string library = "999.0.0", string? application = "1.0.0", IMessageTypeCatalog? catalog = null) {
     var services = new ServiceCollection();
     services.AddScoped(_ => CreateDbContext());
+    if (catalog is not null) {
+      services.AddSingleton(catalog);
+    }
     return new EFCorePostgresStartupAssessor(
       services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(), typeof(WorkCoordinationDbContext),
       new LibraryVersionProvider(library), _app(application), me);
@@ -110,6 +114,39 @@ public class UpgradeStandDownE2ETests : EFCoreTestBase {
   }
 
   // ── the verdict ─────────────────────────────────────────────────────
+
+  private sealed record Locked;
+
+  private sealed class LockedCatalog : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [new(typeof(Locked), "Shop.Locked", "event", null)];
+  }
+
+  /// <summary>
+  /// #3375: most deploys change no message. An instance that restarts while a newer version serves goes on serving beside it when
+  /// the two have the same message contracts, and stands down as it always has when they don't, or when either can't tell.
+  /// </summary>
+  [Test]
+  [Timeout(60000)]
+  [Arguments("same", true)]
+  [Arguments("other", false)]
+  [Arguments(null, false)]
+  public async Task ANewerApplicationWithTheSameMessageContracts_IsServedBesideAsync(string? theirs, bool serves, CancellationToken ct) {
+    MessageContracts.Registered.RegisterLocks(typeof(Locked).Assembly, "the locks of this build");
+    var catalog = new LockedCatalog();
+    var mine = MessageContracts.Registered.FingerprintOf(catalog);
+    var newer = await _onlineAsync("999.0.0", "2.0.0", "Running", ct);
+    await using (var ctx = CreateDbContext()) {
+      var recorded = await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions())
+        .RecordMessageContractsAsync(newer, theirs == "same" ? mine : theirs, ct);
+      await Assert.That(recorded).IsTrue();
+    }
+
+    var assessment = await _assessor(new Pod(), catalog: catalog).AssessAsync(ct);
+
+    await Assert.That(assessment.Verdict == StartupVerdict.StandDown).IsEqualTo(!serves).Because(assessment.Reason);
+    // Without a catalog to say what its messages are, it goes by the version.
+    await Assert.That((await _assessor(new Pod()).AssessAsync(ct)).Verdict).IsEqualTo(StartupVerdict.StandDown);
+  }
 
   [Test]
   [Timeout(60000)]

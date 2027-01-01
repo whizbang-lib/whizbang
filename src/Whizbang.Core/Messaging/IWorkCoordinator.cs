@@ -5335,6 +5335,18 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<LearnedMessageName>>([]);
 
   /// <summary>
+  /// Records which message contracts an instance has (#3375, <see cref="MessageContracts.FingerprintOf"/>), for one of an older
+  /// version that starts while it serves to compare with its own. The default, for a store with no fleet, records nothing.
+  /// </summary>
+  /// <param name="instanceId">The instance.</param>
+  /// <param name="fingerprint">One hash of its contracts, or null when that isn't known.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether the instance has a row to record it on.</returns>
+  /// <docs>operations/startup/rolling-upgrades#the-same-message-contracts</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UpgradeStandDownE2ETests.cs</tests>
+  Task<bool> RecordMessageContractsAsync(Guid instanceId, string? fingerprint, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+  /// <summary>
   /// Slice 26.6b — returns the local service's stable identity from
   /// <c>wh_service_config</c>. Cached by callers (publish path) at startup; queried
   /// once per process. Default implementation returns <see cref="Guid.Empty"/> for

@@ -19,11 +19,12 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <param name="applicationVersion">This instance's application version, as recorded (#2022); null when unknown.</param>
 /// <param name="instanceId">This instance's id (#2022): its own row is never a newer instance; null when it has none.</param>
 /// <param name="overrides">The operator's overrides of the rollback gate, for each side (#2022, #2122, #2553), as configuration binds them.</param>
+/// <param name="messageContracts">One hash of this instance's message contracts (#3375), or null when that isn't known.</param>
 /// <docs>operations/startup/rolling-upgrades#one-verdict</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStartupAssessorTests.cs</tests>
 internal sealed class DapperPostgresStartupAssessor(
     string connectionString, Func<PostgresSchemaInitializer> createInitializer, string? applicationVersion, Guid? instanceId,
-    SchemaGateOverrides overrides)
+    SchemaGateOverrides overrides, string? messageContracts = null)
     : IStartupAssessor, IOnlineVersionReader {
   /// <inheritdoc />
   public async Task<StartupAssessment> AssessAsync(CancellationToken cancellationToken) {
@@ -33,7 +34,7 @@ internal sealed class DapperPostgresStartupAssessor(
     return await PostgresStartupAssessment.AssessAsync(
       connection, schema,
       new StartupGateInput(
-        new VersionSighting(new PostgresMigrationProvider().Version, applicationVersion, instanceId),
+        new VersionSighting(new PostgresMigrationProvider().Version, applicationVersion, instanceId) { MessageContracts = messageContracts },
         () => createInitializer().DefinedContent(schema), overrides),
       ct => createInitializer().IsCurrentAsync(ct), cancellationToken).ConfigureAwait(false);
   }

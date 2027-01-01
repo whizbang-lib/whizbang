@@ -106,9 +106,11 @@ internal static class PostgresStartupAssessment {
       // Unanswerable is not current: the full path runs, as it always has, and finds out for itself.
       return verdict with { Reason = verdict.Reason + "; the schema could not be shown current (" + TypeNameFormatter.SimpleName(ex.GetType()) + ")" };
     }
-    return current
-      ? verdict with { Verdict = StartupVerdict.Current, Reason = verdict.Reason + "; the schema is current: nothing to apply or convert" }
-      : verdict;
+    if (current) {
+      return verdict with { Verdict = StartupVerdict.Current, Reason = verdict.Reason + "; the schema is current: nothing to apply or convert" };
+    }
+    // #3375: beside a newer instance this one serves the schema as it is, and applies nothing of its own to it.
+    return UpgradeOrder.FindNewer(gate.Own, online) is { } newer ? new StartupAssessment(StartupVerdict.StandDown, newer.Describe() + STANDING_DOWN) : verdict;
   }
 
   /// <summary>
@@ -184,8 +186,10 @@ internal static class PostgresStartupAssessment {
       return new StartupAssessment(StartupVerdict.Migrate, "fresh database: nothing recorded in the ledger");
     }
 
-    // A newer version online is the cluster-wide stand-down, not an incompatibility: no override lifts it.
-    if (UpgradeOrder.FindNewer(own, online) is { } newer) {
+    // A newer version online is the cluster-wide stand-down, not an incompatibility: no override lifts it. One that is only a
+    // newer number of the application, with the same message contracts, is served beside (#3375), on the schema as it is.
+    var newer = UpgradeOrder.FindNewer(own, online);
+    if (newer is not null && !UpgradeOrder.HaveTheSameMessageContracts(own, online)) {
       return new StartupAssessment(StartupVerdict.StandDown, newer.Describe() + STANDING_DOWN);
     }
 
@@ -194,6 +198,9 @@ internal static class PostgresStartupAssessment {
     var definitions = new Lazy<IReadOnlyDictionary<string, string>?>(defined);
     var platform = JudgeSide(SchemaChangeKind.Platform, own, ledger, () => definitions.Value, gate);
     var application = JudgeSide(SchemaChangeKind.Application, own, ledger, () => definitions.Value, gate);
+    if (newer is not null && (platform.Verdict != StartupVerdict.Serve || application.Verdict != StartupVerdict.Serve)) {
+      return new StartupAssessment(StartupVerdict.StandDown, newer.Describe() + STANDING_DOWN);
+    }
     if (platform.OverriddenReason is not null && application.Verdict == StartupVerdict.Migrate) {
       // The W! migrations are served as they are, so nothing is applied, and the application's rollback cannot run.
       application = new SchemaSideVerdict(SchemaChangeKind.Application, StartupVerdict.StandDown,
@@ -441,7 +448,7 @@ internal static class PostgresStartupAssessment {
 #pragma warning disable S2077 // the prefix is quoted by PgIdentifier; nothing user-supplied is spliced
     // #2022: online is live by the one liveness rule, not evicted, and serving.
     command.CommandText = $"""
-      SELECT i.instance_id, i.library_version, i.application_version
+      SELECT i.instance_id, i.library_version, i.application_version, to_jsonb(i) ->> 'message_contracts'
       FROM {prefix}wh_service_instances i
       WHERE i.instance_id IN (SELECT l.instance_id FROM {prefix}wh_live_instance_ids() l)
         AND i.lifecycle_phase = ANY($1)
@@ -454,7 +461,8 @@ internal static class PostgresStartupAssessment {
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       // Either version may be NULL (an older release recorded no application version): DBNull reads as null.
-      online.Add(new VersionSighting(reader.GetValue(1) as string, reader.GetValue(2) as string, reader.GetGuid(0)));
+      // Read by name from the row, since a schema older than 2005 has no such column.
+      online.Add(new VersionSighting(reader.GetValue(1) as string, reader.GetValue(2) as string, reader.GetGuid(0)) { MessageContracts = reader.GetValue(3) as string });
     }
     return online;
   }

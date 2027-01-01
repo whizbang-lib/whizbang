@@ -272,6 +272,18 @@ internal static class CoordinatorCatalogSql {
     return names;
   }
 
+  /// <summary>Records which message contracts an instance has (<c>wh_record_message_contracts</c>, migration 2005, #3375).</summary>
+  /// <docs>operations/startup/rolling-upgrades#the-same-message-contracts</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UpgradeStandDownE2ETests.cs</tests>
+  internal static async Task<bool> RecordMessageContractsAsync(
+      DbCommand cmd, string prefix, Guid instanceId, string? fingerprint, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT {prefix}wh_record_message_contracts(@instance_id, @message_contracts)";
+    cmd.Parameters.Add(new NpgsqlParameter("instance_id", NpgsqlDbType.Uuid) { Value = instanceId });
+    cmd.Parameters.Add(new NpgsqlParameter("message_contracts", NpgsqlDbType.Text) { Value = (object?)fingerprint ?? DBNull.Value });
+    // The function returns exactly one boolean.
+    return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
   /// <summary>The service id in <c>wh_service_config</c>, or <see cref="Guid.Empty"/> when there is none.</summary>
   internal static async Task<Guid> LocalServiceIdAsync(DbCommand cmd, string prefix, CancellationToken cancellationToken) {
     cmd.CommandText = $"SELECT service_id FROM {prefix}wh_service_config LIMIT 1";

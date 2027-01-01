@@ -68,6 +68,7 @@
     <Compile Include="../Whizbang.Generators/Analyzers/MessageContractAnalyzer.cs" Link="Linked/Analyzers/%(Filename)%(Extension)" />
     <Compile Include="../Whizbang.Generators/Analyzers/FieldVersionCheck.cs" Link="Linked/Analyzers/%(Filename)%(Extension)" />
     <Compile Include="../Whizbang.Generators/MessageContractKeyGenerator.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/MessageContractFingerprintGenerator.cs" Link="Linked/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../Whizbang.Generators/Templates/**/*.cs" Link="Templates/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 

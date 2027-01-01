@@ -8880,6 +8880,16 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return await CoordinatorCatalogSql.LearnedMessageNamesAsync(cmd, PgIdentifier.QualifyPrefix(schema), cancellationToken).ConfigureAwait(false);
   }
 
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UpgradeStandDownE2ETests.cs</tests>
+  public async Task<bool> RecordMessageContractsAsync(Guid instanceId, string? fingerprint, CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    return await CoordinatorCatalogSql.RecordMessageContractsAsync(cmd, PgIdentifier.QualifyPrefix(schema), instanceId, fingerprint, cancellationToken).ConfigureAwait(false);
+  }
+
   /// <summary>
   /// Deletes processed perspective event rows via complete_perspective_events SQL function.
   /// Called after drain mode processing completes for a batch of events.

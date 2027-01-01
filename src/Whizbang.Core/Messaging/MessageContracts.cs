@@ -52,6 +52,42 @@ public sealed class MessageContracts {
     _declare(type, declared => (key, declared.Version));
   }
 
+  private readonly Dictionary<System.Reflection.Assembly, string> _locks = [];
+
+  /// <summary>Registers the hash of everything an assembly's message contract locks say.</summary>
+  /// <param name="assembly">The assembly the messages are in.</param>
+  /// <param name="fingerprint">The hash.</param>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public void RegisterLocks(System.Reflection.Assembly assembly, string fingerprint) {
+    ArgumentNullException.ThrowIfNull(assembly);
+    ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
+    lock (_gate) {
+      _locks[assembly] = fingerprint;
+    }
+  }
+
+  /// <summary>
+  /// One hash of every contract of the messages in <paramref name="catalog"/> (#3375): equal in two builds that read and write
+  /// each other's messages. Null when that can't be told: there are no messages, or an assembly with some has no locks.
+  /// </summary>
+  /// <param name="catalog">The application's messages, or null.</param>
+  /// <docs>operations/startup/rolling-upgrades#the-same-message-contracts</docs>
+  public string? FingerprintOf(IMessageTypeCatalog? catalog) {
+    if (catalog is not { IsAvailable: true }) {
+      return null;
+    }
+    var assemblies = catalog.GetAll().Where(static e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal)).Select(static e => e.Type.Assembly).Distinct().ToList();
+    lock (_gate) {
+      if (assemblies.Count == 0 || !assemblies.TrueForAll(_locks.ContainsKey)) {
+        return null;
+      }
+      var each = assemblies.Select(a => $"{TypeNameFormatter.AssemblySimpleName(a)}={_locks[a]}").Order(StringComparer.Ordinal);
+      return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\n', each))));
+    }
+  }
+
+  private const string PERSPECTIVE_KIND = "perspective";
+
   /// <summary>What <paramref name="type"/> is a version of, or null for version 1 of a message named after it.</summary>
   /// <param name="type">The message type.</param>
   public MessageContract? Of(Type type) => (Volatile.Read(ref _tables) ?? _freeze()).ByType.GetValueOrDefault(type);

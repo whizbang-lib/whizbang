@@ -86,4 +86,27 @@ public class MessageContractsTests {
     await Assert.That(() => table.RegisterKey(typeof(First), " ")).Throws<ArgumentException>();
     await Assert.That(() => table.TypesOf(null!)).Throws<ArgumentNullException>();
   }
+
+  private sealed class Catalog(params Type[] messages) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [.. messages.Select(static m => new MessageTypeCatalogEntry(m, m.Name, "event", null)),
+      new(typeof(System.Text.StringBuilder), "Shop.ReadModel", "perspective", null)];
+  }
+
+  /// <summary>#3375: what two builds compare is every contract of every message, and it isn't known while one of them has no lock.</summary>
+  [Test]
+  public async Task TheFingerprint_CoversEveryAssemblyWithMessages_OrIsNotKnownAsync() {
+    var contracts = new MessageContracts();
+    var catalog = new Catalog(typeof(MessageContractsTests), typeof(MessageContracts));
+    await Assert.That(contracts.FingerprintOf(null)).IsNull();
+    await Assert.That(contracts.FingerprintOf(new Catalog())).IsNull().Because("a read model is no message");
+    contracts.RegisterLocks(typeof(MessageContractsTests).Assembly, "a");
+    await Assert.That(contracts.FingerprintOf(catalog)).IsNull().Because("the other assembly's messages could be anything");
+
+    contracts.RegisterLocks(typeof(MessageContracts).Assembly, "b");
+    var known = contracts.FingerprintOf(catalog);
+    await Assert.That(known).IsNotNull();
+    await Assert.That(contracts.FingerprintOf(new Catalog(typeof(MessageContracts), typeof(MessageContractsTests)))).IsEqualTo(known);
+    contracts.RegisterLocks(typeof(MessageContracts).Assembly, "c");
+    await Assert.That(contracts.FingerprintOf(catalog)).IsNotEqualTo(known);
+  }
 }
